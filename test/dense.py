@@ -53,7 +53,6 @@ from usearch import (
     CPUClass,
     Deferred,
     DeferredOn,
-    DeviceError,
     DenseIndex,
     DenseIndexDescription,
     DenseMetadata,
@@ -64,6 +63,7 @@ from usearch import (
     DenseReshardPlan,
     DenseTraversalStats,
     DenseVectors,
+    DeviceError,
     Executor,
     GPUClass,
     GPUVendor,
@@ -821,6 +821,39 @@ def test_recall_survives_quantization(executor, quantization: Scalar, seed: int)
     index, _ = build_index(512, 96, executor, quantization=quantization, seed=seed)
     recall = self_recall(index, Arena(executor), executor=executor).mean_recall
     assert recall >= recall_floor(quantization), f"{quantization} recall collapsed to {recall}"
+
+
+def test_self_recall_samples_supplied_vectors_with_their_keys(executor):
+    """Sampling queries the supplied rows of the sampled keys, and an integer sample counts them."""
+    keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
+    index = DenseIndex.init_ram(dimensions=8)
+    index.on(executor).insert(keys, vectors)
+    stats = self_recall(index, Arena(executor), sample=0.5, keys=keys, vectors=vectors, executor=executor)
+    assert (stats.count_queries, stats.mean_recall) == (4, 1.0)
+    stats = self_recall(index, Arena(executor), sample=1, keys=keys, vectors=vectors, executor=executor)
+    assert (stats.count_queries, stats.mean_recall) == (1, 1.0)
+
+
+def test_self_recall_refuses_vectors_it_cannot_pair(executor):
+    """Vectors pair with keys row for row, so unkeyed or mismatched vectors are refused."""
+    keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
+    index = DenseIndex.init_ram(dimensions=8)
+    index.on(executor).insert(keys, vectors)
+    with pytest.raises(ValueError):
+        self_recall(index, Arena(executor), vectors=vectors, executor=executor)
+    with pytest.raises(ValueError):
+        self_recall(index, Arena(executor), keys=keys[:6], vectors=vectors, executor=executor)
+
+
+def test_self_recall_walks_every_identity(executor):
+    """Identities with no integer form, one of them holding two entries, each find themselves."""
+    keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
+    keys[:, 0] = 0xFF
+    index = DenseIndex.init_ram(dimensions=8)
+    index.on(executor).insert(keys, vectors)
+    index.on(executor).insert(keys[:1], vectors[:1])
+    stats = self_recall(index, Arena(executor), executor=executor)
+    assert (stats.count_queries, stats.mean_recall) == (9, 1.0)
 
 
 @pytest.mark.parametrize("quantization", [Scalar.BF16, Scalar.F16, Scalar.I8])
