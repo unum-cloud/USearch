@@ -28,6 +28,7 @@ __all__: list[str] = [
     "index_keys",
     "integers_to_keys",
     "keys_to_integers",
+    "measure_seconds",
     "random_vectors",
     "self_recall",
 ]
@@ -71,8 +72,8 @@ def random_vectors(
         return np.packbits(bits, axis=1)
 
     rows = generator.standard_normal((count, dimensions)).astype(np.float32)
-    norms = np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-10)
-    return (rows / norms).astype(np.float32)
+    rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-10)
+    return rows
 
 
 def exact_matches(vectors, queries, wanted: int, *, metric: DenseMetric = DenseMetric.ANGULAR) -> npt.NDArray[np.intp]:
@@ -82,13 +83,18 @@ def exact_matches(vectors, queries, wanted: int, *, metric: DenseMetric = DenseM
     built over, in the index's own metric, and returns a ``(Q, wanted)`` matrix of row offsets
     into *vectors*, nearest first.
     """
-    scores = np.asarray(nk.cdist(queries, vectors, _NUMKONG_METRICS[metric], out_dtype="float64"))
-    if metric in _DESCENDING_METRICS:
-        scores = -scores
-    wanted = min(wanted, scores.shape[1])
-    candidates = np.argpartition(scores, wanted - 1, axis=1)[:, :wanted]
-    ordering = np.take_along_axis(scores, candidates, axis=1).argsort(axis=1)
-    return np.take_along_axis(candidates, ordering, axis=1)
+    metric_name, wanted = _NUMKONG_METRICS[metric], min(wanted, len(vectors))
+    matches = np.empty((len(queries), wanted), dtype=np.intp)
+    # Scoring a block of queries at a time caps the distance matrix near 128 MiB at any query count.
+    block = max(1, 2**24 // max(len(vectors), 1))
+    for start in range(0, len(queries), block):
+        scores = np.asarray(nk.cdist(queries[start : start + block], vectors, metric_name, out_dtype="float64"))
+        if metric in _DESCENDING_METRICS:
+            np.negative(scores, out=scores)
+        candidates = np.argpartition(scores, wanted - 1, axis=1)[:, :wanted]
+        ordering = np.take_along_axis(scores, candidates, axis=1).argsort(axis=1)
+        matches[start : start + block] = np.take_along_axis(candidates, ordering, axis=1)
+    return matches
 
 
 @dataclass
@@ -150,36 +156,45 @@ def self_recall(
     ``exact_matches`` when the question is how the index ranks against the exact answer.
 
     Every call runs on *executor* when one is named, else on the calling thread, and every output
-    lands in *arena*, made by that executor or by none, or in memory each result owns when None. The *sample* is a share when a float and a count when an integer, and *count*
-    is how many matches each query retrieves. The *keys* and *vectors* default to everything the
-    index holds, and the *stats* given here is what the returned telemetry reads off.
+    lands in *arena*, made by that executor or by none, or in memory each result owns when None.
+    The *sample* is a share when a float and a count when an integer, and *count* is how many
+    matches each query retrieves. The *keys* default to everything the index holds and the
+    *vectors* to what it stores under them; vectors come row for row with the keys they were
+    inserted under, so supplying them without keys raises. The *stats* given here is what the
+    returned telemetry reads off.
     """
     receiver = index if executor is None else index.on(executor)
     size = receiver.describe().size
     if size == 0:
         return SearchStats(0, 0, 0, 0, 0)
 
+    if keys is None and vectors is not None:
+        raise ValueError("vectors need the keys they were inserted under")
+
     keys = np.asarray(index_keys(index, arena, executor) if keys is None else keys)
-    if sample != 1.0:
-        wanted = int(ceil(len(keys) * sample)) if isinstance(sample, float) else sample
+    if keys.ndim == 1:
+        keys = integers_to_keys(keys)
+    if vectors is not None:
+        vectors = np.atleast_2d(np.asarray(vectors))
+        if len(vectors) != len(keys):
+            raise ValueError("keys and vectors differ in row count")
+    wanted = int(ceil(len(keys) * sample)) if isinstance(sample, float) else sample
+    if wanted != len(keys):
         chosen = np.random.default_rng(0).choice(len(keys), wanted, replace=False)
         keys = keys[chosen]
-
+        vectors = None if vectors is None else vectors[chosen]
     if vectors is None:
-        vectors = np.concatenate([np.array(receiver.get(key, arena)) for key in keys], axis=0)
-    vectors = np.atleast_2d(np.asarray(vectors))
+        # `get` answers every entry under a key; one row each keeps queries aligned with keys.
+        vectors = np.stack([np.array(receiver.get(key, arena))[0] for key in keys])
 
     stats = DenseTraversalStats() if stats is None else stats
     matches = receiver.search(vectors, count, arena, expansion_factor=expansion_factor, stats=stats)
 
-    expected = keys_to_integers(keys)
-    found = keys_to_integers(matches.keys)
-    found_counts = np.asarray(matches.counts)
-
-    count_matches = 0
-    for query_index in range(len(expected)):
-        row = found[query_index, : found_counts[query_index]]
-        count_matches += int(np.any(row == expected[query_index]))
+    # All sixteen bytes take part, as string and UUID identities have no integer form.
+    expected = np.ascontiguousarray(keys).view(np.uint64)
+    found = np.ascontiguousarray(matches.keys).view(np.uint64)
+    returned = np.arange(found.shape[1]) < np.asarray(matches.counts)[:, None]
+    count_matches = int(((found == expected[:, None]).all(axis=2) & returned).any(axis=1).sum())
 
     return SearchStats(
         index_size=size,
