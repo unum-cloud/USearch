@@ -2343,6 +2343,9 @@ struct variant_bodies<geospatial_traits_t> {
         return geometry.connectivity ? geometry.connectivity : us::geospatial::surface_keep_octants_t {}.connectivity;
     }
 
+    /** The widest degree a GPU variant rounds up to a power of two its 32-bit neighbor rows hold. */
+    static constexpr std::size_t gpu_rounded_connectivity_max_k = std::size_t {1} << 31;
+
     /** Takes @p geometry into the CPU @p variant, which adopts @p terrain. */
     template <typename variant_type_>
     static util::status_t adopt(variant_type_& variant, geometry_t const& geometry,
@@ -2358,6 +2361,8 @@ struct variant_bodies<geospatial_traits_t> {
     template <gpu_class_t gpu_class_>
     static util::status_t adopt(geospatial_vram_nvidia_variant<gpu_class_>& variant, geometry_t const& geometry,
                                 geometry_extras_t const& terrain) noexcept {
+        if (connectivity_of(geometry) > gpu_rounded_connectivity_max_k)
+            return util::status_t {util::status_code_t::overflow_k, "The GPU neighbor row passes 32 bits"};
         variant.geometry.connectivity = std::bit_ceil(connectivity_of(geometry));
         if (util::status_t const loaded = variant.load_admit(); failed(loaded)) return loaded;
         return variant.adopt_terrain(terrain_of(terrain));
@@ -2369,6 +2374,8 @@ struct variant_bodies<geospatial_traits_t> {
     template <gpu_class_t gpu_class_>
     static util::status_t adopt(geospatial_vram_amd_variant<gpu_class_>& variant, geometry_t const& geometry,
                                 geometry_extras_t const& terrain) noexcept {
+        if (connectivity_of(geometry) > gpu_rounded_connectivity_max_k)
+            return util::status_t {util::status_code_t::overflow_k, "The GPU neighbor row passes 32 bits"};
         variant.geometry.connectivity = std::bit_ceil(connectivity_of(geometry));
         if (util::status_t const loaded = variant.load_admit(); failed(loaded)) return loaded;
         return variant.adopt_terrain(terrain_of(terrain));
