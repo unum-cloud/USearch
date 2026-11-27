@@ -670,6 +670,9 @@ class query_walker {
         scratch_allocator_t const allocator {arena_};
         nvme_queue_sizes_t const queue_sizes = shape_.queue_sizes;
         std::size_t const landmarks = nvme_landmarks(nvme_widest_row(parts_));
+        // A seeding walk hands over every candidate it keeps, past one landmark batch.
+        std::size_t const seed_slots_count = walks_carry_roles_k ? max_of(landmarks, shape_.expansion_factor)
+                                                                 : landmarks;
         for (std::size_t walk = 0; walk != walks; ++walk) {
             walk_t& constructed = *new (walk_slots + walk) walk_t {allocator};
             walks_ = {walk_slots, walk + 1};
@@ -679,9 +682,9 @@ class query_walker {
                 (query_t::admitting_k && failed(constructed.admitted.reserve(queue_sizes.results))))
                 return status_code_t::out_of_memory_k;
             if constexpr (requires { constructed.seed_slots; }) {
-                nvme_seed<node_id_t>* const seed_slots = carve_<nvme_seed<node_id_t>>(landmarks);
+                nvme_seed<node_id_t>* const seed_slots = carve_<nvme_seed<node_id_t>>(seed_slots_count);
                 if (!seed_slots) return status_code_t::out_of_memory_k;
-                constructed.seed_slots = {seed_slots, landmarks};
+                constructed.seed_slots = {seed_slots, seed_slots_count};
             }
         }
         for (std::size_t query = 0; query != queries; ++query) {
@@ -1053,15 +1056,20 @@ class query_walker {
         case nvme_purpose_t::score_k: {
             prefetcher_.prefetch(fetched_row_(flight_index, nvme_purpose_t::score_k, flight_index),
                                  row_bytes_(flight, nvme_purpose_t::score_k));
-            walk_t& walk = walks_[flight.issuer];
-            std::span<u32_t> const hop_flights = hop_flights_of_(flight.issuer);
+            u32_t const walk_index = flight.issuer;
+            walk_t& walk = walks_[walk_index];
+            std::span<u32_t> const hop_flights = hop_flights_of_(walk_index);
             [[maybe_unused]] fu::status_t const queued = walk.staged.push_back(flight_index);
             // A quad scores once full or once a hop's last row arrives, whichever hops its lanes
             // came from.
             if (--hop_flights[flight.position] && !walk.staged.full()) return true;
             score_staged_flights_(walk);
-            // Landmarks take hop slot zero, so seeding ends once that slot drains.
-            if (walk.stage == nvme_walk_stage_t::seeding_k && !hop_flights[0])
+            // Landmarks take hop slot zero, so seeding ends once that slot drains with no seeds
+            // left for another landmark batch.
+            if (walk.stage == nvme_walk_stage_t::seeding_k && !hop_flights[0] &&
+                (walk.seeds.empty() ||
+                 !seed_landmarks_(walk_index,
+                                  min_of(walk.seeds.size(), nvme_landmarks(parts_[walk.shard].connectivity)))))
                 walk.stage = nvme_walk_stage_t::expanding_k;
             return true;
         }
@@ -1100,6 +1108,11 @@ class query_walker {
     [[gnu::always_inline]] void rank_(walk_t& walk, std::span<scored_node_t const> scored) noexcept {
         std::size_t const accepted = walk.results.insert(scored, shape_.expansion_factor);
         std::size_t const queued = walk.stage == nvme_walk_stage_t::seeding_k ? scored.size() : accepted;
+        // Seeding queues every score, so a frontier short of room sheds what the full stopping
+        // candidates outrank first, as the in-memory walk does.
+        results_array_t const& stopping = queries_[walk.query_slot].stopping_candidates(walk);
+        if (stopping.size() == shape_.expansion_factor && walk.frontier.capacity() - walk.frontier.size() < queued)
+            walk.frontier.erase_below(stopping.top());
         for (std::size_t lane = 0; lane != queued; ++lane)
             if (failed(walk.frontier.insert(scored_node_t(scored[lane])))) return saturate_(walk);
     }
@@ -1265,12 +1278,13 @@ class query_walker {
         release_flight_(flight_index);
     }
 
-    /** Restarts the seeding walk @p walk_index as the walk by its query's own metric, seeded by the
-     *  nearest nodes it found, one landmark batch; answers whether any landmark went out. */
+    /** Restarts the seeding walk @p walk_index as the walk by its query's own metric, seeded by
+     *  every candidate it kept, nearest first, a landmark batch per hop; answers whether any
+     *  landmark went out. */
     bool hand_over_seeds_(u32_t walk_index) noexcept {
         walk_t& walk = walks_[walk_index];
         std::size_t const landmarks = nvme_landmarks(parts_[walk.shard].connectivity);
-        std::size_t const seeds = min_of(min_of(landmarks, walk.seed_slots.size()), walk.results.size());
+        std::size_t const seeds = min_of(walk.seed_slots.size(), walk.results.size());
         scored_node_t const* const nearest = walk.results.begin();
         for (std::size_t seed = 0; seed != seeds; ++seed) walk.seed_slots[seed] = {nearest[seed].node_id, 0};
         walk.seeds = walk.seed_slots.first(seeds);

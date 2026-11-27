@@ -529,8 +529,8 @@ struct ram_indexes {
      *  @param[in] hints Optional keys whose nodes every shard's walk takes as landmarks ahead of
      *      its random draws, in hint order; a key no shard holds counts as a missing hint.
      *  @param[in] seeding A walk every shard takes first, unfiltered, from the hinted nodes by its
-     *      own query and metric, whose nearest nodes join the hints up to a landmark batch for the
-     *      walk by @p metric; or @c unseeded_t for that walk alone.
+     *      own query and metric, whose candidates all join the hints for the walk by @p metric,
+     *      which scores them before it expands any; or @c unseeded_t for that walk alone.
      *  @return The matches merged.
      *
      *  @par Statuses:

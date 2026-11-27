@@ -1187,7 +1187,7 @@ struct vram_ragged_graph {
                                      walk_launch_(0, 0, vram_kernel_t::seed_k, queries_count, config).arena_bytes());
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) + aligned_(arena_bytes) +
                aligned_(search_staging_bytes_(queries_count, queries.offsets[queries_count] - queries.offsets[0],
-                                              config.count, ranges));
+                                              config, ranges));
     }
 
     /** The bytes @ref traversal_memory_usage of @p queries under @p config holds, and
@@ -1261,18 +1261,18 @@ struct vram_ragged_graph {
         std::size_t const arena_bytes_before = context.arena_bytes_;
         byte_t* const arena = context.ensure_arena(max_of(searching.arena_bytes(), seeding.arena_bytes()));
         byte_t* const staging = context.ensure_staging(
-            search_staging_bytes_(queries_count, batch_bytes, config.count, ranges));
+            search_staging_bytes_(queries_count, batch_bytes, config, ranges));
         if (!arena || !staging) return {{}, status_code_t::out_of_memory_k};
         std::size_t const tape_bytes = round_up_to_multiple<std::size_t>(batch_bytes + tape_margin_k, sizeof(u64_t));
         u64_t* const staged_offsets = reinterpret_cast<u64_t*>(staging + tape_bytes);
         node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged_offsets + queries_count + 1);
         distance_t* const device_distances = reinterpret_cast<distance_t*>(device_ids + results_count);
-        std::size_t const seeds_count = scanning ? 0 : seeds_count_();
+        std::size_t const seeds_count = scanning ? 0 : seeds_count_(config);
         node_id_t* const seed_ids = reinterpret_cast<node_id_t*>(device_distances + results_count);
         byte_t* const query_sketches = reinterpret_cast<byte_t*>(seed_ids + queries_count * seeds_count);
-        byte_t* const range_matches = staging + round_up_to_multiple<std::size_t>(
-                                                    search_staging_bytes_(queries_count, batch_bytes, config.count, 0),
-                                                    sizeof(u64_t));
+        byte_t* const range_matches = staging +
+                                      round_up_to_multiple<std::size_t>(
+                                          search_staging_bytes_(queries_count, batch_bytes, config, 0), sizeof(u64_t));
         u32_t* const finished_ranges = reinterpret_cast<u32_t*>(range_matches + queries_count * ranges * config.count *
                                                                                     gpu_scored_node_bytes<node_id_t>);
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
@@ -3245,14 +3245,15 @@ struct vram_ragged_graph {
 
     /** A search's staging: the queries' bytes and margin in whole words, their offsets, the matched
      *  IDs and distances, then each query's seeds and its sketch where the kits sketch. */
-    std::size_t search_staging_bytes_(std::size_t queries, std::size_t bytes, std::size_t count,
+    std::size_t search_staging_bytes_(std::size_t queries, std::size_t bytes, search_config_t config,
                                       std::size_t ranges) const noexcept {
+        std::size_t const count = config.count;
         std::size_t sketch_bytes = 0;
         if constexpr (sketching_k) sketch_bytes = kits_.sketch_bytes();
         std::size_t const walk_bytes = round_up_to_multiple<std::size_t>(bytes + tape_margin_k, sizeof(u64_t)) +
                                        offsets_bytes_(queries) +
                                        queries * (count * (sizeof(node_id_t) + sizeof(distance_t)) +
-                                                  seeds_count_() * sizeof(node_id_t) + sketch_bytes);
+                                                  seeds_count_(config) * sizeof(node_id_t) + sketch_bytes);
         // Past the walk's staging, a scan keeps the matches of every range, then counts the ranges
         // each query finished.
         if (!ranges) return walk_bytes;
@@ -3260,9 +3261,11 @@ struct vram_ragged_graph {
                queries * (ranges * count * gpu_scored_node_bytes<node_id_t> + sizeof(u32_t));
     }
 
-    /** Seeds a search walk scores first per query: one landmark batch, the connectivity, where the
-     *  kits sketch, and none otherwise. */
-    std::size_t seeds_count_() const noexcept { return sketching_k ? connectivity() : 0; }
+    /** Seeds a search walk under @p config scores first per query: every candidate its seeding walk
+     *  keeps, where the kits sketch, and none otherwise. */
+    std::size_t seeds_count_(search_config_t config) const noexcept {
+        return sketching_k ? walk_expansion_(config) : 0;
+    }
 
     /** Blocks a walk over @p queries launches on the register rung @p slots, @p walkers to a block:
      *  a walker per query up to the grid the device runs at once. */

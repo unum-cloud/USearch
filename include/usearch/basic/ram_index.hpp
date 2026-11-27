@@ -1096,8 +1096,10 @@ struct ram_index {
             return sized;
         if (status_t const sized = context.selected_neighbors.reserve(connectivity + 1); failed(sized)) return sized;
         if (status_t const sized = context.admitted.reserve(candidates_capacity); failed(sized)) return sized;
-        // A walk draws a list's worth of landmarks, which bounds the hints a query stages.
-        if (status_t const sized = context.hinted_ids.reserve(connectivity); failed(sized)) return sized;
+        // A seeded walk stages every candidate of its seeding walk behind its hints.
+        if (status_t const sized = context.hinted_ids.reserve(max_of(connectivity, walk.expansion_factor));
+            failed(sized))
+            return sized;
         if (status_t const sized = context.hinted_held.reserve(connectivity); failed(sized)) return sized;
         return context.reverse_ids.reserve(connectivity);
     }
@@ -3983,15 +3985,15 @@ struct ram_index {
         return to_span(context.hinted_ids);
     }
 
-    /** Appends to @c context.hinted_ids, behind the hints @ref stage_hints_ staged, the nearest
-     *  nodes a seeding walk left in @c context.results that no hint names, until they make one
-     *  landmark batch of @ref connectivity nodes; answers every staged node, the hints first. */
+    /** Appends to @c context.hinted_ids, behind the hints @ref stage_hints_ staged, every node a
+     *  seeding walk left in @c context.results that no hint names, nearest first, so the walk by
+     *  the exact metric scores the seeding walk's whole candidates before it expands any; answers
+     *  every staged node, the hints first. */
     template <typename context_type_>
     std::span<node_id_t const> stage_seeds_(context_type_& context) const noexcept {
-        std::size_t const batch = min_of(connectivity(), context.hinted_ids.capacity());
         std::size_t const hinted_count = context.hinted_ids.size();
         for (scored_node_t const& seed : context.results) {
-            if (context.hinted_ids.size() >= batch) break;
+            if (context.hinted_ids.size() == context.hinted_ids.capacity()) break;
             bool hinted = false;
             for (std::size_t hint = 0; hint != hinted_count; ++hint) hinted |= context.hinted_ids[hint] == seed.node_id;
             if (!hinted) context.hinted_ids.push_back_reserved(seed.node_id);
@@ -5405,8 +5407,10 @@ struct ram_index {
             if (context.frontier.empty()) {
                 if (stopping.size() >= expansion_factor) return;
                 bool const restarting = !context.results.empty();
-                auto const [seeded, status] = sample_landmarks_(query, metric, admission, connectivity,
-                                                                expansion_factor, context, fold, seeds);
+                // Seeds score in one batch, as many as the candidates hold.
+                auto const [seeded, status] = sample_landmarks_(
+                    query, metric, admission, max_of(connectivity, min_of(seeds.size(), expansion_factor)),
+                    expansion_factor, context, fold, seeds);
                 if (failed(status) || seeded != walk_step_t::advanced_k) return;
                 context.telemetry.restarts += restarting;
                 continue;

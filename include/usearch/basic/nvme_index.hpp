@@ -1186,7 +1186,9 @@ class nvme_parts_catalog {
         std::size_t const per_walk = results_bytes + (query_type_::admitting_k ? results_bytes : 0) +
                                      slice_t::reserved_bytes(
                                          frontier_queue_t::memory_usage(shape.queue_sizes.frontier)) +
-                                     slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.visited));
+                                     slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.visited)) +
+                                     slice_t::reserved_bytes(max_of(nvme_landmarks(connectivity), expansion_factor) *
+                                                             sizeof(nvme_seed<node_id_t>));
         shape.scratch_bytes = walks * per_walk + slice_t::reserved_bytes(walks * sizeof(walk_t)) +
                               slice_t::reserved_bytes(queries * sizeof(query_type_)) +
                               queries * slice_t::reserved_bytes(staged_bytes) +

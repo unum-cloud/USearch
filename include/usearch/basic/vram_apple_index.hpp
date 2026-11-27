@@ -1061,7 +1061,7 @@ struct vram_apple_graph {
         metal_basic_arguments_t search_arguments = arguments_(), seed_arguments = arguments_();
         std::size_t const batch_bytes = queries.offsets[queries_count] - queries.offsets[0];
         std::size_t const results_count = queries_count * config.count;
-        std::size_t const seeds_count = scanning ? 0 : seeds_count_();
+        std::size_t const seeds_count = scanning ? 0 : seeds_count_(config);
         std::size_t const offsets_at = round_up_to_multiple<std::size_t>(batch_bytes + tape_margin_k, sizeof(u64_t));
         std::size_t const ids_at = offsets_at + (queries_count + 1) * sizeof(u64_t);
         std::size_t const distances_at = round_up_to_multiple<std::size_t>(ids_at + results_count * sizeof(node_id_t),
@@ -2969,9 +2969,11 @@ struct vram_apple_graph {
         return min_of(divide_round_up(resident, queries), widest);
     }
 
-    /** Seeds a search walk scores first per query: one landmark batch, the connectivity, where the
-     *  kits sketch, and none otherwise. */
-    std::size_t seeds_count_() const noexcept { return sketching_k ? connectivity() : 0; }
+    /** Seeds a search walk under @p config scores first per query: every candidate its seeding walk
+     *  keeps, where the kits sketch, and none otherwise. */
+    std::size_t seeds_count_(search_config_t config) const noexcept {
+        return sketching_k ? walk_expansion_(config) : 0;
+    }
 
     /** Which frontier a walk keeps: a register rung, or the arena's past the ladder. */
     enum class frontier_kind_t : u32_t { register_ladder_k, wide_arena_k };
