@@ -766,11 +766,13 @@ struct vram_amd_ragged_graph {
         if (!connectivity() || !device_.multiprocessor_count || tape.offsets.empty()) return 0;
         std::size_t const entries = tape.size();
         std::size_t longest = longest_value_;
-        u32_t const span_bytes = static_cast<u32_t>(
-            max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest)));
+        std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
+        // An insert past a 32-bit slice refuses before carving anything.
+        if (!build_fits_(config.expansion_factor, span_bytes)) return 0;
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) +
-               aligned_(build_arena_bytes_(build_shape_(config.expansion_factor, span_bytes, rung))) +
+               aligned_(build_arena_bytes_(build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung),
+                                           min_of(claimed_() + entries, entries * connectivity()))) +
                aligned_(build_staging_bytes_(entries, claimed_() + entries));
     }
 
@@ -811,7 +813,7 @@ struct vram_amd_ragged_graph {
          *    @p context rides another device or cannot walk.
          *  - @c unsupported_k A value past every rung of the face's kits.
          *  - @c overflow_k The nodes pass the reserved range or the host keys, or their values pass
-         *    the tape it reserved.
+         *    the tape it reserved or their spans what 32 bits address.
          */
         expected<insert_result_t> insert(std::span<key_t const> keys, tape_view<byte_t const> tape,
                                          traversal_context_t& context, insert_config_t config = {}) noexcept {
@@ -868,7 +870,7 @@ struct vram_amd_ragged_graph {
      *    device or cannot walk.
      *  - @c unsupported_k A value past every rung of the face's kits.
      *  - @c overflow_k The nodes pass the ceiling, the reserved range or the host keys, or their
-     *    values the reserved tape.
+     *    values the reserved tape or their spans what 32 bits address.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      */
     expected<insert_result_t> insert(std::span<key_t const> keys, tape_view<byte_t const> tape,
@@ -1005,17 +1007,18 @@ struct vram_amd_ragged_graph {
 
         // Walks prepare stored nodes as much as the batch's, so the rung and spans cover both.
         std::size_t longest = longest_value_;
-        u32_t const span_bytes = static_cast<u32_t>(
-            max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest)));
+        std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return refuse(status_code_t::unsupported_k);
+        if (!build_fits_(config.expansion_factor, span_bytes)) return refuse(status_code_t::overflow_k);
         std::size_t const batch_bytes = tape.offsets[entries] - tape.offsets[0];
         std::size_t const total_nodes = first_id + entries;
 
         // Every carve and growth precedes the first launch, so a refusal publishes nothing.
-        build_shape_t const shape = build_shape_(config.expansion_factor, span_bytes, rung);
+        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung);
         std::size_t const arena_bytes_before = context.arena_bytes_;
-        byte_t* const arena = context.ensure_arena(build_arena_bytes_(shape));
+        byte_t* const arena = context.ensure_arena(
+            build_arena_bytes_(shape, min_of(total_nodes, entries * connectivity())));
         byte_t* const staging = context.ensure_staging(build_staging_bytes_(entries, total_nodes));
         if (!arena || !staging) return refuse(status_code_t::out_of_memory_k);
         if (status_t const grown = grow_nodes_(total_nodes, stream); failed(grown)) return refuse(grown);
@@ -1047,7 +1050,7 @@ struct vram_amd_ragged_graph {
         build.storage = storage();
         build.staged_offsets = reinterpret_cast<u64_t const*>(staging);
         build.tape_first = tape_bytes_;
-        build.span_bytes = span_bytes;
+        build.span_bytes = shape.span_bytes;
         build.arena = arena;
         build.arena_shape = shape.arena_shape;
         build.expansion = shape.expansion;
@@ -1134,11 +1137,14 @@ struct vram_amd_ragged_graph {
         if (!connectivity() || !device_.multiprocessor_count || queries.offsets.empty()) return 0;
         std::size_t const queries_count = queries.size();
         std::size_t longest = 0;
-        u32_t const span_bytes = static_cast<u32_t>(span_bytes_of_(score_role_t::search_k, queries, longest));
+        std::size_t const span_bytes = span_bytes_of_(score_role_t::search_k, queries, longest);
         std::size_t const rung = kits_.rung_serving_(score_role_t::search_k, longest);
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
-        walk_launch_t searching = walk_launch_(score_role_t::search_k, rung, span_bytes, queries_count, config);
+        // A search past a 32-bit slice refuses before carving anything.
+        if (!search_fits_(config, span_bytes)) return 0;
+        walk_launch_t searching = walk_launch_(score_role_t::search_k, rung, static_cast<u32_t>(span_bytes),
+                                               queries_count, config);
         // A scan reserves for the most ranges any watermark splits its nodes into.
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count,
                                                            (std::numeric_limits<std::size_t>::max)(), config.count)
@@ -1177,6 +1183,7 @@ struct vram_amd_ragged_graph {
      *  - @c config_mismatch_k The @p context rides another device or cannot walk, or the outputs
      *    hold other than one row per query or fewer than @c count columns.
      *  - @c unsupported_k A query past every rung of the face's kits.
+     *  - @c overflow_k The queries' spans pass what 32 bits address.
      */
     expected<search_result_t> search(tape_view<byte_t const> queries, nk::matrix_span<node_id_t> result_ids,
                                      nk::matrix_span<distance_t> result_distances, search_config_t config,
@@ -1199,7 +1206,7 @@ struct vram_amd_ragged_graph {
             result_distances.extent(0) != queries_count || result_distances.extent(1) < config.count)
             return {{}, status_code_t::config_mismatch_k};
         std::size_t longest = 0;
-        u32_t const span_bytes = static_cast<u32_t>(span_bytes_of_(score_role_t::search_k, queries, longest));
+        std::size_t const span_bytes = span_bytes_of_(score_role_t::search_k, queries, longest);
         std::size_t const rung = kits_.rung_serving_(score_role_t::search_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return {{}, status_code_t::unsupported_k};
         auto const [kits, kits_status] = kits_kernels_(context);
@@ -1208,6 +1215,7 @@ struct vram_amd_ragged_graph {
         // A scan keeps no candidates past its matches and seeds nothing.
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
+        if (!search_fits_(config, span_bytes)) return {{}, status_code_t::overflow_k};
         vram_kernel_t const ranking_kernel = scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k;
 
         // The staging holds the queries' bytes from a word boundary, their offsets, the outputs,
@@ -1215,7 +1223,8 @@ struct vram_amd_ragged_graph {
         // their finished counts follow.
         std::size_t const batch_bytes = queries.offsets[queries_count] - queries.offsets[0];
         std::size_t const results_count = queries_count * config.count;
-        walk_launch_t searching = walk_launch_(score_role_t::search_k, rung, span_bytes, queries_count, config);
+        walk_launch_t searching = walk_launch_(score_role_t::search_k, rung, static_cast<u32_t>(span_bytes),
+                                               queries_count, config);
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count, visible, config.count) : 0;
         if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.walkers, searching.slots);
         // Seeding walks score sketches and compile only on the first rung of kits building by them.
@@ -1301,7 +1310,7 @@ struct vram_amd_ragged_graph {
                 if (failed(hip_vendor_t::fill(api(), context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream)))
                     return {{}, status_code_t::device_k};
             }
-        if (status_t const launched = launch_walk(searching, rung, span_bytes, ranking_kernel,
+        if (status_t const launched = launch_walk(searching, rung, static_cast<u32_t>(span_bytes), ranking_kernel,
                                                   epoch_base + (seeds_count ? static_cast<u32_t>(queries_count) : 0));
             failed(launched))
             return {{}, launched};
@@ -2301,6 +2310,7 @@ struct vram_amd_ragged_graph {
      *  - @c unsupported_k The shared kernels lack this node-ID type.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
      *  - @c contended_k A batch, a load or another plan in flight.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
      */
     expected<refine_plan_t> plan_refine(refine_config_t config, traversal_context_t& context) noexcept {
@@ -2308,10 +2318,14 @@ struct vram_amd_ragged_graph {
         if (status_t const refused = graph_kernels_(context).status; failed(refused)) return {std::move(plan), refused};
         if (status_t const closed = close_(); failed(closed)) return {std::move(plan), closed};
         plan.index_ = this, plan.claim_ = claim_t::plan_reopens_k;
+        // A refused plan keeps the claim word to reopen it, and its status to refuse every phase.
+        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)) {
+            plan.status_ = status_code_t::overflow_k;
+            return {std::move(plan), status_code_t::overflow_k};
+        }
         round_shape_t const shape = round_shape_(size(), mean_value_bytes_(), config.cache_bytes);
         std::size_t const arena_bytes = round_arena_bytes_(round_launch_(longest_value_, span_bytes_));
         build_shape_t const reach = reach_walks_(config, longest_value_, span_bytes_);
-        // A refused plan keeps the claim word to reopen it, and its status to refuse every phase.
         if (status_t const carved = carve_round_(plan, context, shape, arena_bytes, reach, 0); failed(carved)) {
             plan.status_ = carved;
             return {std::move(plan), carved};
@@ -2368,7 +2382,8 @@ struct vram_amd_ragged_graph {
      *  - @c config_mismatch_k Neither a gather into this graph nor a cut of it, a cut target that
      *    is this graph or not empty, or a graph of another device, connectivity or metric.
      *  - @c contended_k A batch, a load or a plan in flight on a listed graph.
-     *  - @c overflow_k Nodes past the reserved ceiling, or part slots past the 32-bit IDs.
+     *  - @c overflow_k Nodes past the reserved ceiling, part slots past the 32-bit IDs, or a
+     *    walker's slice past what 32 bits address.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
      */
     template <typename owner_type_>
@@ -2439,6 +2454,7 @@ struct vram_amd_ragged_graph {
      *  with the reach's chains over them. */
     std::size_t traversal_memory_usage(refine_config_t config, std::size_t nodes) const noexcept {
         if (!connectivity() || !device_.multiprocessor_count) return 0;
+        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)) return 0;
         round_shape_t const shape = round_shape_(nodes, mean_value_bytes_(), config.cache_bytes);
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) +
                aligned_(round_arena_bytes_(round_launch_(longest_value_, span_bytes_))) +
@@ -3005,8 +3021,8 @@ struct vram_amd_ragged_graph {
      *    column, a ragged node keeps more neighbors than the connectivity, or a saved value does
      *    not parse.
      *  - @c unsupported_k A value past every rung of the face's kits.
-     *  - @c overflow_k The nodes pass the ceiling or the reserved range, or their values the
-     *    reserved tape.
+     *  - @c overflow_k The nodes pass the ceiling or the reserved range, their values the reserved
+     *    tape, or a walker's slice over them what 32 bits address.
      *  - @c contended_k A batch, a load or a plan in flight.
      */
     expected<load_plan_t> plan_load(safegraphs_saved_columns<node_id_t> const& saved,
@@ -3046,6 +3062,9 @@ struct vram_amd_ragged_graph {
         if (entries && kits_.rung_serving_(score_role_t::build_k, max_of(plan.longest_, longest_value_)) ==
                            kits_type_::canonical_rungs_count_k)
             return {std::move(plan), status_code_t::unsupported_k};
+        // The walks and rounds the loaded values feed address every slice in 32 bits.
+        plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
+        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_))) return {std::move(plan), status_code_t::overflow_k};
         auto const [graph_kernels, graph_status] = graph_kernels_(context);
         if (failed(graph_status)) return {std::move(plan), graph_status};
         auto const [kits_kernels, kits_status] = kits_kernels_(context);
@@ -3062,7 +3081,6 @@ struct vram_amd_ragged_graph {
         for (u64_t& offset : plan.stored_offsets_) offset += tape_bytes_;
         plan.saved_ = saved, plan.stream_ = stream;
         plan.graph_kernels_ = graph_kernels, plan.kits_kernels_ = kits_kernels;
-        plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
         if (!entries) return {std::move(plan), status_code_t::success_k};
 
         // A slot fits the run a save's crossing moves, and at least the widest node; a second
@@ -3090,8 +3108,8 @@ struct vram_amd_ragged_graph {
      *  - @c malformed_k An offsets column is out of shape, a saved value does not parse, a neighbor
      *    names no node of the columns, or a row keeps more neighbors than the connectivity.
      *  - @c unsupported_k A value past every rung of the face's kits.
-     *  - @c overflow_k The nodes pass the ceiling or the reserved range, or their values the
-     *    reserved tape.
+     *  - @c overflow_k The nodes pass the ceiling or the reserved range, their values the reserved
+     *    tape, or a walker's slice over them what 32 bits address.
      *  - @c contended_k A batch, a load or a plan in flight.
      */
     status_t load(safegraphs_saved_columns<node_id_t> const& saved, traversal_context_t& context) noexcept {
@@ -3303,7 +3321,7 @@ struct vram_amd_ragged_graph {
         // Every resident block of a builder takes its own scratch, so the most any builder keeps
         // resident must fit on one multiprocessor, or the launch keeps fewer blocks resident than
         // its grid and arena were sized for.
-        std::size_t const block_bytes = walkers_per_block_(score_role_t::build_k, rung) *
+        std::size_t const block_bytes = std::size_t {walkers_per_block_(score_role_t::build_k, rung)} *
                                             max_of(walk_bytes, back_link_bytes) +
                                         static_shared_bytes();
         bool const fits = block_bytes <= device_.shared_memory_per_block_bytes &&
@@ -3319,11 +3337,34 @@ struct vram_amd_ragged_graph {
         return shape;
     }
 
-    /** Bytes the arena of a building pass of @p shape takes: one slice per warp the builders' grid
-     *  keeps resident. */
-    std::size_t build_arena_bytes_(build_shape_t const& shape) const noexcept {
-        return std::size_t {device_.multiprocessor_count} * hip_resident_blocks(vram_kernel_t::insert_k, 0) *
-               vram_warps_per_block_k * shape.arena_shape.template slice_bytes<node_id_t>();
+    /** Whether every slice a building pass requesting @p expansion_factor carves over values
+     *  prepared into @p span_bytes, and a round's over the same spans, stays within the 32 bits a
+     *  kernel addresses a slice in, with its scratch and both spans whole in the arena. */
+    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes) const noexcept {
+        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0);
+        gpu_arena_shape_t widest = spanless.arena_shape;
+        widest.scratch_bytes = build_scratch_bytes_(
+            0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), 2 * reselection_nodes_()));
+        return widest.template slice_bytes<node_id_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+               (std::numeric_limits<u32_t>::max)();
+    }
+
+    /** Blocks a building launch of @p shape over @p items walks or back-links starts on the
+     *  register rung @p slots : a block per walker it hosts of them, up to the grid the device
+     *  keeps resident, as @ref walk_blocks_ caps a search; one at least. */
+    u32_t build_blocks_(build_shape_t const& shape, u32_t slots, std::size_t items) const noexcept {
+        return static_cast<u32_t>(max_of<std::size_t>(
+            min_of<std::size_t>(
+                divide_round_up<std::size_t>(items, walkers_per_block_(score_role_t::build_k, shape.rung)),
+                std::size_t {device_.multiprocessor_count} * hip_resident_blocks(vram_kernel_t::insert_k, slots)),
+            1));
+    }
+
+    /** Bytes the arena of a building pass of @p shape over at most @p items walks or back-links a
+     *  launch takes: one slice per warp of the widest grid it starts. */
+    std::size_t build_arena_bytes_(build_shape_t const& shape, std::size_t items) const noexcept {
+        return std::size_t {build_blocks_(shape, 0, items)} * vram_warps_per_block_k *
+               shape.arena_shape.template slice_bytes<node_id_t>();
     }
 
     /** One warp's arena slice for a walk keeping @p candidate_nodes candidates: the exact visited
@@ -3352,12 +3393,21 @@ struct vram_amd_ragged_graph {
      *  past the ladder, then the query span when shared memory cannot fit it. */
     gpu_arena_shape_t walk_arena_shape_(search_config_t config, u32_t span_bytes, u32_t walkers) const noexcept {
         u32_t const expansion = walk_expansion_(config);
-        bool const fits = walkers * span_bytes + static_shared_bytes() <= device_.shared_memory_per_block_bytes;
+        bool const fits = std::size_t {walkers} * span_bytes + static_shared_bytes() <=
+                          device_.shared_memory_per_block_bytes;
         u32_t const scratch_bytes = fits ? 0 : span_bytes;
         u32_t const slots = walk_slots_(config);
         return arena_shape_for_(walk_selection_nodes_(expansion, slots),
                                 slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
                                 scratch_bytes);
+    }
+
+    /** Whether a search walker's slice under @p config, its query prepared into @p span_bytes in
+     *  the arena, stays within the 32 bits a kernel addresses a slice in. */
+    bool search_fits_(search_config_t config, std::size_t span_bytes) const noexcept {
+        return walk_arena_shape_(config, 0, 1).template slice_bytes<node_id_t>() +
+                   round_up_to_multiple<std::size_t>(span_bytes, 16) <=
+               (std::numeric_limits<u32_t>::max)();
     }
 
     /** The widest span any node of @p tape prepares into for @p role, raising @p longest to the
@@ -3493,8 +3543,11 @@ struct vram_amd_ragged_graph {
         arguments.build.scratch_bytes_per_warp = walks ? shape.walk_scratch_bytes : shape.back_link_scratch_bytes;
         if (failed(hip_vendor_t::fill(api(), arguments.build.assigned_nodes, 0, sizeof(u32_t), stream)))
             return status_code_t::device_k;
-        u32_t const blocks = device_.multiprocessor_count *
-                             hip_resident_blocks(vram_kernel_t::insert_k, shape.candidate_slots);
+        // A back-link merges at most a row per entry of its wave, into nodes below its bound.
+        std::size_t const wave_entries = arguments.build.end_id - arguments.build.first_id;
+        std::size_t const items =
+            walks ? wave_entries : min_of<std::size_t>(arguments.build.sampling_bound, wave_entries * connectivity());
+        u32_t const blocks = build_blocks_(shape, shape.candidate_slots, items);
         return hip_launch(
             api(), kits_function_at_(kits, shape.rung, kernel, slots), blocks, block_threads(),
             walkers_per_block_(score_role_t::build_k, shape.rung) * arguments.build.scratch_bytes_per_warp, stream,
@@ -3674,7 +3727,7 @@ struct vram_amd_ragged_graph {
         launch.span_bytes = static_cast<u32_t>(span_bytes);
         launch.selection_nodes = 2 * reselection_nodes_();
         u32_t const bytes = build_scratch_bytes_(launch.span_bytes, launch.selection_nodes);
-        std::size_t const block_bytes = walkers_per_block_(score_role_t::build_k, launch.rung) * bytes +
+        std::size_t const block_bytes = std::size_t {walkers_per_block_(score_role_t::build_k, launch.rung)} * bytes +
                                         static_shared_bytes();
         bool const fits = block_bytes <= device_.shared_memory_per_block_bytes &&
                           // HIP keeps no per-block reserve of the local data share.
@@ -3857,7 +3910,7 @@ struct vram_amd_ragged_graph {
         if (failed(pinned.resize_uninitialized(divide_round_up(host_bytes, sizeof(scored_node_t)))))
             return status_code_t::out_of_memory_k;
         lay_out_round_(shape, 0, nullptr, nullptr, bytes_of(pinned.data(), pinned.size()).data(), &plan.mirrors_);
-        if (!context.ensure_arena(max_of(arena_bytes, build_arena_bytes_(reach))))
+        if (!context.ensure_arena(max_of(arena_bytes, build_arena_bytes_(reach, shape.entries))))
             return status_code_t::out_of_memory_k;
         return succeeded(hip_vendor_t::fill(api(), context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t),
                                             context.stream()))
@@ -4030,7 +4083,7 @@ struct vram_amd_ragged_graph {
         build.sampling_bound = plan.health.visible;
         build.span_bytes = shape.span_bytes;
         build.listed = plan.health.columns_.health.island_nodes;
-        build.arena = context.ensure_arena(build_arena_bytes_(shape));
+        build.arena = context.ensure_arena(build_arena_bytes_(shape, plan.shape_.entries));
         build.arena_shape = shape.arena_shape;
         build.expansion = shape.expansion;
         build.telemetry = context.telemetry_.get();
@@ -4198,6 +4251,8 @@ struct vram_amd_ragged_graph {
         plan.closed_targets_ = 1;
         std::size_t const base = size();
         if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes))
+            return status_code_t::overflow_k;
         // Sources close one by one, and every one closed reopens once the copies end.
         std::size_t closed_sources = 0;
         auto const reopen_sources = [&]() noexcept {
@@ -4306,6 +4361,8 @@ struct vram_amd_ragged_graph {
         split.entries = size();
         split.part_capacity = divide_round_up<std::size_t>(split.entries, parts);
         if (parts * split.part_capacity >= (std::numeric_limits<u32_t>::max)()) return status_code_t::overflow_k;
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_))
+            return status_code_t::overflow_k;
         for (vram_amd_ragged_graph* const part : plan.targets_) {
             if (status_t const closed = part->close_(); failed(closed)) return closed;
             ++plan.closed_targets_;

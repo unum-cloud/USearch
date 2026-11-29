@@ -712,7 +712,7 @@ struct vram_apple_graph {
          *    @p context rides another device or cannot walk.
          *  - @c unsupported_k A value past every rung of the face's kits.
          *  - @c overflow_k The nodes pass the reserved range or the host keys, or their values pass
-         *    the tape mapped so far and its ceiling.
+         *    the tape mapped so far and its ceiling, or their spans what 32 bits address.
          */
         expected<insert_result_t> insert(std::span<key_t const> keys, tape_view<byte_t const> tape,
                                          traversal_context_t& context, insert_config_t config = {}) noexcept {
@@ -771,7 +771,7 @@ struct vram_apple_graph {
      *    device or cannot walk.
      *  - @c unsupported_k A value past every rung of the face's kits.
      *  - @c overflow_k The nodes pass the ceiling, the reserved range or the host keys, or their
-     *    values the reserved tape.
+     *    values the reserved tape or their spans what 32 bits address.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      */
     expected<insert_result_t> insert(std::span<key_t const> keys, tape_view<byte_t const> tape,
@@ -883,15 +883,15 @@ struct vram_apple_graph {
 
         // Walks prepare stored nodes as much as the batch's, so the rung and spans cover both.
         std::size_t longest = longest_value_;
-        u32_t const span_bytes = static_cast<u32_t>(
-            max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest)));
+        std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return refuse(status_code_t::unsupported_k);
+        if (!build_fits_(config.expansion_factor, span_bytes)) return refuse(status_code_t::overflow_k);
         std::size_t const batch_bytes = tape.offsets[entries] - tape.offsets[0];
         std::size_t const total_nodes = first_id + entries;
 
         // Every carve and growth precedes the first commit, so a refusal publishes nothing.
-        build_shape_t const shape = build_shape_(config.expansion_factor, span_bytes, rung);
+        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung);
         std::size_t const waves = insert_waves_(first_id, total_nodes);
         std::size_t const links_bytes = (total_nodes + 2 * entries * connectivity()) * sizeof(node_id_t);
         std::size_t const touched_at = round_up_to_multiple<std::size_t>(links_bytes, sizeof(u64_t));
@@ -904,7 +904,7 @@ struct vram_apple_graph {
             failed(staged))
             return refuse(staged);
         metal_basic_arguments_t arguments = arguments_();
-        u32_t const blocks = build_blocks_(shape);
+        u32_t const blocks = build_blocks_(shape, min_of(total_nodes, entries * connectivity()));
         if (status_t const sized = shape_arena_(context, arguments, shape.arena_shape, blocks, 2 * entries);
             failed(sized))
             return refuse(sized);
@@ -936,7 +936,7 @@ struct vram_apple_graph {
         std::memset(staging + touched_at, 0, counters_at - touched_at + launches * metal_counters_bytes_k);
         std::memset(context.counters_.host, 0, context.counters_.bytes);
 
-        arguments.span_bytes = span_bytes;
+        arguments.span_bytes = shape.span_bytes;
         arguments.expansion = shape.expansion;
         status_t const launched = launch_insert_(arguments, shape, first_id, total_nodes, blocks, touched_at,
                                                  counters_at, context);
@@ -1024,6 +1024,7 @@ struct vram_apple_graph {
      *  - @c config_mismatch_k The @p context rides another device or cannot walk, or the outputs
      *    hold other than one row per query or fewer than @c count columns.
      *  - @c unsupported_k A query past every rung of the face's kits.
+     *  - @c overflow_k The queries' spans pass what 32 bits address.
      */
     expected<search_result_t> search(tape_view<byte_t const> queries, nk::matrix_span<node_id_t> result_ids,
                                      nk::matrix_span<distance_t> result_distances, search_config_t config,
@@ -1046,13 +1047,14 @@ struct vram_apple_graph {
             result_distances.extent(0) != queries_count || result_distances.extent(1) < config.count)
             return {{}, status_code_t::config_mismatch_k};
         std::size_t longest = 0;
-        u32_t const span_bytes = static_cast<u32_t>(span_bytes_of_(score_role_t::search_k, queries, longest));
+        std::size_t const span_bytes = span_bytes_of_(score_role_t::search_k, queries, longest);
         std::size_t const rung = kits_.rung_serving_(score_role_t::search_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return {{}, status_code_t::unsupported_k};
 
         // A scan keeps no candidates past its matches and seeds nothing.
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
+        if (!search_fits_(config, span_bytes)) return {{}, status_code_t::overflow_k};
         vram_kernel_t const ranking_kernel = scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k;
 
         // The staging holds the queries' bytes from a word boundary, their offsets, the outputs,
@@ -1072,7 +1074,8 @@ struct vram_apple_graph {
             seeds_at + queries_count * seeds_count * sizeof(node_id_t), sizeof(u64_t));
         std::size_t const seed_counters_at = round_up_to_multiple<std::size_t>(
             sketches_at + queries_count * search_arguments.sketch_bytes, sizeof(u64_t));
-        walk_launch_t searching = walk_launch_(rung, span_bytes, ranking_kernel, queries_count, config);
+        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), ranking_kernel, queries_count,
+                                               config);
         std::size_t const ranges = scanning ? scan_ranges_(searching, rung, queries_count, visible, config.count) : 0;
         if (scanning)
             searching.blocks = walk_blocks_(queries_count * ranges, rung, ranking_kernel, searching.slots,
@@ -1171,8 +1174,8 @@ struct vram_apple_graph {
                     return {{}, launched};
             }
         if (visible) {
-            if (status_t const launched = launch_walk(search_arguments, searching, rung, span_bytes, ranking_kernel,
-                                                      context.counters_, 0);
+            if (status_t const launched = launch_walk(search_arguments, searching, rung, static_cast<u32_t>(span_bytes),
+                                                      ranking_kernel, context.counters_, 0);
                 failed(launched))
                 return {{}, launched};
             if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
@@ -2245,6 +2248,7 @@ struct vram_apple_graph {
      *  - @c uninitialized_k No @c reserve froze the connectivity yet.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
      *  - @c contended_k A batch, a load or another plan in flight.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      *  - @c out_of_memory_k The round buffer cannot grow.
      */
     expected<refine_plan_t> plan_refine(refine_config_t config, traversal_context_t& context) noexcept {
@@ -2257,8 +2261,11 @@ struct vram_apple_graph {
         plan.shape_ = round_shape_(entries, mean_value_bytes_(), config.cache_bytes);
         round_layout_t const layout = round_layout_(entries, plan.shape_, lay_out_reach_(entries).bytes);
         // A refused plan keeps the claim word to reopen it, and its status to refuse every phase.
-        status_t carved = carve_round_(context, layout.bytes);
-        if (succeeded(carved)) carved = carve_reach_(plan, context, reach_walks_(config, longest_value_, span_bytes_));
+        status_t carved = build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)
+                              ? carve_round_(context, layout.bytes)
+                              : status_t {status_code_t::overflow_k};
+        if (succeeded(carved))
+            carved = carve_reach_(plan, context, reach_walks_(config, longest_value_, span_bytes_), entries);
         if (failed(carved)) {
             plan.status_ = carved;
             return {std::move(plan), carved};
@@ -2309,7 +2316,8 @@ struct vram_apple_graph {
      *  - @c config_mismatch_k Neither a gather into this graph nor a cut of it, a cut target that
      *    is this graph or not empty, or a graph of another device, connectivity or metric.
      *  - @c contended_k A batch, a load or a plan in flight on a listed graph.
-     *  - @c overflow_k Nodes past the reserved ceiling, or part slots past the 32-bit IDs.
+     *  - @c overflow_k Nodes past the reserved ceiling, part slots past the 32-bit IDs, or a
+     *    walker's slice past what 32 bits address.
      *  - @c out_of_memory_k The round buffer or the partition's buffer cannot be placed.
      */
     template <typename owner_type_>
@@ -2741,7 +2749,8 @@ struct vram_apple_graph {
      *    column, a ragged node keeps more neighbors than the connectivity, or a saved value does
      *    not parse.
      *  - @c unsupported_k A value past every rung of the face's kits.
-     *  - @c overflow_k The nodes pass the ceiling or the reserved range, or their values the tape.
+     *  - @c overflow_k The nodes pass the ceiling or the reserved range, their values the tape, or
+     *    a walker's slice over them what 32 bits address.
      *  - @c contended_k A batch, a load or a plan in flight.
      */
     expected<load_plan_t> plan_load(safegraphs_saved_columns<node_id_t> const& saved,
@@ -2780,6 +2789,9 @@ struct vram_apple_graph {
         if (entries && kits_.rung_serving_(score_role_t::build_k, max_of(plan.longest_, longest_value_)) ==
                            kits_type_::canonical_rungs_count_k)
             return {std::move(plan), status_code_t::unsupported_k};
+        // The walks and rounds the loaded values feed address every slice in 32 bits.
+        plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
+        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_))) return {std::move(plan), status_code_t::overflow_k};
 
         auto const [base, claim_status] = claim_(entries);
         if (failed(claim_status)) return {std::move(plan), claim_status};
@@ -2790,7 +2802,6 @@ struct vram_apple_graph {
             return {std::move(plan), mapped};
         for (u64_t& offset : plan.stored_offsets_) offset += tape_bytes_;
         plan.saved_ = saved;
-        plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
         return {std::move(plan), status_code_t::success_k};
     }
 
@@ -3060,6 +3071,26 @@ struct vram_apple_graph {
         return arena_shape_for_(selection_nodes,
                                 slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
                                 build_scratch_bytes_(span_bytes, selection_nodes));
+    }
+
+    /** Whether every slice a building pass requesting @p expansion_factor carves over values
+     *  prepared into @p span_bytes, and a round's over the same spans, stays within the 32 bits a
+     *  kernel addresses a slice in, with its scratch and both spans whole in the arena. */
+    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes) const noexcept {
+        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0);
+        gpu_arena_shape_t widest = spanless.arena_shape;
+        widest.scratch_bytes = build_scratch_bytes_(
+            0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()));
+        return widest.template slice_bytes<u32_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+               (std::numeric_limits<u32_t>::max)();
+    }
+
+    /** Whether a search walker's slice under @p config, its two spans over a query prepared into
+     *  @p span_bytes included, stays within the 32 bits a kernel addresses a slice in. */
+    bool search_fits_(search_config_t config, std::size_t span_bytes) const noexcept {
+        return walk_arena_shape_(config, 0).template slice_bytes<u32_t>() +
+                   round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+               (std::numeric_limits<u32_t>::max)();
     }
 
     /** The widest span any node of @p tape prepares into for @p role, raising @p longest to the
@@ -3535,18 +3566,23 @@ struct vram_apple_graph {
         return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes), rung);
     }
 
-    /** Threadgroups a building pass of @p shape spreads over: as many as the device keeps
-     *  resident. */
-    u32_t build_blocks_(build_shape_t const& shape) const noexcept {
-        return device_.multiprocessor_count * resident_blocks_(shape.rung, vram_kernel_t::insert_k, 0);
+    /** Threadgroups a building pass of @p shape over at most @p items walks or back-links a launch
+     *  spreads over: one per walker it hosts of them, up to as many as the device keeps resident,
+     *  as a search's walk caps them; one at least. */
+    u32_t build_blocks_(build_shape_t const& shape, std::size_t items) const noexcept {
+        return static_cast<u32_t>(max_of<std::size_t>(
+            min_of<std::size_t>(
+                divide_round_up<std::size_t>(items, walkers_per_block_(score_role_t::build_k, shape.rung)),
+                std::size_t {device_.multiprocessor_count} * resident_blocks_(shape.rung, vram_kernel_t::insert_k, 0)),
+            1));
     }
 
-    /** Keeps @p reach in @p plan and grows @p context 's arena to its walks' slices, so no reach
-     *  allocates. */
-    status_t carve_reach_(refine_plan_t& plan, traversal_context_t& context,
-                          build_shape_t const& reach) const noexcept {
+    /** Keeps @p reach in @p plan and grows @p context 's arena to its walks' slices over a round of
+     *  @p entries entries, so no reach allocates. */
+    status_t carve_reach_(refine_plan_t& plan, traversal_context_t& context, build_shape_t const& reach,
+                          std::size_t entries) const noexcept {
         plan.reach_shape_ = reach;
-        std::size_t const slices = std::size_t {build_blocks_(reach)} * metal_simdgroups_k;
+        std::size_t const slices = std::size_t {build_blocks_(reach, entries)} * metal_simdgroups_k;
         bool fresh = false;
         return context.ensure_(context.arena_, slices * reach.arena_shape.template slice_bytes<u32_t>(), fresh);
     }
@@ -3687,7 +3723,7 @@ struct vram_apple_graph {
         std::size_t const rows = plan.reached_rows_;
         round_layout_t const& layout = plan.health.layout;
         reach_layout_t const chains = lay_out_reach_(plan.shape_.entries);
-        u32_t const blocks = build_blocks_(shape);
+        u32_t const blocks = build_blocks_(shape, plan.shape_.entries);
         metal_basic_arguments_t arguments = arguments_();
         if (status_t const sized = shape_arena_(context, arguments, shape.arena_shape, blocks, rows); failed(sized))
             return sized;
@@ -3765,6 +3801,8 @@ struct vram_apple_graph {
         if (failed(plan.targets_.reserve_exactly(1))) return status_code_t::out_of_memory_k;
         std::size_t const base = size();
         if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes))
+            return status_code_t::overflow_k;
         if (status_t const closed = close_(); failed(closed)) return closed;
         plan.targets_.push_back_reserved(this);
         plan.closed_targets_ = 1;
@@ -3790,7 +3828,7 @@ struct vram_apple_graph {
         round_layout_t const layout = round_layout_(entries, shape, lay_out_reach_(entries).bytes);
         status_t packed = carve_round_(context, layout.bytes);
         if (succeeded(packed))
-            packed = carve_reach_(plan.rounds_, context, reach_walks_(config.refine, longest, span_bytes));
+            packed = carve_reach_(plan.rounds_, context, reach_walks_(config.refine, longest, span_bytes), entries);
         if (succeeded(packed)) packed = grow_nodes_(entries);
         if (succeeded(packed)) packed = map_bytes_(tape_bytes_ + moved_bytes + tape_margin_k);
         if (failed(packed)) {
@@ -3864,6 +3902,8 @@ struct vram_apple_graph {
         split.entries = size();
         split.part_capacity = divide_round_up<std::size_t>(split.entries, parts);
         if (parts * split.part_capacity >= (std::numeric_limits<u32_t>::max)()) return status_code_t::overflow_k;
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_))
+            return status_code_t::overflow_k;
         for (vram_apple_graph* const part : plan.targets_) {
             if (status_t const closed = part->close_(); failed(closed)) return closed;
             ++plan.closed_targets_;
@@ -3885,8 +3925,8 @@ struct vram_apple_graph {
         round_layout_t const layout = round_layout_(split.part_capacity, shape,
                                                     lay_out_reach_(split.part_capacity).bytes);
         if (status_t const carved = carve_round_(context, layout.bytes); failed(carved)) return carved;
-        if (status_t const carved = carve_reach_(plan.rounds_, context,
-                                                 reach_walks_(config.refine, longest_value_, span_bytes_));
+        if (status_t const carved = carve_reach_(
+                plan.rounds_, context, reach_walks_(config.refine, longest_value_, span_bytes_), split.part_capacity);
             failed(carved))
             return carved;
         plan.rounds_.shape_ = shape;
