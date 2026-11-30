@@ -59,13 +59,10 @@ using metal_selector_t = struct metal_selector_opaque_t*;
 
 #pragma region Shared VRAM Driver
 
-/** The Metal Shading Language versions an engine compiles its sources under, each spelled as its
- *  @c MTLLanguageVersion value. */
-enum class metal_language_t : std::size_t {
-    msl_3_1_k = (3u << 16) | 1u,
-    msl_3_2_k = (3u << 16) | 2u,
-    msl_4_0_k = (4u << 16) | 0u,
-};
+/** The Metal compile options every MSL source here builds under: MSL 4.0, IEEE-safe math and
+ *  precise functions, as NumKong and StringZilla compile their own kernels. */
+inline constexpr std::size_t metal_language_k = (4u << 16) | 0u;
+inline constexpr std::ptrdiff_t metal_math_mode_safe_k = 0, metal_math_functions_precise_k = 1;
 
 /**
  *  @brief The Metal, Objective-C runtime, I/O Kit and Core Foundation entry points every engine
@@ -156,14 +153,13 @@ struct metal_module_t {
     }
 
     /**
-     *  @brief Compiles @p source, NUL-terminated MSL text, under @p language on @p device, which
-     *      is the @c id<MTLDevice> the library runs on.
+     *  @brief Compiles @p source, NUL-terminated MSL text, on @p device, which is the
+     *      @c id<MTLDevice> the library runs on.
      *
      *  @par Statuses:
      *  - @c device_k The @p source is empty or unterminated, or the compiler rejected it.
      */
-    static expected<metal_module_t> load(metal_api_t const& api, void* device, bytes_view_t source,
-                                         metal_language_t language) noexcept {
+    static expected<metal_module_t> load(metal_api_t const& api, void* device, bytes_view_t source) noexcept {
         if (source.empty() || source.back() != byte_t {0} || !api || !device)
             return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
         metal_module_t module;
@@ -171,7 +167,9 @@ struct metal_module_t {
         module.device_ = device;
         void* const autoreleased = api.autorelease_push();
         void* const options = metal_send(api, metal_send(api, api.get_class("MTLCompileOptions"), "alloc"), "init");
-        metal_send<void>(api, options, "setLanguageVersion:", static_cast<std::size_t>(language));
+        metal_send<void>(api, options, "setLanguageVersion:", metal_language_k);
+        metal_send<void>(api, options, "setMathMode:", metal_math_mode_safe_k);
+        metal_send<void>(api, options, "setMathFloatingPointFunctions:", metal_math_functions_precise_k);
         void* error = nullptr;
         module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:",
                                      metal_string(api, reinterpret_cast<char const*>(source.data())), options, &error);
@@ -339,8 +337,7 @@ struct kernel_tables<metal_module_t> {
         if (library == libraries_count_) {
             if (library == libraries_capacity_k) return {{}, status_code_t::out_of_memory_k};
             bytes_view_t const text {reinterpret_cast<byte_t const*>(source), std::strlen(source) + 1};
-            // MSL 3.2 is the first with the device-scope atomic fences every USearch source uses.
-            auto [compiled, load_status] = metal_module_t::load(api, device, text, metal_language_t::msl_3_2_k);
+            auto [compiled, load_status] = metal_module_t::load(api, device, text);
             if (failed(load_status)) return {{}, load_status};
             libraries_[library] = std::move(compiled);
             ++libraries_count_;
