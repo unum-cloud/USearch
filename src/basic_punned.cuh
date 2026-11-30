@@ -561,6 +561,9 @@ struct sequence_traits_t {
                        usearch_outcome_t* outcome) noexcept {
         if (token_of(geometry.metric).empty())
             return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown sequence metric");
+        if (!sequence_metric_compiled(geometry.metric))
+            return propagate_error(usearch_status_unsupported_k, outcome,
+                                   "This build's USEARCH_SEQUENCE_METRICS leaves the metric out");
         if (geometry.sketch_bytes % 4)
             return propagate_error(usearch_status_config_mismatch_k, outcome, "Sketch bytes come in fours");
         if (geometry.sketch_bytes && geometry.metric == usearch_sequence_metric_dna_overlap_k)
@@ -746,20 +749,30 @@ struct shapes_traits_t {
         return status;
     }
 
-    /** Refuses the kinds and scalars no CPU variant serves. */
+    /** Refuses the kinds the build leaves out and the kinds and scalars no CPU variant serves. */
     template <typename arguments_type_>
     static bool admits(geometry_t const& geometry, arguments_type_ const&, usearch_outcome_t* outcome) noexcept {
         if (token_of(geometry.metric).empty())
             return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown shapes metric");
-        if (geometry.quantization != usearch_scalar_f16_k && geometry.quantization != usearch_scalar_f32_k)
-            return propagate_error(usearch_status_unsupported_k, outcome, "Shapes store f16 or f32 points");
+        if (!shapes_metric_compiled(geometry.metric))
+            return propagate_error(usearch_status_unsupported_k, outcome,
+                                   "This build's USEARCH_SHAPES_METRICS leaves the metric out");
+        if (!shapes_dtype_compiled(geometry.quantization))
+            return propagate_error(usearch_status_unsupported_k, outcome,
+                                   "This build's USEARCH_SHAPES_DTYPES leaves the width out");
         return true;
     }
 
-    /** Refuses the kinds and scalars no device kit serves, for a call placing on a device. */
+    /** Refuses the kinds the build leaves out and the kinds and scalars no device kit serves, for a
+     *  call placing on a device. */
     template <typename arguments_type_>
         requires requires(arguments_type_ const& arguments) { arguments.vram; }
     static bool admits(geometry_t const& geometry, arguments_type_ const&, usearch_outcome_t* outcome) noexcept {
+        if (token_of(geometry.metric).empty())
+            return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown shapes metric");
+        if (!shapes_metric_compiled(geometry.metric))
+            return propagate_error(usearch_status_unsupported_k, outcome,
+                                   "This build's USEARCH_SHAPES_METRICS leaves the metric out");
         switch (geometry.metric) {
         case usearch_shapes_metric_chamfer_k:
         case usearch_shapes_metric_hausdorff_k: break;
@@ -768,8 +781,9 @@ struct shapes_traits_t {
             return propagate_error(usearch_status_unsupported_k, outcome, "Only Chamfer and Hausdorff serve a GPU yet");
         default: return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown shapes metric");
         }
-        if (geometry.quantization != usearch_scalar_f16_k && geometry.quantization != usearch_scalar_f32_k)
-            return propagate_error(usearch_status_unsupported_k, outcome, "Shapes store f16 or f32 points");
+        if (!shapes_dtype_compiled(geometry.quantization))
+            return propagate_error(usearch_status_unsupported_k, outcome,
+                                   "This build's USEARCH_SHAPES_DTYPES leaves the width out");
         return true;
     }
 
@@ -876,12 +890,24 @@ struct geospatial_queries_t {
     usearch_geospatial_tolerance_t tolerance {};
 };
 
-/** Whether @p relation is one the geospatial kind knows; false once @p outcome records why not. */
+/** Whether @p relation is one the geospatial kind knows and the build keeps; false once @p outcome
+ *  records why not. */
 inline bool accepts_relation(usearch_geospatial_relation_t relation, usearch_outcome_t* outcome) noexcept {
+    // A known relation is tested first, so no other value reaches the shift.
     if (relation == usearch_geospatial_relation_near_k || relation == usearch_geospatial_relation_visible_k ||
         relation == usearch_geospatial_relation_sees_k || relation == usearch_geospatial_relation_seen_k)
-        return true;
+        return ((geospatial_relations_compiled_k >> relation) & 1) ||
+               propagate_error(usearch_status_unsupported_k, outcome,
+                               "This build's USEARCH_GEOSPATIAL_RELATIONS leaves the relation out");
     return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown geospatial relation");
+}
+
+/** Whether the build keeps any geospatial relation, without which it compiles no geospatial
+ *  variant; false once @p outcome records why not. */
+inline bool accepts_relations_compiled(usearch_outcome_t* outcome) noexcept {
+    if (geospatial_relations_compiled_k) return true;
+    return propagate_error(usearch_status_unsupported_k, outcome,
+                           "This build's USEARCH_GEOSPATIAL_RELATIONS keeps no relation");
 }
 
 /** The geospatial variants one class unit compiles in each residency, which
@@ -936,16 +962,18 @@ struct geospatial_traits_t {
         return status;
     }
 
+    /** Refuses every handle when the build keeps no relation, and a terrain no handle serves. */
     template <typename arguments_type_>
     static bool admits(geometry_t const&, arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
-        return accepts_terrain(arguments.terrain, outcome);
+        return accepts_relations_compiled(outcome) && accepts_terrain(arguments.terrain, outcome);
     }
 
-    /** Refuses a terrain a device cannot read: one filled by a host callback. */
+    /** Refuses as the host overload does, and a terrain a device cannot read: one filled by a host
+     *  callback. */
     template <typename arguments_type_>
         requires requires(arguments_type_ const& arguments) { arguments.vram; }
     static bool admits(geometry_t const&, arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
-        if (!accepts_terrain(arguments.terrain, outcome)) return false;
+        if (!accepts_relations_compiled(outcome) || !accepts_terrain(arguments.terrain, outcome)) return false;
         if (!arguments.terrain.callback) return true;
         return propagate_error(usearch_status_unsupported_k, outcome,
                                "A GPU terrain needs its heights, not a callback");

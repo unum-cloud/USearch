@@ -69,7 +69,7 @@ DenseMultiply::usage = "DenseMultiply[receiver, left, arena] approximates the sp
 DenseValues::usage = "DenseValues[receiver, keys, values] prepares immutable value rows, one per key, in the index's quantization, for DenseAttend, on a blocking receiver."
 DenseAttend::usage = "DenseAttend[receiver, queries, values, arena] folds softmax attention of the query heads over every key their graph walks score, reading each key's row from values, a DenseValues. \"HeadCount\" is how many query heads share one walk per token, dividing the query count; \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it; and \"ScoreScale\" is the logit scale, conventionally the inverse square root of the head dimensionality, 0. deriving it from the index's geometry."
 
-SequenceInitRam::usage = "SequenceInitRam[metric] creates an empty, mutable sequence index in host memory, scoring by metric, \"protein-alignment\" by default, \"dna-overlap\" or \"utf8-containment\". Every metric stores a sequence folded, and SequenceGet returns the stored form: packed class codes for a protein, one class code a byte for DNA, case-folded UTF-8 for text. \"Similarities\" is the 256 by 256 integer matrix of scores between raw bytes, beside its \"Gap\" cost, replacing the metric's own costs, which None keeps and a containment refuses; \"Connectivity\" bounds the connections per node, 0 deriving it; \"SketchBytes\" sets the bytes of the sketch in front of each stored sequence, a multiple of four, 0 taking the metric's default and \"dna-overlap\" keeping none; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
+SequenceInitRam::usage = "SequenceInitRam[metric] creates an empty, mutable sequence index in host memory, scoring by metric, \"protein-alignment\", \"dna-overlap\" or \"utf8-containment\", the default. Every metric stores a sequence folded, and SequenceGet returns the stored form: packed class codes for a protein, one class code a byte for DNA, case-folded UTF-8 for text. \"Similarities\" is the 256 by 256 integer matrix of scores between raw bytes, beside its \"Gap\" cost, replacing the metric's own costs, which None keeps and a containment refuses; \"Connectivity\" bounds the connections per node, 0 deriving it; \"SketchBytes\" sets the bytes of the sketch in front of each stored sequence, a multiple of four, 0 taking the metric's default and \"dna-overlap\" keeping none; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
 SequenceInitVram::usage = "SequenceInitVram[metric] creates an empty, mutable sequence index in device memory, taking the options of SequenceInitRam with \"Devices\", the device ordinals to place shards on, {} picking device zero, in place of \"MemoryDomains\"."
 SequenceLoadRam::usage = "SequenceLoadRam[path] copies a checkpoint into a new, mutable sequence index in host memory. \"Executor\" runs the call, None meaning the calling thread; \"MemoryDomains\" lists the NUMA nodes to place shards on; \"ValuesPerKey\" bounds the entries sharing one key. The checkpoint records the costs."
 SequenceLoadVram::usage = "SequenceLoadVram[path] copies a checkpoint into a new, mutable sequence index in device memory, taking the options of SequenceLoadRam with \"Devices\" in place of \"MemoryDomains\"."
@@ -148,6 +148,11 @@ GeospatialDescribe::usage = "GeospatialDescribe[receiver] reports the index's fr
 VersionName::usage = "VersionName[] gives the library's semantic version."
 CapabilitiesCompiled::usage = "CapabilitiesCompiled[] lists the kernel families this build holds."
 CapabilitiesAvailable::usage = "CapabilitiesAvailable[] lists the kernel families this machine can run."
+DenseDTypesCompiled::usage = "DenseDTypesCompiled[] gives a mask of the dense quantizations this build holds, bit n set for the one the library numbers n; any other is refused as \"unsupported\"."
+ShapesMetricsCompiled::usage = "ShapesMetricsCompiled[] gives a mask of the shapes metrics this build holds: bit 1 \"chamfer\", 2 \"hausdorff\", 3 \"gromov-wasserstein\" and 4 \"wasserstein-procrustes\", 0 when it leaves shapes out."
+ShapesDTypesCompiled::usage = "ShapesDTypesCompiled[] gives a mask of the shapes storage widths this build holds: bit 2 \"f32\" and 4 \"f16\", 0 when it leaves shapes out."
+SequenceMetricsCompiled::usage = "SequenceMetricsCompiled[] gives a mask of the sequence metrics this build holds: bit 1 \"protein-alignment\", 2 \"dna-overlap\" and 3 \"utf8-containment\", 0 when it leaves sequences out."
+GeospatialRelationsCompiled::usage = "GeospatialRelationsCompiled[] gives a mask of the geospatial relations this build holds, bit n set for the \"Relation\" of value n, 0 when it leaves geospatial indexes out."
 
 Begin["`Private`"]
 
@@ -300,6 +305,11 @@ geospatialDescribe = receiving["GeospatialDescribe", {}];
 versionName = LibraryFunctionLoad[$library, "VersionName", {}, "UTF8String"];
 capabilitiesCompiled = LibraryFunctionLoad[$library, "CapabilitiesCompiled", {}, "UTF8String"];
 capabilitiesAvailable = LibraryFunctionLoad[$library, "CapabilitiesAvailable", {}, "UTF8String"];
+denseDTypesCompiled = LibraryFunctionLoad[$library, "DenseDTypesCompiled", {}, Integer];
+shapesMetricsCompiled = LibraryFunctionLoad[$library, "ShapesMetricsCompiled", {}, Integer];
+shapesDTypesCompiled = LibraryFunctionLoad[$library, "ShapesDTypesCompiled", {}, Integer];
+sequenceMetricsCompiled = LibraryFunctionLoad[$library, "SequenceMetricsCompiled", {}, Integer];
+geospatialRelationsCompiled = LibraryFunctionLoad[$library, "GeospatialRelationsCompiled", {}, Integer];
 
 (* A key is an integer below 2^128, crossing as its sixteen base-256 digits, most significant first. *)
 keyQ[key_] := IntegerQ[key] && 0 <= key < 2^128
@@ -521,13 +531,13 @@ DenseAttend[receiver : dense, queries : ({__List} | _NumericArray), DenseValues[
 
 Options[SequenceInitRam] = {"Similarities" -> None, "Gap" -> 0, "Connectivity" -> 0,
     "SketchBytes" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}};
-SequenceInitRam[metric_String : "protein-alignment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitRam,
+SequenceInitRam[metric_String : "utf8-containment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitRam,
     {metric, costsOf[OptionValue["Similarities"], OptionValue["Gap"]],
         OptionValue["Connectivity"], OptionValue["SketchBytes"], OptionValue["ValuesPerKey"],
         store[OptionValue["MemoryDomains"]]}]
 Options[SequenceInitVram] = {"Similarities" -> None, "Gap" -> 0, "Connectivity" -> 0,
     "SketchBytes" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}};
-SequenceInitVram[metric_String : "protein-alignment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitVram,
+SequenceInitVram[metric_String : "utf8-containment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitVram,
     {metric, costsOf[OptionValue["Similarities"], OptionValue["Gap"]],
         OptionValue["Connectivity"], OptionValue["SketchBytes"], OptionValue["ValuesPerKey"],
         store[OptionValue["Devices"]]}]
@@ -714,6 +724,11 @@ GeospatialDescribe[receiver : geospatial] := submit[receiver, geospatialDescribe
 VersionName[] := versionName[]
 CapabilitiesCompiled[] := capabilitiesCompiled[]
 CapabilitiesAvailable[] := capabilitiesAvailable[]
+DenseDTypesCompiled[] := denseDTypesCompiled[]
+ShapesMetricsCompiled[] := shapesMetricsCompiled[]
+ShapesDTypesCompiled[] := shapesDTypesCompiled[]
+SequenceMetricsCompiled[] := sequenceMetricsCompiled[]
+GeospatialRelationsCompiled[] := geospatialRelationsCompiled[]
 
 End[]
 

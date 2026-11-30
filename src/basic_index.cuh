@@ -168,7 +168,7 @@ basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<c
                                                                     gpu_placement_t const& placement) noexcept {
     basic_verbs<traits_type_, residency_> const* picked = nullptr;
     auto rung = [&]<gpu_class_t class_>() noexcept {
-        if constexpr (gpu_class_compiled(class_))
+        if constexpr (basic_class_compiled(class_))
             if (!picked && class_ <= placement.gpu_class && (placement.loaded & gpu_class_bit(class_)))
                 picked = basic_class_tables<traits_type_, residency_, class_>::find(geometry);
     };
@@ -273,9 +273,9 @@ util::status_t place_shards(punned_basic_index<traits_type_, residency_> const& 
 }
 
 /**
- *  @brief Places the GPU variant of @p handle_type_ for @p geometry, with what @p arguments name
- *      past it, one shard on every device they name, then hands it to @p fill; null once @p outcome
- *      records why not, as for a geometry no device kit serves.
+ *  @brief Places the GPU variant of @p handle_type_ for @p geometry, which the caller admitted,
+ *      with what @p arguments name past it, one shard on every device they name, then hands it to
+ *      @p fill; null once @p outcome records why not, as for a geometry no device kit serves.
  *
  *  The variant is the first on the modality's ladder of the devices' vendor at or under the best
  *  class every named device loads under the ceiling, whose unit they all load and which serves the
@@ -289,7 +289,6 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
                                      arguments_type_ const& arguments, usearch_outcome_t* outcome,
                                      fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
-    if (!traits_t::admits(geometry, arguments, outcome)) return nullptr;
     if (arguments.values_per_key)
         return propagate_error(usearch_status_unsupported_k, outcome, "A GPU index bounds no key's entries"), nullptr;
     usearch_vram_options_t const& vram = arguments.vram;
@@ -327,15 +326,17 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
 
 #endif
 
-/** Places a GPU index on the devices the arguments name, refusing what no device kit serves. */
+/** Places a GPU index on the devices the arguments name, refusing what no device kit serves; a
+ *  member the build leaves out is unsupported whether or not it compiled GPU kernels. */
 template <typename arguments_type_>
 void basic_init_vram(arguments_type_* arguments) noexcept {
+    using handle_t = handle_of<arguments_type_>;
     call_outcome_t outcome(*arguments);
     *arguments->index = nullptr;
-#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
-    using handle_t = handle_of<arguments_type_>;
     typename handle_t::traits_t::geometry_t geometry;
     if (!handle_t::traits_t::state(*arguments, geometry, outcome)) return;
+    if (!handle_t::traits_t::admits(geometry, *arguments, outcome)) return;
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
     handle_t* const index = make_basic_vram_handle<handle_t>(geometry, *arguments, outcome,
                                                              [](auto const&) noexcept { return true; });
     if (!index) return;
@@ -382,14 +383,14 @@ inline bool accepts_host_checkpoint(util::bytes_view_t bytes, usearch_outcome_t*
 inline bool accepts_host_checkpoint(std::string_view, usearch_outcome_t*) noexcept { return true; }
 
 /** Loads @p checkpoint, a path or the bytes of one in host memory, onto the devices the arguments
- *  name, as the GPU variant's face answers. */
+ *  name, as the GPU variant's face answers; a member the build leaves out is unsupported whether or
+ *  not it compiled GPU kernels. */
 template <auto verb_, typename arguments_type_, typename checkpoint_type_>
-void basic_load_vram(arguments_type_* arguments, [[maybe_unused]] checkpoint_type_ checkpoint) noexcept {
+void basic_load_vram(arguments_type_* arguments, checkpoint_type_ checkpoint) noexcept {
+    using handle_t = handle_of<arguments_type_>;
     if (submitted<verb_>(arguments)) return;
     call_outcome_t outcome(*arguments);
     *arguments->index = nullptr;
-#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
-    using handle_t = handle_of<arguments_type_>;
     if (checkpoint.empty())
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"), void();
     if (!accepts_host_checkpoint(checkpoint, outcome)) return;
@@ -401,6 +402,8 @@ void basic_load_vram(arguments_type_* arguments, [[maybe_unused]] checkpoint_typ
     if (arguments->connectivity) geometry.connectivity = arguments->connectivity;
     if constexpr (a_sketch_sizing_argument_set<arguments_type_>)
         if (arguments->sketch_bytes) geometry.sketch_bytes = arguments->sketch_bytes;
+    if (!handle_t::traits_t::admits(geometry, *arguments, outcome)) return;
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
     auto load = [&](auto const& punned) noexcept {
         return basic_load_variant(punned, checkpoint, *arguments, outcome);
     };

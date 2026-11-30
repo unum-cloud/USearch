@@ -257,6 +257,8 @@ extension Unicode.Scalar {
 public struct Scalar: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_scalar_t
+    /// The number the library gives this scalar, its bit in the compiled dtype masks.
+    public var code: UInt64 { UInt64(raw.rawValue) }
 
     /// No scalar named - an unset field.
     public static let unknown = Scalar(raw: usearch_scalar_unknown_k)
@@ -1262,6 +1264,26 @@ public func version() -> String { String(cString: usearch_version_name()) }
 
 /// The hardware capabilities the linked binary was compiled with, comma separated.
 public func capabilitiesCompiled() -> String { String(cString: usearch_capabilities_compiled()) }
+
+/// A mask of the dense storage scalars the linked binary was compiled with, bit `n` set for the
+/// scalar the library numbers `n`; every other scalar is refused as `unsupported`.
+public func denseDTypesCompiled() -> UInt64 { usearch_dense_dtypes_compiled() }
+
+/// A mask of the shapes metrics the linked binary was compiled with, bit `n` set for the metric the
+/// library numbers `n`; zero when it leaves shapes out.
+public func shapesMetricsCompiled() -> UInt64 { usearch_shapes_metrics_compiled() }
+
+/// A mask of the shapes storage widths the linked binary was compiled with, bit `n` set for the
+/// scalar the library numbers `n`; zero when it leaves shapes out.
+public func shapesDTypesCompiled() -> UInt64 { usearch_shapes_dtypes_compiled() }
+
+/// A mask of the sequence metrics the linked binary was compiled with, bit `n` set for the metric
+/// the library numbers `n`; zero when it leaves sequences out.
+public func sequenceMetricsCompiled() -> UInt64 { usearch_sequence_metrics_compiled() }
+
+/// A mask of the geospatial relations the linked binary was compiled with, bit `n` set for the
+/// relation the library numbers `n`; zero when it leaves geospatial indexes out.
+public func geospatialRelationsCompiled() -> UInt64 { usearch_geospatial_relations_compiled() }
 
 /// The hardware capabilities the current machine offers at runtime, comma separated.
 public func capabilitiesAvailable() -> String { String(cString: usearch_capabilities_available()) }

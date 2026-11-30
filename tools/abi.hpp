@@ -51,7 +51,7 @@
 
 #include <algorithm>        // `std::equal`, `std::find`, `std::minmax_element`, `std::nth_element`, `std::sort`
 #include <array>            // `std::array`
-#include <bit>              // `std::bit_cast` - keys between the C struct and `uuid128_t`
+#include <bit>              // `std::bit_cast` - keys between the C struct and `uuid128_t`; `std::countr_zero`
 #include <charconv>         // `std::from_chars`
 #include <chrono>           // `std::chrono::milliseconds`, `std::chrono::steady_clock`
 #include <filesystem>       // `std::filesystem::temp_directory_path` - where an NVMe benchmark saves
@@ -2581,13 +2581,20 @@ inline bool dense_opens(usearch_residency_t residency, usearch_scalar_t scalar) 
     return outcome.status == usearch_status_success_k;
 }
 
-/** The class a bf16 RAM index picks under @p cpu_class_ceiling, described on @p executor , or
- *  unknown if it does not open. */
+/** The first dense scalar the build compiles, by value, which every class probe stores; unknown
+ *  where it compiles none. */
+inline usearch_scalar_t probe_scalar() noexcept {
+    std::uint64_t const compiled = usearch_dense_dtypes_compiled();
+    return compiled ? static_cast<usearch_scalar_t>(std::countr_zero(compiled)) : usearch_scalar_unknown_k;
+}
+
+/** The class a RAM index of @ref probe_scalar picks under @p cpu_class_ceiling, described on
+ *  @p executor , or unknown if it does not open. */
 inline usearch_cpu_class_t picked_class(usearch_executor_t executor, usearch_cpu_class_t cpu_class_ceiling) noexcept {
     usearch_dense_index_t index = nullptr;
     usearch_outcome_t outcome {};
     usearch_dense_index_description_t described {};
-    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, usearch_scalar_bf16_k, 64, 0},
+    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, probe_scalar(), 64, 0},
                             {nullptr, 0, 0, cpu_class_ceiling}, &outcome);
     if (index) dense_verbs_t::describe(index, executor, &described, &outcome);
     dense_verbs_t::free(index);
@@ -2598,7 +2605,7 @@ inline usearch_cpu_class_t picked_class(usearch_executor_t executor, usearch_cpu
  *  listed. */
 inline st::vector<usearch_residency_t> compiled_residencies() noexcept {
     st::vector<usearch_residency_t> residencies;
-    bool const vram = !listed_devices().empty() && dense_opens(usearch_residency_vram_k, usearch_scalar_bf16_k);
+    bool const vram = !listed_devices().empty() && dense_opens(usearch_residency_vram_k, probe_scalar());
     if (st::failed(residencies.push_back(usearch_residency_ram_k)) ||
         st::failed(residencies.push_back(usearch_residency_nvme_k)) ||
         (vram && st::failed(residencies.push_back(usearch_residency_vram_k))))

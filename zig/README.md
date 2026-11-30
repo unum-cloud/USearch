@@ -490,6 +490,7 @@ std.debug.print("{d} of {d} entries reachable\n", .{ reachability.reachable, rea
 ```
 
 `health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a `refine` re-links them.
+`denseDTypesCompiled`, `shapesMetricsCompiled`, `shapesDTypesCompiled`, `sequenceMetricsCompiled` and `geospatialRelationsCompiled` are masks of the members the linked build ships, bit `n` for the member of value `n`, and a member left out is refused with `Error.Unsupported`.
 
 ## Sequence Indexes
 
@@ -510,7 +511,7 @@ const matches = try index.search(try .of(u8, u64, "BROWN FOX", &query), 1, &aren
 std.debug.assert(matches.query(0).scores[0] < 1.0 / 32768.0); // holds every query window, whatever the case
 ```
 
-The `.metric` is `.protein_alignment`, `.dna_overlap` or `.utf8_containment`.
+The `.metric` is `.protein_alignment`, `.dna_overlap` or `.utf8_containment`, the default.
 Each metric stores a sequence folded, so `get` returns the stored form rather than the inserted bytes: packed class codes for a protein, one class code a byte for DNA, and case-folded UTF-8 for text.
 Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a gap cost in place of the metric's own, and a containment refuses them.
 `SequenceOptions.sketch_bytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.

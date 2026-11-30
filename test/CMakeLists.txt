@@ -40,9 +40,9 @@ endif ()
 # executor of @p vendor_ alone, whose `USEARCH_ARCH_<VENDOR>_` is @p architecture_macro_ and the others' are zero, with
 # the `DEFINITIONS` the vendor's kits read. The vendor's `ENTRY` registers with the runner, which names none of them.
 # NVIDIA and AMD units compile host-only through Clang's CUDA or HIP mode, as the vendor's entry does. NVIDIA's cells
-# run the library's class fatbins; AMD's `DEVICE` entry compiles once more device-only into the suite's own code object
-# of the `CODES`. Apple's kernels compile from embedded source at first use, so its entry is a plain C++ unit, and its
-# `DEVICE` entry is MSL a unit embeds, which the target lists uncompiled.
+# run the library's class fatbins; a `DEVICE` entry compiles once more device-only into the suite's own code object of
+# the `CODES`, which stays empty without one. Apple's kernels compile from embedded source at first use, so its entry is
+# a plain C++ unit, and its `DEVICE` entry is MSL a unit embeds, which the target lists uncompiled.
 function (usearch_test_vram_shards vendor_ architecture_macro_)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "ENTRY;DEVICE" "SOURCES;DEFINITIONS;CODES")
     set(target_ usearch_test_vram_shards_${vendor_})
@@ -64,9 +64,9 @@ function (usearch_test_vram_shards vendor_ architecture_macro_)
     if (vendor_ STREQUAL "nvidia" OR vendor_ STREQUAL "amd")
         set(device_)
         if (arg_DEVICE)
-            set(device_ DEVICE ${CMAKE_CURRENT_SOURCE_DIR}/${arg_DEVICE})
+            set(device_ ${arg_CODES} DEVICE ${CMAKE_CURRENT_SOURCE_DIR}/${arg_DEVICE})
         endif ()
-        usearch_gpu_bundle(${target_} ${vendor_} test_vram_${vendor_} ${entry_} ${arg_CODES} ${device_})
+        usearch_gpu_bundle(${target_} ${vendor_} test_vram_${vendor_} ${entry_} ${device_})
         usearch_gpu_host_only(${target_} ${entry_})
     elseif (arg_DEVICE)
         set(device_ ${CMAKE_CURRENT_SOURCE_DIR}/${arg_DEVICE})
@@ -86,13 +86,27 @@ endfunction ()
 # Apple's holds them as MSL the sequence cells splice behind their kit's sources.
 # None defines a NumKong or StringZilla kernel, as the library's class units define none.
 set(usearch_test_vram_shards_)
+# A modality's cells call the library's variants of its kept members, so a selection that compiles none leaves its cells
+# out; shapes compiles device kits only for its `nearest` family, and NVIDIA's own kernels serve the sequence cells.
+set(usearch_test_vram_sources_)
+set(usearch_test_nvidia_device_)
+if (usearch_SEQUENCE_METRICS_kept_)
+    list(APPEND usearch_test_vram_sources_ sequence/vram_index.cpp)
+    set(usearch_test_nvidia_device_ sequence/vram_kernels_nvidia.cu)
+endif ()
+if (usearch_SHAPES_METRICS_bundles_)
+    list(APPEND usearch_test_vram_sources_ shapes/vram_index.cpp)
+endif ()
+if (usearch_GEOSPATIAL_RELATIONS_kept_)
+    list(APPEND usearch_test_vram_sources_ geospatial/vram_index.cpp)
+endif ()
 if (USEARCH_CUDA_ARCH)
     usearch_cuda_codes(usearch_test_cuda_codes_ "${usearch_cuda_architectures_}")
     usearch_test_vram_shards(
         nvidia USEARCH_ARCH_CUDA_
         ENTRY dense/vram_nvidia.cpp
-        DEVICE sequence/vram_kernels_nvidia.cu
-        SOURCES sequence/vram_index.cpp shapes/vram_index.cpp geospatial/vram_index.cpp
+        DEVICE ${usearch_test_nvidia_device_}
+        SOURCES ${usearch_test_vram_sources_}
         DEFINITIONS ${usearch_gpu_gates_} "NUMKONG_TARGET_CUDA=0" "STRINGZILLA_TARGET_CUDA=0"
         CODES ${usearch_test_cuda_codes_}
     )
@@ -103,7 +117,7 @@ if (USEARCH_ROCM_ARCH)
         amd USEARCH_ARCH_ROCM_
         ENTRY dense/vram_amd.hip
         DEVICE dense/vram_kernels_amd.hip
-        SOURCES sequence/vram_index.cpp shapes/vram_index.cpp geospatial/vram_index.cpp
+        SOURCES ${usearch_test_vram_sources_}
         DEFINITIONS ${usearch_gpu_gates_} "NUMKONG_TARGET_ROCM=0" "STRINGZILLA_TARGET_ROCM=0"
         CODES ${usearch_test_rocm_codes_}
     )
@@ -113,7 +127,7 @@ if (USEARCH_METAL_ARCH)
         apple USEARCH_ARCH_METAL_
         ENTRY dense/vram_apple.cpp
         DEVICE sequence/vram_kernels_apple.metal
-        SOURCES sequence/vram_index.cpp shapes/vram_index.cpp geospatial/vram_index.cpp
+        SOURCES ${usearch_test_vram_sources_}
         DEFINITIONS ${usearch_gpu_gates_} "STRINGZILLA_ARCH_METAL_=1" "NUMKONG_ARCH_METAL_=1"
     )
     # The faces splice StringZilla's and NumKong's Metal sources, which those headers embed by their include paths.
@@ -146,17 +160,17 @@ add_executable(
 )
 usearch_dense_dtype_sources(
     usearch_test
-    BF16 dense/ram_bf16.cpp
-    U1 dense/ram_u1.cpp
-    I8 dense/ram_i8.cpp
-    E4M3 dense/ram_e4m3.cpp
-    F16 dense/ram_f16.cpp
-    U8 dense/ram_u8.cpp
-    E5M2 dense/ram_e5m2.cpp
-    I4 dense/ram_i4.cpp
-    U4 dense/ram_u4.cpp
-    E3M2 dense/ram_e3m2.cpp
-    E2M3 dense/ram_e2m3.cpp
+    bf16 dense/ram_bf16.cpp
+    u1x8 dense/ram_u1.cpp
+    i8 dense/ram_i8.cpp
+    e4m3 dense/ram_e4m3.cpp
+    f16 dense/ram_f16.cpp
+    u8 dense/ram_u8.cpp
+    e5m2 dense/ram_e5m2.cpp
+    i4x2 dense/ram_i4.cpp
+    u4x2 dense/ram_u4.cpp
+    e3m2 dense/ram_e3m2.cpp
+    e2m3 dense/ram_e2m3.cpp
 )
 usearch_setup_target(usearch_test HOST)
 target_include_directories(

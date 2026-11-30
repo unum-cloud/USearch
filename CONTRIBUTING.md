@@ -110,7 +110,13 @@ The CMakeLists.txt file has a number of options you can pass:
   - `USEARCH_BUILD_STUB` - a brute-force stand-in answering the same verbs over the standard library alone, for isolating a binding from the engine while bisecting one.
     It holds the same library names in a `stub/` subdirectory, so pointing a binding at it is a search path rather than a different link line.
   - `USEARCH_CUDA_ARCH`, `USEARCH_ROCM_ARCH`, `USEARCH_METAL_ARCH` - build the NVIDIA, AMD or Apple variants and suites for the codes they name below, each empty and off unless a preset or `-D` names one
-  - `USEARCH_DENSE_DTYPES` - how many dense storage dtypes the library, tests and benchmarks compile, from the front of bf16, u1, i8, e4m3, f16, u8, e5m2, i4, u4, e3m2, e2m3, `4` by default and `11` wherever a prebuilt package comes from: the `library`, `wasm` and `msvc2026_x64` presets, `pyproject.toml`, the npm scripts, `build.gradle`, `pixi.toml` and the per-binding recipes below. Binding suites skip the kinds a narrower build refuses.
+  - `USEARCH_DENSE_DTYPES` - the dense storage dtypes the library, tests and benchmarks compile, as a list of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, `bf16;u1x8;i8;e4m3` by default.
+  - `USEARCH_SHAPES_METRICS`, `USEARCH_SEQUENCE_METRICS` and `USEARCH_GEOSPATIAL_RELATIONS` - the shapes metrics, sequence metrics and geospatial relations they compile, each a list of the names the C interface spells, empty by default, which leaves the whole modality out.
+    `USEARCH_SHAPES_DTYPES` picks the shapes storage widths among `f16` and `f32`, both by default.
+    `cmake/usearch_features.cmake` holds every member, and a count, a comma, or an unknown or repeated name stops configure.
+    An empty list is allowed, and the environment seeds each list at the first configure, as `USEARCH_SHAPES_METRICS="chamfer;hausdorff" pip install .` does.
+    Every package ships the defaults, the hidden `features_default` preset, while the development, sanitizer and benchmark presets inherit `features_full`, and `features_empty` and `features_minimal` bound the range.
+    A left-out member answers `usearch_status_unsupported_k`, the `usearch_*_compiled` queries report each list as a mask, and binding suites skip on them.
     The C interface refuses a dtype the build left out with `usearch_status_unsupported_k`; the Rust crate builds from source and keeps the default four.
 - Which CPUs to target:
   - `USEARCH_MARCH` - the floor of USearch's own units, seeded from the environment variable of the same name: empty for the architecture's floor, an ISA level like `x86-64-v3`, `native` for this host, or a CPU name like `graniterapids` or `neoverse-v2`, also when cross-compiling.
@@ -1125,7 +1131,7 @@ No C or C++ is compiled there: the engine is CMake's to build, and `-Dlib-dir` n
 It takes the shared library rather than the archive, since Zig answers `linkSystemLibrary("stdc++")` with its own libc++, which leaves a GCC-built archive short of symbols.
 
 ```sh
-cmake -B build_release -D USEARCH_DENSE_DTYPES=11
+cmake -B build_release
 cmake --build build_release --target usearch_shared
 
 zig build                                     # compile check, resolving no symbols
@@ -1187,7 +1193,7 @@ The Go module sits at the repository root, so cgo reads the headers straight fro
 Compile the C library first, point cgo at it, and run everything from the root.
 
 ```sh
-cmake -B build_release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_DENSE_DTYPES=11
+cmake -B build_release -D USEARCH_BUILD_LIBRARIES=1
 cmake --build build_release --config Release --target usearch_static -j
 
 export CGO_LDFLAGS="-L$PWD/build_release" # the archive `golang/types.go` links, NumKong and ForkUnion included
@@ -1223,7 +1229,7 @@ gradle spotlessApply                    # format Java, Kotlin and Scala
 `-PusearchPrebuilt=<directory>` points every suite at a library that is already built and skips the CMake tasks, which is how CI builds the engine once and tests it from three languages.
 
 ```sh
-cmake -B build_release -D USEARCH_DENSE_DTYPES=11
+cmake -B build_release
 cmake --build build_release --target usearch_static usearch_shared
 gradle -PusearchPrebuilt=$PWD/build_release test
 ```
@@ -1294,7 +1300,7 @@ It builds from the repository root, and `USEARCH_WOLFRAM_PATH` names the Mathema
 ```sh
 brew install --cask wolfram-engine
 
-cmake -B build_release -D USEARCH_DENSE_DTYPES=11 -D USEARCH_BUILD_WOLFRAM=1 \
+cmake -B build_release -D USEARCH_BUILD_WOLFRAM=1 \
     -D USEARCH_WOLFRAM_PATH=/usr/local/Wolfram/Mathematica
 cmake --build build_release --config Release --target usearch_wolfram
 

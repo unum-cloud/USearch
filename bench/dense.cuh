@@ -29,7 +29,8 @@
 #include <vector>       // `std::vector`
 
 #include <fmt/format.h>
-#include <fmt/ranges.h> // `fmt::join`
+#include <fmt/ranges.h>       // `fmt::join`
+#include <usearch_features.h> // `dense_dtype_compiled` - the members of `USEARCH_DENSE_DTYPES`
 
 #include <forkunion/forkunion.h>
 #include <forkunion/forkunion.hpp>    // `fu::pool_t` - the threads every phase fans out on
@@ -212,22 +213,22 @@ int dispatch_value(decltype(value_) runtime, auto on_value, auto on_unknown) {
     else return dispatch_value<rest_...>(runtime, on_value, on_unknown);
 }
 
-/** Whether the build compiles @p dtype as storage: the first `USEARCH_DENSE_DTYPES` rungs of the
- *  library's ladder, and the f32 reference only the benchmarks store. */
+/** Whether the build compiles @p dtype as storage: a member of @c USEARCH_DENSE_DTYPES, and the f32
+ *  reference only the benchmarks store. */
 constexpr bool stored_dtype_compiled(nk_dtype_t dtype) noexcept {
     switch (dtype) {
-    case nk_f32_k:
-    case nk_bf16_k: return true;
-    case nk_u1_k: return USEARCH_DENSE_DTYPES >= 2;
-    case nk_i8_k: return USEARCH_DENSE_DTYPES >= 3;
-    case nk_e4m3_k: return USEARCH_DENSE_DTYPES >= 4;
-    case nk_f16_k: return USEARCH_DENSE_DTYPES >= 5;
-    case nk_u8_k: return USEARCH_DENSE_DTYPES >= 6;
-    case nk_e5m2_k: return USEARCH_DENSE_DTYPES >= 7;
-    case nk_i4_k: return USEARCH_DENSE_DTYPES >= 8;
-    case nk_u4_k: return USEARCH_DENSE_DTYPES >= 9;
-    case nk_e3m2_k: return USEARCH_DENSE_DTYPES >= 10;
-    case nk_e2m3_k: return USEARCH_DENSE_DTYPES >= 11;
+    case nk_f32_k: return true;
+    case nk_bf16_k: return dense_dtype_compiled(usearch_scalar_bf16_k);
+    case nk_u1_k: return dense_dtype_compiled(usearch_scalar_u1x8_k);
+    case nk_i8_k: return dense_dtype_compiled(usearch_scalar_i8_k);
+    case nk_e4m3_k: return dense_dtype_compiled(usearch_scalar_e4m3_k);
+    case nk_f16_k: return dense_dtype_compiled(usearch_scalar_f16_k);
+    case nk_u8_k: return dense_dtype_compiled(usearch_scalar_u8_k);
+    case nk_e5m2_k: return dense_dtype_compiled(usearch_scalar_e5m2_k);
+    case nk_i4_k: return dense_dtype_compiled(usearch_scalar_i4x2_k);
+    case nk_u4_k: return dense_dtype_compiled(usearch_scalar_u4x2_k);
+    case nk_e3m2_k: return dense_dtype_compiled(usearch_scalar_e3m2_k);
+    case nk_e2m3_k: return dense_dtype_compiled(usearch_scalar_e2m3_k);
     default: return false;
     }
 }

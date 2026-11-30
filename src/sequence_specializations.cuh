@@ -243,14 +243,14 @@ auto sketch_metric_factory(std::size_t sketch_bytes, sequence_spectrum_t const& 
     };
 }
 
-/** Calls @p callback with the kit the metric of @p geometry picks under @p capability_ and a
- *  factory of the metric @p role_ scores with over values of @p value_type_, an owned one keeping
- *  a sketch of the geometry's bytes in front of its sequence and a view none: a sketching kit's
- *  sketch distance under @p spectrum for a builder, and the canonical metric over the sequence for
- *  a search and for the builder of a kit that writes no sketch, under the folded @p costs, over a
- *  thread's arena and prefetching through @p cache_hints_type_. */
-template <util::score_role_t role_, sz_capability_t capability_, typename cache_hints_type_, typename value_type_,
-          typename callback_type_>
+/** Calls @p callback with the kit @p metric_ picks under @p capability_ and a factory of the metric
+ *  @p role_ scores with over values of @p value_type_, an owned one keeping a sketch of the
+ *  geometry's bytes in front of its sequence and a view none: a sketching kit's sketch distance
+ *  under @p spectrum for a builder, and the canonical metric over the sequence for a search and for
+ *  the builder of a kit that writes no sketch, under the folded @p costs, over a thread's arena and
+ *  prefetching through @p cache_hints_type_. */
+template <usearch_sequence_metric_t metric_, util::score_role_t role_, sz_capability_t capability_,
+          typename cache_hints_type_, typename value_type_, typename callback_type_>
 auto with_sequence_metric(sequence_geometry_t const& geometry, us::sequence::alignment_costs_t const& costs,
                           sequence_spectrum_t const& spectrum, callback_type_&& callback) noexcept {
     using containment_t =
@@ -287,21 +287,22 @@ auto with_sequence_metric(sequence_geometry_t const& geometry, us::sequence::ali
                 });
         }
     };
-    switch (geometry.metric) {
-    case usearch_sequence_metric_utf8_containment_k: return with_kit(std::type_identity<containment_t> {});
-    case usearch_sequence_metric_dna_overlap_k: return with_kit(std::type_identity<banded_overlap_t> {}, costs);
-    default: return with_kit(std::type_identity<alignment_t> {}, costs);
-    }
+    if constexpr (metric_ == usearch_sequence_metric_utf8_containment_k)
+        return with_kit(std::type_identity<containment_t> {});
+    else if constexpr (metric_ == usearch_sequence_metric_dna_overlap_k)
+        return with_kit(std::type_identity<banded_overlap_t> {}, costs);
+    else return with_kit(std::type_identity<alignment_t> {}, costs);
 }
 
 /** Calls @p callback with the kit, the factory of the canonical metric a search of @p geometry
  *  ranks by, as @ref with_sequence_metric hands them, and the factory of the metric its seeding
  *  walk scores with over stored values of @p value_type_: a sketching kit's sketch metric, and
  *  no seeding for a kit that writes no sketch. */
-template <sz_capability_t capability_, typename cache_hints_type_, typename value_type_, typename callback_type_>
+template <usearch_sequence_metric_t metric_, sz_capability_t capability_, typename cache_hints_type_,
+          typename value_type_, typename callback_type_>
 auto with_seeded_sequence_metric(sequence_geometry_t const& geometry, us::sequence::alignment_costs_t const& costs,
                                  sequence_spectrum_t const& spectrum, callback_type_&& callback) noexcept {
-    return with_sequence_metric<util::score_role_t::search_k, capability_, cache_hints_type_, value_type_>(
+    return with_sequence_metric<metric_, util::score_role_t::search_k, capability_, cache_hints_type_, value_type_>(
         geometry, costs, spectrum,
         [&]<typename kit_type_, typename make_metric_type_>(std::type_identity<kit_type_> kit,
                                                             make_metric_type_ make_metric) noexcept {
@@ -313,11 +314,20 @@ auto with_seeded_sequence_metric(sequence_geometry_t const& geometry, us::sequen
         });
 }
 
-/** One sequence alternative: the basic shards over owned strings, the score they rank by, and the
- *  kits @p cpu_class_ picks. Its verbs are defined below the class, so an explicit instantiation in
- *  the class's unit compiles them with that class's flags and an @c extern one keeps them out of
- *  the dispatch unit. Checkpoints and refinements serve an index of one shard. */
-template <cpu_class_t cpu_class_>
+/** The case fold of the containment kit under @p capability_, which only a containment's variant
+ *  names. */
+template <usearch_sequence_metric_t metric_, sz_capability_t capability_>
+consteval fold_texts_t fold_texts_of() noexcept {
+    if constexpr (metric_ == usearch_sequence_metric_utf8_containment_k)
+        return &fold_texts_with<sequence_kit<metric_, capability_>>;
+    else return nullptr;
+}
+
+/** One sequence alternative: the basic shards over owned strings, the metric @p metric_ they rank
+ *  by, and the kits @p cpu_class_ picks. Its verbs are defined below the class, so an explicit
+ *  instantiation in the class's unit compiles them with that class's flags and an @c extern one
+ *  keeps them out of the dispatch unit. Checkpoints and refinements serve an index of one shard. */
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 struct sequence_ram_variant {
     using executor_t = util::ram_executor<fu::pool_t>;
     using cache_hints_t = typename cache_hints_for_cpu_class<cpu_class_>::type;
@@ -328,6 +338,7 @@ struct sequence_ram_variant {
     using value_t = typename shard_t::value_t;
     using refine_plan_t = typename index_t::refine_plan_t;
     using reshard_plan_t = typename index_t::reshard_plan_t;
+    static constexpr usearch_sequence_metric_t metric_k = metric_;
     static constexpr cpu_class_t cpu_class_k = cpu_class_;
     static constexpr sz_capability_t capability_k = stringzilla_capabilities_of(cpu_class_);
 
@@ -344,9 +355,9 @@ struct sequence_ram_variant {
      *  the index is created or loaded, and never recorded. */
     sequence_spectrum_t spectrum {util::forkunion_allocator_t {util::no_memory_domain_k}};
 
-    /** The case folding of the class, for the variants without a class of their own. */
-    static constexpr fold_texts_t fold_texts =
-        &fold_texts_with<sequence_kit<usearch_sequence_metric_utf8_containment_k, capability_k>>;
+    /** The case folding of the class, for the variants without a class of their own; only a
+     *  containment's variant names one. */
+    static constexpr fold_texts_t fold_texts = fold_texts_of<metric_, capability_k>();
 
     explicit sequence_ram_variant(util::forkunion_allocator_t const& allocator) noexcept
         : index(allocator, machine_cache_line_bytes()) {}
@@ -360,8 +371,8 @@ struct sequence_ram_variant {
                                              predicate_t const& predicate, executor_t& executor,
                                              progress_ticks_t& ticks) noexcept;
 
-    /** Calls @p callback with the codec of the kit the geometry's metric picks, over the variant's
-     *  sketch tables. */
+    /** Calls @p callback with the codec of the kit the metric picks, over the variant's sketch
+     *  tables. */
     template <typename callback_type_>
     auto with_codec(callback_type_&& callback) const noexcept;
 
@@ -405,34 +416,24 @@ struct sequence_ram_variant {
                                                  util::sample_config_t config, executor_t& executor) noexcept;
 };
 
-template <cpu_class_t cpu_class_>
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 template <typename callback_type_>
-auto sequence_ram_variant<cpu_class_>::with_codec(callback_type_&& callback) const noexcept {
-    auto with_kit = [&]<typename kit_type_>(std::type_identity<kit_type_>) noexcept {
-        return callback(us::sequence::stored_codec<kit_type_> {
-            sketch_tables_for(std::type_identity<typename kit_type_::sketch_tables_t> {}, spectrum),
-            geometry.sketch_bytes});
-    };
-    switch (geometry.metric) {
-    case usearch_sequence_metric_utf8_containment_k:
-        return with_kit(std::type_identity<sequence_kit<usearch_sequence_metric_utf8_containment_k, capability_k>> {});
-    case usearch_sequence_metric_dna_overlap_k:
-        return with_kit(std::type_identity<sequence_kit<usearch_sequence_metric_dna_overlap_k, capability_k>> {});
-    default:
-        return with_kit(std::type_identity<sequence_kit<usearch_sequence_metric_protein_alignment_k, capability_k>> {});
-    }
+auto sequence_ram_variant<metric_, cpu_class_>::with_codec(callback_type_&& callback) const noexcept {
+    using kit_t = sequence_kit<metric_, capability_k>;
+    return callback(us::sequence::stored_codec<kit_t> {
+        sketch_tables_for(std::type_identity<typename kit_t::sketch_tables_t> {}, spectrum), geometry.sketch_bytes});
 }
 
-template <cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> sequence_ram_variant<cpu_class_>::insert(usearch_keys_view_t keys,
-                                                                           caller_tape_t sequences,
-                                                                           insert_config_t config, executor_t& executor,
-                                                                           progress_ticks_t& ticks) noexcept {
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::insert(usearch_keys_view_t keys,
+                                                                                    caller_tape_t sequences,
+                                                                                    insert_config_t config,
+                                                                                    executor_t& executor,
+                                                                                    progress_ticks_t& ticks) noexcept {
     std::size_t const connectivity = geometry.connectivity, expansion = config.expansion_factor;
     // The batch's own pages, since the insert rewinds every arena of the executor.
     util::growing_arena<util::forkunion_allocator_t> staging {util::forkunion_allocator_t {util::no_memory_domain_k}};
-    auto const [folded, folding_status] = folded_caller_tape_in(geometry.metric, fold_texts, sequences, staging,
-                                                                &executor);
+    auto const [folded, folding_status] = folded_caller_tape_in(metric_, fold_texts, sequences, staging, &executor);
     if (failed(folding_status)) return {{}, folding_status};
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric) noexcept {
         // Each value is written once: the sequence in its stored form, then its sketch in front.
@@ -449,11 +450,11 @@ util::expected<traversal_stats_t> sequence_ram_variant<cpu_class_>::insert(usear
         auto build = [&](counted_tape_t const& entries, std::size_t offset, value_t& value,
                          std::size_t thread) noexcept {
             std::string_view const text = chars_at(entries, offset);
-            std::size_t const sequence_bytes = stored_sequence_bytes(geometry.metric, text.size());
+            std::size_t const sequence_bytes = stored_sequence_bytes(metric_, text.size());
             std::size_t const bytes = sketch_bytes + sequence_bytes;
             return us::sequence::status_of(value.resize_and_overwrite(bytes, [&](char* stored, std::size_t) noexcept {
                 util::bytes_span_t const sequence = util::bytes_of(stored + sketch_bytes, sequence_bytes);
-                store_sequence(geometry.metric, util::bytes_of(text.data(), text.size()), alphabet, sequence);
+                store_sequence(metric_, util::bytes_of(text.data(), text.size()), alphabet, sequence);
                 if constexpr (us::sequence::a_sketching_kit<kit_type_>)
                     kit_type_::sketch_write(
                         tables, sequence, util::bytes_of(stored, sketch_bytes),
@@ -464,52 +465,54 @@ util::expected<traversal_stats_t> sequence_ram_variant<cpu_class_>::insert(usear
         return insert_entries(index, keys, folded, connectivity, expansion ? expansion : connectivity * 2, make_metric,
                               build, ticks, executor);
     };
-    return with_sequence_metric<util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
+    return with_sequence_metric<metric_, util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
         geometry, costs, spectrum, with_metric);
 }
 
-template <cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> sequence_ram_variant<cpu_class_>::search(
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::search(
     counted_tape_t queries, usearch_matches_view_t const* hints, matches_outputs_t& outputs, search_config_t config,
     predicate_t const& predicate, executor_t& executor, progress_ticks_t& ticks) noexcept {
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric,
                                                auto make_seeding) noexcept {
         // Each query turns into the metric's stored form in its thread's arena.
         auto query_of = [&](std::size_t query_index, std::size_t thread, auto&& answer) noexcept {
-            auto const [query, status] = stored_query_in<kit_type_>(
-                executor.arena(thread), chars_at(queries, query_index), geometry.metric, alphabet);
+            auto const [query, status] = stored_query_in<kit_type_>(executor.arena(thread),
+                                                                    chars_at(queries, query_index), metric_, alphabet);
             return failed(status) ? status : answer(query);
         };
         return search_entries(index, queries.count(), geometry.connectivity, make_metric, query_of, outputs, config,
                               predicate, executor, ticks, hints, make_seeding);
     };
-    return with_seeded_sequence_metric<capability_k, cache_hints_t, value_t>(geometry, costs, spectrum, with_metric);
+    return with_seeded_sequence_metric<metric_, capability_k, cache_hints_t, value_t>(geometry, costs, spectrum,
+                                                                                      with_metric);
 }
 
-template <cpu_class_t cpu_class_>
-util::expected<util::sample_result_t> sequence_ram_variant<cpu_class_>::sample(basic_sample_inputs_t inputs,
-                                                                               basic_sample_outputs_t outputs,
-                                                                               util::sample_config_t config,
-                                                                               executor_t& executor) noexcept {
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<util::sample_result_t> sequence_ram_variant<metric_, cpu_class_>::sample(basic_sample_inputs_t inputs,
+                                                                                        basic_sample_outputs_t outputs,
+                                                                                        util::sample_config_t config,
+                                                                                        executor_t& executor) noexcept {
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric,
                                                auto make_seeding) noexcept {
         return sample_entries(index, geometry.connectivity, make_metric, inputs, outputs, config, executor,
                               util::no_fixed_coordinates_t {}, make_seeding);
     };
-    return with_seeded_sequence_metric<capability_k, cache_hints_t, value_t>(geometry, costs, spectrum, with_metric);
+    return with_seeded_sequence_metric<metric_, capability_k, cache_hints_t, value_t>(geometry, costs, spectrum,
+                                                                                      with_metric);
 }
 
-template <cpu_class_t cpu_class_>
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 template <typename plan_type_>
-util::status_t sequence_ram_variant<cpu_class_>::drive(plan_type_& plan, executor_t& executor,
-                                                       progress_ticks_t& ticks) noexcept {
+util::status_t sequence_ram_variant<metric_, cpu_class_>::drive(plan_type_& plan, executor_t& executor,
+                                                                progress_ticks_t& ticks) noexcept {
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric) noexcept {
         auto [scratch, prepare_status] = prepare_refinement<shard_t>(plan, geometry.connectivity, make_metric,
                                                                      executor);
         if (failed(prepare_status)) return prepare_status;
         return drive_refinement(plan, scratch, basic::keep_diverse_t {geometry.connectivity}, ticks, executor);
     };
-    return with_sequence_metric<util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
+    return with_sequence_metric<metric_, util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
         geometry, costs, spectrum, with_metric);
 }
 
@@ -549,33 +552,33 @@ util::status_t with_sequence_provenance(sequence_geometry_t const& geometry,
     return write(config);
 }
 
-template <cpu_class_t cpu_class_>
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 template <typename checkpoint_type_>
-util::status_t sequence_ram_variant<cpu_class_>::save(checkpoint_type_ checkpoint, executor_t& executor,
-                                                      progress_ticks_t& ticks) noexcept {
+util::status_t sequence_ram_variant<metric_, cpu_class_>::save(checkpoint_type_ checkpoint, executor_t& executor,
+                                                               progress_ticks_t& ticks) noexcept {
     return with_sequence_provenance(geometry, costs, alphabet, [&](util::save_config_t const& config) noexcept {
         return with_codec([&](auto const& codec) noexcept {
-            return basic::save(index, checkpoint, codec, executor, config, token_of(geometry.metric), ticks);
+            return basic::save(index, checkpoint, codec, executor, config, token_of(metric_), ticks);
         });
     });
 }
 
-template <cpu_class_t cpu_class_>
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 template <typename checkpoint_type_>
-util::status_t sequence_ram_variant<cpu_class_>::load(checkpoint_type_ checkpoint, executor_t& executor,
-                                                      progress_ticks_t& ticks) noexcept {
+util::status_t sequence_ram_variant<metric_, cpu_class_>::load(checkpoint_type_ checkpoint, executor_t& executor,
+                                                               progress_ticks_t& ticks) noexcept {
     return with_codec([&](auto const& codec) noexcept {
         return basic::load(index, checkpoint, codec, executor, util::load_config_t {}, ticks);
     });
 }
 
-template <cpu_class_t cpu_class_>
-util::expected<std::size_t> sequence_ram_variant<cpu_class_>::storage_requirements() const noexcept {
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<std::size_t> sequence_ram_variant<metric_, cpu_class_>::storage_requirements() const noexcept {
     std::size_t required = 0;
     util::status_t const sized = with_sequence_provenance(
         geometry, costs, alphabet, [&](util::save_config_t const& config) noexcept {
             auto const [bytes, bytes_status] = with_codec([&](auto const& codec) noexcept {
-                return basic::storage_requirements(index, codec, config, token_of(geometry.metric));
+                return basic::storage_requirements(index, codec, config, token_of(metric_));
             });
             required = bytes;
             return bytes_status;
@@ -584,15 +587,16 @@ util::expected<std::size_t> sequence_ram_variant<cpu_class_>::storage_requiremen
 }
 
 /** One sequence alternative on block storage: the basic NVMe index over the strings a RAM variant
- *  saved, read-only, scored with the RAM variant's metrics and the kits @p cpu_class_ picks. Its
- *  verbs are instantiated in the class's unit, as the RAM variant's are. */
-template <cpu_class_t cpu_class_>
+ *  saved, read-only, scored with the RAM variant's metric @p metric_ and the kits @p cpu_class_
+ *  picks. Its verbs are instantiated in the class's unit, as the RAM variant's are. */
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 struct sequence_nvme_variant {
     using executor_t = nvme_executor_t;
     using index_t = basic::nvme_indexes<us::sequence::codec_t, util::uuid128_t, util::u32_t, sz_size_t,
                                         default_io_queue_t, fu::pool_t, row_kit_of<cpu_class_>,
                                         atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>>;
     using cache_hints_t = typename cache_hints_for_cpu_class<cpu_class_>::type;
+    static constexpr usearch_sequence_metric_t metric_k = metric_;
     static constexpr cpu_class_t cpu_class_k = cpu_class_;
     static constexpr sz_capability_t capability_k = stringzilla_capabilities_of(cpu_class_);
 
@@ -613,7 +617,7 @@ struct sequence_nvme_variant {
 
     /** Serves the checkpoint at @p path in place, its parts from @p paths when any are named. */
     util::status_t view(std::string_view path, std::span<std::string_view const> paths, executor_t& executor) noexcept {
-        return index.view(path, paths, token_of(geometry.metric), executor);
+        return index.view(path, paths, token_of(metric_), executor);
     }
 
     util::expected<traversal_stats_t> search(counted_tape_t queries, matches_outputs_t& outputs, search_config_t config,
@@ -628,30 +632,28 @@ struct sequence_nvme_variant {
                                                  util::sample_config_t config, executor_t& executor) noexcept;
 };
 
-template <cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> sequence_nvme_variant<cpu_class_>::search(
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> sequence_nvme_variant<metric_, cpu_class_>::search(
     counted_tape_t queries, matches_outputs_t& outputs, search_config_t config, predicate_t const& predicate,
     executor_t& executor, progress_ticks_t& ticks) noexcept {
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric,
                                                auto make_seeding) noexcept {
         // Each query turns into the metric's stored form in its thread's arena.
         auto query_of = [&](std::size_t query_index, thread_allocator_t const& allocator) noexcept {
-            return stored_query_in<kit_type_>(*allocator.arena, chars_at(queries, query_index), geometry.metric,
-                                              alphabet);
+            return stored_query_in<kit_type_>(*allocator.arena, chars_at(queries, query_index), metric_, alphabet);
         };
         return search_entries(index, queries.count(), make_metric, query_of, outputs, config, predicate, executor,
                               ticks, make_seeding);
     };
-    return with_seeded_sequence_metric<capability_k, cache_hints_t, std::string_view>(geometry, costs, spectrum,
-                                                                                      with_metric);
+    return with_seeded_sequence_metric<metric_, capability_k, cache_hints_t, std::string_view>(geometry, costs,
+                                                                                               spectrum, with_metric);
 }
 
 /** Every stored string is a query as it is read. */
-template <cpu_class_t cpu_class_>
-util::expected<util::sample_result_t> sequence_nvme_variant<cpu_class_>::sample(basic_sample_inputs_t inputs,
-                                                                                basic_sample_outputs_t outputs,
-                                                                                util::sample_config_t config,
-                                                                                executor_t& executor) noexcept {
+template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
+util::expected<util::sample_result_t> sequence_nvme_variant<metric_, cpu_class_>::sample(
+    basic_sample_inputs_t inputs, basic_sample_outputs_t outputs, util::sample_config_t config,
+    executor_t& executor) noexcept {
     auto with_metric = [&]<typename kit_type_>(std::type_identity<kit_type_>, auto make_metric,
                                                auto make_seeding) noexcept {
         auto query_of = [](us::sequence::codec_t::view_t stored, thread_allocator_t const&) noexcept {
@@ -660,22 +662,11 @@ util::expected<util::sample_result_t> sequence_nvme_variant<cpu_class_>::sample(
         return sample_entries(*this, make_metric, query_of, inputs, outputs, config, executor,
                               util::no_fixed_coordinates_t {}, make_seeding);
     };
-    return with_seeded_sequence_metric<capability_k, cache_hints_t, std::string_view>(geometry, costs, spectrum,
-                                                                                      with_metric);
+    return with_seeded_sequence_metric<metric_, capability_k, cache_hints_t, std::string_view>(geometry, costs,
+                                                                                               spectrum, with_metric);
 }
 
-/* The faces' members reading the kits, defined in @c src/sequence/vram_variants_nvidia.cpp. */
 #if USEARCH_ARCH_CUDA_
-
-extern template struct us::sequence::vram_nvidia_index<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_protein_alignment_k>>;
-extern template struct us::sequence::vram_nvidia_index<
-    sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_dna_overlap_k>>;
-extern template struct us::sequence::vram_nvidia_index<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_utf8_containment_k>>;
 
 /** A GPU containment or banded overlap index scores in the same fixed point as the RAM metric. */
 template <typename node_id_type_, typename kernels_type_>
@@ -968,18 +959,6 @@ struct sequence_vram_apple_variant {
 
 #if USEARCH_ARCH_ROCM_
 
-/*  The faces' members reading the kits, defined in @c src/sequence/vram_variants_amd.hip for its
- *  class. */
-extern template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_protein_alignment_k, hip_class_k>>;
-extern template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_dna_overlap_k, hip_class_k>>;
-extern template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_utf8_containment_k, hip_class_k>>;
-
 /** A GPU containment or banded overlap index scores in the same fixed point as the RAM metric. */
 template <typename node_id_type_, typename kernels_type_>
 inline constexpr usearch_distance_t distance_unit<us::sequence::vram_amd_index<
@@ -1115,69 +1094,68 @@ struct sequence_vram_amd_variant {
 
 #pragma region Sequence Bodies
 
-/** The sequence variants each class unit compiles: one per CPU class on the host and on storage,
- *  and one per metric on an NVIDIA, AMD or Apple GPU. */
+/** The variants of @p variant_template_ at @p class_, one per sequence metric @p mask_ keeps, in
+ *  the order of their C values; none for an empty mask. */
+template <template <usearch_sequence_metric_t, auto> typename variant_template_, auto class_, std::uint64_t mask_>
+struct kept_sequence_variants {
+    template <usearch_sequence_metric_t metric_>
+    using kept =
+        std::conditional_t<member_compiled(mask_, metric_), type_list<variant_template_<metric_, class_>>, type_list<>>;
+    using type = typename joined_type_lists<kept<usearch_sequence_metric_protein_alignment_k>,
+                                            kept<usearch_sequence_metric_dna_overlap_k>,
+                                            kept<usearch_sequence_metric_utf8_containment_k>>::type;
+};
+
+/** The sequence variants each class unit compiles: one per CPU class and kept metric on the host
+ *  and on storage, and one per kept metric on an NVIDIA, AMD or Apple GPU. */
 template <auto class_>
 struct sequence_variants_of<vendored_residency_t::ram_k, class_> {
-    using type = type_list<sequence_ram_variant<class_>>;
+    using type = typename kept_sequence_variants<sequence_ram_variant, class_, sequence_metrics_compiled_k>::type;
 };
 template <auto class_>
 struct sequence_variants_of<vendored_residency_t::nvme_k, class_> {
-    using type = type_list<sequence_nvme_variant<class_>>;
+    using type = typename kept_sequence_variants<sequence_nvme_variant, class_, sequence_metrics_compiled_k>::type;
 };
 #if USEARCH_ARCH_CUDA_ && USEARCH_TARGET_MONOVERSIONED
 template <auto class_>
 struct sequence_variants_of<vendored_residency_t::vram_nvidia_k, class_> {
-    using type = type_list<sequence_vram_nvidia_variant<usearch_sequence_metric_protein_alignment_k, class_>,
-                           sequence_vram_nvidia_variant<usearch_sequence_metric_dna_overlap_k, class_>,
-                           sequence_vram_nvidia_variant<usearch_sequence_metric_utf8_containment_k, class_>>;
+    using type =
+        typename kept_sequence_variants<sequence_vram_nvidia_variant, class_, sequence_metrics_compiled_k>::type;
 };
 #elif USEARCH_ARCH_CUDA_
 template <>
 struct sequence_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvidia_ampere_k> {
-    using type = type_list<
-        sequence_vram_nvidia_variant<usearch_sequence_metric_protein_alignment_k, gpu_class_t::nvidia_ampere_k>,
-        sequence_vram_nvidia_variant<usearch_sequence_metric_dna_overlap_k, gpu_class_t::nvidia_ampere_k>,
-        sequence_vram_nvidia_variant<usearch_sequence_metric_utf8_containment_k, gpu_class_t::nvidia_ampere_k>>;
+    using type = typename kept_sequence_variants<sequence_vram_nvidia_variant, gpu_class_t::nvidia_ampere_k,
+                                                 sequence_metrics_compiled_k>::type;
 };
 #endif
 #if USEARCH_ARCH_METAL_
 template <>
 struct sequence_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple_metal7_k> {
-    using type =
-        type_list<sequence_vram_apple_variant<usearch_sequence_metric_protein_alignment_k, gpu_class_t::apple_metal7_k>,
-                  sequence_vram_apple_variant<usearch_sequence_metric_dna_overlap_k, gpu_class_t::apple_metal7_k>,
-                  sequence_vram_apple_variant<usearch_sequence_metric_utf8_containment_k, gpu_class_t::apple_metal7_k>>;
+    using type = typename kept_sequence_variants<sequence_vram_apple_variant, gpu_class_t::apple_metal7_k,
+                                                 sequence_metrics_compiled_k>::type;
 };
 #endif
 #if USEARCH_ARCH_ROCM_ && USEARCH_TARGET_MONOVERSIONED
 template <auto class_>
 struct sequence_variants_of<vendored_residency_t::vram_amd_k, class_> {
-    using type = type_list<sequence_vram_amd_variant<usearch_sequence_metric_protein_alignment_k, class_>,
-                           sequence_vram_amd_variant<usearch_sequence_metric_dna_overlap_k, class_>,
-                           sequence_vram_amd_variant<usearch_sequence_metric_utf8_containment_k, class_>>;
+    using type = typename kept_sequence_variants<sequence_vram_amd_variant, class_, sequence_metrics_compiled_k>::type;
 };
 #elif USEARCH_ARCH_ROCM_
 template <>
 struct sequence_variants_of<vendored_residency_t::vram_amd_k, gpu_class_t::amd_cdna3_k> {
-    using type =
-        type_list<sequence_vram_amd_variant<usearch_sequence_metric_protein_alignment_k, gpu_class_t::amd_cdna3_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_dna_overlap_k, gpu_class_t::amd_cdna3_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_utf8_containment_k, gpu_class_t::amd_cdna3_k>>;
+    using type = typename kept_sequence_variants<sequence_vram_amd_variant, gpu_class_t::amd_cdna3_k,
+                                                 sequence_metrics_compiled_k>::type;
 };
 template <>
 struct sequence_variants_of<vendored_residency_t::vram_amd_k, gpu_class_t::amd_cdna4_k> {
-    using type =
-        type_list<sequence_vram_amd_variant<usearch_sequence_metric_protein_alignment_k, gpu_class_t::amd_cdna4_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_dna_overlap_k, gpu_class_t::amd_cdna4_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_utf8_containment_k, gpu_class_t::amd_cdna4_k>>;
+    using type = typename kept_sequence_variants<sequence_vram_amd_variant, gpu_class_t::amd_cdna4_k,
+                                                 sequence_metrics_compiled_k>::type;
 };
 template <>
 struct sequence_variants_of<vendored_residency_t::vram_amd_k, gpu_class_t::amd_cdna5_k> {
-    using type =
-        type_list<sequence_vram_amd_variant<usearch_sequence_metric_protein_alignment_k, gpu_class_t::amd_cdna5_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_dna_overlap_k, gpu_class_t::amd_cdna5_k>,
-                  sequence_vram_amd_variant<usearch_sequence_metric_utf8_containment_k, gpu_class_t::amd_cdna5_k>>;
+    using type = typename kept_sequence_variants<sequence_vram_amd_variant, gpu_class_t::amd_cdna5_k,
+                                                 sequence_metrics_compiled_k>::type;
 };
 #endif
 

@@ -148,9 +148,9 @@ type SequenceOptions struct {
 	GPUClassCeiling GPUClass
 }
 
-// DefaultSequenceOptions is a protein alignment index, with every optional field derived.
+// DefaultSequenceOptions is a UTF-8 containment index, with every optional field derived.
 func DefaultSequenceOptions() SequenceOptions {
-	return SequenceOptions{Metric: SequenceMetricProteinAlignment}
+	return SequenceOptions{Metric: SequenceMetricUTF8Containment}
 }
 
 // SequenceMetadata is the metric and geometry a checkpoint froze.

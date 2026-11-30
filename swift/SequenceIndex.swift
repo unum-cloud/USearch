@@ -19,6 +19,8 @@ import USearchC
 public struct SequenceMetric: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_sequence_metric_t
+    /// The number the library gives this metric, its bit in `sequenceMetricsCompiled()`.
+    public var code: UInt64 { UInt64(raw.rawValue) }
 
     /// No metric named - an unset field, refused by every constructor.
     public static let unknown = SequenceMetric(raw: usearch_sequence_metric_unknown_k)
@@ -104,9 +106,9 @@ public struct SequenceOptions: Sendable {
     /// The newest class dispatch may pick on the named devices; nil means no ceiling.
     public var gpuClassCeiling: GPUClass?
 
-    /// A protein alignment index, with every optional field derived.
+    /// A UTF-8 containment index, with every optional field derived.
     public init(
-        metric: SequenceMetric = .proteinAlignment,
+        metric: SequenceMetric = .utf8Containment,
         costs: SequenceCosts? = nil,
         connectivity: Int = 0,
         sketchBytes: Int = 0,

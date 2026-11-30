@@ -11,6 +11,8 @@
 #undef NDEBUG // ! A test's oracle must stay live in every build
 #include <fmt/format.h>
 
+#include <usearch_features.h> // `sequence_metrics_compiled_k` & kin - the members a build keeps
+
 #include "usearch/dense/vram_nvidia_index.cuh"
 
 #include "vram_index.cuh"
@@ -42,9 +44,13 @@ void run_vram_nvidia_cases(gpu_device_t const& device) {
     else
         run_test_case("run_vram_indexes_cases(gpu_vendor_t::nvidia_k)",
                       [] { return case_result_t::skipped(needs_dense_nvidia_class_k); });
-    test::sequence::run_sequence_vram_cases<cuda_executor_t>(device);
-    test::shapes::run_shapes_vram_cases<cuda_executor_t>(device);
-    test::geospatial::run_geospatial_vram_cases<cuda_executor_t>(device);
+    // Cells link against kept members' GPU kits; among shapes, only Chamfer and Hausdorff have any.
+    if constexpr (sequence_metrics_compiled_k != 0) test::sequence::run_sequence_vram_cases<cuda_executor_t>(device);
+    if constexpr (shapes_metric_compiled(usearch_shapes_metric_chamfer_k) ||
+                  shapes_metric_compiled(usearch_shapes_metric_hausdorff_k))
+        test::shapes::run_shapes_vram_cases<cuda_executor_t>(device);
+    if constexpr (geospatial_relations_compiled_k != 0)
+        test::geospatial::run_geospatial_vram_cases<cuda_executor_t>(device);
 }
 
 static bool const vram_nvidia_registered = (registered_suites({gpu_vendor_t::nvidia_k, &run_vram_nvidia_cases}), true);

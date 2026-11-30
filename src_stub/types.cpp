@@ -17,7 +17,10 @@
 #include <variant>   // `std::visit`
 #include <vector>    // `std::vector`
 
+#include <usearch_features.h> // `dense_dtypes_compiled_k` & kin - generated from `cmake/usearch_features.cmake`
+
 #include "usearch/types.h"
+#include "usearch/shapes_index.h" // `usearch_shapes_metric_chamfer_k` - the kinds the stand-in scores
 
 #include "lib.hpp"
 
@@ -128,6 +131,22 @@ void usearch_version(int* major, int* minor, int* patch) {
 char const* usearch_version_name(void) { return USEARCH_VERSION_NAME; }
 char const* usearch_capabilities_compiled(void) { return "serial"; }
 char const* usearch_capabilities_available(void) { return "serial"; }
+
+uint64_t usearch_dense_dtypes_compiled(void) { return dense_dtypes_compiled_k; }
+uint64_t usearch_sequence_metrics_compiled(void) { return sequence_metrics_compiled_k; }
+uint64_t usearch_geospatial_relations_compiled(void) { return geospatial_relations_compiled_k; }
+
+/** The stand-in scores Chamfer and Hausdorff alone, so every build leaves the transport kinds
+ *  out. */
+uint64_t usearch_shapes_metrics_compiled(void) {
+    return shapes_metrics_compiled_k & ((std::uint64_t {1} << usearch_shapes_metric_chamfer_k) |
+                                        (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k));
+}
+
+/** The widths of the stand-in's shapes indexes, none where it scores no shapes metric. */
+uint64_t usearch_shapes_dtypes_compiled(void) {
+    return usearch_shapes_metrics_compiled() ? shapes_dtypes_compiled_k : 0;
+}
 
 usearch_status_t usearch_outcome_wait(usearch_outcome_t* outcome) {
     if (!outcome) return usearch_status_invalid_argument_k;

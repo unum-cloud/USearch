@@ -94,7 +94,7 @@ export interface SequenceCosts {
 
 /** The scoring every sequence index freezes at initialization, whatever its residency. */
 export interface SequenceOptions {
-  /** What the sequences are and the score ranking them; defaults to `protein-alignment`. */
+  /** What the sequences are and the score ranking them; defaults to `utf8-containment`. */
   metric?: SequenceMetric;
   /** The costs to score by; absent for the metric's own, and refused for `utf8-containment`. */
   costs?: SequenceCosts;
@@ -753,7 +753,7 @@ export class SequenceIndex implements Disposable {
     return new SequenceIndex(
       indexSeal,
       compiled.CompiledSequenceIndex.initRam(
-        options.metric ?? SequenceMetric.ProteinAlignment,
+        options.metric ?? SequenceMetric.Utf8Containment,
         options.costs?.similarities,
         options.costs?.gap,
         options.connectivity,
@@ -774,7 +774,7 @@ export class SequenceIndex implements Disposable {
     return new SequenceIndex(
       indexSeal,
       compiled.CompiledSequenceIndex.initVram(
-        options.metric ?? SequenceMetric.ProteinAlignment,
+        options.metric ?? SequenceMetric.Utf8Containment,
         options.costs?.similarities,
         options.costs?.gap,
         options.connectivity,

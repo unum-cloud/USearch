@@ -6,10 +6,12 @@
  *      need nothing past each class's wavefront and lane shifts, so one unit serves every AMD
  *      class, compiled once per class it is kept for.
  *
- *  HIP-Clang compiles it host-only, where it defines the faces' members reading the kits and names
- *  each family's code object, linked in beside it; HIP-Clang compiles every
- *  @c vram_kernels_amd_<family>.hip device-only into those code objects, once per class.
+ *  HIP-Clang compiles it host-only, where its tables instantiate the faces of the kept metrics and
+ *  name each family's code object, linked in beside it; once per class, HIP-Clang compiles the
+ *  @c vram_kernels_amd_<family>.hip of every kept metric device-only into those code objects.
  */
+#include <bit> // `std::popcount` - a family's rank among the kept ones
+
 #include "sequence_specializations.cuh"
 
 /** The bounds of each family's code object, linked in as raw bytes, from the table CMake writes for
@@ -24,37 +26,21 @@ util::byte_t const* const* sequence_bundles() noexcept {
     else return sequence_amd_cdna3_bundles;
 }
 
-/** A family's code object: its pair of bounds in the table, the families in the order of their
- *  metrics. */
+/** A family's code object: its pair of bounds in the table, which holds the kept families alone in
+ *  the order of their metrics, so it sits at the rank of its metric among the kept ones; none for a
+ *  metric the build leaves out. */
 template <usearch_sequence_metric_t metric_, gpu_class_t gpu_class_>
 util::bytes_view_t sequence_amd_code_object<metric_, gpu_class_>::bytes() noexcept {
-    util::byte_t const* const* const bounds = sequence_bundles<gpu_class_>();
-    std::size_t const family = metric_ - usearch_sequence_metric_protein_alignment_k;
-    return {bounds[2 * family], bounds[2 * family + 1]};
+    if constexpr (!sequence_metric_compiled(metric_)) return {};
+    else {
+        util::byte_t const* const* const bounds = sequence_bundles<gpu_class_>();
+        std::size_t const family = std::popcount(sequence_metrics_compiled_k & ((std::uint64_t {1} << metric_) - 1));
+        return {bounds[2 * family], bounds[2 * family + 1]};
+    }
 }
 
+/*  The suite's sequence shards link every metric's accessor from another translation unit. */
 template struct sequence_amd_code_object<usearch_sequence_metric_protein_alignment_k, hip_class_k>;
-template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_protein_alignment_k, hip_class_k>>;
-template struct us::sequence::vram_amd_kits<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_protein_alignment_k, hip_class_k>>;
-
 template struct sequence_amd_code_object<usearch_sequence_metric_dna_overlap_k, hip_class_k>;
-template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_dna_overlap_k, hip_class_k>>;
-template struct us::sequence::vram_amd_kits<
-    sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_dna_overlap_k, hip_class_k>>;
-
 template struct sequence_amd_code_object<usearch_sequence_metric_utf8_containment_k, hip_class_k>;
-template struct us::sequence::vram_amd_index<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_utf8_containment_k, hip_class_k>>;
-template struct us::sequence::vram_amd_kits<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, hip_class_k>, util::u32_t,
-    sequence_amd_code_object<usearch_sequence_metric_utf8_containment_k, hip_class_k>>;
-
 template struct basic_class_tables<sequence_traits_t, vendored_residency_t::vram_amd_k, hip_class_k>;

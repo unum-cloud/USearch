@@ -179,6 +179,9 @@ comptime BINDING_MAJOR = 3
 comptime StaticText = def() thin abi("C") -> Optional[CString]
 """`usearch_version_name` and both capability getters: a static C string returned by value."""
 
+comptime CompiledMask = def() thin abi("C") -> UInt64
+"""The four getters of compiled members: a mask with one bit per member, by its code."""
+
 comptime VersionOf = def(
     Pointer[c_int, MutAnyOrigin], Pointer[c_int, MutAnyOrigin], Pointer[c_int, MutAnyOrigin]
 ) thin abi("C") -> None
@@ -218,6 +221,16 @@ struct Symbols:
     """`usearch_capabilities_compiled`."""
     var capabilities_available: StaticText
     """`usearch_capabilities_available`."""
+    var dense_dtypes_compiled: CompiledMask
+    """`usearch_dense_dtypes_compiled`."""
+    var shapes_metrics_compiled: CompiledMask
+    """`usearch_shapes_metrics_compiled`."""
+    var shapes_dtypes_compiled: CompiledMask
+    """`usearch_shapes_dtypes_compiled`."""
+    var sequence_metrics_compiled: CompiledMask
+    """`usearch_sequence_metrics_compiled`."""
+    var geospatial_relations_compiled: CompiledMask
+    """`usearch_geospatial_relations_compiled`."""
 
     var outcome_wait: OutcomeStatus
     """`usearch_outcome_wait`."""
@@ -561,6 +574,11 @@ struct Symbols:
         self.version_name = _resolve[StaticText](handle, "usearch_version_name")
         self.capabilities_compiled = _resolve[StaticText](handle, "usearch_capabilities_compiled")
         self.capabilities_available = _resolve[StaticText](handle, "usearch_capabilities_available")
+        self.dense_dtypes_compiled = _resolve[CompiledMask](handle, "usearch_dense_dtypes_compiled")
+        self.shapes_metrics_compiled = _resolve[CompiledMask](handle, "usearch_shapes_metrics_compiled")
+        self.shapes_dtypes_compiled = _resolve[CompiledMask](handle, "usearch_shapes_dtypes_compiled")
+        self.sequence_metrics_compiled = _resolve[CompiledMask](handle, "usearch_sequence_metrics_compiled")
+        self.geospatial_relations_compiled = _resolve[CompiledMask](handle, "usearch_geospatial_relations_compiled")
 
         self.outcome_wait = _resolve[OutcomeStatus](handle, "usearch_outcome_wait")
         self.outcome_status = _resolve[OutcomeStatus](handle, "usearch_outcome_status")
@@ -826,6 +844,48 @@ struct Library(ImplicitlyCopyable):
             A comma-separated list of capability names.
         """
         return text_at(self.symbols().capabilities_available())
+
+    def dense_dtypes_compiled(self) -> UInt64:
+        """The dense storage kinds this build of the engine was compiled with; every other kind is refused
+        with `UNSUPPORTED`.
+
+        Returns:
+            A mask with bit `n` set for the `ScalarKind` of code `n`.
+        """
+        return self.symbols().dense_dtypes_compiled()
+
+    def shapes_metrics_compiled(self) -> UInt64:
+        """The shapes metrics this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `ShapesMetric` of code `n`; zero when the build leaves shapes out.
+        """
+        return self.symbols().shapes_metrics_compiled()
+
+    def shapes_dtypes_compiled(self) -> UInt64:
+        """The shapes storage widths this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `ScalarKind` of code `n`; zero when the build leaves shapes out.
+        """
+        return self.symbols().shapes_dtypes_compiled()
+
+    def sequence_metrics_compiled(self) -> UInt64:
+        """The sequence metrics this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `SequenceMetric` of code `n`; zero when the build leaves sequences out.
+        """
+        return self.symbols().sequence_metrics_compiled()
+
+    def geospatial_relations_compiled(self) -> UInt64:
+        """The geospatial relations this build of the engine was compiled with.
+
+        Returns:
+            A mask with bit `n` set for the `GeospatialRelation` of code `n`; zero when the build leaves
+            geospatial indexes out.
+        """
+        return self.symbols().geospatial_relations_compiled()
 
     def status_name(self, status: Status) -> String:
         """The engine's spelling of a status, "unrecognized" for a code it does not name. Calls `usearch_status_name`.

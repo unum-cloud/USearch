@@ -171,6 +171,10 @@ static void expect_poses_round_trip(handle<shapes_verbs_t>& index, std::string c
  *  alone, the alignments refusing at open. */
 static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes_metadata_t geometry,
                                         util::u64_t seed) {
+    if (!kept_in(usearch_shapes_metrics_compiled(), geometry.metric))
+        return case_result_t::skipped("built without the metric in USEARCH_SHAPES_METRICS");
+    if (!kept_in(usearch_shapes_dtypes_compiled(), geometry.quantization))
+        return case_result_t::skipped("built without the width in USEARCH_SHAPES_DTYPES");
     bool const point_set = geometry.metric == usearch_shapes_metric_chamfer_k ||
                            geometry.metric == usearch_shapes_metric_hausdorff_k;
     if (cell.residency == usearch_residency_vram_k && !point_set)
@@ -212,6 +216,60 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     return {};
 }
 
+/** Every kind the build leaves out is refused as unsupported by an init on either residency,
+ *  before any device is asked. */
+static case_result_t test_shapes_metrics_left_out() {
+    std::uint64_t const compiled = usearch_shapes_metrics_compiled();
+    bool left_out = false;
+    for (usearch_shapes_metric_t const metric :
+         {usearch_shapes_metric_chamfer_k, usearch_shapes_metric_hausdorff_k,
+          usearch_shapes_metric_gromov_wasserstein_k, usearch_shapes_metric_wasserstein_procrustes_k}) {
+        if (kept_in(compiled, metric)) continue;
+        left_out = true;
+        usearch_shapes_metadata_t const geometry {metric, usearch_scalar_f16_k, 0, 0};
+        shapes_verbs_t::index_t index = nullptr;
+        usearch_outcome_t outcome {};
+        shapes_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        std::int32_t const device = 0;
+        shapes_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+    }
+    return left_out ? case_result_t {} : case_result_t::skipped("built with every shapes metric");
+}
+
+/** Every storage width the build leaves out is refused as unsupported by an init on either
+ *  residency, before any device is asked, even under a kept metric. */
+static case_result_t test_shapes_dtypes_left_out() {
+    usearch_shapes_metric_t metric = usearch_shapes_metric_unknown_k;
+    for (usearch_shapes_metric_t const candidate :
+         {usearch_shapes_metric_chamfer_k, usearch_shapes_metric_hausdorff_k,
+          usearch_shapes_metric_gromov_wasserstein_k, usearch_shapes_metric_wasserstein_procrustes_k})
+        if (metric == usearch_shapes_metric_unknown_k && kept_in(usearch_shapes_metrics_compiled(), candidate))
+            metric = candidate;
+    if (metric == usearch_shapes_metric_unknown_k)
+        return case_result_t::skipped("built without a shapes metric in USEARCH_SHAPES_METRICS");
+    std::uint64_t const compiled = usearch_shapes_dtypes_compiled();
+    bool left_out = false;
+    for (usearch_scalar_t const quantization : {usearch_scalar_f16_k, usearch_scalar_f32_k}) {
+        if (kept_in(compiled, quantization)) continue;
+        left_out = true;
+        usearch_shapes_metadata_t const geometry {metric, quantization, 0, 0};
+        shapes_verbs_t::index_t index = nullptr;
+        usearch_outcome_t outcome {};
+        shapes_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        std::int32_t const device = 0;
+        shapes_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+    }
+    return left_out ? case_result_t {} : case_result_t::skipped("built with every shapes width");
+}
+
 /** A VRAM index's exact scan under the Chamfer distance scores as the same index reloaded on RAM
  *  scans it, within the quantization's band. */
 static void test_shapes_device_scan(sweep_cell_t const& cell, util::u64_t seed) {
@@ -240,6 +298,8 @@ void run_shapes_abi_cases() {
     constexpr std::array<std::string_view, 4> metric_names_k {"chamfer", "hausdorff", "gromov-wasserstein",
                                                               "wasserstein-procrustes"};
     run_test_case("test_metric_names<shapes_verbs_t>", test_metric_names<shapes_verbs_t>);
+    run_test_case("test_shapes_metrics_left_out", test_shapes_metrics_left_out);
+    run_test_case("test_shapes_dtypes_left_out", test_shapes_dtypes_left_out);
     for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
         // The best class sweeps every metric, and a class set as the ceiling the first.
         std::size_t const metrics_count = cell.cpu_class == usearch_cpu_class_unknown_k ? metrics_k.size() : 1;
@@ -254,6 +314,14 @@ void run_shapes_abi_cases() {
         if (cell.residency != usearch_residency_vram_k || cell.cpu_class != usearch_cpu_class_unknown_k) continue;
         std::string const scan_label = fmt::format("test_shapes_device_scan({}, {})", constant_of(cell.cpu_class),
                                                    cell.shards);
+        if (!kept_in(usearch_shapes_metrics_compiled(), usearch_shapes_metric_chamfer_k)) {
+            run_test_case(scan_label.c_str(), skip_left_out, "built without chamfer in USEARCH_SHAPES_METRICS");
+            continue;
+        }
+        if (!kept_in(usearch_shapes_dtypes_compiled(), usearch_scalar_f16_k)) {
+            run_test_case(scan_label.c_str(), skip_left_out, "built without f16 in USEARCH_SHAPES_DTYPES");
+            continue;
+        }
         run_test_case(scan_label.c_str(), test_shapes_device_scan, cell,
                       stream_key(test_run.settings.seed, fmt::format("shapes {} device-scan", name_of(cell))));
     }

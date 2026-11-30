@@ -50,18 +50,18 @@ constexpr nk_kernel_kind_t kernel_of(usearch_shapes_metric_t metric) noexcept {
     }
 }
 
-/** A factory of @p metric_type_ under @p metric over a thread's arena. */
+/** A factory of @p metric_type_ over a thread's arena. */
 template <typename metric_type_>
-auto shapes_metric_factory(usearch_shapes_metric_t metric) noexcept {
-    return [kernel = kernel_of(metric)](thread_allocator_t const& allocator, std::size_t) noexcept {
-        return util::expected<metric_type_> {metric_type_ {kernel, allocator}, util::status_code_t::success_k};
-    };
-}
+struct shapes_metric_factory {
+    util::expected<metric_type_> operator()(thread_allocator_t const& allocator, std::size_t) const noexcept {
+        return {metric_type_ {allocator}, util::status_code_t::success_k};
+    }
+};
 
-/** One shapes alternative: the basic shards over packs of @p scalar_type_, the kind they score
- *  with, and the kits @p cpu_class_ picks; verbs defined below the class, like the sequence ones.
- *  Checkpoints and refinements serve an index of one shard. */
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+/** One shapes alternative: the basic shards over packs of @p scalar_type_, the kind @p metric_ they
+ *  score with, and the kits @p cpu_class_ picks; verbs defined below the class, like the sequence
+ *  ones. Checkpoints and refinements serve an index of one shard. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 struct shapes_ram_variant {
     using executor_t = util::ram_executor<fu::pool_t>;
     template <typename word_type_>
@@ -75,9 +75,10 @@ struct shapes_ram_variant {
     using index_t = basic::ram_indexes<shard_t>;
     using value_t = typename shard_t::value_t;
     using codec_t = us::shapes::codec<kit_t>;
-    using metric_t = us::shapes::shapes_metric<kit_t, thread_allocator_t>;
+    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t>;
     using refine_plan_t = typename index_t::refine_plan_t;
     using reshard_plan_t = typename index_t::reshard_plan_t;
+    static constexpr usearch_shapes_metric_t metric_k = metric_;
     static constexpr cpu_class_t cpu_class_k = cpu_class_;
     static constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
 
@@ -201,8 +202,8 @@ util::status_t pack_entry(counted_tape_t const& tape, std::size_t entry, std::si
     return util::status_code_t::success_k;
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> shapes_ram_variant<scalar_type_, cpu_class_>::insert(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::insert(
     usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config, executor_t& executor,
     progress_ticks_t& ticks) noexcept {
     std::size_t const connectivity = geometry.connectivity;
@@ -212,15 +213,14 @@ util::expected<traversal_stats_t> shapes_ram_variant<scalar_type_, cpu_class_>::
     };
     std::size_t const expansion = config.expansion_factor ? config.expansion_factor : connectivity * 2;
     auto const [inserted, insert_status] = insert_entries(index, keys, shapes, connectivity, expansion,
-                                                          shapes_metric_factory<metric_t>(geometry.metric), build,
-                                                          ticks, executor);
+                                                          shapes_metric_factory<metric_t> {}, build, ticks, executor);
     if (succeeded(insert_status))
         atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
     return {inserted, insert_status};
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> shapes_ram_variant<scalar_type_, cpu_class_>::search(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::search(
     counted_tape_t queries, usearch_matches_view_t const* hints, matches_outputs_t& outputs, search_config_t config,
     predicate_t const& predicate, executor_t& executor, progress_ticks_t& ticks) noexcept {
     using query_t = nk::shapes_packed<scalar_type_,
@@ -234,31 +234,30 @@ util::expected<traversal_stats_t> shapes_ram_variant<scalar_type_, cpu_class_>::
             return packed;
         return answer(query);
     };
-    return search_entries(index, queries.count(), geometry.connectivity,
-                          shapes_metric_factory<metric_t>(geometry.metric), query_of, outputs, config, predicate,
-                          executor, ticks, hints);
+    return search_entries(index, queries.count(), geometry.connectivity, shapes_metric_factory<metric_t> {}, query_of,
+                          outputs, config, predicate, executor, ticks, hints);
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<util::sample_result_t> shapes_ram_variant<scalar_type_, cpu_class_>::sample(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<util::sample_result_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::sample(
     basic_sample_inputs_t inputs, basic_sample_outputs_t outputs, util::sample_config_t config,
     executor_t& executor) noexcept {
-    return sample_entries(index, geometry.connectivity, shapes_metric_factory<metric_t>(geometry.metric), inputs,
-                          outputs, config, executor);
+    return sample_entries(index, geometry.connectivity, shapes_metric_factory<metric_t> {}, inputs, outputs, config,
+                          executor);
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 template <typename plan_type_>
-util::status_t shapes_ram_variant<scalar_type_, cpu_class_>::drive(plan_type_& plan, executor_t& executor,
-                                                                   progress_ticks_t& ticks) noexcept {
-    auto [scratch, prepare_status] = prepare_refinement<shard_t>(
-        plan, geometry.connectivity, shapes_metric_factory<metric_t>(geometry.metric), executor);
+util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::drive(plan_type_& plan, executor_t& executor,
+                                                                            progress_ticks_t& ticks) noexcept {
+    auto [scratch, prepare_status] = prepare_refinement<shard_t>(plan, geometry.connectivity,
+                                                                 shapes_metric_factory<metric_t> {}, executor);
     if (failed(prepare_status)) return prepare_status;
     return drive_refinement(plan, scratch, basic::keep_diverse_t {geometry.connectivity}, ticks, executor);
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::status_t shapes_ram_variant<scalar_type_, cpu_class_>::export_points(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::export_points(
     value_t const& value, nk_dtype_t dtype, void* output, thread_allocator_t const& scratch) const noexcept {
     if (value.empty()) return util::status_code_t::success_k;
     std::size_t const elements = value.max_points() * 3;
@@ -288,17 +287,19 @@ util::status_t with_shapes_provenance(shapes_geometry_t const& geometry, write_t
     return write(config);
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 template <typename checkpoint_type_>
-util::status_t shapes_ram_variant<scalar_type_, cpu_class_>::save(checkpoint_type_ checkpoint, executor_t& executor,
-                                                                  progress_ticks_t& ticks) noexcept {
+util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::save(checkpoint_type_ checkpoint,
+                                                                           executor_t& executor,
+                                                                           progress_ticks_t& ticks) noexcept {
     return with_shapes_provenance(geometry, [&](util::save_config_t const& config) noexcept {
         return basic::save(index, checkpoint, codec_t {}, executor, config, token_of(geometry.metric), ticks);
     });
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<std::size_t> shapes_ram_variant<scalar_type_, cpu_class_>::storage_requirements() const noexcept {
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<std::size_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::storage_requirements()
+    const noexcept {
     std::size_t required = 0;
     util::status_t const sized = with_shapes_provenance(geometry, [&](util::save_config_t const& config) noexcept {
         auto const [bytes, bytes_status] = basic::storage_requirements(index, codec_t {}, config,
@@ -309,10 +310,11 @@ util::expected<std::size_t> shapes_ram_variant<scalar_type_, cpu_class_>::storag
     return {required, sized};
 }
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 template <typename checkpoint_type_>
-util::status_t shapes_ram_variant<scalar_type_, cpu_class_>::load(checkpoint_type_ checkpoint, executor_t& executor,
-                                                                  progress_ticks_t& ticks) noexcept {
+util::status_t shapes_ram_variant<metric_, scalar_type_, cpu_class_>::load(checkpoint_type_ checkpoint,
+                                                                           executor_t& executor,
+                                                                           progress_ticks_t& ticks) noexcept {
     if (util::status_t const loaded = basic::load(index, checkpoint, codec_t {}, executor, util::load_config_t {},
                                                   ticks);
         failed(loaded))
@@ -325,9 +327,9 @@ util::status_t shapes_ram_variant<scalar_type_, cpu_class_>::load(checkpoint_typ
 
 /** One shapes alternative on block storage: the basic NVMe index over the clouds of @p scalar_type_
  *  a RAM variant saved, read-only, each shape its points as saved, scored with the RAM variant's
- *  metric and the kits @p cpu_class_ picks. Its verbs are instantiated in the class's unit, as the
- *  RAM variant's are. */
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+ *  kind @p metric_ and the kits @p cpu_class_ picks. Its verbs are instantiated in the class's
+ *  unit, as the RAM variant's are. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 struct shapes_nvme_variant {
     using executor_t = nvme_executor_t;
     template <typename word_type_>
@@ -335,10 +337,11 @@ struct shapes_nvme_variant {
     using scalar_t = scalar_type_;
     using kit_t = typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(cpu_class_)>::kit_t;
     using codec_t = us::shapes::codec<kit_t>;
-    using metric_t = us::shapes::shapes_metric<kit_t, thread_allocator_t>;
+    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t>;
     using index_t = basic::nvme_indexes<codec_t, util::uuid128_t, util::u32_t, typename kit_t::distance_t,
                                         default_io_queue_t, fu::pool_t, row_kit_of<cpu_class_>,
                                         atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>>;
+    static constexpr usearch_shapes_metric_t metric_k = metric_;
     static constexpr cpu_class_t cpu_class_k = cpu_class_;
     static constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
 
@@ -385,8 +388,8 @@ struct shapes_nvme_variant {
                                                  util::sample_config_t config, executor_t& executor) noexcept;
 };
 
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> shapes_nvme_variant<scalar_type_, cpu_class_>::search(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<traversal_stats_t> shapes_nvme_variant<metric_, scalar_type_, cpu_class_>::search(
     counted_tape_t queries, matches_outputs_t& outputs, search_config_t config, predicate_t const& predicate,
     executor_t& executor, progress_ticks_t& ticks) noexcept {
     using query_t = nk::shapes_packed<scalar_type_,
@@ -397,14 +400,14 @@ util::expected<traversal_stats_t> shapes_nvme_variant<scalar_type_, cpu_class_>:
                                                                       scratch, scratch);
         return util::expected<query_t> {std::move(query), packed};
     };
-    return search_entries(index, queries.count(), shapes_metric_factory<metric_t>(geometry.metric), query_of, outputs,
-                          config, predicate, executor, ticks);
+    return search_entries(index, queries.count(), shapes_metric_factory<metric_t> {}, query_of, outputs, config,
+                          predicate, executor, ticks);
 }
 
 /** Packs each stored cloud into a query as a search packs a tape entry, its points already in the
  *  stored scalar. */
-template <nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
-util::expected<util::sample_result_t> shapes_nvme_variant<scalar_type_, cpu_class_>::sample(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
+util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_, cpu_class_>::sample(
     basic_sample_inputs_t inputs, basic_sample_outputs_t outputs, util::sample_config_t config,
     executor_t& executor) noexcept {
     using query_t = nk::shapes_packed<scalar_type_,
@@ -417,8 +420,7 @@ util::expected<util::sample_result_t> shapes_nvme_variant<scalar_type_, cpu_clas
                                                                       scratch);
         return util::expected<query_t> {std::move(query), packed};
     };
-    return sample_entries(*this, shapes_metric_factory<metric_t>(geometry.metric), query_of, inputs, outputs, config,
-                          executor);
+    return sample_entries(*this, shapes_metric_factory<metric_t> {}, query_of, inputs, outputs, config, executor);
 }
 
 #if USEARCH_ARCH_CUDA_
@@ -1039,43 +1041,71 @@ util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_clas
 
 #pragma region Shapes Bodies
 
-/** The shapes variants each class unit compiles: one per CPU class and stored scalar on the host
- *  and on storage, and one per stored scalar a GPU class's kits serve. */
+/** Of @p f32_variant_ and @p f16_variant_, the ones whose scalar @c USEARCH_SHAPES_DTYPES keeps,
+ *  f32 first. */
+template <typename f32_variant_, typename f16_variant_>
+using kept_shapes_widths = typename joined_type_lists<
+    std::conditional_t<shapes_dtype_compiled(usearch_scalar_f32_k), type_list<f32_variant_>, type_list<>>,
+    std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k), type_list<f16_variant_>, type_list<>>>::type;
+
+/** The variants of @p variant_template_ at @p class_, one per kept scalar of every shapes kind
+ *  @p mask_ keeps that a CPU kit walks, in the order of their C values; none for an empty mask. */
+template <template <usearch_shapes_metric_t, typename, auto> typename variant_template_, auto class_,
+          std::uint64_t mask_>
+struct kept_shapes_variants {
+    template <usearch_shapes_metric_t metric_>
+    using kept = std::conditional_t<member_compiled(mask_, metric_),
+                                    kept_shapes_widths<variant_template_<metric_, nk::f32_t, class_>,
+                                                       variant_template_<metric_, nk::f16_t, class_>>,
+                                    type_list<>>;
+    using type =
+        typename joined_type_lists<kept<usearch_shapes_metric_chamfer_k>, kept<usearch_shapes_metric_hausdorff_k>,
+                                   kept<usearch_shapes_metric_gromov_wasserstein_k>,
+                                   kept<usearch_shapes_metric_wasserstein_procrustes_k>>::type;
+};
+
+/** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
+ *  the host and on storage, and one per stored scalar a GPU class's kits serve. */
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::ram_k, class_> {
-    using type = type_list<shapes_ram_variant<nk::f32_t, class_>, shapes_ram_variant<nk::f16_t, class_>>;
+    using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k>::type;
 };
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::nvme_k, class_> {
-    using type = type_list<shapes_nvme_variant<nk::f32_t, class_>, shapes_nvme_variant<nk::f16_t, class_>>;
+    using type = typename kept_shapes_variants<shapes_nvme_variant, class_, shapes_metrics_compiled_k>::type;
 };
 #if USEARCH_ARCH_CUDA_ && USEARCH_TARGET_MONOVERSIONED
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, class_> {
-    using type =
-        type_list<shapes_vram_nvidia_variant<nk::f32_t, class_>, shapes_vram_nvidia_variant<nk::f16_t, class_>>;
+    using type = kept_shapes_widths<shapes_vram_nvidia_variant<nk::f32_t, class_>,
+                                    shapes_vram_nvidia_variant<nk::f16_t, class_>>;
 };
 #elif USEARCH_ARCH_CUDA_
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvidia_blackwell_k> {
-    using type = type_list<shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_blackwell_k>>;
+    using type = std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
+                                    type_list<shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_blackwell_k>>,
+                                    type_list<>>;
 };
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvidia_ampere_k> {
-    using type = type_list<shapes_vram_nvidia_variant<nk::f32_t, gpu_class_t::nvidia_ampere_k>,
-                           shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_ampere_k>>;
+    using type = kept_shapes_widths<shapes_vram_nvidia_variant<nk::f32_t, gpu_class_t::nvidia_ampere_k>,
+                                    shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_ampere_k>>;
 };
 #endif
 #if USEARCH_ARCH_METAL_
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple_metal7_k> {
-    using type = type_list<shapes_vram_apple_variant<nk::f16_t, gpu_class_t::apple_metal7_k>>;
+    using type =
+        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
+                           type_list<shapes_vram_apple_variant<nk::f16_t, gpu_class_t::apple_metal7_k>>, type_list<>>;
 };
 #endif
 #if USEARCH_ARCH_ROCM_
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::vram_amd_k, class_> {
-    using type = type_list<shapes_vram_amd_variant<nk::f32_t, class_>, shapes_vram_amd_variant<nk::f16_t, class_>>;
+    using type =
+        kept_shapes_widths<shapes_vram_amd_variant<nk::f32_t, class_>, shapes_vram_amd_variant<nk::f16_t, class_>>;
 };
 #endif
 

@@ -17,7 +17,7 @@ from operator import attrgetter
 import numpy as np
 import numpy.typing as npt
 import pytest
-from base import stream_key
+from base import built_without, requires_member, stream_key
 
 from usearch import (
     Arena,
@@ -48,7 +48,17 @@ from usearch import (
 )
 from usearch.keys import keys_to_integers
 
-MODALITIES = [SequenceIndex, ShapesIndex, GeospatialIndex]
+DEFAULTS = {
+    SequenceIndex: SequenceMetric.UTF8_CONTAINMENT,
+    ShapesIndex: ShapesMetric.CHAMFER,
+    GeospatialIndex: GeospatialRelation,
+}
+"""What each modality's bare `init_ram()` needs the build to hold: its default metric, or any geospatial relation."""
+
+MODALITIES = [
+    pytest.param(modality, marks=requires_member(member), id=modality.__name__) for modality, member in DEFAULTS.items()
+]
+"""Every modality, each skipped where the build cannot serve its bare `init_ram()`."""
 
 PLANS = {
     SequenceIndex: (SequenceRefinePlan, SequenceReshardPlan),
@@ -85,7 +95,7 @@ def build(modality: type, count: int, executor, *, first_key: int = 0, seed: int
     return index
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", list(DEFAULTS), ids=attrgetter("__name__"))
 def test_direct_construction_of_a_modality_is_refused(modality: type):
     """No modality is built by calling its type, only through its factories."""
     with pytest.raises(TypeError):
@@ -95,11 +105,25 @@ def test_direct_construction_of_a_modality_is_refused(modality: type):
 @pytest.mark.parametrize(
     ("index", "description"),
     [
-        (lambda: SequenceIndex.init_ram(), SequenceIndexDescription),
-        (lambda: ShapesIndex.init_ram(ShapesMetric.HAUSDORFF), ShapesIndexDescription),
-        (lambda: GeospatialIndex.init_ram(), GeospatialIndexDescription),
+        pytest.param(
+            lambda: SequenceIndex.init_ram(),
+            SequenceIndexDescription,
+            marks=requires_member(SequenceMetric.UTF8_CONTAINMENT),
+            id="SequenceIndex",
+        ),
+        pytest.param(
+            lambda: ShapesIndex.init_ram(ShapesMetric.HAUSDORFF),
+            ShapesIndexDescription,
+            marks=requires_member(ShapesMetric.HAUSDORFF),
+            id="ShapesIndex",
+        ),
+        pytest.param(
+            lambda: GeospatialIndex.init_ram(),
+            GeospatialIndexDescription,
+            marks=requires_member(GeospatialRelation),
+            id="GeospatialIndex",
+        ),
     ],
-    ids=["SequenceIndex", "ShapesIndex", "GeospatialIndex"],
 )
 def test_init_ram_starts_empty(index, description: type):
     """A fresh host index describes itself as empty, on a CPU class, with its frozen settings."""
@@ -111,12 +135,31 @@ def test_init_ram_starts_empty(index, description: type):
     assert described.gpu_class is None
 
 
+@requires_member(SequenceMetric.DNA_OVERLAP)
+@requires_member(ShapesMetric.HAUSDORFF)
 def test_init_ram_keeps_the_metric():
     """The metric a sequence or shapes index froze reads back as the enum it was given."""
     metadata = SequenceIndex.init_ram(SequenceMetric.DNA_OVERLAP).describe().metadata
     assert metadata.metric is SequenceMetric.DNA_OVERLAP
     assert metadata.classes == 4
     assert ShapesIndex.init_ram(ShapesMetric.HAUSDORFF).describe().metadata.metric is ShapesMetric.HAUSDORFF
+
+
+@pytest.mark.parametrize(
+    "modality",
+    [
+        pytest.param(
+            modality,
+            id=modality.__name__,
+            marks=pytest.mark.skipif(built_without(member) is None, reason="built with the default member"),
+        )
+        for modality, member in DEFAULTS.items()
+    ],
+)
+def test_init_ram_without_the_default_member_is_unsupported(modality: type):
+    """A build leaving out what a bare `init_ram()` needs refuses it as unsupported, never as an unknown kind."""
+    with pytest.raises(UnsupportedError):
+        modality.init_ram()
 
 
 def test_modality_enums_carry_the_library_spellings():
@@ -130,7 +173,7 @@ def test_modality_enums_carry_the_library_spellings():
         assert {member.name for member in enum} == {name.upper().replace("-", "_") for name in spelled.split()}
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", list(DEFAULTS), ids=attrgetter("__name__"))
 def test_init_vram_surfaces_the_library_status(modality: type):
     """A VRAM index either opens on a GPU or raises the status the library answered, never one of the binding's."""
     try:
@@ -144,6 +187,7 @@ def test_init_vram_surfaces_the_library_status(modality: type):
     assert status not in (Status.SUCCESS, Status.DEFERRED)
 
 
+@requires_member(SequenceMetric.UTF8_CONTAINMENT)
 def test_sequence_search_finds_the_inserted_entry():
     """Every sequence searched for comes back first under its own key, at distance zero."""
     index = SequenceIndex.init_ram()
@@ -163,6 +207,7 @@ def nucleotide_similarities(match: int, near: int) -> npt.NDArray[np.int8]:
     return similarities
 
 
+@requires_member(SequenceMetric.DNA_OVERLAP)
 def test_sequence_overlap_scores_the_reverse_complement():
     """A query that is the reverse complement of a read finds that read first, at distance zero."""
     index = SequenceIndex.init_ram(SequenceMetric.DNA_OVERLAP)
@@ -173,6 +218,7 @@ def test_sequence_overlap_scores_the_reverse_complement():
     assert np.asarray(matches.distances)[0, 0] == 0
 
 
+@requires_member(SequenceMetric.PROTEIN_ALIGNMENT)
 def test_sequence_alignment_ranks_by_similarities():
     """Under similarities where `A` and `G` are near, an `A` to `G` substitution ranks above an `A` to `C` one."""
     index = SequenceIndex.init_ram(SequenceMetric.PROTEIN_ALIGNMENT, similarities=nucleotide_similarities(4, 3), gap=4)
@@ -183,6 +229,7 @@ def test_sequence_alignment_ranks_by_similarities():
     assert distances[0] < distances[1]
 
 
+@requires_member(SequenceMetric.UTF8_CONTAINMENT)
 def test_sequence_containment_finds_the_holding_text():
     """A substring of one entry finds that entry first, whatever its case, and takes no costs."""
     index = SequenceIndex.init_ram(SequenceMetric.UTF8_CONTAINMENT)
@@ -196,6 +243,7 @@ def test_sequence_containment_finds_the_holding_text():
         SequenceIndex.init_ram(SequenceMetric.UTF8_CONTAINMENT, similarities=nucleotide_similarities(2, 0), gap=2)
 
 
+@requires_member(ShapesMetric.CHAMFER)
 def test_shapes_search_finds_the_inserted_entry(seed: int):
     """Shapes of different point counts share one batch, and each finds itself first."""
     generator = np.random.default_rng(seed)
@@ -208,6 +256,7 @@ def test_shapes_search_finds_the_inserted_entry(seed: int):
     assert keys_to_integers(np.asarray(matches.keys)[0]).tolist() == [3]
 
 
+@requires_member(GeospatialRelation.NEAR)
 def test_geospatial_search_finds_the_inserted_entry():
     """An observation searched for comes back first, at zero chord metres."""
     batch = observations([48.8566, 52.52, 40.7128], [2.3522, 13.405, -74.006])
@@ -219,6 +268,7 @@ def test_geospatial_search_finds_the_inserted_entry():
     assert np.asarray(matches.distances)[0, 0] == 0
 
 
+@requires_member(GeospatialRelation.NEAR)
 def test_geospatial_within_reports_only_the_entries_inside_the_radius():
     """Two observations a kilometre apart fall inside a two-kilometre radius, and a far one does not."""
     batch = observations([48.8566, 48.8656, 52.52], [2.3522, 2.3522, 13.405])
@@ -232,7 +282,7 @@ def test_geospatial_within_reports_only_the_entries_inside_the_radius():
 # region Refinement
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_refine_reports_a_round_over_every_entry(modality: type, executor, seed: int):
     """A round reports what it did, its closing audit judging every entry, and leaves each entry findable."""
     index = build(modality, 64, executor, seed=seed)
@@ -244,7 +294,7 @@ def test_refine_reports_a_round_over_every_entry(modality: type, executor, seed:
     assert 17 in index
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_modality_refine_plan_resumes_and_finishes(modality: type, executor, seed: int):
     """A plan keeps a stopped round live for the next call, and the receiver closes it once, with the whole plan's
     report."""
@@ -261,7 +311,7 @@ def test_modality_refine_plan_resumes_and_finishes(modality: type, executor, see
         index.on(executor).refine_plan_finish(plan)
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_refine_plan_needs_an_executor(modality: type):
     """A plan lives across calls on one executor, so a call on the calling thread cannot open one."""
     index = modality.init_ram()
@@ -274,7 +324,7 @@ def test_refine_plan_needs_an_executor(modality: type):
 # region Composition
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_modality_reshard_gathers_every_source_into_the_target(modality: type, executor, seed: int):
     """Several sources into one target gather every entry there, and the other sources end empty and live."""
     first = build(modality, 32, executor, seed=seed)
@@ -288,7 +338,7 @@ def test_modality_reshard_gathers_every_source_into_the_target(modality: type, e
     assert [len(donor) for donor in donors] == [0, 0]
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_reshard_cuts_one_source_into_several_targets(modality: type, executor, seed: int):
     """One source into several targets cuts it between them, and the source stays live but empty."""
     source = build(modality, 64, executor, seed=seed)
@@ -300,7 +350,7 @@ def test_reshard_cuts_one_source_into_several_targets(modality: type, executor, 
     assert len(source) == 0
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_reshard_cut_runs_through_a_plan_and_a_deferred_finish(modality: type, executor, seed: int):
     """A cut a stop interrupts keeps every entry moved, the next call naming the plan ends its rounds, and a deferred
     receiver closes it."""
@@ -316,7 +366,7 @@ def test_reshard_cut_runs_through_a_plan_and_a_deferred_finish(modality: type, e
     assert isinstance(source.deferred(executor).reshard_plan_finish(plan).wait(), RefineReport)
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_reshard_recut_of_one_handle_is_unsupported(modality: type, executor, seed: int):
     """One index as its only source and target has a single shard to recut, which the library refuses."""
     index = build(modality, 16, executor, seed=seed)
@@ -325,7 +375,7 @@ def test_reshard_recut_of_one_handle_is_unsupported(modality: type, executor, se
     assert len(index) == 16
 
 
-@pytest.mark.parametrize("modality", MODALITIES, ids=attrgetter("__name__"))
+@pytest.mark.parametrize("modality", MODALITIES)
 def test_reshard_refuses_malformed_lists_and_moves_nothing(modality: type, executor, seed: int):
     """Empty or repeated lists are malformed and a target holding foreign entries mismatches; every refusal leaves
     the entries where they were."""

@@ -37,6 +37,13 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
         }
     }
 
+    /// <summary>Whether the linked build ships the metric <see cref="InitRam"/> asks for; a geospatial
+    /// index asks for any relation.</summary>
+    protected abstract bool DefaultMetricCompiled { get; }
+
+    /// <summary>Why a build leaving that metric out skips the cases needing it.</summary>
+    protected abstract string DefaultMetricLeftOut { get; }
+
     protected abstract TIndex InitRam();
 
     protected abstract TIndex InitVram();
@@ -76,6 +83,7 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
     /// from <paramref name="firstKey"/>.</summary>
     protected TIndex Build(int count, ulong firstKey = 0, int seed = 0)
     {
+        Assert.SkipUnless(this.DefaultMetricCompiled, this.DefaultMetricLeftOut);
         TIndex index = this.InitRam();
         if (count != 0)
         {
@@ -104,6 +112,12 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
     [Fact]
     public void InitRamStartsEmptyOnACpuClass()
     {
+        if (!this.DefaultMetricCompiled)
+        {
+            Assert.Equal(Status.Unsupported, Assert.Throws<USearchException>(() => this.InitRam()).Status);
+            return;
+        }
+
         using TIndex index = this.InitRam();
         (ulong size, string cpuClass, string gpuClass) = this.Describe(index);
 
@@ -305,6 +319,19 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
 /// <summary>The shared modality verbs over byte strings, and the sequence verbs of their own.</summary>
 public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRefinePlan, SequenceReshardPlan>
 {
+    protected override bool DefaultMetricCompiled => Compiled(SequenceOptions.Default.Metric);
+
+    protected override string DefaultMetricLeftOut => LeftOut(SequenceOptions.Default.Metric);
+
+    private static bool Compiled(SequenceMetric metric) =>
+        (USearchCapabilities.SequenceMetricsCompiled() & (1UL << (int)metric)) != 0;
+
+    private static string LeftOut(SequenceMetric metric) =>
+        $"built without {metric.Name()} in USEARCH_SEQUENCE_METRICS";
+
+    private static void SkipUnlessCompiled(SequenceMetric metric) =>
+        Assert.SkipUnless(Compiled(metric), LeftOut(metric));
+
     protected override SequenceIndex InitRam() => SequenceIndex.InitRam(SequenceOptions.Default);
 
     protected override SequenceIndex InitVram() => SequenceIndex.InitVram(SequenceOptions.Default);
@@ -368,6 +395,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void InitRamKeepsTheMetric()
     {
+        SkipUnlessCompiled(SequenceMetric.DnaOverlap);
         using SequenceIndex index = SequenceIndex.InitRam(new SequenceOptions { Metric = SequenceMetric.DnaOverlap });
 
         Assert.Equal(SequenceMetric.DnaOverlap, index.Describe().Metadata.Metric);
@@ -376,6 +404,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void ContainmentTakesNoCosts()
     {
+        SkipUnlessCompiled(SequenceMetric.Utf8Containment);
         USearchException refused = Assert.Throws<USearchException>(() => SequenceIndex.InitRam(new SequenceOptions
         {
             Metric = SequenceMetric.Utf8Containment, Costs = new SequenceCosts(new sbyte[256 * 256], 1),
@@ -402,6 +431,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void OverlapFindsTheReverseComplement()
     {
+        SkipUnlessCompiled(SequenceMetric.DnaOverlap);
         using SequenceIndex index = SequenceIndex.InitRam(new SequenceOptions { Metric = SequenceMetric.DnaOverlap });
         index.Insert(KeysFrom(1, 3), Tape.Utf8(
             "ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"));
@@ -415,6 +445,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void AlignmentRanksByCosts()
     {
+        SkipUnlessCompiled(SequenceMetric.ProteinAlignment);
         using SequenceIndex index = SequenceIndex.InitRam(new SequenceOptions
         {
             Metric = SequenceMetric.ProteinAlignment,
@@ -431,6 +462,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void ContainmentFindsTheHoldingText()
     {
+        SkipUnlessCompiled(SequenceMetric.Utf8Containment);
         using SequenceIndex index = SequenceIndex.InitRam(
             new SequenceOptions { Metric = SequenceMetric.Utf8Containment });
         index.Insert(KeysFrom(1, 2), Tape.Utf8(
@@ -444,6 +476,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void SearchFindsTheInsertedEntry()
     {
+        SkipUnlessCompiled(SequenceMetric.Utf8Containment);
         using SequenceIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), Tape.Utf8("kitten", "sitting", "mitten"));
 
@@ -457,6 +490,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void GetAndCountReadTheStoredText()
     {
+        SkipUnlessCompiled(SequenceMetric.Utf8Containment);
         using SequenceIndex index = SequenceIndex.InitRam(
             new SequenceOptions { Metric = SequenceMetric.Utf8Containment });
         index.Insert(KeysFrom(1, 3), Tape.Utf8("kitten", "sitting", "mitten"));
@@ -474,6 +508,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     [Fact]
     public void ReadmeExampleFindsTheHoldingText()
     {
+        SkipUnlessCompiled(SequenceMetric.Utf8Containment);
         Arena arena = this.Arena;
 
         using SequenceIndex index = SequenceIndex.InitRam(
@@ -493,6 +528,18 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
 /// <summary>The shared modality verbs over point clouds, and the shape verbs of their own.</summary>
 public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePlan, ShapesReshardPlan>
 {
+    protected override bool DefaultMetricCompiled => Compiled(ShapesOptions.Default.Metric);
+
+    protected override string DefaultMetricLeftOut => LeftOut(ShapesOptions.Default.Metric);
+
+    private static bool Compiled(ShapesMetric metric) =>
+        (USearchCapabilities.ShapesMetricsCompiled() & (1UL << (int)metric)) != 0;
+
+    private static string LeftOut(ShapesMetric metric) => $"built without {metric.Name()} in USEARCH_SHAPES_METRICS";
+
+    private static void SkipUnlessCompiled(ShapesMetric metric) =>
+        Assert.SkipUnless(Compiled(metric), LeftOut(metric));
+
     protected override ShapesIndex InitRam() => ShapesIndex.InitRam(ShapesOptions.Default);
 
     protected override ShapesIndex InitVram() => ShapesIndex.InitVram(ShapesOptions.Default);
@@ -550,6 +597,7 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     [Fact]
     public void InitRamKeepsTheMetric()
     {
+        SkipUnlessCompiled(ShapesMetric.Hausdorff);
         using ShapesIndex index = ShapesIndex.InitRam(ShapesOptions.Default with { Metric = ShapesMetric.Hausdorff });
 
         Assert.Equal(ShapesMetric.Hausdorff, index.Describe().Metadata.Metric);
@@ -560,6 +608,7 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     {
         Random random = new(42);
         float[][] clouds = [Cloud(random, 5), Cloud(random, 9), Cloud(random, 13)];
+        Assert.SkipUnless(this.DefaultMetricCompiled, this.DefaultMetricLeftOut);
         using ShapesIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), Tape.Points(clouds));
 
@@ -575,6 +624,7 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     {
         Random random = new(42);
         float[][] clouds = [Cloud(random, 5), Cloud(random, 9), Cloud(random, 13)];
+        Assert.SkipUnless(this.DefaultMetricCompiled, this.DefaultMetricLeftOut);
         using ShapesIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), Tape.Points(clouds));
 
@@ -596,6 +646,7 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     [Fact]
     public void ReadmeExampleFindsTheNearerMolecule()
     {
+        Assert.SkipUnless(this.DefaultMetricCompiled, this.DefaultMetricLeftOut);
         Arena arena = this.Arena;
 
         using ShapesIndex index = ShapesIndex.InitRam(ShapesOptions.Default);
@@ -616,6 +667,14 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
 public sealed class GeospatialIndexTests
     : ModalityTests<GeospatialIndex, GeospatialRefinePlan, GeospatialReshardPlan>
 {
+    protected override bool DefaultMetricCompiled => USearchCapabilities.GeospatialRelationsCompiled() != 0;
+
+    protected override string DefaultMetricLeftOut => "built without any relation in USEARCH_GEOSPATIAL_RELATIONS";
+
+    private static void SkipUnlessNearCompiled() => Assert.SkipUnless(
+        (USearchCapabilities.GeospatialRelationsCompiled() & (1UL << (int)GeospatialRelation.Near)) != 0,
+        "built without near in USEARCH_GEOSPATIAL_RELATIONS");
+
     protected override GeospatialIndex InitRam() => GeospatialIndex.InitRam(new GeospatialOptions());
 
     protected override GeospatialIndex InitVram() => GeospatialIndex.InitVram(new GeospatialOptions());
@@ -694,6 +753,7 @@ public sealed class GeospatialIndexTests
     [Fact]
     public void SearchFindsTheInsertedEntry()
     {
+        SkipUnlessNearCompiled();
         using GeospatialIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), Capitals);
 
@@ -713,6 +773,7 @@ public sealed class GeospatialIndexTests
             GeospatialObservation.At(48.8656, 2.3522),
             GeospatialObservation.At(52.52, 13.405),
         ];
+        SkipUnlessNearCompiled();
         using GeospatialIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), batch);
 
@@ -724,6 +785,7 @@ public sealed class GeospatialIndexTests
     [Fact]
     public void GetAndCountReadTheObservationsUnderAKey()
     {
+        Assert.SkipUnless(this.DefaultMetricCompiled, this.DefaultMetricLeftOut);
         using GeospatialIndex index = this.InitRam();
         index.Insert(KeysFrom(1, 3), Capitals);
 
@@ -741,6 +803,7 @@ public sealed class GeospatialIndexTests
     [Fact]
     public void ReadmeExampleFindsTheStopsWithinTheRadius()
     {
+        SkipUnlessNearCompiled();
         Arena arena = this.Arena;
 
         using GeospatialIndex index = GeospatialIndex.InitRam(new GeospatialOptions());

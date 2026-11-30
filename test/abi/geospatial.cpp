@@ -19,7 +19,7 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
-#include <algorithm> // `std::find`, `std::nth_element` - the contained keys, the radius
+#include <algorithm> // `std::find`, `std::nth_element`, `std::all_of` - the contained keys, the radius, the relations
 #include <array>     // `std::array` - every query's tenth-nearest distance
 #include <limits>    // `std::numeric_limits` - unrecorded fields
 #include <span>      // `std::span` - the queries' tenths that the oracle filled
@@ -167,6 +167,45 @@ static void test_geospatial_behaviors(sweep_cell_t const& cell, util::u64_t seed
     expect_cleared(index, points.data());
 }
 
+/** A build keeping no relation refuses every init as unsupported, before any device is asked, and
+ *  one keeping some refuses a search under any other. */
+static case_result_t test_geospatial_relations_left_out(sweep_cell_t const& cell, util::u64_t seed) {
+    std::uint64_t const compiled = usearch_geospatial_relations_compiled();
+    std::array<usearch_geospatial_relation_t, 4> const relations {
+        usearch_geospatial_relation_near_k, usearch_geospatial_relation_visible_k, usearch_geospatial_relation_sees_k,
+        usearch_geospatial_relation_seen_k};
+    if (std::all_of(relations.begin(), relations.end(),
+                    [&](usearch_geospatial_relation_t relation) { return kept_in(compiled, relation); }))
+        return case_result_t::skipped("built with every geospatial relation");
+    if (!compiled) {
+        geospatial_verbs_t::index_t index = nullptr;
+        usearch_outcome_t outcome {};
+        geospatial_verbs_t::init_ram(&index, geospatial_geometry_t {}, {}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        std::int32_t const device = 0;
+        geospatial_verbs_t::init_vram(&index, geospatial_geometry_t {}, {&device, 1, 0, usearch_gpu_class_unknown_k},
+                                      &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        return {};
+    }
+    session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
+    if (!expect_true(bool(session))) return {};
+    handle<geospatial_verbs_t> index = open_index<geospatial_verbs_t>(session, geospatial_geometry_t {}, cell.shards);
+    if (!expect_true(bool(index))) return {};
+    std::vector<usearch_geospatial_observation_t> const points = generate_points(1, seed);
+    for (usearch_geospatial_relation_t const relation : relations) {
+        if (kept_in(compiled, relation)) continue;
+        copied_matches_t found;
+        usearch_traversal_stats_t walked {};
+        expect_status(search_queries(index, geospatial_queries_t {points.data(), relation, {}}, 1, cell_batch_k,
+                                     cell_wanted_k, geospatial_expansion_k, usearch_traversal_walk_k, walked, found),
+                      usearch_status_unsupported_k);
+    }
+    return {};
+}
+
 /** A VRAM index's exact scan judges the same matches as the index reloaded on RAM scans, a
  *  centimetre apart at most, the resolution the entries keep. */
 static void test_geospatial_device_scan(sweep_cell_t const& cell, util::u64_t seed) {
@@ -184,15 +223,26 @@ static void test_geospatial_device_scan(sweep_cell_t const& cell, util::u64_t se
 }
 
 void run_geospatial_abi_cases() {
+    bool const near_kept = kept_in(usearch_geospatial_relations_compiled(), usearch_geospatial_relation_near_k);
+    char const* const near_left_out = "built without near in USEARCH_GEOSPATIAL_RELATIONS";
     // Each stream keeps the name its cell had before the label spelled the constants.
     for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
         std::string const name = fmt::format("geospatial {} near", name_of(cell));
         std::string const label = fmt::format("test_geospatial_behaviors({}, {}, {})", constant_of(cell.residency),
                                               constant_of(cell.cpu_class), cell.shards);
-        run_test_case(label.c_str(), test_geospatial_behaviors, cell, stream_key(test_run.settings.seed, name));
+        if (!near_kept) run_test_case(label.c_str(), skip_left_out, near_left_out);
+        else run_test_case(label.c_str(), test_geospatial_behaviors, cell, stream_key(test_run.settings.seed, name));
+        if (cell.residency == usearch_residency_ram_k && cell.cpu_class == usearch_cpu_class_unknown_k &&
+            cell.shards == 1)
+            run_test_case("test_geospatial_relations_left_out", test_geospatial_relations_left_out, cell,
+                          stream_key(test_run.settings.seed, "geospatial relations left out"));
         if (cell.residency != usearch_residency_vram_k || cell.cpu_class != usearch_cpu_class_unknown_k) continue;
         std::string const scan_label = fmt::format("test_geospatial_device_scan({}, {})", constant_of(cell.cpu_class),
                                                    cell.shards);
+        if (!near_kept) {
+            run_test_case(scan_label.c_str(), skip_left_out, near_left_out);
+            continue;
+        }
         run_test_case(scan_label.c_str(), test_geospatial_device_scan, cell,
                       stream_key(test_run.settings.seed, fmt::format("geospatial {} device-scan", name_of(cell))));
     }

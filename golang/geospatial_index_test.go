@@ -37,6 +37,9 @@ func randomObservations(count uint, seed int64) []GeospatialObservation {
 // entries inside its radius, and Get hands back the position.
 func TestGeospatialSearchFindsTheInsertedEntry(t *testing.T) {
 	t.Parallel()
+	if GeospatialRelationsCompiled()&(1<<GeospatialRelationNear) == 0 {
+		t.Skip("built without near in USEARCH_GEOSPATIAL_RELATIONS")
+	}
 	observations := []GeospatialObservation{GeospatialAt(48.8566, 2.3522), GeospatialAt(48.8656, 2.3522),
 		GeospatialAt(52.52, 13.405)}
 	index, err := GeospatialInitRam(GeospatialOptions{}, nil)
@@ -85,6 +88,9 @@ func TestGeospatialSearchFindsTheInsertedEntry(t *testing.T) {
 // first.
 func buildGeospatial(t *testing.T, executor *Executor, count, first uint, seed int64) *GeospatialIndex {
 	t.Helper()
+	if GeospatialRelationsCompiled() == 0 {
+		t.Skip("built without any relation in USEARCH_GEOSPATIAL_RELATIONS")
+	}
 	index, err := GeospatialInitRam(GeospatialOptions{}, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
@@ -114,6 +120,12 @@ func sizeGeospatial(t *testing.T, index *GeospatialIndex) uint {
 
 func TestGeospatialInitRamStartsEmpty(t *testing.T) {
 	t.Parallel()
+	if GeospatialRelationsCompiled() == 0 {
+		if _, err := GeospatialInitRam(GeospatialOptions{}, nil); !errors.Is(err, StatusUnsupported) {
+			t.Errorf("an index without relations initializes with %v", err)
+		}
+		return
+	}
 	index := buildGeospatial(t, nil, 0, 0, 0)
 	description, err := index.Describe()
 	if err != nil || description.Size != 0 || description.CPUClass == CPUClassUnknown ||

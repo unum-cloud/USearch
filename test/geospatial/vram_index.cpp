@@ -447,40 +447,52 @@ void run_geospatial_vram_cases<cell_executor_t>(gpu_device_t const& device) {
     std::int32_t const ordinal = static_cast<std::int32_t>(&device - test::gpu_devices().data());
     u64_t const seed = test_run.settings.seed;
     char const* const vendor = constant_of(cell_vendor_k);
-    auto const run = [&](char const* call, std::string_view arguments, auto&& check) {
-        run_test_case(fmt::format("{}({}, {})", call, vendor, arguments).c_str(), check);
+    // The C interface refuses a relation the build leaves out, so its cases skip here.
+    auto const run = [&](usearch_geospatial_relation_t relation, char const* call, std::string_view arguments,
+                         auto&& check) -> void {
+        std::string const label = fmt::format("{}({}, {})", call, vendor, arguments);
+        if (kept_in(usearch_geospatial_relations_compiled(), relation)) run_test_case(label.c_str(), check);
+        else {
+            std::string const reason = fmt::format("built without {} in USEARCH_GEOSPATIAL_RELATIONS",
+                                                   usearch_geospatial_relation_name(relation));
+            run_test_case(label.c_str(), skip_left_out, reason.c_str());
+        }
     };
-    run("test_geospatial_vram_collection", "observations_kind_t::global_k, usearch_geospatial_relation_near_k", [&] {
-        test_geospatial_vram_collection(stream_key(seed, "global"), ordinal, observations_kind_t::global_k, 4096,
-                                        usearch_geospatial_relation_near_k, 0, 64);
-    });
-    run("test_geospatial_vram_collection", "observations_kind_t::city_k, usearch_geospatial_relation_near_k", [&] {
-        test_geospatial_vram_collection(stream_key(seed, "city"), ordinal, observations_kind_t::city_k, 4096,
-                                        usearch_geospatial_relation_near_k, 0, 64);
-    });
-    run("test_geospatial_vram_collection", "observations_kind_t::cameras_k, usearch_geospatial_relation_sees_k", [&] {
-        test_geospatial_vram_collection(stream_key(seed, "sees"), ordinal, observations_kind_t::cameras_k, 4096,
-                                        usearch_geospatial_relation_sees_k, 300, 256);
-    });
-    run("test_geospatial_vram_collection", "observations_kind_t::cameras_k, usearch_geospatial_relation_seen_k", [&] {
-        test_geospatial_vram_collection(stream_key(seed, "seen"), ordinal, observations_kind_t::cameras_k, 4096,
-                                        usearch_geospatial_relation_seen_k, 300, 256);
-    });
-    run("test_geospatial_vram_within", "usearch_geospatial_relation_near_k",
+    run(usearch_geospatial_relation_near_k, "test_geospatial_vram_collection",
+        "observations_kind_t::global_k, usearch_geospatial_relation_near_k", [&] {
+            test_geospatial_vram_collection(stream_key(seed, "global"), ordinal, observations_kind_t::global_k, 4096,
+                                            usearch_geospatial_relation_near_k, 0, 64);
+        });
+    run(usearch_geospatial_relation_near_k, "test_geospatial_vram_collection",
+        "observations_kind_t::city_k, usearch_geospatial_relation_near_k", [&] {
+            test_geospatial_vram_collection(stream_key(seed, "city"), ordinal, observations_kind_t::city_k, 4096,
+                                            usearch_geospatial_relation_near_k, 0, 64);
+        });
+    run(usearch_geospatial_relation_sees_k, "test_geospatial_vram_collection",
+        "observations_kind_t::cameras_k, usearch_geospatial_relation_sees_k", [&] {
+            test_geospatial_vram_collection(stream_key(seed, "sees"), ordinal, observations_kind_t::cameras_k, 4096,
+                                            usearch_geospatial_relation_sees_k, 300, 256);
+        });
+    run(usearch_geospatial_relation_seen_k, "test_geospatial_vram_collection",
+        "observations_kind_t::cameras_k, usearch_geospatial_relation_seen_k", [&] {
+            test_geospatial_vram_collection(stream_key(seed, "seen"), ordinal, observations_kind_t::cameras_k, 4096,
+                                            usearch_geospatial_relation_seen_k, 300, 256);
+        });
+    run(usearch_geospatial_relation_near_k, "test_geospatial_vram_within", "usearch_geospatial_relation_near_k",
         [&] { test_geospatial_vram_within(stream_key(seed, "within"), ordinal); });
     hills_t const hills;
-    run("test_geospatial_vram_collection",
+    run(usearch_geospatial_relation_visible_k, "test_geospatial_vram_collection",
         "observations_kind_t::cameras_k, usearch_geospatial_relation_visible_k, &hills", [&] {
             test_geospatial_vram_collection(stream_key(seed, "visible"), ordinal, observations_kind_t::cameras_k, 256,
                                             usearch_geospatial_relation_visible_k, 0, 256, &hills);
         });
-    run("test_geospatial_vram_collection", "observations_kind_t::cameras_k, usearch_geospatial_relation_sees_k, &hills",
-        [&] {
+    run(usearch_geospatial_relation_sees_k, "test_geospatial_vram_collection",
+        "observations_kind_t::cameras_k, usearch_geospatial_relation_sees_k, &hills", [&] {
             test_geospatial_vram_collection(stream_key(seed, "sees hills"), ordinal, observations_kind_t::cameras_k,
                                             256, usearch_geospatial_relation_sees_k, 300, 256, &hills);
         });
-    run("test_geospatial_vram_collection", "observations_kind_t::cameras_k, usearch_geospatial_relation_seen_k, &hills",
-        [&] {
+    run(usearch_geospatial_relation_seen_k, "test_geospatial_vram_collection",
+        "observations_kind_t::cameras_k, usearch_geospatial_relation_seen_k, &hills", [&] {
             test_geospatial_vram_collection(stream_key(seed, "seen hills"), ordinal, observations_kind_t::cameras_k,
                                             256, usearch_geospatial_relation_seen_k, 300, 256, &hills);
         });

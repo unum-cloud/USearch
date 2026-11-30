@@ -1670,7 +1670,14 @@ test { // analyze every declaration, the methods on each handle included
     std.testing.refAllDecls(GeospatialObservations);
 }
 
+/// Whether the linked library was built with `relation` in `USEARCH_GEOSPATIAL_RELATIONS`.
+fn compiled(relation: GeospatialRelation) bool {
+    return types.geospatialRelationsCompiled() & (@as(u64, 1) << @intCast(@intFromEnum(relation))) != 0;
+}
+
 test "observations cross as the library's own structs, and a search finds each at zero metres" {
+    if (types.geospatialRelationsCompiled() == 0) return std.testing.expectError(Error.Unsupported, GeospatialIndex.initRam(.{}, &.{}));
+    if (!compiled(.near)) return error.SkipZigTest;
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
     var index = try GeospatialIndex.initRam(.{}, &.{});
@@ -1736,6 +1743,7 @@ test "observations cross as the library's own structs, and a search finds each a
 }
 
 test "within reports every entry inside the radius, and refuses a zero one" {
+    if (!compiled(.near)) return error.SkipZigTest;
     var index = try GeospatialIndex.initRam(.{}, &.{});
     defer index.deinit();
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2), .fromInteger(3) };
@@ -1765,6 +1773,7 @@ test "within reports every entry inside the radius, and refuses a zero one" {
 }
 
 test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
+    if (types.geospatialRelationsCompiled() == 0) return error.SkipZigTest;
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
     var places: [6]GeospatialObservation = undefined;

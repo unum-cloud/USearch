@@ -57,7 +57,6 @@ compilers = ["c", "cxx"]
 extra-args = [
   "-DBUILD_SHARED_LIBS=OFF",
   "-DUSEARCH_BUILD_LIBRARIES=1",
-  "-DUSEARCH_DENSE_DTYPES=11",
 ]
 
 [tasks]

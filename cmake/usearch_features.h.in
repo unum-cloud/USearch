@@ -1,0 +1,50 @@
+/**
+ *  @file usearch_features.h
+ *  @brief The members this build compiles, as CMake configured them from @c cmake/usearch_features.cmake:
+ *      bit @c n of each mask is set when the member of C enum value @c n is kept.
+ */
+#pragma once
+
+#include <cstdint> // `std::uint64_t`
+
+#include "usearch/geospatial_index.h" // `usearch_geospatial_relation_t`
+#include "usearch/sequence_index.h"   // `usearch_sequence_metric_t`
+#include "usearch/shapes_index.h"     // `usearch_shapes_metric_t`
+#include "usearch/types.h"            // `usearch_scalar_t`
+
+/** The dense storage dtypes, at their @c usearch_scalar_t values: @c USEARCH_DENSE_DTYPES. */
+inline constexpr std::uint64_t dense_dtypes_compiled_k = @usearch_DENSE_DTYPES_mask_@;
+
+/** The shapes metrics, at their @c usearch_shapes_metric_t values: @c USEARCH_SHAPES_METRICS, or none
+ *  without a storage width to score. */
+inline constexpr std::uint64_t shapes_metrics_compiled_k =
+    @usearch_SHAPES_DTYPES_mask_@ ? @usearch_SHAPES_METRICS_mask_@ : 0;
+
+/** The shapes storage widths, at their @c usearch_scalar_t values: @c USEARCH_SHAPES_DTYPES, or none without a
+ *  shapes metric to store. */
+inline constexpr std::uint64_t shapes_dtypes_compiled_k = shapes_metrics_compiled_k ? @usearch_SHAPES_DTYPES_mask_@ : 0;
+
+/** The sequence metrics, at their @c usearch_sequence_metric_t values: @c USEARCH_SEQUENCE_METRICS. */
+inline constexpr std::uint64_t sequence_metrics_compiled_k = @usearch_SEQUENCE_METRICS_mask_@;
+
+/** The geospatial relations, at their @c usearch_geospatial_relation_t values:
+ *  @c USEARCH_GEOSPATIAL_RELATIONS. */
+inline constexpr std::uint64_t geospatial_relations_compiled_k = @usearch_GEOSPATIAL_RELATIONS_mask_@;
+
+/** Whether bit @p value of @p mask is set, false for a value past the mask. */
+constexpr bool member_compiled(std::uint64_t mask, std::uint64_t value) noexcept {
+    return value < 64 && ((mask >> value) & 1);
+}
+
+constexpr bool dense_dtype_compiled(usearch_scalar_t scalar) noexcept {
+    return member_compiled(dense_dtypes_compiled_k, static_cast<std::uint64_t>(scalar));
+}
+constexpr bool shapes_metric_compiled(usearch_shapes_metric_t metric) noexcept {
+    return member_compiled(shapes_metrics_compiled_k, static_cast<std::uint64_t>(metric));
+}
+constexpr bool shapes_dtype_compiled(usearch_scalar_t scalar) noexcept {
+    return member_compiled(shapes_dtypes_compiled_k, static_cast<std::uint64_t>(scalar));
+}
+constexpr bool sequence_metric_compiled(usearch_sequence_metric_t metric) noexcept {
+    return member_compiled(sequence_metrics_compiled_k, static_cast<std::uint64_t>(metric));
+}

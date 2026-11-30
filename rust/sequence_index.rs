@@ -446,7 +446,6 @@ pub enum SequenceMetric {
     /// unaligned symbol is charged the gap cost, so a score is quadratic in time. A stored
     /// sequence reads back as its class codes, five bits apiece, little-endian behind one byte
     /// counting the slots the last bytes leave unused.
-    #[default]
     ProteinAlignment = 1,
     /// Shifted overlap of DNA or RNA: the cost of aligning the two sequences where one slides over
     /// the other, at the shift most windows vote for, on either strand.
@@ -462,6 +461,7 @@ pub enum SequenceMetric {
     /// A text is case-folded as Unicode folds it before it is stored or scored, which may lengthen
     /// it up to three times. Asymmetric, and exact at every radius. A stored text reads back
     /// folded. Takes no costs.
+    #[default]
     Utf8Containment = 3,
 }
 
@@ -2112,8 +2112,8 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::*;
-    use crate::testing::{ScratchDirectory, case_stream_key, executor, keys, refused};
-    use crate::types::Phase;
+    use crate::testing::{ScratchDirectory, case_stream_key, executor, keys, refused, skipped};
+    use crate::types::{Phase, sequence_metrics_compiled};
 
     // region: Helpers
 
@@ -2137,6 +2137,15 @@ mod tests {
         Ok(index)
     }
 
+    /// Whether this build holds `metric`, announcing the skip when it does not.
+    fn built_with(metric: SequenceMetric) -> bool {
+        let held = (sequence_metrics_compiled() >> metric as u32) & 1 != 0;
+        if !held {
+            skipped(&format!("built without {metric} in USEARCH_SEQUENCE_METRICS"));
+        }
+        held
+    }
+
     fn size(index: &SequenceIndex) -> Result<usize> {
         Ok(index.describe()?.size)
     }
@@ -2147,6 +2156,9 @@ mod tests {
 
     #[test]
     fn init_ram_starts_empty_and_keeps_the_metric() {
+        if !built_with(SequenceMetric::DnaOverlap) {
+            return;
+        }
         let options = SequenceOptions { metric: SequenceMetric::DnaOverlap, ..SequenceOptions::default() };
         let described = SequenceIndex::init_ram(&options, &[]).unwrap().describe().unwrap();
         assert_eq!(described.size, 0);
@@ -2163,6 +2175,16 @@ mod tests {
         assert!("hamming".parse::<SequenceMetric>().is_err());
     }
 
+    /// A build leaving out the default metric refuses a bare `init_ram` as unsupported, never as an
+    /// unknown kind.
+    #[test]
+    fn init_ram_without_the_default_member_is_unsupported() {
+        if (sequence_metrics_compiled() >> SequenceMetric::default() as u32) & 1 != 0 {
+            return skipped("built with the default member");
+        }
+        assert!(refused(SequenceIndex::init_ram(&SequenceOptions::default(), &[]), Status::Unsupported));
+    }
+
     /// A VRAM index either opens on a GPU or answers the library's own refusal.
     #[test]
     fn init_vram_surfaces_the_library_status() {
@@ -2177,9 +2199,12 @@ mod tests {
     // region: Ingest and Retrieval
 
     /// Mirrors the Sequence Indexes snippet of rust/README.md line by line; only the function
-    /// around it and its closing `Ok(())` differ.
+    /// around it, the build gate and its closing `Ok(())` differ.
     #[test]
     fn readme_quickstart() -> Result<()> {
+        if !built_with(SequenceMetric::Utf8Containment) {
+            return Ok(());
+        }
         let options = SequenceOptions { metric: SequenceMetric::Utf8Containment, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[])?;
         let words = Tape::of(["The Quick Brown Fox", "jumps over the lazy dog", "a single step"]);
@@ -2194,6 +2219,9 @@ mod tests {
     /// Every sequence searched for comes back first under its own key, at distance zero.
     #[test]
     fn finds_the_inserted_entry() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[]).unwrap();
         index.insert(keys(1, 3), Tape::of(["MKTAYIAKQR", "MKSAYIAKQR", "GAVLIMFWPS"])).unwrap();
         assert_eq!(size(&index).unwrap(), 3);
@@ -2218,6 +2246,9 @@ mod tests {
     /// A query that is the reverse complement of a read finds that read first, at distance zero.
     #[test]
     fn overlap_scores_the_reverse_complement() {
+        if !built_with(SequenceMetric::DnaOverlap) {
+            return;
+        }
         let options = SequenceOptions { metric: SequenceMetric::DnaOverlap, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let reads =
@@ -2234,9 +2265,16 @@ mod tests {
     /// `A` to `C` one.
     #[test]
     fn alignment_ranks_by_similarities() {
+        if !built_with(SequenceMetric::ProteinAlignment) {
+            return;
+        }
         let similarities = nucleotide_similarities(4, 3);
         let costs = SequenceCosts { similarities: Some(&similarities), gap: 4 };
-        let options = SequenceOptions { costs: Some(costs), ..SequenceOptions::default() };
+        let options = SequenceOptions {
+            metric: SequenceMetric::ProteinAlignment,
+            costs: Some(costs),
+            ..SequenceOptions::default()
+        };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         index.insert(keys(1, 2), Tape::of(["GCGTTGCAACGT", "CCGTTGCAACGT"])).unwrap();
 
@@ -2251,6 +2289,9 @@ mod tests {
     /// no costs.
     #[test]
     fn containment_finds_the_holding_text() {
+        if !built_with(SequenceMetric::Utf8Containment) {
+            return;
+        }
         let options = SequenceOptions { metric: SequenceMetric::Utf8Containment, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let texts =
@@ -2268,6 +2309,9 @@ mod tests {
 
     #[test]
     fn gets_and_counts_every_entry_under_a_key() {
+        if !built_with(SequenceMetric::Utf8Containment) {
+            return;
+        }
         let options = SequenceOptions { metric: SequenceMetric::Utf8Containment, ..SequenceOptions::default() };
         let index = SequenceIndex::init_ram(&options, &[]).unwrap();
         let shared = Key::from(7u64);
@@ -2285,6 +2329,9 @@ mod tests {
 
     #[test]
     fn rejects_mismatched_key_and_entry_counts() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = SequenceIndex::init_ram(&SequenceOptions::default(), &[]).unwrap();
         assert!(refused(index.insert(keys(0, 3), Tape::of(["kitten"])), Status::ShapeMismatch));
         assert_eq!(size(&index).unwrap(), 0);
@@ -2296,12 +2343,15 @@ mod tests {
 
     #[test]
     fn saves_and_loads_a_file() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let scratch = ScratchDirectory::new("usearch-sequence-saves_and_loads_a_file");
         let path = scratch.path().join("index.safegraphs");
         let index = populated_index(32, 0, case_stream_key(0)).unwrap();
         index.on(&executor()).save(&path).unwrap();
 
-        assert_eq!(SequenceIndex::metadata(&path).unwrap().metric, SequenceMetric::ProteinAlignment);
+        assert_eq!(SequenceIndex::metadata(&path).unwrap().metric, SequenceMetric::Utf8Containment);
         let restored = SequenceIndex::load_ram(&path).unwrap();
         assert_eq!(size(&restored).unwrap(), 32);
         assert!(restored.contains(Key::from(17u64)).unwrap());
@@ -2318,13 +2368,16 @@ mod tests {
 
     #[test]
     fn saves_and_loads_a_buffer() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = populated_index(32, 0, case_stream_key(0)).unwrap();
         let mut arena = Arena::new().unwrap();
         let saved = index.save_buffer(&mut arena).unwrap();
         let monolith = saved.view().unwrap();
         assert!(!monolith.is_empty());
 
-        assert_eq!(SequenceIndex::metadata_buffer(monolith).unwrap().metric, SequenceMetric::ProteinAlignment);
+        assert_eq!(SequenceIndex::metadata_buffer(monolith).unwrap().metric, SequenceMetric::Utf8Containment);
         assert_eq!(size(&SequenceIndex::load_ram_buffer(monolith).unwrap()).unwrap(), 32);
         assert!(
             SequenceIndex::load_ram_buffer(&monolith[..monolith.len() - 1]).is_err(),
@@ -2340,6 +2393,9 @@ mod tests {
     /// findable.
     #[test]
     fn refine_reports_a_round_over_every_entry() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = populated_index(64, 0, case_stream_key(0)).unwrap();
         let report = index.on(&executor()).refine(SequenceRefineConfig::default()).unwrap();
         assert!(report.changed <= report.reselected);
@@ -2350,6 +2406,9 @@ mod tests {
     /// A plan keeps a stopped round live for the next call, and its finish reports the whole plan.
     #[test]
     fn a_refine_plan_resumes_and_finishes() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = populated_index(64, 0, case_stream_key(0)).unwrap();
         let executor = executor();
         let (mut plan, mut phase) = (SequenceRefinePlan::default(), PhaseProgress::default());
@@ -2378,6 +2437,9 @@ mod tests {
     /// A plan lives across calls on one executor, so a call on the calling thread cannot open one.
     #[test]
     fn a_refine_plan_needs_an_executor() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = populated_index(0, 0, case_stream_key(0)).unwrap();
         let mut plan = SequenceRefinePlan::default();
         let refined = index.refine(SequenceRefineConfig { plan: Some(&mut plan), ..SequenceRefineConfig::default() });
@@ -2392,6 +2454,9 @@ mod tests {
     /// and live.
     #[test]
     fn gathers_several_sources_into_one_target() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let first = populated_index(32, 0, case_stream_key(0)).unwrap();
         let (second, third) = (
             populated_index(32, 32, case_stream_key(1)).unwrap(),
@@ -2414,6 +2479,9 @@ mod tests {
     /// continues where it stopped, and a deferred receiver closes it.
     #[test]
     fn a_stopped_gather_continues_through_its_plan() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let first = populated_index(16, 0, case_stream_key(0)).unwrap();
         let second = populated_index(16, 16, case_stream_key(1)).unwrap();
         let executor = executor();
@@ -2444,6 +2512,9 @@ mod tests {
     /// One source into several targets cuts it between them, and the source stays live but empty.
     #[test]
     fn reshards_one_source_into_several_targets() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let source = populated_index(64, 0, case_stream_key(0)).unwrap();
         let targets =
             [populated_index(0, 0, case_stream_key(0)).unwrap(), populated_index(0, 0, case_stream_key(0)).unwrap()];
@@ -2466,6 +2537,9 @@ mod tests {
     /// rounds, and a deferred receiver closes it.
     #[test]
     fn reshards_one_source_into_several_targets_through_a_plan() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let source = populated_index(64, 0, case_stream_key(0)).unwrap();
         let targets =
             [populated_index(0, 0, case_stream_key(0)).unwrap(), populated_index(0, 0, case_stream_key(0)).unwrap()];
@@ -2498,6 +2572,9 @@ mod tests {
     /// refuses.
     #[test]
     fn a_recut_of_one_handle_is_unsupported() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let index = populated_index(16, 0, case_stream_key(0)).unwrap();
         let recut = index.on(&executor()).reshard(SequenceReshardConfig {
             sources: &[&index],
@@ -2512,6 +2589,9 @@ mod tests {
     /// every refusal leaves the entries where they were.
     #[test]
     fn refuses_malformed_lists_and_moves_nothing() {
+        if !built_with(SequenceMetric::default()) {
+            return;
+        }
         let (first, second) =
             (populated_index(8, 0, case_stream_key(0)).unwrap(), populated_index(8, 8, case_stream_key(1)).unwrap());
         let executor = executor();

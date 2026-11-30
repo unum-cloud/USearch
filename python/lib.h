@@ -822,11 +822,21 @@ extern char const doc_version[];
 extern char const doc_refuse_host_read[];
 extern char const doc_capabilities_compiled[];
 extern char const doc_capabilities_available[];
+extern char const doc_dense_dtypes_compiled[];
+extern char const doc_shapes_metrics_compiled[];
+extern char const doc_shapes_dtypes_compiled[];
+extern char const doc_sequence_metrics_compiled[];
+extern char const doc_geospatial_relations_compiled[];
 
 PyObject* api_version(PyObject* self, PyObject* unused);
 PyObject* api_refuse_host_read(PyObject* self, PyObject* description);
 PyObject* api_capabilities_compiled(PyObject* self, PyObject* unused);
 PyObject* api_capabilities_available(PyObject* self, PyObject* unused);
+PyObject* api_dense_dtypes_compiled(PyObject* self, PyObject* unused);
+PyObject* api_shapes_metrics_compiled(PyObject* self, PyObject* unused);
+PyObject* api_shapes_dtypes_compiled(PyObject* self, PyObject* unused);
+PyObject* api_sequence_metrics_compiled(PyObject* self, PyObject* unused);
+PyObject* api_geospatial_relations_compiled(PyObject* self, PyObject* unused);
 
 #pragma endregion Shared Helpers
 

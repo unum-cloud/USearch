@@ -62,6 +62,8 @@ template <>
 struct arrow_fixture<dense_verbs_t> {
     nk::matrix<nk::f32_t> vectors;
     usearch_dense_metadata_t geometry {usearch_dense_metric_angular_k, usearch_scalar_bf16_k, arrow_dimensions_k, 0};
+    static constexpr char left_out_k[] = "built without bf16 in USEARCH_DENSE_DTYPES";
+    static bool compiled() noexcept { return kept_in(usearch_dense_dtypes_compiled(), usearch_scalar_bf16_k); }
 
     explicit arrow_fixture(util::u64_t seed)
         : vectors(make_vectors<nk::f32_t>(arrow_entries_k, arrow_dimensions_k, seed)) {}
@@ -77,6 +79,10 @@ struct arrow_fixture<sequence_verbs_t> {
     std::string symbols;
     std::vector<std::size_t> offsets {0};
     sequence_geometry_t geometry {{usearch_sequence_metric_protein_alignment_k, 0}, nullptr};
+    static constexpr char left_out_k[] = "built without protein-alignment in USEARCH_SEQUENCE_METRICS";
+    static bool compiled() noexcept {
+        return kept_in(usearch_sequence_metrics_compiled(), usearch_sequence_metric_protein_alignment_k);
+    }
 
     explicit arrow_fixture(util::u64_t seed) {
         split_mix_generator_t random_generator {seed};
@@ -96,6 +102,12 @@ struct arrow_fixture<shapes_verbs_t> {
     std::vector<util::f32_t> coordinates;
     std::vector<std::size_t> offsets {0};
     usearch_shapes_metadata_t geometry {usearch_shapes_metric_chamfer_k, usearch_scalar_f32_k, 0, 0};
+    static constexpr char left_out_k[] =
+        "built without chamfer in USEARCH_SHAPES_METRICS or f32 in USEARCH_SHAPES_DTYPES";
+    static bool compiled() noexcept {
+        return kept_in(usearch_shapes_metrics_compiled(), usearch_shapes_metric_chamfer_k) &&
+               kept_in(usearch_shapes_dtypes_compiled(), usearch_scalar_f32_k);
+    }
 
     explicit arrow_fixture(util::u64_t seed) {
         split_mix_generator_t random_generator {seed};
@@ -115,6 +127,10 @@ template <>
 struct arrow_fixture<geospatial_verbs_t> {
     std::vector<usearch_geospatial_observation_t> points;
     geospatial_geometry_t geometry {};
+    static constexpr char left_out_k[] = "built without near in USEARCH_GEOSPATIAL_RELATIONS";
+    static bool compiled() noexcept {
+        return kept_in(usearch_geospatial_relations_compiled(), usearch_geospatial_relation_near_k);
+    }
 
     explicit arrow_fixture(util::u64_t seed) : points(arrow_entries_k) {
         constexpr util::f64_t nan_k = std::numeric_limits<util::f64_t>::quiet_NaN();
@@ -180,15 +196,16 @@ static void expect_matches_round_trip(std::string const& stem, copied_matches_t 
 
 /** Saves, exports, imports and reloads an index of two shards, as the file's docblock says. */
 template <typename verbs_type_>
-static void test_arrow_round_trip() {
+static case_result_t test_arrow_round_trip() {
+    if (!arrow_fixture<verbs_type_>::compiled()) return case_result_t::skipped(arrow_fixture<verbs_type_>::left_out_k);
     settings_t const settings = session_settings();
     session_t session = open_session(settings, tools::cpu_class_ceilings_k[settings.cpu_class_ceiling.selected]);
-    if (!expect_true(bool(session))) return;
+    if (!expect_true(bool(session))) return {};
     arrow_fixture<verbs_type_> const fixture {case_stream_key()};
     handle<verbs_type_> index = open_index<verbs_type_>(session, fixture.geometry, arrow_parts_k);
-    if (!expect_true(bool(index))) return;
+    if (!expect_true(bool(index))) return {};
     usearch_traversal_stats_t stats {};
-    if (!expect_success(insert_entries(index, fixture.values(), arrow_entries_k, 0, cell_batch_k, 0, stats))) return;
+    if (!expect_success(insert_entries(index, fixture.values(), arrow_entries_k, 0, cell_batch_k, 0, stats))) return {};
 
     scratch_directory_t const scratch;
     std::string const stem = scratch.path(fmt::format("arrow-{}", verbs_type_::name_k));
@@ -248,21 +265,24 @@ static void test_arrow_round_trip() {
         }
     }
     else expect_true(false);
+    return {};
 }
 
 /** A file standing as a drive of three slots maps as @c usearch @c slots prints it: the checkpoint
  *  in slot 0, the zeros of slot 1 free, and the bytes of slot 2 foreign, which every placement
  *  refuses like a live file. Saves bound themselves to slots on block devices alone, so one to this
  *  file is admitted as given. */
-static void test_slots_skip_foreign() {
+static case_result_t test_slots_skip_foreign() {
+    if (!arrow_fixture<dense_verbs_t>::compiled())
+        return case_result_t::skipped(arrow_fixture<dense_verbs_t>::left_out_k);
     settings_t const settings = session_settings();
     session_t session = open_session(settings, tools::cpu_class_ceilings_k[settings.cpu_class_ceiling.selected]);
-    if (!expect_true(bool(session))) return;
+    if (!expect_true(bool(session))) return {};
     arrow_fixture<dense_verbs_t> const fixture {case_stream_key()};
     handle<dense_verbs_t> index = open_index<dense_verbs_t>(session, fixture.geometry, 1);
-    if (!expect_true(bool(index))) return;
+    if (!expect_true(bool(index))) return {};
     usearch_traversal_stats_t stats {};
-    if (!expect_success(insert_entries(index, fixture.values(), arrow_entries_k, 0, cell_batch_k, 0, stats))) return;
+    if (!expect_success(insert_entries(index, fixture.values(), arrow_entries_k, 0, cell_batch_k, 0, stats))) return {};
 
     scratch_directory_t const scratch;
     std::string const saved = scratch.path("slots.safegraphs"), location = scratch.path("slots.drive");
@@ -293,6 +313,7 @@ static void test_slots_skip_foreign() {
     std::string const address = fmt::format("{}@1GiB", location);
     std::optional<sz::string_t> const admitted = checkpoints_admit_save(address);
     expect_true(admitted && std::string_view {*admitted} == address);
+    return {};
 }
 
 #if USEARCH_OS_WINDOWS_
@@ -501,6 +522,8 @@ static void test_arrow_pipes() {
  *  it off a pipe and answering every row's own key, and a get answering its rows byte for byte. */
 static case_result_t test_tool_pipes(char const* binary) {
     if (!binary) return case_result_t::skipped("needs USEARCH_BINARY");
+    if (!arrow_fixture<dense_verbs_t>::compiled())
+        return case_result_t::skipped(arrow_fixture<dense_verbs_t>::left_out_k);
     arrow_table_t const table {case_stream_key()};
     scratch_directory_t const scratch;
     std::string const stream = scratch.path("tool.arrows"), index = scratch.path("tool.safegraphs");
@@ -605,6 +628,8 @@ static case_result_t expect_insert_keys(char const* binary, std::string const& m
 }
 
 static case_result_t test_sequence_insert_keys(char const* binary) {
+    if (!arrow_fixture<sequence_verbs_t>::compiled())
+        return case_result_t::skipped(arrow_fixture<sequence_verbs_t>::left_out_k);
     scratch_directory_t const scratch;
     std::string const texts = scratch.path("texts.txt");
     std::FILE* const file = std::fopen(texts.c_str(), "wb");
@@ -614,6 +639,8 @@ static case_result_t test_sequence_insert_keys(char const* binary) {
 }
 
 static case_result_t test_shapes_insert_keys(char const* binary) {
+    if (!arrow_fixture<shapes_verbs_t>::compiled())
+        return case_result_t::skipped(arrow_fixture<shapes_verbs_t>::left_out_k);
     scratch_directory_t const scratch;
     std::string const points = scratch.path("points.fbin"), counts = scratch.path("counts.ibin");
     write_retrieval(points, 3, std::vector<util::f32_t> {0, 0, 0, 1, 0, 0, 5, 5, 5, 5, 8, 5, 9, 0, 9, 9, 7, 16});
@@ -623,6 +650,8 @@ static case_result_t test_shapes_insert_keys(char const* binary) {
 }
 
 static case_result_t test_geospatial_insert_keys(char const* binary) {
+    if (!arrow_fixture<geospatial_verbs_t>::compiled())
+        return case_result_t::skipped(arrow_fixture<geospatial_verbs_t>::left_out_k);
     scratch_directory_t const scratch;
     std::string const observations = scratch.path("observations.f64bin");
     constexpr util::f64_t nan_k = std::numeric_limits<util::f64_t>::quiet_NaN();

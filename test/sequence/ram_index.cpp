@@ -1600,13 +1600,19 @@ void test_alignment_own_costs() {
 
 void run_sequence_cases() {
     u64_t const seed = test_run.settings.seed;
-    run_test_case("test_alignment_costs", test_alignment_costs, stream_key(seed, "alignment_costs"));
+    // Two cases reach the library's protein alignment, which a build may leave out.
+    char const* const alignment_left_out = "built without protein-alignment in USEARCH_SEQUENCE_METRICS";
+    bool const aligned = kept_in(usearch_sequence_metrics_compiled(), usearch_sequence_metric_protein_alignment_k);
+    if (aligned) run_test_case("test_alignment_costs", test_alignment_costs, stream_key(seed, "alignment_costs"));
+    else run_test_case("test_alignment_costs", skip_left_out, alignment_left_out);
     run_test_case("test_alignment_own_costs", test_alignment_own_costs);
     run_test_case("test_sequence_stored_sketches", test_sequence_stored_sketches, stream_key(seed, "stored_sketches"));
     run_test_case("test_sequence_roles", test_sequence_roles, stream_key(seed, "roles"));
-    run_test_case("test_sequence_sketched_round_trip(usearch_residency_ram_k)", [&] {
-        test_sequence_sketched_round_trip(stream_key(seed, "sketched_round_trip"), usearch_residency_ram_k, 0);
-    });
+    if (aligned)
+        run_test_case("test_sequence_sketched_round_trip(usearch_residency_ram_k)", [&] {
+            test_sequence_sketched_round_trip(stream_key(seed, "sketched_round_trip"), usearch_residency_ram_k, 0);
+        });
+    else run_test_case("test_sequence_sketched_round_trip(usearch_residency_ram_k)", skip_left_out, alignment_left_out);
     run_test_case("test_basic_scenarios<containment_fixture_t>", test_basic_scenarios<containment_fixture_t>, seed);
     run_test_case("test_basic_scenarios<alignment_fixture_t>", test_basic_scenarios<alignment_fixture_t>, seed);
     run_test_case("test_basic_safegraphs_round_trip<containment_fixture_t>",

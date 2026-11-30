@@ -86,6 +86,11 @@ __all__: list[str] = [
     "UnsupportedLayoutError",
     "capabilities_available",
     "capabilities_compiled",
+    "dense_dtypes_compiled",
+    "geospatial_relations_compiled",
+    "sequence_metrics_compiled",
+    "shapes_dtypes_compiled",
+    "shapes_metrics_compiled",
     "version",
 ]
 
@@ -107,6 +112,26 @@ def capabilities_compiled() -> str:
 
 def capabilities_available() -> str:
     """The kernel families this machine can run."""
+    ...
+
+def dense_dtypes_compiled() -> int:
+    """The quantizations a dense index can store in this build, bit `n` set for `Scalar(n)`."""
+    ...
+
+def shapes_metrics_compiled() -> int:
+    """The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`, zero without any."""
+    ...
+
+def shapes_dtypes_compiled() -> int:
+    """The quantizations a shapes index can store in this build, bit `n` set for `Scalar(n)`, zero without any shapes metric."""
+    ...
+
+def sequence_metrics_compiled() -> int:
+    """The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`, zero without any."""
+    ...
+
+def geospatial_relations_compiled() -> int:
+    """The geospatial relations this build holds, bit `n` set for `GeospatialRelation(n)`, zero without any."""
     ...
 
 # endregion: Library Probes

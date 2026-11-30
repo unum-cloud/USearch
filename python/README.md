@@ -18,11 +18,11 @@ Every modality takes the same receivers, `refine` and `reshard`, each with its o
 pip install usearch
 ```
 
-The wheels hold every dense storage type.
-A build from source takes its count from `USEARCH_DENSE_DTYPES` in `pyproject.toml`, eleven, and a leaner one can override it:
+The wheels hold the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no shapes, sequence or geospatial members.
+A build from source widens it through the environment:
 
 ```sh
-pip install . -C cmake.define.USEARCH_DENSE_DTYPES=4  # `bf16`, `u1x8`, `i8` & `e4m3` alone
+USEARCH_SHAPES_METRICS="chamfer;hausdorff" pip install usearch --no-binary usearch
 ```
 
 ## Quickstart

@@ -77,19 +77,68 @@
     {
       "name": "wasm",
       "hidden": true,
+      "inherits": "features_default",
       "description": "The C library and its test under a WebAssembly toolchain; the C++ suite and benchmarks stay native.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "USEARCH_BUILD_TEST": "ON",
-        "USEARCH_BUILD_LIBRARIES": "ON",
-        "USEARCH_DENSE_DTYPES": "11"
+        "USEARCH_BUILD_LIBRARIES": "ON"
+      }
+    },
+    {
+      "name": "features_empty",
+      "hidden": true,
+      "description": "Every selection empty: the library keeps its types and entry points, and every constructor answers `unsupported`.",
+      "cacheVariables": {
+        "USEARCH_DENSE_DTYPES": "",
+        "USEARCH_SHAPES_METRICS": "",
+        "USEARCH_SHAPES_DTYPES": "",
+        "USEARCH_SEQUENCE_METRICS": "",
+        "USEARCH_GEOSPATIAL_RELATIONS": ""
+      }
+    },
+    {
+      "name": "features_minimal",
+      "hidden": true,
+      "description": "One member of every selection, the smallest build serving each modality.",
+      "cacheVariables": {
+        "USEARCH_DENSE_DTYPES": "bf16",
+        "USEARCH_SHAPES_METRICS": "chamfer",
+        "USEARCH_SHAPES_DTYPES": "f16",
+        "USEARCH_SEQUENCE_METRICS": "utf8-containment",
+        "USEARCH_GEOSPATIAL_RELATIONS": "near"
+      }
+    },
+    {
+      "name": "features_default",
+      "hidden": true,
+      "description": "The selections every package ships, the options' own defaults: four dense dtypes, and no shapes, sequence or geospatial members.",
+      "cacheVariables": {
+        "USEARCH_DENSE_DTYPES": "bf16;u1x8;i8;e4m3",
+        "USEARCH_SHAPES_METRICS": "",
+        "USEARCH_SHAPES_DTYPES": "f16;f32",
+        "USEARCH_SEQUENCE_METRICS": "",
+        "USEARCH_GEOSPATIAL_RELATIONS": ""
+      }
+    },
+    {
+      "name": "features_full",
+      "hidden": true,
+      "description": "Every member of every selection, for the development, sanitizer and benchmark trees.",
+      "cacheVariables": {
+        "USEARCH_DENSE_DTYPES": "bf16;u1x8;i8;e4m3;f16;u8;e5m2;i4x2;u4x2;e3m2;e2m3",
+        "USEARCH_SHAPES_METRICS": "chamfer;hausdorff;gromov-wasserstein;wasserstein-procrustes;warping-procrustes;protein-superposition;rna-superposition",
+        "USEARCH_SHAPES_DTYPES": "f16;f32",
+        "USEARCH_SEQUENCE_METRICS": "protein-alignment;dna-overlap;utf8-containment",
+        "USEARCH_GEOSPATIAL_RELATIONS": "near;visible;sees;seen"
       }
     },
     {
       "name": "debug",
       "inherits": [
         "base",
-        "llvm"
+        "llvm",
+        "features_full"
       ],
       "displayName": "Host Debug - unoptimized unit tests",
       "description": "Unoptimized C++ and C suites, with full DWARF for stepping through them; `asan` adds the sanitizers.",
@@ -103,7 +152,8 @@
       "name": "check",
       "inherits": [
         "base",
-        "llvm"
+        "llvm",
+        "features_full"
       ],
       "displayName": "Host Check - fastest compile cycle, warnings as errors",
       "description": "Does it still compile without a warning, nothing more. `-O0` is the one flag that moves the needle on these instantiation grids: measured per shard, -O3 and -O1 both cost ~9.8s while -O0 costs 3.5s, against a 2.8s front-end floor.",
@@ -119,6 +169,24 @@
       }
     },
     {
+      "name": "check_empty",
+      "inherits": [
+        "features_empty",
+        "check"
+      ],
+      "displayName": "Host Check with every selection empty",
+      "description": "The `check` tree with nothing selected: every constructor answers `unsupported`, and every suite skips what is left out."
+    },
+    {
+      "name": "check_minimal",
+      "inherits": [
+        "features_minimal",
+        "check"
+      ],
+      "displayName": "Host Check with one member per selection",
+      "description": "The `check` tree with the smallest build serving each modality."
+    },
+    {
       "name": "cuda_check",
       "inherits": "check",
       "displayName": "CUDA Check - fastest compile cycle with the `.cu` units",
@@ -131,7 +199,8 @@
       "name": "relwithdebinfo",
       "inherits": [
         "base",
-        "llvm"
+        "llvm",
+        "features_full"
       ],
       "displayName": "Host RelWithDebInfo - optimized tests with symbols",
       "description": "Optimized, with full DWARF for stepping through the suites.",
@@ -144,7 +213,8 @@
       "name": "release",
       "inherits": [
         "base",
-        "clang"
+        "clang",
+        "features_full"
       ],
       "displayName": "Host Release - every CPU target",
       "description": "The full CPU matrix: C++ suite, benchmarks, the C 99 library and its test.",
@@ -161,7 +231,8 @@
       "name": "profile",
       "inherits": [
         "base",
-        "llvm"
+        "llvm",
+        "features_full"
       ],
       "displayName": "Host Profile - benchmarks under perf",
       "description": "The profiling tree behind bench/README.md: full optimization, plus the symbols `perf` needs to attribute samples.",
@@ -177,7 +248,8 @@
       "name": "tsan",
       "inherits": [
         "base",
-        "clang"
+        "clang",
+        "features_full"
       ],
       "displayName": "Host TSan - concurrency suites under ThreadSanitizer",
       "description": "ThreadSanitizer over RelWithDebInfo, apart from `asan`, as TSan cannot share a process with ASan & LSan. -O1 keeps the instrumented suites tolerable, and the mutex annotations in sanitizers.hpp light up under this preset alone. The siblings inherit it, so ForkUnion leaves out the atomics written in assembly, which TSan cannot see. Built with Clang, whose compiler-rt holds the TSan runtime.",
@@ -202,7 +274,8 @@
       "name": "cuda",
       "inherits": [
         "base",
-        "llvm"
+        "llvm",
+        "features_full"
       ],
       "displayName": "CUDA RelWithDebInfo - everything, CUDA included",
       "description": "The iteration tree, and the only one covering the `.cu` units - so `.clangd` reads its database. Optimized enough to run, with line tables instead of full DWARF and the fat binary narrowed to the host GPU.",
@@ -484,24 +557,28 @@
     },
     {
       "name": "library",
-      "inherits": "base",
+      "inherits": [
+        "base",
+        "features_default"
+      ],
       "displayName": "Library - the C 99 library alone, for packaging",
       "description": "The C 99 library alone - what the language bindings and packages consume.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "USEARCH_BUILD_LIBRARIES": "ON",
-        "USEARCH_DENSE_DTYPES": "11"
+        "USEARCH_BUILD_LIBRARIES": "ON"
       }
     },
     {
       "name": "swift",
-      "inherits": "base",
+      "inherits": [
+        "base",
+        "features_default"
+      ],
       "displayName": "Swift - the XCFramework or artifact bundle SwiftPM links",
       "description": "The CPU library packed for SwiftPM. An Apple slice names its SDK and architecture, here or with -D, and any other target its Swift triples in USEARCH_SWIFT_TRIPLES.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "USEARCH_BUILD_SWIFT": "ON",
-        "USEARCH_DENSE_DTYPES": "11",
         "USEARCH_SWIFT_SDK": "macosx",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "26.0"
@@ -598,42 +675,42 @@
       "name": "msvc2026_x64",
       "inherits": [
         "base",
-        "windows"
+        "windows",
+        "features_default"
       ],
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
       "cacheVariables": {
         "USEARCH_BUILD_TEST": "ON",
-        "USEARCH_BUILD_LIBRARIES": "ON",
-        "USEARCH_DENSE_DTYPES": "11"
+        "USEARCH_BUILD_LIBRARIES": "ON"
       }
     },
     {
       "name": "msvc2026_x86",
       "inherits": [
         "base",
-        "windows"
+        "windows",
+        "features_default"
       ],
       "generator": "Visual Studio 18 2026",
       "architecture": "Win32",
       "cacheVariables": {
         "USEARCH_BUILD_TEST": "ON",
-        "USEARCH_BUILD_LIBRARIES": "ON",
-        "USEARCH_DENSE_DTYPES": "11"
+        "USEARCH_BUILD_LIBRARIES": "ON"
       }
     },
     {
       "name": "msvc2026_arm64",
       "inherits": [
         "base",
-        "windows"
+        "windows",
+        "features_default"
       ],
       "generator": "Visual Studio 18 2026",
       "architecture": "ARM64",
       "cacheVariables": {
         "USEARCH_BUILD_TEST": "ON",
-        "USEARCH_BUILD_LIBRARIES": "ON",
-        "USEARCH_DENSE_DTYPES": "11"
+        "USEARCH_BUILD_LIBRARIES": "ON"
       }
     }
   ],
@@ -646,6 +723,16 @@
     {
       "name": "check",
       "configurePreset": "check",
+      "jobs": 0
+    },
+    {
+      "name": "check_empty",
+      "configurePreset": "check_empty",
+      "jobs": 0
+    },
+    {
+      "name": "check_minimal",
+      "configurePreset": "check_minimal",
       "jobs": 0
     },
     {
@@ -848,6 +935,16 @@
       "name": "relwithdebinfo",
       "inherits": "base",
       "configurePreset": "relwithdebinfo"
+    },
+    {
+      "name": "check_empty",
+      "inherits": "base",
+      "configurePreset": "check_empty"
+    },
+    {
+      "name": "check_minimal",
+      "inherits": "base",
+      "configurePreset": "check_minimal"
     },
     {
       "name": "release",

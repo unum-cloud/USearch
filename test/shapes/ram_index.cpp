@@ -26,6 +26,7 @@
 #include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <type_traits> // `std::is_same_v` - the storage precision
+#include <utility>     // `std::index_sequence` - the kinds, one metric type apiece
 #include <vector>      // `std::vector`
 
 #include "usearch/shapes/ram_index.hpp"
@@ -45,6 +46,17 @@ constexpr std::size_t shapes_max_points_k = 16;
 constexpr std::array<nk_kernel_kind_t, 4> shapes_kernels_k {nk_kernel_chamfers_packed_k, nk_kernel_hausdorffs_packed_k,
                                                             nk_kernel_wassersteinprocrustes_packed_k,
                                                             nk_kernel_gromovwassersteins_packed_k};
+
+/** Calls @p visit with every kind of @ref shapes_kernels_k as its template argument, as each metric
+ *  type pins one kind. */
+template <typename visit_type_, std::size_t... positions_>
+void visit_shapes_kernels(visit_type_&& visit, std::index_sequence<positions_...>) {
+    (visit.template operator()<shapes_kernels_k[positions_]>(), ...);
+}
+template <typename visit_type_>
+void for_each_shapes_kernel(visit_type_&& visit) {
+    visit_shapes_kernels(visit, std::make_index_sequence<shapes_kernels_k.size()> {});
+}
 
 /** One storage rounding at @p magnitude: relative 1e-3 in @c f16 and 1e-6 in @c f32, above an ulp
  *  of either. */
@@ -479,7 +491,7 @@ struct shapes_fixture {
     using value_t = typename index_t::value_t;
     using allocator_t = typename index_t::allocator_t;
     using distance_t = typename index_t::distance_t;
-    using metric_t = shapes_metric<kit_t>;
+    using metric_t = shapes_metric<kit_t, kernel_>;
     static constexpr nk_kernel_kind_t kernel_k = kernel_;
 
     /** Procrustes solves a rotation per distance, so its scenarios grow half the nodes - measured:
@@ -491,7 +503,7 @@ struct shapes_fixture {
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
     }
     static metric_t make_metric() noexcept {
-        metric_t metric(kernel_, forkunion_allocator_t {});
+        metric_t metric(forkunion_allocator_t {});
         return metric;
     }
     static codec<kit_t> make_codec() noexcept { return {}; }
@@ -499,8 +511,8 @@ struct shapes_fixture {
         return std::bit_cast<util::uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x5A5A5Aull), ordinal});
     }
     static distance_t oracle(value_t const& query, value_t const& stored) noexcept {
-        shapes_metric<typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t> metric(kernel_,
-                                                                                       forkunion_allocator_t {});
+        shapes_metric<typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t, kernel_> metric(
+            forkunion_allocator_t {});
         metric.reset(query);
         std::array<distance_t, 1> distances {};
         if (metric.push(stored) != metric_staging_t::staged_k) return (std::numeric_limits<distance_t>::max)();
@@ -584,8 +596,8 @@ void test_shapes_kernels(u64_t seed) {
     using scalar_t = typename fixture_type_::scalar_t;
     using value_t = typename fixture_type_::value_t;
     using distance_t = typename fixture_type_::distance_t;
-    using metric_t = typename fixture_type_::metric_t;
-    using serial_metric_t = shapes_metric<typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t>;
+    using kit_t = typename fixture_type_::kit_t;
+    using serial_kit_t = typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t;
     constexpr std::size_t candidates_k = 8;
     allocation_ledger_t ledger;
     {
@@ -601,22 +613,22 @@ void test_shapes_kernels(u64_t seed) {
         for (std::vector<scalar_t> const& cloud : clouds) packs.push_back(fixture_type_::pack(cloud, allocator));
 
         error_stats_t kernel_errors;
-        for (nk_kernel_kind_t const kernel : shapes_kernels_k) {
-            metric_t metric(kernel, forkunion_allocator_t {});
-            serial_metric_t serial_metric(kernel, forkunion_allocator_t {});
+        for_each_shapes_kernel([&]<nk_kernel_kind_t kernel_>() {
+            shapes_metric<kit_t, kernel_> metric(forkunion_allocator_t {});
+            shapes_metric<serial_kit_t, kernel_> serial_metric(forkunion_allocator_t {});
             std::array<distance_t, candidates_k> exact, zero_radius, serial;
             score_round<fixture_type_>(metric, packs, exact, unbounded_radius<distance_t>());
             score_round<fixture_type_>(metric, packs, zero_radius, distance_t {});
             score_round<fixture_type_>(serial_metric, packs, serial, unbounded_radius<distance_t>());
             for (std::size_t candidate = 0; candidate != candidates_k; ++candidate) {
                 std::span<scalar_t const> const query = clouds[0], stored = clouds[1 + candidate];
-                f64_t const reference = shapes_distance_reference(kernel, query, stored);
+                f64_t const reference = shapes_distance_reference(kernel_, query, stored);
                 expect_true(std::fabs(exact[candidate] - reference) <= shapes_storage_bound(query, stored));
                 kernel_errors.add(exact[candidate], serial[candidate]);
                 expect_true(exact[candidate] > 0 ? zero_radius[candidate] > 0
                                                  : zero_radius[candidate] == exact[candidate]);
             }
-        }
+        });
         expect_errors("shapes kernels", comparison_family_t::approximate_k, comparison_verdict_t::assert_k,
                       kernel_errors, 0);
     }
@@ -673,7 +685,7 @@ void test_shapes_packing(u64_t seed) {
     using scalar_t = typename fixture_type_::scalar_t;
     using value_t = typename fixture_type_::value_t;
     using distance_t = typename fixture_type_::distance_t;
-    using metric_t = typename fixture_type_::metric_t;
+    using kit_t = typename fixture_type_::kit_t;
     using query_t = shapes::value<scalar_t>;
     allocation_ledger_t ledger;
     {
@@ -693,16 +705,16 @@ void test_shapes_packing(u64_t seed) {
             auto const [query, query_status] = query_t::make(clouds, {}, fixture_type_::kit_t::pack_size,
                                                              fixture_type_::kit_t::pack);
             if (!expect_true(succeeded(query_status))) continue;
-            for (nk_kernel_kind_t const kernel : shapes_kernels_k) {
-                metric_t metric(kernel, forkunion_allocator_t {});
+            for_each_shapes_kernel([&]<nk_kernel_kind_t kernel_>() {
+                shapes_metric<kit_t, kernel_> metric(forkunion_allocator_t {});
                 metric.reset(query);
                 expect_true(metric.push(second) == metric_staging_t::staged_k);
                 std::array<distance_t, 1> distances {1};
                 metric.drain(distances, unbounded_radius<distance_t>());
                 expect_equal(metric.status(), status_code_t::success_k);
-                if (kernel == nk_kernel_gromovwassersteins_packed_k) transport_errors.add(distances[0], 0.0);
+                if constexpr (kernel_ == nk_kernel_gromovwassersteins_packed_k) transport_errors.add(distances[0], 0.0);
                 else expect_equal(distances[0], distance_t {});
-            }
+            });
         }
         expect_errors("transport self distances", comparison_family_t::approximate_k, comparison_verdict_t::assert_k,
                       transport_errors, 0);
@@ -811,7 +823,7 @@ struct chamfer_nvme_fixture_t {
     template <typename engine_type_, typename node_id_type_ = u32_t>
     using nvme_t = us::basic::nvme_indexes<codec<kit_t>, util::uuid128_t, node_id_type_, ram_fixture_t::distance_t,
                                            engine_type_, fu::pool_t>;
-    using scratch_metric_t = shapes_metric<kit_t, basic_nvme_scratch_t>;
+    using scratch_metric_t = shapes_metric<kit_t, ram_fixture_t::kernel_k, basic_nvme_scratch_t>;
     using query_t = nk::shapes_packed<scalar_t, std::allocator_traits<basic_nvme_scratch_t>::rebind_alloc<char>>;
     using coordinates_t = no_fixed_coordinates_t;
     static constexpr std::string_view metric_token_k = "chamfer";
@@ -829,7 +841,7 @@ struct chamfer_nvme_fixture_t {
         return std::move(packed);
     }
     static expected<scratch_metric_t> make_scratch_metric(basic_nvme_scratch_t const& allocator, std::size_t) noexcept {
-        return {scratch_metric_t {ram_fixture_t::kernel_k, allocator}, status_code_t::success_k};
+        return {scratch_metric_t {allocator}, status_code_t::success_k};
     }
     static expected<query_t> pack(std::span<scalar_t const> points, basic_nvme_scratch_t const& allocator) noexcept {
         std::array<std::span<scalar_t const>, 1> const cloud {points};

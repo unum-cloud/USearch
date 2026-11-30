@@ -70,16 +70,16 @@ option(USEARCH_MULTIVERSIONED "Compile every CPU class above the floor, or one m
        ${usearch_multiversioned_}
 )
 
-# The library, its tests and benchmarks compile the first N storage dtypes of the ladder bf16, u1, i8, e4m3, f16, u8,
-# e5m2, i4, u4, e3m2, e2m3, and the C interface refuses the rest with `usearch_status_unsupported_k`. The default four
-# cover the common embeddings at a fraction of the build; the prebuilt packages compile all eleven.
-set(USEARCH_DENSE_DTYPES
-    "4"
-    CACHE STRING "How many dense storage dtypes to compile, from 1 to 11"
-)
-if (NOT USEARCH_DENSE_DTYPES MATCHES "^([1-9]|1[01])$")
-    message(FATAL_ERROR "USEARCH_DENSE_DTYPES must be an integer from 1 to 11, found \"${USEARCH_DENSE_DTYPES}\"")
-endif ()
+# The library, its tests and benchmarks compile the listed members of each selection, and the C interface refuses the
+# rest with `usearch_status_unsupported_k`; an empty list leaves a whole modality out. The defaults cover the common
+# embeddings at a fraction of the build, and every package ships them.
+include(cmake/usearch_features.cmake)
+usearch_members_option(DENSE_DTYPES "bf16;u1x8;i8;e4m3" "Dense storage dtypes to compile")
+usearch_members_option(SHAPES_METRICS "" "Shapes metrics to compile, such as chamfer;hausdorff")
+usearch_members_option(SHAPES_DTYPES "f16;f32" "Shapes storage widths to compile, such as f16")
+usearch_members_option(SEQUENCE_METRICS "" "Sequence metrics to compile, such as utf8-containment;dna-overlap")
+usearch_members_option(GEOSPATIAL_RELATIONS "" "Geospatial relations to compile, such as near;visible;sees;seen")
+configure_file(cmake/usearch_features.h.in ${PROJECT_BINARY_DIR}/generated/usearch_features.h @ONLY)
 
 # One diagnostic is what an iteration wants; surveying a tree that has drifted wants the whole list at once.
 set(USEARCH_MAX_ERRORS
@@ -239,6 +239,7 @@ function (usearch_setup_target target_)
     target_include_directories(
         ${target_} PRIVATE $<TARGET_PROPERTY:usearch_abi,INTERFACE_INCLUDE_DIRECTORIES>
                            $<TARGET_PROPERTY:usearch_header,INTERFACE_INCLUDE_DIRECTORIES>
+                           ${PROJECT_BINARY_DIR}/generated
     )
     target_include_directories(${target_} SYSTEM PRIVATE ${usearch_sibling_includes_})
     # Host-tuned units read the compiler; every other unit takes each sibling's compiled capabilities and instantiates
@@ -292,39 +293,19 @@ function (usearch_setup_target target_)
     endif ()
 endfunction ()
 
-# Adds to @p target the per-dtype units listed after each dtype's keyword, for the dtypes the ladder compiles:
-# `usearch_dense_dtype_sources(target BF16 a_bf16.cpp F16 a_f16.cpp ...)`. The f32 and f64 units are the suites' own
-# references, outside the ladder, so their targets list them directly.
-set(usearch_dense_dtypes_ladder_
-    BF16
-    U1
-    I8
-    E4M3
-    F16
-    U8
-    E5M2
-    I4
-    U4
-    E3M2
-    E2M3
-)
+# Adds to @p target the per-dtype units listed after each dense member's name, for the members the build keeps:
+# `usearch_dense_dtype_sources(target bf16 a_bf16.cpp f16 a_f16.cpp ...)`. The f32 and f64 units are the suites' own
+# references, outside the selection, so their targets list them directly.
 function (usearch_dense_dtype_sources target_)
     set(dtype_)
     foreach (argument_ IN LISTS ARGN)
-        if (argument_ IN_LIST usearch_dense_dtypes_ladder_)
+        if (argument_ IN_LIST usearch_DENSE_DTYPES_members_)
             set(dtype_ ${argument_})
-        elseif (dtype_)
-            list(APPEND sources_${dtype_}_ ${argument_})
-        else ()
-            message(FATAL_ERROR "${target_} lists \"${argument_}\" under no dense dtype of the ladder")
+        elseif (NOT dtype_)
+            message(FATAL_ERROR "${target_} lists \"${argument_}\" under no dense member")
+        elseif (dtype_ IN_LIST usearch_DENSE_DTYPES_kept_)
+            target_sources(${target_} PRIVATE ${argument_})
         endif ()
-    endforeach ()
-    set(position_ 0)
-    foreach (dtype_ IN LISTS usearch_dense_dtypes_ladder_)
-        if (position_ LESS USEARCH_DENSE_DTYPES)
-            target_sources(${target_} PRIVATE ${sources_${dtype_}_})
-        endif ()
-        math(EXPR position_ "${position_} + 1")
     endforeach ()
 endfunction ()
 
@@ -333,9 +314,6 @@ endfunction ()
 if (PROJECT_IS_TOP_LEVEL)
     enable_testing()
 endif ()
-
-# The variants, their dispatch and the suites below all read one ladder length.
-add_compile_definitions(USEARCH_DENSE_DTYPES=${USEARCH_DENSE_DTYPES})
 
 # The punned objects are the C interface's implementation, built only for the targets that link them.
 add_subdirectory(src EXCLUDE_FROM_ALL)

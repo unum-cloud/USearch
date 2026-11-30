@@ -1559,6 +1559,26 @@ func Version() string { return C.GoString(C.usearch_version_name()) }
 // comma separated.
 func CapabilitiesCompiled() string { return C.GoString(C.usearch_capabilities_compiled()) }
 
+// DenseDTypesCompiled is a mask of the dense storage dtypes the linked binary was compiled with,
+// bit n set for the Scalar of value n; every other dtype is refused as unsupported.
+func DenseDTypesCompiled() uint64 { return uint64(C.usearch_dense_dtypes_compiled()) }
+
+// ShapesMetricsCompiled is a mask of the shapes metrics the linked binary was compiled with, bit n
+// set for the ShapesMetric of value n; zero when it leaves shapes out.
+func ShapesMetricsCompiled() uint64 { return uint64(C.usearch_shapes_metrics_compiled()) }
+
+// ShapesDTypesCompiled is a mask of the shapes storage widths the linked binary was compiled with,
+// bit n set for the Scalar of value n; zero when it leaves shapes out.
+func ShapesDTypesCompiled() uint64 { return uint64(C.usearch_shapes_dtypes_compiled()) }
+
+// SequenceMetricsCompiled is a mask of the sequence metrics the linked binary was compiled with,
+// bit n set for the SequenceMetric of value n; zero when it leaves sequences out.
+func SequenceMetricsCompiled() uint64 { return uint64(C.usearch_sequence_metrics_compiled()) }
+
+// GeospatialRelationsCompiled is a mask of the geospatial relations the linked binary was compiled
+// with, bit n set for the GeospatialRelation of value n; zero when it leaves geospatial out.
+func GeospatialRelationsCompiled() uint64 { return uint64(C.usearch_geospatial_relations_compiled()) }
+
 // CapabilitiesAvailable lists the hardware capabilities the current machine offers at
 // runtime, comma separated.
 func CapabilitiesAvailable() string { return C.GoString(C.usearch_capabilities_available()) }

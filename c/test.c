@@ -204,6 +204,12 @@ static char const no_gpu_device_k[] = "no GPU device";
 static char const needs_nvme_k[] = "needs usearch_dense_view_nvme";
 static char const needs_arrow_k[] = "needs usearch_rows_view_to_arrow";
 
+/** @p reason when @p mask, as a @c usearch_*_compiled query answers it, leaves out the member of
+ *  value @p value, else NULL. */
+static char const* left_out(uint64_t mask, unsigned value, char const* reason) {
+    return value < 64 && ((mask >> value) & 1) ? NULL : reason;
+}
+
 /** Names the signal and the case in progress, prints a back-trace, then re-raises the signal, so a
  *  crash localizes itself and the shell still sees the true exit status. */
 static void test_fatal_signal_handler(int signal_number) {
@@ -417,24 +423,6 @@ void test_init_ram_starts_empty(size_t const collection_size, size_t const dimen
                   "A malformed geometry is refused at init");
         expect_at(malformed == NULL, __FILE__, __LINE__, "A refused initialization returns no handle");
     }
-
-#if USEARCH_DENSE_DTYPES < 11
-    // The ladder's next rung is the first storage dtype this build leaves out, so it answers
-    // unsupported, never an unknown kind.
-    usearch_scalar_t const ladder[] = {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k,
-                                       usearch_scalar_e4m3_k, usearch_scalar_f16_k,  usearch_scalar_u8_k,
-                                       usearch_scalar_e5m2_k, usearch_scalar_i4x2_k, usearch_scalar_u4x2_k,
-                                       usearch_scalar_e3m2_k, usearch_scalar_e2m3_k};
-    usearch_dense_index_t refused = NULL;
-    usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &refused,
-                                                        .outcome = &outcome,
-                                                        .metric = usearch_dense_metric_inner_k,
-                                                        .quantization = ladder[USEARCH_DENSE_DTYPES],
-                                                        .dimensions = dimensions});
-    expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
-              "A storage dtype the build left out is unsupported");
-    expect_at(refused == NULL, __FILE__, __LINE__, "A refused initialization returns no handle");
-#endif
 
     expect_(usearch_executor_free(executor) == usearch_status_success_k);
     usearch_dense_free(index);
@@ -1590,65 +1578,67 @@ void test_count_and_get(size_t const dimensions) {
         }
     }
 
-#if USEARCH_DENSE_DTYPES >= 4
     // An angular index is blind to magnitude, so rows far below e4m3's smallest step keep their
     // direction, whether they arrive as f32 or as f64.
-    usearch_dense_index_t narrow = NULL;
-    usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &narrow,
-                                                        .outcome = &outcome,
-                                                        .metric = usearch_dense_metric_angular_k,
-                                                        .quantization = usearch_scalar_e4m3_k,
-                                                        .dimensions = dimensions});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    usearch_dense_reserve(
-        &(usearch_dense_reserve_t) {.index = narrow, .executor = executor, .outcome = &outcome, .capacity = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    float* const tiny = (float*)malloc(dimensions * sizeof(float));
-    double* const tiny_wide = (double*)malloc(dimensions * sizeof(double));
-    if (!expect_at(tiny && tiny_wide, __FILE__, __LINE__, "Failed to allocate the tiny rows")) return;
-    for (size_t position = 0; position != dimensions; ++position)
-        tiny[position] = data[position] * 1e-4f, tiny_wide[position] = data[dimensions + position] * 1e-4;
-    usearch_dense_insert(&(usearch_dense_insert_t) {.index = narrow,
-                                                    .executor = executor,
-                                                    .outcome = &outcome,
-                                                    .count = 1,
-                                                    .keys = {&keys[0], sizeof(usearch_key_t)},
-                                                    .vectors = {tiny, row_bytes, dimensions, usearch_scalar_f32_k}});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    usearch_dense_insert(&(usearch_dense_insert_t) {
-        .index = narrow,
-        .executor = executor,
-        .outcome = &outcome,
-        .count = 1,
-        .keys = {&keys[1], sizeof(usearch_key_t)},
-        .vectors = {tiny_wide, dimensions * sizeof(double), dimensions, usearch_scalar_f64_k}});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    for (size_t row = 0; row != 2; ++row) {
-        usearch_dense_get(&(usearch_dense_get_t) {.index = narrow,
-                                                  .executor = executor,
-                                                  .outcome = &outcome,
-                                                  .key = keys[row],
-                                                  .vectors = &vectors,
-                                                  .written = &written,
-                                                  .arena = arena,
-                                                  .outputs_scalar = usearch_scalar_f32_k});
-        if (!expect_at(!outcome.message && written == 1, __FILE__, __LINE__,
-                       outcome.message ? outcome.message : "A stored key gets its one row"))
-            return;
-        float const* const direction = (float const*)vectors.data;
-        double dot = 0, original_norm = 0, direction_norm = 0;
-        for (size_t position = 0; position != dimensions; ++position) {
-            double const original = data[row * dimensions + position];
-            dot += original * direction[position];
-            original_norm += original * original, direction_norm += (double)direction[position] * direction[position];
+    if (!left_out(usearch_dense_dtypes_compiled(), usearch_scalar_e4m3_k, "")) {
+        usearch_dense_index_t narrow = NULL;
+        usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &narrow,
+                                                            .outcome = &outcome,
+                                                            .metric = usearch_dense_metric_angular_k,
+                                                            .quantization = usearch_scalar_e4m3_k,
+                                                            .dimensions = dimensions});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_dense_reserve(
+            &(usearch_dense_reserve_t) {.index = narrow, .executor = executor, .outcome = &outcome, .capacity = 2});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        float* const tiny = (float*)malloc(dimensions * sizeof(float));
+        double* const tiny_wide = (double*)malloc(dimensions * sizeof(double));
+        if (!expect_at(tiny && tiny_wide, __FILE__, __LINE__, "Failed to allocate the tiny rows")) return;
+        for (size_t position = 0; position != dimensions; ++position)
+            tiny[position] = data[position] * 1e-4f, tiny_wide[position] = data[dimensions + position] * 1e-4;
+        usearch_dense_insert(
+            &(usearch_dense_insert_t) {.index = narrow,
+                                       .executor = executor,
+                                       .outcome = &outcome,
+                                       .count = 1,
+                                       .keys = {&keys[0], sizeof(usearch_key_t)},
+                                       .vectors = {tiny, row_bytes, dimensions, usearch_scalar_f32_k}});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_dense_insert(&(usearch_dense_insert_t) {
+            .index = narrow,
+            .executor = executor,
+            .outcome = &outcome,
+            .count = 1,
+            .keys = {&keys[1], sizeof(usearch_key_t)},
+            .vectors = {tiny_wide, dimensions * sizeof(double), dimensions, usearch_scalar_f64_k}});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        for (size_t row = 0; row != 2; ++row) {
+            usearch_dense_get(&(usearch_dense_get_t) {.index = narrow,
+                                                      .executor = executor,
+                                                      .outcome = &outcome,
+                                                      .key = keys[row],
+                                                      .vectors = &vectors,
+                                                      .written = &written,
+                                                      .arena = arena,
+                                                      .outputs_scalar = usearch_scalar_f32_k});
+            if (!expect_at(!outcome.message && written == 1, __FILE__, __LINE__,
+                           outcome.message ? outcome.message : "A stored key gets its one row"))
+                return;
+            float const* const direction = (float const*)vectors.data;
+            double dot = 0, original_norm = 0, direction_norm = 0;
+            for (size_t position = 0; position != dimensions; ++position) {
+                double const original = data[row * dimensions + position];
+                dot += original * direction[position];
+                original_norm += original * original,
+                    direction_norm += (double)direction[position] * direction[position];
+            }
+            expect_at(dot / sqrt(original_norm * direction_norm) > 0.99, __FILE__, __LINE__,
+                      "A tiny row must keep its direction in e4m3");
         }
-        expect_at(dot / sqrt(original_norm * direction_norm) > 0.99, __FILE__, __LINE__,
-                  "A tiny row must keep its direction in e4m3");
+        free(tiny_wide);
+        free(tiny);
+        usearch_dense_free(narrow);
     }
-    free(tiny_wide);
-    free(tiny);
-    usearch_dense_free(narrow);
-#endif
 
     usearch_dense_insert(
         &(usearch_dense_insert_t) {.index = index,
@@ -6624,6 +6614,60 @@ void test_arrow_matches(void) {
     expect_(usearch_executor_free(executor) == usearch_status_success_k);
 }
 
+/** Every member this build's selections leave out is refused as unsupported at init, whole
+ *  modalities included; NULL once it checked one, else why it had none to check. */
+char const* test_left_out_members_are_unsupported(void) {
+    usearch_outcome_t outcome = {0};
+    bool checked = false;
+    usearch_scalar_t const dtypes[] = {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k,
+                                       usearch_scalar_e4m3_k, usearch_scalar_f16_k,  usearch_scalar_u8_k,
+                                       usearch_scalar_e5m2_k, usearch_scalar_i4x2_k, usearch_scalar_u4x2_k,
+                                       usearch_scalar_e3m2_k, usearch_scalar_e2m3_k};
+    for (size_t position = 0; position != sizeof(dtypes) / sizeof(dtypes[0]); ++position) {
+        if (!left_out(usearch_dense_dtypes_compiled(), dtypes[position], "")) continue;
+        usearch_dense_index_t index = NULL;
+        usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &index,
+                                                            .outcome = &outcome,
+                                                            .metric = usearch_dense_metric_inner_k,
+                                                            .quantization = dtypes[position],
+                                                            .dimensions = 64});
+        expect_at(outcome.status == usearch_status_unsupported_k && index == NULL, __FILE__, __LINE__,
+                  "A storage dtype the build left out is unsupported");
+        checked = true;
+    }
+    for (int metric = usearch_sequence_metric_protein_alignment_k; metric <= usearch_sequence_metric_utf8_containment_k;
+         ++metric) {
+        if (!left_out(usearch_sequence_metrics_compiled(), (unsigned)metric, "")) continue;
+        usearch_sequence_index_t index = NULL;
+        usearch_sequence_init_ram(&(usearch_sequence_init_ram_t) {.index = &index,
+                                                                  .outcome = &outcome,
+                                                                  .metric = (usearch_sequence_metric_t)metric});
+        expect_at(outcome.status == usearch_status_unsupported_k && index == NULL, __FILE__, __LINE__,
+                  "A sequence metric the build left out is unsupported");
+        checked = true;
+    }
+    for (int metric = usearch_shapes_metric_chamfer_k; metric <= usearch_shapes_metric_wasserstein_procrustes_k;
+         ++metric) {
+        if (!left_out(usearch_shapes_metrics_compiled(), (unsigned)metric, "")) continue;
+        usearch_shapes_index_t index = NULL;
+        usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {.index = &index,
+                                                              .outcome = &outcome,
+                                                              .metric = (usearch_shapes_metric_t)metric,
+                                                              .quantization = usearch_scalar_f16_k});
+        expect_at(outcome.status == usearch_status_unsupported_k && index == NULL, __FILE__, __LINE__,
+                  "A shapes metric the build left out is unsupported");
+        checked = true;
+    }
+    if (!usearch_geospatial_relations_compiled()) {
+        usearch_geospatial_index_t index = NULL;
+        usearch_geospatial_init_ram(&(usearch_geospatial_init_ram_t) {.index = &index, .outcome = &outcome});
+        expect_at(outcome.status == usearch_status_unsupported_k && index == NULL, __FILE__, __LINE__,
+                  "A build keeping no geospatial relation refuses every geospatial index");
+        checked = true;
+    }
+    return checked ? NULL : "built with every member";
+}
+
 int main(int argc, char* argv[]) {
     install_test_signal_handlers();
     printf("USearch %s\n", usearch_version_name());
@@ -6632,15 +6676,54 @@ int main(int argc, char* argv[]) {
     start_test_run(argc, argv);
     srand((unsigned)test_seed);
 
+    uint64_t const dense_dtypes = usearch_dense_dtypes_compiled(), shapes_metrics = usearch_shapes_metrics_compiled();
+    uint64_t const sequence_metrics = usearch_sequence_metrics_compiled();
+    uint64_t const geospatial_relations = usearch_geospatial_relations_compiled();
+    char const* const needs_bf16 = left_out(dense_dtypes, usearch_scalar_bf16_k,
+                                            "built without bf16 in USEARCH_DENSE_DTYPES");
+    char const* const needs_u1x8 = left_out(dense_dtypes, usearch_scalar_u1x8_k,
+                                            "built without u1x8 in USEARCH_DENSE_DTYPES");
+    char const* const needs_i8 = left_out(dense_dtypes, usearch_scalar_i8_k,
+                                          "built without i8 in USEARCH_DENSE_DTYPES");
+    char const* const needs_alignment = left_out(sequence_metrics, usearch_sequence_metric_protein_alignment_k,
+                                                 "built without protein-alignment in USEARCH_SEQUENCE_METRICS");
+    char const* const needs_overlap = left_out(sequence_metrics, usearch_sequence_metric_dna_overlap_k,
+                                               "built without dna-overlap in USEARCH_SEQUENCE_METRICS");
+    char const* const needs_containment = left_out(sequence_metrics, usearch_sequence_metric_utf8_containment_k,
+                                                   "built without utf8-containment in USEARCH_SEQUENCE_METRICS");
+    // The shapes cases store f32 points, and the VRAM one f16 points, so each needs its width too
+    uint64_t const shapes_dtypes = usearch_shapes_dtypes_compiled();
+    char const* const needs_shapes_f32 = left_out(shapes_dtypes, usearch_scalar_f32_k,
+                                                  "built without f32 in USEARCH_SHAPES_DTYPES");
+    char const* const needs_shapes_f16 = left_out(shapes_dtypes, usearch_scalar_f16_k,
+                                                  "built without f16 in USEARCH_SHAPES_DTYPES");
+    char const* const needs_chamfer = needs_shapes_f32 ? needs_shapes_f32
+                                                       : left_out(shapes_metrics, usearch_shapes_metric_chamfer_k,
+                                                                  "built without chamfer in USEARCH_SHAPES_METRICS");
+    char const* const needs_hausdorff = needs_shapes_f16
+                                            ? needs_shapes_f16
+                                            : left_out(shapes_metrics, usearch_shapes_metric_hausdorff_k,
+                                                       "built without hausdorff in USEARCH_SHAPES_METRICS");
+    char const* const needs_near = left_out(geospatial_relations, usearch_geospatial_relation_near_k,
+                                            "built without near in USEARCH_GEOSPATIAL_RELATIONS");
+    char const* const needs_visible = left_out(geospatial_relations, usearch_geospatial_relation_visible_k,
+                                               "built without visible in USEARCH_GEOSPATIAL_RELATIONS");
+    char const* const needs_sight = needs_near ? needs_near : needs_visible;
+    char const* const needs_texts = needs_alignment ? needs_alignment : needs_containment;
+    char const* const needs_basic = needs_alignment ? needs_alignment : needs_chamfer ? needs_chamfer : needs_near;
+    char const* const needs_tapes = needs_containment ? needs_containment : needs_chamfer;
+
     start_test_case("test_library_probes");
     test_library_probes();
     finish_test_case(NULL);
+    start_test_case("test_left_out_members_are_unsupported");
+    finish_test_case(test_left_out_members_are_unsupported());
     start_test_case("test_names_round_trip_through_the_library_and_refuse_strangers");
     test_names_round_trip_through_the_library_and_refuse_strangers();
     finish_test_case(NULL);
     start_test_case("test_outcome_contract");
-    test_outcome_contract(64);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_outcome_contract(64);
+    finish_test_case(needs_bf16);
 
     size_t const collection_sizes[] = {11, 512};
     size_t const dimension_counts[] = {83, 256};
@@ -6650,140 +6733,131 @@ int main(int argc, char* argv[]) {
             size_t const rows = collection_sizes[size_index], dimensions = dimension_counts[dimension_index];
             snprintf(label, sizeof(label), "test_init_ram_starts_empty(%zu, %zu)", rows, dimensions);
             start_test_case(label);
-            test_init_ram_starts_empty(rows, dimensions);
-            finish_test_case(NULL);
+            if (!needs_bf16) test_init_ram_starts_empty(rows, dimensions);
+            finish_test_case(needs_bf16);
             snprintf(label, sizeof(label), "test_add_and_search(%zu, %zu)", rows, dimensions);
             start_test_case(label);
-            test_add_and_search(rows, dimensions);
-            finish_test_case(NULL);
+            if (!needs_bf16) test_add_and_search(rows, dimensions);
+            finish_test_case(needs_bf16);
         }
     start_test_case("test_empty_reads");
-    test_empty_reads(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_empty_reads(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_add_progress");
-    test_add_progress();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_add_progress();
+    finish_test_case(needs_bf16);
     start_test_case("test_reshard_gather");
-    test_reshard_gather(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_reshard_gather(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_refine_plan");
-    test_refine_plan(1536, 4096);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_refine_plan(1536, 4096);
+    finish_test_case(needs_bf16);
     start_test_case("test_reshard_cut_plan");
-    test_reshard_cut_plan(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_reshard_cut_plan(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_reshard");
-    test_reshard(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_reshard(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_sequence_reshard");
-    test_sequence_reshard();
-    finish_test_case(NULL);
+    if (!needs_alignment) test_sequence_reshard();
+    finish_test_case(needs_alignment);
     for (size_t dimension_index = 0; dimension_index != 2; ++dimension_index) {
         snprintf(label, sizeof(label), "test_count_and_get(%zu)", dimension_counts[dimension_index]);
         start_test_case(label);
-        test_count_and_get(dimension_counts[dimension_index]);
-        finish_test_case(NULL);
+        if (!needs_bf16) test_count_and_get(dimension_counts[dimension_index]);
+        finish_test_case(needs_bf16);
     }
     start_test_case("test_arenas");
-    test_arenas(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_arenas(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_executor_streams");
     test_executor_streams();
     finish_test_case(NULL);
     start_test_case("test_arena_generation");
-    test_arena_generation(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_arena_generation(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_executor_free_with_live_arena");
     test_executor_free_with_live_arena();
     finish_test_case(NULL);
     start_test_case("test_walks_name_their_index");
-    test_walks_name_their_index(dimension_counts[0]);
-    finish_test_case(NULL);
+    if (!needs_bf16) test_walks_name_their_index(dimension_counts[0]);
+    finish_test_case(needs_bf16);
     start_test_case("test_sample");
-    finish_test_case(test_sample());
+    finish_test_case(needs_bf16 ? needs_bf16 : test_sample());
     start_test_case("test_cursor_steps");
-    test_cursor_steps();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_cursor_steps();
+    finish_test_case(needs_bf16);
     start_test_case("test_sequence_saves_and_loads_a_file");
-    test_sequence_saves_and_loads_a_file();
-    finish_test_case(NULL);
+    if (!needs_alignment) test_sequence_saves_and_loads_a_file();
+    finish_test_case(needs_alignment);
     start_test_case("test_sequence_overlaps_the_other_strand");
-    test_sequence_overlaps_the_other_strand();
-    finish_test_case(NULL);
+    if (!needs_overlap) test_sequence_overlaps_the_other_strand();
+    finish_test_case(needs_overlap);
     start_test_case("test_sequence_shards");
-    test_sequence_shards();
-    finish_test_case(NULL);
+    if (!needs_alignment) test_sequence_shards();
+    finish_test_case(needs_alignment);
     start_test_case("test_sequence_vram");
-    finish_test_case(test_sequence_vram());
+    finish_test_case(needs_texts ? needs_texts : test_sequence_vram());
     start_test_case("test_shapes_saves_and_loads_a_file");
-    test_shapes_saves_and_loads_a_file();
-    finish_test_case(NULL);
+    if (!needs_chamfer) test_shapes_saves_and_loads_a_file();
+    finish_test_case(needs_chamfer);
     start_test_case("test_shapes_vram");
-    finish_test_case(test_shapes_vram());
+    finish_test_case(needs_hausdorff ? needs_hausdorff : test_shapes_vram());
     start_test_case("test_geospatial_saves_and_loads_a_file");
-    test_geospatial_saves_and_loads_a_file();
-    finish_test_case(NULL);
+    if (!needs_sight) test_geospatial_saves_and_loads_a_file();
+    finish_test_case(needs_sight);
     start_test_case("test_shapes_and_geospatial_reshard");
-    test_shapes_and_geospatial_reshard();
-    finish_test_case(NULL);
+    if (!needs_basic) test_shapes_and_geospatial_reshard();
+    finish_test_case(needs_basic);
     start_test_case("test_reshard_refusals");
-    test_reshard_refusals();
-    finish_test_case(NULL);
+    if (!needs_basic) test_reshard_refusals();
+    finish_test_case(needs_basic);
     start_test_case("test_geospatial_vram");
-    finish_test_case(test_geospatial_vram());
-#if USEARCH_DENSE_DTYPES >= 2
+    finish_test_case(needs_sight ? needs_sight : test_geospatial_vram());
     start_test_case("test_multiply_packed");
-    test_multiply_packed();
-    finish_test_case(NULL);
-#else
-    start_test_case("test_multiply_packed");
-    finish_test_case("built without usearch_scalar_u1x8_k in USEARCH_DENSE_DTYPES");
-#endif
-#if USEARCH_DENSE_DTYPES >= 3
+    if (!needs_u1x8) test_multiply_packed();
+    finish_test_case(needs_u1x8);
     start_test_case("test_attention_is_exact_over_every_key");
-    test_attention_is_exact_over_every_key();
-    finish_test_case(NULL);
-#else
-    start_test_case("test_attention_is_exact_over_every_key");
-    finish_test_case("built without usearch_scalar_i8_k in USEARCH_DENSE_DTYPES");
-#endif
+    if (!needs_i8) test_attention_is_exact_over_every_key();
+    finish_test_case(needs_i8);
     start_test_case("test_late_interaction_scores_over_documents");
-    test_late_interaction_scores_over_documents();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_late_interaction_scores_over_documents();
+    finish_test_case(needs_bf16);
     start_test_case("test_nvme_view");
-    finish_test_case(test_nvme_view(dimension_counts[0]));
+    finish_test_case(needs_bf16 ? needs_bf16 : test_nvme_view(dimension_counts[0]));
     start_test_case("test_nvme_load");
-    finish_test_case(test_nvme_load(dimension_counts[0]));
+    finish_test_case(needs_bf16 ? needs_bf16 : test_nvme_load(dimension_counts[0]));
     start_test_case("test_nvme_view_narrow_keys");
-    finish_test_case(test_nvme_view_narrow_keys());
+    finish_test_case(needs_bf16 ? needs_bf16 : test_nvme_view_narrow_keys());
     start_test_case("test_vram_parts_share_a_device");
-    finish_test_case(test_vram_parts_share_a_device(collection_sizes[1], dimension_counts[1]));
+    finish_test_case(needs_bf16 ? needs_bf16
+                                : test_vram_parts_share_a_device(collection_sizes[1], dimension_counts[1]));
     start_test_case("test_vram_scan");
-    finish_test_case(test_vram_scan(collection_sizes[1], dimension_counts[1]));
+    finish_test_case(needs_bf16 ? needs_bf16 : test_vram_scan(collection_sizes[1], dimension_counts[1]));
     start_test_case("test_ceilings_and_fill");
-    test_ceilings_and_fill();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_ceilings_and_fill();
+    finish_test_case(needs_bf16);
     start_test_case("test_deferred_search");
-    test_deferred_search();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_deferred_search();
+    finish_test_case(needs_bf16);
     start_test_case("test_deferred_polling");
-    test_deferred_polling();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_deferred_polling();
+    finish_test_case(needs_bf16);
     start_test_case("test_contended_from_another_thread");
-    test_contended_from_another_thread();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_contended_from_another_thread();
+    finish_test_case(needs_bf16);
     start_test_case("test_drain_then_mood");
-    test_drain_then_mood();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_drain_then_mood();
+    finish_test_case(needs_bf16);
     start_test_case("test_free_waits_for_named_call");
-    test_free_waits_for_named_call();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_free_waits_for_named_call();
+    finish_test_case(needs_bf16);
     start_test_case("test_free_waits_for_call_without_executor");
-    test_free_waits_for_call_without_executor();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_free_waits_for_call_without_executor();
+    finish_test_case(needs_bf16);
     start_test_case("test_deferred_holds_arena");
-    test_deferred_holds_arena();
-    finish_test_case(NULL);
+    if (!needs_bf16) test_deferred_holds_arena();
+    finish_test_case(needs_bf16);
     // An implementation without Arrow, as the stand-in, answers every exchange unsupported.
     struct ArrowSchema probed_schema = {0};
     struct ArrowDeviceArray probed_array = {0};
@@ -6791,21 +6865,23 @@ int main(int argc, char* argv[]) {
                                                               &probed_array) == usearch_status_unsupported_k
                                        ? needs_arrow_k
                                        : NULL;
+    char const* const arrow_strings_skip = arrow_skip ? arrow_skip : needs_containment;
+    char const* const arrow_tapes_skip = arrow_skip ? arrow_skip : needs_tapes;
     start_test_case("test_arrow_rows_and_keys");
-    if (!arrow_skip) test_arrow_rows_and_keys();
-    finish_test_case(arrow_skip);
+    if (!arrow_strings_skip) test_arrow_rows_and_keys();
+    finish_test_case(arrow_strings_skip);
 
     start_test_case("test_arrow_refusals");
     if (!arrow_skip) test_arrow_refusals();
     finish_test_case(arrow_skip);
 
     start_test_case("test_arrow_tapes");
-    if (!arrow_skip) test_arrow_tapes();
-    finish_test_case(arrow_skip);
+    if (!arrow_tapes_skip) test_arrow_tapes();
+    finish_test_case(arrow_tapes_skip);
 
     start_test_case("test_arrow_matches");
-    if (!arrow_skip) test_arrow_matches();
-    finish_test_case(arrow_skip);
+    if (!arrow_strings_skip) test_arrow_matches();
+    finish_test_case(arrow_strings_skip);
 
     return finish_test_run();
 }

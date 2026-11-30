@@ -207,7 +207,7 @@ static void test_dense_foreign_magic() {
 
 /** An executor whose threads may hold a page of scratch refuses an insert that needs more as out
  *  of memory, rather than growing past it. */
-static void test_scratch_limit(util::u64_t seed) {
+static void test_scratch_limit(usearch_scalar_t scalar, util::u64_t seed) {
     usearch_outcome_t outcome {};
     usearch_executor_t executor = nullptr;
     usearch_executor_for_ram_t spawn {};
@@ -216,10 +216,11 @@ static void test_scratch_limit(util::u64_t seed) {
     if (!expect_success(outcome)) return;
     usearch_dense_index_t index = nullptr;
     usearch_dense_init_ram_t init {};
-    init.index = &index, init.outcome = &outcome, init.metric = usearch_dense_metric_angular_k;
-    init.quantization = usearch_scalar_bf16_k, init.dimensions = dense_dimensions_k;
+    init.index = &index, init.outcome = &outcome;
+    init.metric = scalar == usearch_scalar_u1x8_k ? usearch_dense_metric_hamming_k : usearch_dense_metric_angular_k;
+    init.quantization = scalar, init.dimensions = dense_dimensions_k;
     usearch_dense_init_ram(&init);
-    nk::matrix<nk::f32_t> const vectors = dense_rows(usearch_scalar_bf16_k, recall_samples_k, seed);
+    nk::matrix<nk::f32_t> const vectors = dense_rows(scalar, recall_samples_k, seed);
     std::vector<usearch_key_t> keys(recall_samples_k);
     for (std::size_t offset = 0; offset != recall_samples_k; ++offset) keys[offset] = key_of_offset(seed, offset);
     usearch_dense_insert_t insert {};
@@ -230,6 +231,31 @@ static void test_scratch_limit(util::u64_t seed) {
     expect_status(outcome, usearch_status_out_of_memory_k);
     usearch_dense_free(index);
     usearch_executor_free(executor);
+}
+
+/** Every stored scalar the build leaves out is refused as unsupported by an init on either
+ *  residency, before any device is asked. */
+static case_result_t test_dense_dtypes_left_out() {
+    std::uint64_t const compiled = usearch_dense_dtypes_compiled();
+    bool left_out = false;
+    for (usearch_scalar_t const scalar :
+         {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k, usearch_scalar_e4m3_k,
+          usearch_scalar_f16_k, usearch_scalar_u8_k, usearch_scalar_e5m2_k, usearch_scalar_i4x2_k,
+          usearch_scalar_u4x2_k, usearch_scalar_e3m2_k, usearch_scalar_e2m3_k}) {
+        if (kept_in(compiled, scalar)) continue;
+        left_out = true;
+        usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, scalar, 64, 0};
+        usearch_dense_index_t index = nullptr;
+        usearch_outcome_t outcome {};
+        dense_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        std::int32_t const device = 0;
+        dense_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+    }
+    return left_out ? case_result_t {} : case_result_t::skipped("built with every dense dtype");
 }
 
 /** One cell of the dense diagonal, as the file's docblock describes. */
@@ -280,9 +306,16 @@ static void test_dense_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
 void run_dense_abi_cases() {
     run_test_case("test_metric_names<dense_verbs_t>", test_metric_names<dense_verbs_t>);
     run_test_case("test_dense_foreign_magic", test_dense_foreign_magic);
-    run_test_case("usearch_executor_for_ram_t::scratch_limit", test_scratch_limit,
+    run_test_case("test_dense_dtypes_left_out", test_dense_dtypes_left_out);
+    usearch_scalar_t const first = probe_scalar();
+    if (first == usearch_scalar_unknown_k) {
+        run_test_case("usearch_executor_for_ram_t::scratch_limit", skip_left_out,
+                      "built with an empty USEARCH_DENSE_DTYPES");
+        return;
+    }
+    run_test_case("usearch_executor_for_ram_t::scratch_limit", test_scratch_limit, first,
                   stream_key(test_run.settings.seed, "usearch_executor_for_ram_t::scratch_limit"));
-    for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_bf16_k)) {
+    for (sweep_cell_t const& cell : diagonal_sweep(first)) {
         std::string const name = fmt::format("dense {}", name_of(cell));
         // The stream keeps the name the cell had before its label spelled the constants.
         run_test_case(fmt::format("test_dense_behaviors({}, {}, {}, {})", constant_of(cell.residency),

@@ -660,11 +660,13 @@ endfunction ()
 # `usearch_<modality>_<residency>_variants_<class>`, since each bundles its own device codes under its own class target,
 # and links the dynamic loader its runtime opens through. A modality naming its `KERNELS`, the dtypes or metrics its
 # kernels specialize on, keeps the host variants in the class unit, `.cpp` on NVIDIA and `.hip` on AMD, and compiles
-# each from `<modality>/<residency>_kernels_<backend>_<kernel>` into a bundle of its own, once per class, dense taking
-# only its first `USEARCH_DENSE_DTYPES`; the others compile their one class unit both ways, `.cu` on NVIDIA and `.hip`
-# on AMD, whose unit splits its passes on `__HIP_DEVICE_COMPILE__`. A CPU row naming its `GATE` tells its dispatch unit
-# `<modality>_index.cpp` which listed classes it compiled, as `USEARCH_TARGET_<GATE>_<CLASS>`, 1 or 0, since an ancestor
-# it compiles for a kept class may be no kept class itself.
+# each from `<modality>/<residency>_kernels_<backend>_<kernel>` into a bundle of its own, once per class, in the order
+# of its member table, which a selection filters before the call; the others compile their one class unit both ways,
+# `.cu` on NVIDIA and `.hip` on AMD, whose unit splits its passes on `__HIP_DEVICE_COMPILE__`. A modality whose
+# selection keeps nothing skips its rows. A row naming its `GATE` tells its dispatch unit `<modality>_index.cpp` which
+# listed classes it compiled, as `USEARCH_TARGET_<GATE>_<CLASS>`, 1 or 0: on a CPU since an ancestor it compiles for a
+# kept class may be no kept class itself, and on a GPU since a class the hardware ladder keeps may hold no row of the
+# modality.
 function (usearch_variants modality_ residency_ backend_)
     cmake_parse_arguments(PARSE_ARGV 3 arg "" "GATE" "DEFINITIONS;LIBRARIES;KERNELS")
     set(library_ usearch_${modality_}_${residency_}_variants)
@@ -697,11 +699,22 @@ function (usearch_variants modality_ residency_ backend_)
             )
         endif ()
     else ()
+        set(gates_)
         foreach (class_ IN LISTS arg_UNPARSED_ARGUMENTS)
             if (usearch_class_${class_}_kept_)
                 list(APPEND classes_ ${class_})
+                list(APPEND gates_ "USEARCH_TARGET_${arg_GATE}_${usearch_class_${class_}_macro_}=1")
+            else ()
+                list(APPEND gates_ "USEARCH_TARGET_${arg_GATE}_${usearch_class_${class_}_macro_}=0")
             endif ()
         endforeach ()
+        if (arg_GATE)
+            set_property(
+                SOURCE ${modality_}_index.cpp
+                APPEND
+                PROPERTY COMPILE_DEFINITIONS ${gates_}
+            )
+        endif ()
     endif ()
     if (NOT classes_)
         return()
@@ -757,25 +770,21 @@ function (usearch_variants modality_ residency_ backend_)
                 )
                 set(rows_ ".quad ${modality_}_${class_}_bundle_start, ${modality_}_${class_}_bundle_end\n")
             endif ()
-            set(position_ 0)
             foreach (kernel_ IN LISTS arg_KERNELS)
-                if (NOT modality_ STREQUAL "dense" OR position_ LESS USEARCH_DENSE_DTYPES)
-                    usearch_gpu_bundle(
-                        ${target_}
-                        ${backend_}
-                        ${modality_}_${class_}_${kernel_}
-                        ${source_}
-                        ${usearch_class_${class_}_flags_}
-                        DEVICE
-                        ${CMAKE_CURRENT_SOURCE_DIR}/${modality_}/${residency_}_kernels_${backend_}_${kernel_}.${extension_}
-                    )
-                    string(
-                        APPEND
-                        rows_
-                        ".quad ${modality_}_${class_}_${kernel_}_bundle_start, ${modality_}_${class_}_${kernel_}_bundle_end\n"
-                    )
-                endif ()
-                math(EXPR position_ "${position_} + 1")
+                usearch_gpu_bundle(
+                    ${target_}
+                    ${backend_}
+                    ${modality_}_${class_}_${kernel_}
+                    ${source_}
+                    ${usearch_class_${class_}_flags_}
+                    DEVICE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/${modality_}/${residency_}_kernels_${backend_}_${kernel_}.${extension_}
+                )
+                string(
+                    APPEND
+                    rows_
+                    ".quad ${modality_}_${class_}_${kernel_}_bundle_start, ${modality_}_${class_}_${kernel_}_bundle_end\n"
+                )
             endforeach ()
             # The class unit finds each bundle in one table of two addresses per bundle, in `KERNELS` order, under
             # `<modality>_<class>_bundles`.
@@ -837,87 +846,139 @@ set(usearch_cpu_variants_)
 set(usearch_nvidia_variants_)
 set(usearch_amd_variants_)
 set(usearch_apple_variants_)
+
+# Every kept NVIDIA and AMD class bundles one empty kernel for its own codes, `usearch_<class>_probe`, which the device
+# listing asks each driver to load, so discovery reads no modality's bundles and holds whatever the selections keep.
+foreach (vendor_ IN ITEMS nvidia amd)
+    if (vendor_ STREQUAL "nvidia")
+        set(extension_ cu)
+    else ()
+        set(extension_ hip)
+    endif ()
+    foreach (class_ IN LISTS usearch_${vendor_}_classes_)
+        if (usearch_class_${class_}_kept_)
+            set(target_ usearch_${class_}_probe)
+            usearch_object_library(
+                ${target_} DEFINITIONS ${usearch_${vendor_}_definitions_} ${usearch_class_${class_}_definitions_}
+            )
+            usearch_gpu_bundle(
+                ${target_} ${vendor_} ${target_} ${CMAKE_CURRENT_SOURCE_DIR}/probe_kernels_${vendor_}.${extension_}
+                ${usearch_class_${class_}_flags_}
+            )
+            set(table_ ${CMAKE_CURRENT_BINARY_DIR}/bundles/${target_}/${target_}.S)
+            file(WRITE ${table_} ".section .data.rel.ro\n.balign 8\n.globl ${target_}\n${target_}:\n"
+                                 ".quad ${target_}_bundle_start, ${target_}_bundle_end\n"
+                                 ".section .note.GNU-stack,\"\",@progbits\n"
+            )
+            set_source_files_properties(${table_} PROPERTIES LANGUAGE ASM)
+            target_sources(${target_} PRIVATE ${table_})
+            list(APPEND usearch_${vendor_}_variants_ ${target_})
+        endif ()
+    endforeach ()
+endforeach ()
+
 usearch_variants(dense ram cpu ${usearch_cpu_classes_})
 usearch_variants(dense nvme cpu ${usearch_dense_nvme_classes_} GATE NVME)
-usearch_variants(
-    dense vram nvidia ${usearch_nvidia_classes_}
-    KERNELS bf16
-            u1
-            i8
-            e4m3
-            f16
-            u8
-            e5m2
-            i4
-            u4
-            e3m2
-            e2m3
-)
-usearch_variants(
-    dense vram amd ${usearch_amd_classes_}
-    KERNELS bf16
-            u1
-            i8
-            e4m3
-            f16
-            u8
-            e5m2
-            i4
-            u4
-            e3m2
-            e2m3
-)
-usearch_variants(dense vram apple ${usearch_apple_classes_})
-usearch_variants(
-    sequence cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC
-    DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
-    LIBRARIES stringzilla::header
-)
-usearch_variants(shapes cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC LIBRARIES stringzilla::header)
-usearch_variants(geospatial cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC LIBRARIES stringzilla::header)
-if (USEARCH_MULTIVERSIONED)
-    usearch_variants(
-        sequence vram nvidia nvidia_ampere
-        KERNELS protein_alignment dna_overlap utf8_containment
-        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
-        LIBRARIES stringzilla::header
-    )
-    usearch_variants(shapes vram nvidia nvidia_ampere KERNELS f16 f32)
-    usearch_variants(shapes vram nvidia nvidia_blackwell KERNELS f16)
-    usearch_variants(geospatial vram nvidia nvidia_ampere)
-    usearch_variants(basic vram nvidia nvidia_ampere)
-else ()
-    usearch_variants(
-        sequence vram nvidia ${usearch_nvidia_kept_}
-        KERNELS protein_alignment dna_overlap utf8_containment
-        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
-        LIBRARIES stringzilla::header
-    )
-    usearch_variants(shapes vram nvidia ${usearch_nvidia_kept_} KERNELS f16 f32)
-    usearch_variants(geospatial vram nvidia ${usearch_nvidia_kept_})
-    usearch_variants(basic vram nvidia ${usearch_nvidia_kept_})
+if (usearch_DENSE_DTYPES_kept_)
+    usearch_variants(dense vram nvidia ${usearch_nvidia_classes_} GATE DENSE KERNELS ${usearch_DENSE_DTYPES_bundles_})
+    usearch_variants(dense vram amd ${usearch_amd_classes_} GATE DENSE KERNELS ${usearch_DENSE_DTYPES_bundles_})
+    usearch_variants(dense vram apple ${usearch_apple_classes_} GATE DENSE)
 endif ()
+if (usearch_SEQUENCE_METRICS_kept_)
+    usearch_variants(
+        sequence cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC
+        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
+        LIBRARIES stringzilla::header
+    )
+endif ()
+if (usearch_SHAPES_METRICS_kept_ AND usearch_SHAPES_DTYPES_kept_)
+    usearch_variants(shapes cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC LIBRARIES stringzilla::header)
+endif ()
+if (usearch_GEOSPATIAL_RELATIONS_kept_)
+    usearch_variants(geospatial cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC LIBRARIES stringzilla::header)
+endif ()
+# The GPU rows of sequence and shapes compile the kernel units of the families their selections keep; a shapes family
+# without device units, as the transport walks have yet, keeps no shapes row.
+if (USEARCH_MULTIVERSIONED)
+    set(usearch_basic_nvidia_classes_ nvidia_ampere)
+    set(usearch_shapes_nvidia_f16_classes_ nvidia_blackwell)
+else ()
+    set(usearch_basic_nvidia_classes_ ${usearch_nvidia_kept_})
+    set(usearch_shapes_nvidia_f16_classes_)
+endif ()
+if (usearch_SEQUENCE_METRICS_kept_)
+    usearch_variants(
+        sequence vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC
+        KERNELS ${usearch_SEQUENCE_METRICS_bundles_}
+        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
+        LIBRARIES stringzilla::header
+    )
+endif ()
+# A shapes width `USEARCH_SHAPES_DTYPES` leaves out compiles no bundle, so a class table holds the kept widths alone,
+# f16 before f32, where the class units find them by `shapes_dtype_compiled`.
+set(usearch_shapes_bundles_)
+set(usearch_shapes_f16_bundles_)
+if ("f16" IN_LIST usearch_SHAPES_DTYPES_kept_)
+    set(usearch_shapes_f16_bundles_ ${usearch_SHAPES_METRICS_f16_bundles_})
+    list(APPEND usearch_shapes_bundles_ ${usearch_SHAPES_METRICS_f16_bundles_})
+endif ()
+if ("f32" IN_LIST usearch_SHAPES_DTYPES_kept_)
+    list(APPEND usearch_shapes_bundles_ ${usearch_SHAPES_METRICS_f32_bundles_})
+endif ()
+if (usearch_shapes_bundles_)
+    usearch_variants(
+        shapes vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC
+        KERNELS ${usearch_shapes_bundles_}
+    )
+endif ()
+if (usearch_shapes_f16_bundles_ AND usearch_shapes_nvidia_f16_classes_)
+    usearch_variants(
+        shapes vram nvidia ${usearch_shapes_nvidia_f16_classes_} GATE BASIC
+        KERNELS ${usearch_shapes_f16_bundles_}
+    )
+endif ()
+if (usearch_GEOSPATIAL_RELATIONS_kept_)
+    usearch_variants(geospatial vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC)
+endif ()
+usearch_variants(basic vram nvidia ${usearch_basic_nvidia_classes_})
 # On AMD every class bundles its own kernels over its own wavefront, 64 lanes on CDNA3 and CDNA4 and 32 on CDNA5, so
 # every kept class compiles every modality, multiversioned or not.
-usearch_variants(
-    sequence vram amd ${usearch_amd_classes_}
-    KERNELS protein_alignment dna_overlap utf8_containment
-    DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
-    LIBRARIES stringzilla::header
-)
-usearch_variants(shapes vram amd ${usearch_amd_classes_} KERNELS f16 f32)
-usearch_variants(geospatial vram amd ${usearch_amd_classes_})
+if (usearch_SEQUENCE_METRICS_kept_)
+    usearch_variants(
+        sequence vram amd ${usearch_amd_classes_} GATE BASIC
+        KERNELS ${usearch_SEQUENCE_METRICS_bundles_}
+        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
+        LIBRARIES stringzilla::header
+    )
+endif ()
+if (usearch_shapes_bundles_)
+    usearch_variants(
+        shapes vram amd ${usearch_amd_classes_} GATE BASIC
+        KERNELS ${usearch_shapes_bundles_}
+    )
+endif ()
+if (usearch_GEOSPATIAL_RELATIONS_kept_)
+    usearch_variants(geospatial vram amd ${usearch_amd_classes_} GATE BASIC)
+endif ()
 usearch_variants(basic vram amd ${usearch_amd_classes_})
 # On Apple GPUs the sequence and f16 shapes kits need nothing past the Apple7 floor, so both compile for it alone, and a
 # monoversioned build keeping a newer Apple class holds none; geospatial and f32 shapes have no Apple kernel meeting
 # their numerics contract. The units splice StringZilla's and NumKong's Metal sources, which those headers embed by their
 # include paths.
-usearch_variants(
-    sequence vram apple apple_metal7
-    DEFINITIONS "STRINGZILLA_HEADER_ONLY=1" "STRINGZILLA_ARCH_METAL_=1"
-    LIBRARIES stringzilla::header
-)
-usearch_variants(shapes vram apple apple_metal7 DEFINITIONS "NUMKONG_ARCH_METAL_=1" LIBRARIES stringzilla::header)
+if (usearch_SEQUENCE_METRICS_kept_)
+    usearch_variants(
+        sequence vram apple apple_metal7 GATE BASIC
+        DEFINITIONS "STRINGZILLA_HEADER_ONLY=1" "STRINGZILLA_ARCH_METAL_=1"
+        LIBRARIES stringzilla::header
+    )
+endif ()
+if (usearch_shapes_f16_bundles_)
+    usearch_variants(
+        shapes vram apple apple_metal7 GATE BASIC
+        DEFINITIONS "NUMKONG_ARCH_METAL_=1"
+        LIBRARIES stringzilla::header
+    )
+endif ()
 foreach (modality_ IN ITEMS sequence shapes)
     if (TARGET usearch_${modality_}_vram_variants_apple)
         target_compile_options(

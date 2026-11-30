@@ -4467,6 +4467,36 @@ char const doc_capabilities_available[] =                                       
     "The kernel families this machine can actually run, and dispatch picks from.\n" //
     "Calls `usearch_capabilities_available`.";
 
+char const doc_dense_dtypes_compiled[] =                                         //
+    "dense_dtypes_compiled() -> int\n"                                           //
+    "\n"                                                                         //
+    "The quantizations a dense index can store in this build, bit `n` set for\n" //
+    "`Scalar(n)`.";
+
+char const doc_shapes_metrics_compiled[] =                                      //
+    "shapes_metrics_compiled() -> int\n"                                        //
+    "\n"                                                                        //
+    "The shapes metrics this build holds, bit `n` set for `ShapesMetric(n)`,\n" //
+    "zero without any.";
+
+char const doc_shapes_dtypes_compiled[] =                                         //
+    "shapes_dtypes_compiled() -> int\n"                                           //
+    "\n"                                                                          //
+    "The quantizations a shapes index can store in this build, bit `n` set for\n" //
+    "`Scalar(n)`, zero without any shapes metric.";
+
+char const doc_sequence_metrics_compiled[] =                                        //
+    "sequence_metrics_compiled() -> int\n"                                          //
+    "\n"                                                                            //
+    "The sequence metrics this build holds, bit `n` set for `SequenceMetric(n)`,\n" //
+    "zero without any.";
+
+char const doc_geospatial_relations_compiled[] =                   //
+    "geospatial_relations_compiled() -> int\n"                     //
+    "\n"                                                           //
+    "The geospatial relations this build holds, bit `n` set for\n" //
+    "`GeospatialRelation(n)`, zero without any.";
+
 PyObject* api_version(PyObject* self, PyObject* unused) { return PyUnicode_FromString(usearch_version_name()); }
 
 PyObject* api_capabilities_compiled(PyObject* self, PyObject* unused) {
@@ -4475,6 +4505,26 @@ PyObject* api_capabilities_compiled(PyObject* self, PyObject* unused) {
 
 PyObject* api_capabilities_available(PyObject* self, PyObject* unused) {
     return PyUnicode_FromString(usearch_capabilities_available());
+}
+
+PyObject* api_dense_dtypes_compiled(PyObject* self, PyObject* unused) {
+    return PyLong_FromUnsignedLongLong(usearch_dense_dtypes_compiled());
+}
+
+PyObject* api_shapes_metrics_compiled(PyObject* self, PyObject* unused) {
+    return PyLong_FromUnsignedLongLong(usearch_shapes_metrics_compiled());
+}
+
+PyObject* api_shapes_dtypes_compiled(PyObject* self, PyObject* unused) {
+    return PyLong_FromUnsignedLongLong(usearch_shapes_dtypes_compiled());
+}
+
+PyObject* api_sequence_metrics_compiled(PyObject* self, PyObject* unused) {
+    return PyLong_FromUnsignedLongLong(usearch_sequence_metrics_compiled());
+}
+
+PyObject* api_geospatial_relations_compiled(PyObject* self, PyObject* unused) {
+    return PyLong_FromUnsignedLongLong(usearch_geospatial_relations_compiled());
 }
 
 #pragma endregion Paths and Library Probes

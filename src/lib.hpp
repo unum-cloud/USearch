@@ -42,7 +42,7 @@
 #include "usearch/utilities/vram_device.hpp"       // `gpu_executor_t`, `gpu_arena_t`
 
 #include "classes.hpp"    // `cpu_class_t`, `gpu_class_t` & the ladders - the classes every verb dispatches over
-#include "dense_kits.hpp" // `value_lookup_t`, `dense_dtypes_t` - the lookup a verb lifts, the dtypes it covers
+#include "dense_kits.hpp" // `value_lookup_t`, `dense_dtypes_t`, `nk_dtype_of` - the lookup a verb lifts, its dtypes
 #include "ram_spawn.hpp"  // `spawn`, `spawn_near`, `default_threads`, `fu::topology_t` - the executor factories
 
 using namespace unum::usearch;
@@ -53,26 +53,6 @@ namespace fu = ashvardanian::forkunion;
 
 #pragma region Scaffolding
 
-/** The C scalar vocabulary beside NumKong's - independent enumerations, so both crossings read
- *  one table. */
-struct scalar_dtype_pair_t {
-    usearch_scalar_t scalar;
-    nk_dtype_t dtype;
-};
-inline constexpr scalar_dtype_pair_t scalar_dtype_pairs_k[] = {
-    {usearch_scalar_f64_k, nk_f64_k},   {usearch_scalar_f32_k, nk_f32_k},   {usearch_scalar_bf16_k, nk_bf16_k},
-    {usearch_scalar_f16_k, nk_f16_k},   {usearch_scalar_e5m2_k, nk_e5m2_k}, {usearch_scalar_e4m3_k, nk_e4m3_k},
-    {usearch_scalar_e3m2_k, nk_e3m2_k}, {usearch_scalar_e2m3_k, nk_e2m3_k}, {usearch_scalar_i8_k, nk_i8_k},
-    {usearch_scalar_i4x2_k, nk_i4_k},   {usearch_scalar_i32_k, nk_i32_k},   {usearch_scalar_u8_k, nk_u8_k},
-    {usearch_scalar_u4x2_k, nk_u4_k},   {usearch_scalar_u1x8_k, nk_u1_k},
-};
-
-inline nk_dtype_t nk_dtype_of(usearch_scalar_t scalar) noexcept {
-    for (scalar_dtype_pair_t const& pair : scalar_dtype_pairs_k)
-        if (pair.scalar == scalar) return pair.dtype;
-    return nk_dtype_unknown_k;
-}
-
 /** The C spelling of how an index's last load from a path read its parts. */
 inline usearch_load_path_t usearch_load_path_of(util::vram_load_path_t load_path) noexcept {
     switch (load_path) {
@@ -80,12 +60,6 @@ inline usearch_load_path_t usearch_load_path_of(util::vram_load_path_t load_path
     case util::vram_load_path_t::cufile_k: return usearch_load_path_cufile_k;
     default: return usearch_load_path_none_k;
     }
-}
-
-inline usearch_scalar_t usearch_scalar_of(nk_dtype_t dtype) noexcept {
-    for (scalar_dtype_pair_t const& pair : scalar_dtype_pairs_k)
-        if (pair.dtype == dtype) return pair.scalar;
-    return usearch_scalar_unknown_k;
 }
 
 /** Reports a handler hears when the caller leaves @c usearch_progress_t::steps zero, a tenth of the
@@ -528,6 +502,20 @@ inline void write_refine_report(usearch_refine_report_t* report, refined_type_ c
 template <typename... types_>
 struct type_list {
     static constexpr std::size_t size_k = sizeof...(types_);
+};
+
+/** The types of every list of @p list_types_ in order, as one list. */
+template <typename... list_types_>
+struct joined_type_lists {
+    using type = type_list<>;
+};
+template <typename... types_>
+struct joined_type_lists<type_list<types_...>> {
+    using type = type_list<types_...>;
+};
+template <typename... first_types_, typename... second_types_, typename... rest_types_>
+struct joined_type_lists<type_list<first_types_...>, type_list<second_types_...>, rest_types_...> {
+    using type = typename joined_type_lists<type_list<first_types_..., second_types_...>, rest_types_...>::type;
 };
 
 #pragma endregion Composites
@@ -1085,45 +1073,45 @@ inline util::hip_extensions_t const& gpu_extensions_of(util::hip_executor_t cons
     return gpu_drivers().extensions.hip;
 }
 
-/** The bundle tables of the GPU class units, two addresses per dtype, which CMake writes beside
- *  each class's dense unit. */
-extern "C" util::byte_t const* const dense_nvidia_ampere_bundles[];
-extern "C" util::byte_t const* const dense_nvidia_ada_bundles[];
-extern "C" util::byte_t const* const dense_nvidia_hopper_bundles[];
-extern "C" util::byte_t const* const dense_nvidia_blackwell_bundles[];
-extern "C" util::byte_t const* const dense_nvidia_blackwellrtx_bundles[];
-extern "C" util::byte_t const* const dense_amd_cdna3_bundles[];
-extern "C" util::byte_t const* const dense_amd_cdna4_bundles[];
-extern "C" util::byte_t const* const dense_amd_cdna5_bundles[];
+/** The probe of each GPU class, the bounds of one empty kernel for its codes, which CMake writes
+ *  for every kept NVIDIA and AMD class whatever the selections keep. */
+extern "C" util::byte_t const* const usearch_nvidia_ampere_probe[];
+extern "C" util::byte_t const* const usearch_nvidia_ada_probe[];
+extern "C" util::byte_t const* const usearch_nvidia_hopper_probe[];
+extern "C" util::byte_t const* const usearch_nvidia_blackwell_probe[];
+extern "C" util::byte_t const* const usearch_nvidia_blackwellrtx_probe[];
+extern "C" util::byte_t const* const usearch_amd_cdna3_probe[];
+extern "C" util::byte_t const* const usearch_amd_cdna4_probe[];
+extern "C" util::byte_t const* const usearch_amd_cdna5_probe[];
 
-/** The device code the loader is asked about for @p gpu_class: its dense unit's first bundle, empty
- *  where the build has none. */
+/** The device code the loader is asked about for @p gpu_class: its probe, empty where the build
+ *  has none. */
 inline util::bytes_view_t gpu_class_probe_of(gpu_class_t gpu_class) noexcept {
     util::byte_t const* const* bounds = nullptr;
     switch (gpu_class) {
 #if USEARCH_TARGET_NVIDIA_AMPERE
-    case gpu_class_t::nvidia_ampere_k: bounds = dense_nvidia_ampere_bundles; break;
+    case gpu_class_t::nvidia_ampere_k: bounds = usearch_nvidia_ampere_probe; break;
 #endif
 #if USEARCH_TARGET_NVIDIA_ADA
-    case gpu_class_t::nvidia_ada_k: bounds = dense_nvidia_ada_bundles; break;
+    case gpu_class_t::nvidia_ada_k: bounds = usearch_nvidia_ada_probe; break;
 #endif
 #if USEARCH_TARGET_NVIDIA_HOPPER
-    case gpu_class_t::nvidia_hopper_k: bounds = dense_nvidia_hopper_bundles; break;
+    case gpu_class_t::nvidia_hopper_k: bounds = usearch_nvidia_hopper_probe; break;
 #endif
 #if USEARCH_TARGET_NVIDIA_BLACKWELL
-    case gpu_class_t::nvidia_blackwell_k: bounds = dense_nvidia_blackwell_bundles; break;
+    case gpu_class_t::nvidia_blackwell_k: bounds = usearch_nvidia_blackwell_probe; break;
 #endif
 #if USEARCH_TARGET_NVIDIA_BLACKWELLRTX
-    case gpu_class_t::nvidia_blackwellrtx_k: bounds = dense_nvidia_blackwellrtx_bundles; break;
+    case gpu_class_t::nvidia_blackwellrtx_k: bounds = usearch_nvidia_blackwellrtx_probe; break;
 #endif
 #if USEARCH_TARGET_AMD_CDNA3
-    case gpu_class_t::amd_cdna3_k: bounds = dense_amd_cdna3_bundles; break;
+    case gpu_class_t::amd_cdna3_k: bounds = usearch_amd_cdna3_probe; break;
 #endif
 #if USEARCH_TARGET_AMD_CDNA4
-    case gpu_class_t::amd_cdna4_k: bounds = dense_amd_cdna4_bundles; break;
+    case gpu_class_t::amd_cdna4_k: bounds = usearch_amd_cdna4_probe; break;
 #endif
 #if USEARCH_TARGET_AMD_CDNA5
-    case gpu_class_t::amd_cdna5_k: bounds = dense_amd_cdna5_bundles; break;
+    case gpu_class_t::amd_cdna5_k: bounds = usearch_amd_cdna5_probe; break;
 #endif
     default: return {};
     }

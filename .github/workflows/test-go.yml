@@ -10,7 +10,7 @@ jobs:
   test_go_ubuntu_clang:
     name: Test Go on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -18,18 +18,19 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with: { submodules: recursive }
+      # No FatWheels image carries Go yet, so setup-go pins it here.
       - name: Install Go
         uses: actions/setup-go@v7
-        with: { go-version: stable }
-      # No preset, as the development ones name Clang, so CMake and cgo both take the image's compiler from CC and CXX.
+        with: { go-version: "1.27.4" }
+      # The `library` preset builds the shipped selection and names no compiler, so CMake and cgo take CC and CXX.
       - name: Build the Static Library
         run: |
-          cmake -B build_relwithdebinfo -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo -D USEARCH_BUILD_LIBRARIES=ON
-          cmake --build build_relwithdebinfo --target usearch_static
+          cmake --preset library
+          cmake --build build_library --target usearch_static
       # A container sees the workspace at its own mount, which `github.workspace` does not name.
       - name: Test Go
         run: |
-          export CGO_LDFLAGS="-L$GITHUB_WORKSPACE/build_relwithdebinfo"
+          export CGO_LDFLAGS="-L$GITHUB_WORKSPACE/build_library"
           test -z "$(gofmt -l golang)"
           go vet ./golang/...
           go test -race ./golang/...

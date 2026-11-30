@@ -6,7 +6,7 @@ rest exercise the C ABI directly and are skipped when nothing is on the loader p
 """
 
 from std.atomic import Atomic
-from std.ffi import c_size_t
+from std.ffi import c_int, c_size_t
 from std.math import exp, sqrt
 from std.memory import stack_allocation
 from std.os import getenv, remove, rmdir
@@ -1202,6 +1202,35 @@ def _words(count: Int, stream: Int) raises -> Tape[DType.uint8]:
     return tape^
 
 
+def _compiled(mask: UInt64, code: c_int) -> Bool:
+    """Whether a mask of compiled members holds the one of `code`."""
+    return (mask >> UInt64(code)) & 1 != 0
+
+
+def _lacks(library: Library, metric: SequenceMetric) -> Bool:
+    """Announces and answers whether the loaded build left `metric` out."""
+    if _compiled(library.sequence_metrics_compiled(), metric.code):
+        return False
+    _skipped(String("built without ", library.sequence_metric_name(metric), " in USEARCH_SEQUENCE_METRICS"))
+    return True
+
+
+def _lacks(library: Library, metric: ShapesMetric) -> Bool:
+    """Announces and answers whether the loaded build left `metric` out."""
+    if _compiled(library.shapes_metrics_compiled(), metric.code):
+        return False
+    _skipped(String("built without ", library.shapes_metric_name(metric), " in USEARCH_SHAPES_METRICS"))
+    return True
+
+
+def _lacks_near(library: Library) -> Bool:
+    """Announces and answers whether the loaded build left the near relation out."""
+    if _compiled(library.geospatial_relations_compiled(), GeospatialRelation.NEAR.code):
+        return False
+    _skipped("built without near in USEARCH_GEOSPATIAL_RELATIONS")
+    return True
+
+
 def _keys(first: Int, count: Int) -> List[Key]:
     """`count` consecutive integer keys from `first`."""
     var keys = List[Key]()
@@ -1227,11 +1256,19 @@ def test_sequence_index_starts_empty_and_keeps_its_metric() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.DNA_OVERLAP))
+    if not _compiled(library.sequence_metrics_compiled(), SequenceMetric.UTF8_CONTAINMENT.code):
+        var refused = Status.SUCCESS
+        try:
+            _ = SequenceIndex.init_ram(library)
+        except error:
+            refused = error.status
+        assert_true(refused == Status.UNSUPPORTED, "a build without the default metric refuses it")
+        return
+    var index = SequenceIndex.init_ram(library)
     var described = index.describe()
     assert_equal(Int(described.size), 0, "a fresh index is empty")
     assert_true(described.cpu_class != CPUClass.UNKNOWN and described.gpu_class == GPUClass.UNKNOWN, "on a CPU")
-    assert_true(described.metadata.metric == SequenceMetric.DNA_OVERLAP, "the frozen metric reads back")
+    assert_true(described.metadata.metric == SequenceMetric.UTF8_CONTAINMENT, "the frozen metric reads back")
     var spelled = library.sequence_metric_name(SequenceMetric.DNA_OVERLAP)
     assert_true(library.sequence_metric_from_name(spelled) == SequenceMetric.DNA_OVERLAP, "names round-trip")
     var similarities = _nucleotide_similarities(2, 0)
@@ -1268,6 +1305,8 @@ def test_sequence_overlap_finds_a_reverse_complement() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.DNA_OVERLAP):
+        return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.DNA_OVERLAP))
     var reads = Tape[DType.uint8]()
     reads.append("ACGTTGCAAGGCTTAACCGGTTACGATCGA")
@@ -1288,9 +1327,11 @@ def test_sequence_alignment_weighs_costs() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.PROTEIN_ALIGNMENT):
+        return
     var similarities = _nucleotide_similarities(4, 3)
     var costs = SequenceCosts(Span(similarities), 4)
-    var index = SequenceIndex.init_ram(library, SequenceOptions(costs=costs))
+    var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.PROTEIN_ALIGNMENT, costs))
     var entries = Tape[DType.uint8]()
     entries.append("GCGTTGCAACGT")
     entries.append("CCGTTGCAACGT")
@@ -1309,6 +1350,8 @@ def test_sequence_containment_finds_the_holding_text() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
+        return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
     var texts = Tape[DType.uint8]()
     texts.append("the quick brown fox jumps over the lazy dog")
@@ -1327,6 +1370,8 @@ def test_sequence_search_get_and_count() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
+        return
     var index = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))
     var words = Tape[DType.uint8]()
     words.append("kitten")
@@ -1357,12 +1402,14 @@ def test_sequence_saves_and_loads_a_buffer() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var index = _sequences(library, executor, 16)
     var arena = Arena(executor)
     var monolith = index.on(executor).save_buffer(arena)
     var frozen = sequence_metadata_read_buffer(executor, monolith.bytes())
-    assert_true(frozen.metric == SequenceMetric.PROTEIN_ALIGNMENT, "the header names the metric")
+    assert_true(frozen.metric == SequenceMetric.UTF8_CONTAINMENT, "the header names the metric")
     var restored = SequenceIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().size), 16, "every entry loads back")
 
@@ -1373,6 +1420,8 @@ def test_sequence_refine_plan_resumes_and_finishes() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var index = _sequences(library, executor, 32)
     var round = index.on(executor).refine()
@@ -1422,6 +1471,8 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var parts = List[SequenceIndex]()
     for stream in range(3):
@@ -1528,11 +1579,19 @@ def test_shapes_index_starts_empty_and_keeps_its_metric() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
-    var index = ShapesIndex.init_ram(library, ShapesOptions(ShapesMetric.HAUSDORFF))
+    if not _compiled(library.shapes_metrics_compiled(), ShapesMetric.CHAMFER.code):
+        var refused = Status.SUCCESS
+        try:
+            _ = ShapesIndex.init_ram(library)
+        except error:
+            refused = error.status
+        assert_true(refused == Status.UNSUPPORTED, "a build without the default metric refuses it")
+        return
+    var index = ShapesIndex.init_ram(library)
     var described = index.describe()
     assert_equal(Int(described.size), 0, "a fresh index is empty")
     assert_true(described.cpu_class != CPUClass.UNKNOWN and described.gpu_class == GPUClass.UNKNOWN, "on a CPU")
-    assert_true(described.metadata.metric == ShapesMetric.HAUSDORFF, "the frozen score reads back")
+    assert_true(described.metadata.metric == ShapesMetric.CHAMFER, "the frozen score reads back")
     assert_true(described.metadata.quantization == ScalarKind.F32, "over f32 points by default")
     var spelled = library.shapes_metric_name(ShapesMetric.WASSERSTEIN_PROCRUSTES)
     assert_true(library.shapes_metric_from_name(spelled) == ShapesMetric.WASSERSTEIN_PROCRUSTES, "names round-trip")
@@ -1550,6 +1609,8 @@ def test_shapes_search_get_and_count() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, ShapesMetric.CHAMFER):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var clouds = Tape[DType.float32, 3]()
     for points in [5, 9, 13]:
@@ -1590,6 +1651,8 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, ShapesMetric.CHAMFER):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var index = _shapes(library, executor, 16)
     var arena = Arena(executor)
@@ -1678,6 +1741,14 @@ def test_geospatial_index_starts_empty_and_refuses_what_it_lacks() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if library.geospatial_relations_compiled() == 0:
+        var refused = Status.SUCCESS
+        try:
+            _ = GeospatialIndex.init_ram(library)
+        except error:
+            refused = error.status
+        assert_true(refused == Status.UNSUPPORTED, "a build without any relation refuses every index")
+        return
     var index = GeospatialIndex.init_ram(library)
     var described = index.describe()
     assert_equal(Int(described.size), 0, "a fresh index is empty")
@@ -1705,7 +1776,8 @@ def test_geospatial_index_starts_empty_and_refuses_what_it_lacks() raises:
         library, GeospatialOptions(GeospatialTerrain.of(2, 2, 48.86, 2.35, 0.01, 0.01, Span(heights)))
     )
     hilly.insert(_keys(1, 1), stops)
-    _ = hilly.search(stops, 1, arena, GeospatialSearchConfig(relation=GeospatialRelation.VISIBLE))
+    if _compiled(library.geospatial_relations_compiled(), GeospatialRelation.VISIBLE.code):
+        _ = hilly.search(stops, 1, arena, GeospatialSearchConfig(relation=GeospatialRelation.VISIBLE))
 
 
 def test_geospatial_search_within_get_and_count() raises:
@@ -1714,6 +1786,8 @@ def test_geospatial_search_within_get_and_count() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks_near(library):
+        return
     var executor = Executor.for_ram(library, threads=2)
     var stops = [
         GeospatialObservation(48.8566, 2.3522),
@@ -1749,6 +1823,9 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if library.geospatial_relations_compiled() == 0:
+        _skipped("built without any relation in USEARCH_GEOSPATIAL_RELATIONS")
+        return
     var executor = Executor.for_ram(library, threads=2)
     var index = _places(library, executor, 16)
     var arena = Arena(executor)
@@ -1809,6 +1886,10 @@ def test_readme_quickstart() raises:
         _skipped(library_missing_k)
         return
     var library = Library()
+    if _lacks(library, SequenceMetric.UTF8_CONTAINMENT) or _lacks(library, ShapesMetric.CHAMFER):
+        return
+    if _lacks_near(library):
+        return
     var arena = Arena(library)
 
     var sequences = SequenceIndex.init_ram(library, SequenceOptions(SequenceMetric.UTF8_CONTAINMENT))

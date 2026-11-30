@@ -970,6 +970,41 @@ EXTERN_C DLLEXPORT int CapabilitiesCompiled(WolframLibraryData library_data, min
     return LIBRARY_NO_ERROR;
 }
 
+/** The mask of dense storage scalars this build holds, bit @c n for scalar value @c n. */
+EXTERN_C DLLEXPORT int DenseDTypesCompiled(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                           MArgument result) {
+    MArgument_setInteger(result, (mint)usearch_dense_dtypes_compiled());
+    return LIBRARY_NO_ERROR;
+}
+
+/** The mask of shapes metrics this build holds, bit @c n for metric value @c n. */
+EXTERN_C DLLEXPORT int ShapesMetricsCompiled(WolframLibraryData library_data, mint arguments_count,
+                                             MArgument* arguments, MArgument result) {
+    MArgument_setInteger(result, (mint)usearch_shapes_metrics_compiled());
+    return LIBRARY_NO_ERROR;
+}
+
+/** The mask of shapes storage widths this build holds, bit @c n for scalar value @c n. */
+EXTERN_C DLLEXPORT int ShapesDTypesCompiled(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                            MArgument result) {
+    MArgument_setInteger(result, (mint)usearch_shapes_dtypes_compiled());
+    return LIBRARY_NO_ERROR;
+}
+
+/** The mask of sequence metrics this build holds, bit @c n for metric value @c n. */
+EXTERN_C DLLEXPORT int SequenceMetricsCompiled(WolframLibraryData library_data, mint arguments_count,
+                                               MArgument* arguments, MArgument result) {
+    MArgument_setInteger(result, (mint)usearch_sequence_metrics_compiled());
+    return LIBRARY_NO_ERROR;
+}
+
+/** The mask of geospatial relations this build holds, bit @c n for the relation of value @c n. */
+EXTERN_C DLLEXPORT int GeospatialRelationsCompiled(WolframLibraryData library_data, mint arguments_count,
+                                                   MArgument* arguments, MArgument result) {
+    MArgument_setInteger(result, (mint)usearch_geospatial_relations_compiled());
+    return LIBRARY_NO_ERROR;
+}
+
 /** Calls @c usearch_capabilities_available. */
 EXTERN_C DLLEXPORT int CapabilitiesAvailable(WolframLibraryData library_data, mint arguments_count,
                                              MArgument* arguments, MArgument result) {

@@ -100,7 +100,9 @@ Each class unit compiles its variants with the class's own flags into a table of
 - `usearch_punned` - `types.cpp`, `arrow.cpp` & the dispatch units, `dense_index.cpp`, `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp`.
 
 `USEARCH_PUNNED_LIBRARIES` and `USEARCH_PUNNED_OBJECTS` hand all of them to `usearch_shared`, `usearch_static` and `usearch_test_c`, and the static archive holds the yyjson, NumKong and ForkUnion objects too, so a binding links one library.
-`USEARCH_DENSE_DTYPES` trims every unit's variants from the front of `bf16`, `u1`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2` and `e2m3`, keeping four by default.
+`USEARCH_DENSE_DTYPES` lists the dtypes every unit keeps variants of, `bf16`, `u1x8`, `i8` and `e4m3` by default, and each GPU class bundles their kernels in ladder order, so the list's own order never moves a bundle.
+`USEARCH_SHAPES_METRICS` and `USEARCH_SEQUENCE_METRICS` pin every CPU variant to one kept metric, and with `USEARCH_GEOSPATIAL_RELATIONS` an empty list skips the modality's rows, its dispatch unit learning which GPU classes it holds through `USEARCH_TARGET_BASIC_<VENDOR>_<CLASS>`.
+Device discovery loads each class's probe, one empty kernel, so it reads no modality's bundles.
 
 ## Executors & Arenas
 

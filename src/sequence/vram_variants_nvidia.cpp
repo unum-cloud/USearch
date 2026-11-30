@@ -6,10 +6,12 @@
  *      Ampere floor, so one unit serves every NVIDIA class, compiled as that floor or as a
  *      monoversioned build's one class.
  *
- *  Clang compiles it host-only, where it defines the faces' members reading the kits and names each
- *  family's fatbin, linked in beside it; NVCC compiles every @c vram_kernels_nvidia_<family>.cu
- *  device-only into those fatbins.
+ *  Clang compiles it host-only, where its tables instantiate the faces of the kept metrics and name
+ *  each family's fatbin, linked in beside it; NVCC compiles the @c vram_kernels_nvidia_<family>.cu
+ *  of every kept metric device-only into those fatbins.
  */
+#include <bit> // `std::popcount` - a family's rank among the kept ones
+
 #include "sequence_specializations.cuh"
 
 /** The bounds of each family's fatbin, linked in as raw bytes, from the table CMake writes for the
@@ -28,37 +30,21 @@ util::byte_t const* const* sequence_bundles() noexcept {
     else return sequence_nvidia_ampere_bundles;
 }
 
-/** A family's fatbin: its pair of bounds in the table, the families in the order
- *  of their metrics. */
+/** A family's fatbin: its pair of bounds in the table, which holds the kept families alone in the
+ *  order of their metrics, so it sits at the rank of its metric among the kept ones; none for a
+ *  metric the build leaves out. */
 template <usearch_sequence_metric_t metric_>
 util::bytes_view_t sequence_nvidia_fatbin<metric_>::bytes() noexcept {
-    util::byte_t const* const* const bounds = sequence_bundles<cuda_class_k>();
-    std::size_t const family = metric_ - usearch_sequence_metric_protein_alignment_k;
-    return {bounds[2 * family], bounds[2 * family + 1]};
+    if constexpr (!sequence_metric_compiled(metric_)) return {};
+    else {
+        util::byte_t const* const* const bounds = sequence_bundles<cuda_class_k>();
+        std::size_t const family = std::popcount(sequence_metrics_compiled_k & ((std::uint64_t {1} << metric_) - 1));
+        return {bounds[2 * family], bounds[2 * family + 1]};
+    }
 }
 
+/*  The suite's sequence shards link every metric's accessor from another translation unit. */
 template struct sequence_nvidia_fatbin<usearch_sequence_metric_protein_alignment_k>;
-template struct us::sequence::vram_nvidia_index<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_protein_alignment_k>>;
-template struct us::sequence::vram_nvidia_kits<
-    sequence_vram_kit<usearch_sequence_metric_protein_alignment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_protein_alignment_k>>;
-
 template struct sequence_nvidia_fatbin<usearch_sequence_metric_dna_overlap_k>;
-template struct us::sequence::vram_nvidia_index<sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, cuda_class_k>,
-                                                util::u32_t,
-                                                sequence_nvidia_fatbin<usearch_sequence_metric_dna_overlap_k>>;
-template struct us::sequence::vram_nvidia_kits<sequence_vram_kit<usearch_sequence_metric_dna_overlap_k, cuda_class_k>,
-                                               util::u32_t,
-                                               sequence_nvidia_fatbin<usearch_sequence_metric_dna_overlap_k>>;
-
 template struct sequence_nvidia_fatbin<usearch_sequence_metric_utf8_containment_k>;
-template struct us::sequence::vram_nvidia_index<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_utf8_containment_k>>;
-template struct us::sequence::vram_nvidia_kits<
-    sequence_vram_kit<usearch_sequence_metric_utf8_containment_k, cuda_class_k>, util::u32_t,
-    sequence_nvidia_fatbin<usearch_sequence_metric_utf8_containment_k>>;
-
 template struct basic_class_tables<sequence_traits_t, vendored_residency_t::vram_nvidia_k, cuda_class_k>;

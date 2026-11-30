@@ -56,6 +56,11 @@ const usearch_nvme_class_t = c_int;
 const usearch_load_path_t = c_int;
 extern fn usearch_capabilities_compiled() [*:0]const u8;
 extern fn usearch_capabilities_available() [*:0]const u8;
+extern fn usearch_dense_dtypes_compiled() u64;
+extern fn usearch_shapes_metrics_compiled() u64;
+extern fn usearch_shapes_dtypes_compiled() u64;
+extern fn usearch_sequence_metrics_compiled() u64;
+extern fn usearch_geospatial_relations_compiled() u64;
 
 /// What went wrong, mirroring `usearch_status_t` value-for-value.
 ///
@@ -1162,6 +1167,36 @@ pub fn capabilitiesCompiled() [:0]const u8 {
 /// Calls `usearch_capabilities_available`.
 pub fn capabilitiesAvailable() [:0]const u8 {
     return std.mem.span(usearch_capabilities_available());
+}
+
+/// A mask of the dense storage scalars this binary was compiled with, bit `n` set for the `Scalar`
+/// of value `n`; every other scalar is refused with `Error.Unsupported`.
+pub fn denseDTypesCompiled() u64 {
+    return usearch_dense_dtypes_compiled();
+}
+
+/// A mask of the shapes metrics this binary was compiled with, bit `n` set for the `ShapesMetric`
+/// of value `n`; zero when it leaves shapes out.
+pub fn shapesMetricsCompiled() u64 {
+    return usearch_shapes_metrics_compiled();
+}
+
+/// A mask of the shapes storage widths this binary was compiled with, bit `n` set for the `Scalar`
+/// of value `n`; zero when it leaves shapes out.
+pub fn shapesDTypesCompiled() u64 {
+    return usearch_shapes_dtypes_compiled();
+}
+
+/// A mask of the sequence metrics this binary was compiled with, bit `n` set for the
+/// `SequenceMetric` of value `n`; zero when it leaves sequences out.
+pub fn sequenceMetricsCompiled() u64 {
+    return usearch_sequence_metrics_compiled();
+}
+
+/// A mask of the geospatial relations this binary was compiled with, bit `n` set for the
+/// `GeospatialRelation` of value `n`; zero when it leaves geospatial indexes out.
+pub fn geospatialRelationsCompiled() u64 {
+    return usearch_geospatial_relations_compiled();
 }
 
 /// Every named tag of `Enum` with its underscores spelled as dashes, which is how the C tables spell them.

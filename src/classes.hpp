@@ -538,6 +538,89 @@ constexpr bool gpu_class_compiled(gpu_class_t gpu_class) noexcept {
     }
 }
 
+/** Whether the dense rows compiled a unit for @p gpu_class, as they told the dispatch unit through
+ *  @c USEARCH_TARGET_DENSE_<VENDOR>_<CLASS>; an empty @c USEARCH_DENSE_DTYPES compiles none. */
+constexpr bool dense_class_compiled(gpu_class_t gpu_class) noexcept {
+    switch (gpu_class) {
+#if USEARCH_TARGET_DENSE_NVIDIA_AMPERE
+    case gpu_class_t::nvidia_ampere_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_NVIDIA_ADA
+    case gpu_class_t::nvidia_ada_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_NVIDIA_HOPPER
+    case gpu_class_t::nvidia_hopper_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_NVIDIA_BLACKWELL
+    case gpu_class_t::nvidia_blackwell_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_NVIDIA_BLACKWELLRTX
+    case gpu_class_t::nvidia_blackwellrtx_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_AMD_CDNA3
+    case gpu_class_t::amd_cdna3_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_AMD_CDNA4
+    case gpu_class_t::amd_cdna4_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_AMD_CDNA5
+    case gpu_class_t::amd_cdna5_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_APPLE_METAL7
+    case gpu_class_t::apple_metal7_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_APPLE_METAL9
+    case gpu_class_t::apple_metal9_k: return true;
+#endif
+#if USEARCH_TARGET_DENSE_APPLE_METAL10
+    case gpu_class_t::apple_metal10_k: return true;
+#endif
+    default: return false;
+    }
+}
+
+/** Whether the rows of the basic modality a dispatch unit serves compiled a unit for @p gpu_class,
+ *  as they told it through @c USEARCH_TARGET_BASIC_<VENDOR>_<CLASS>; none does for a modality whose
+ *  selection keeps nothing with device kernels. */
+constexpr bool basic_class_compiled(gpu_class_t gpu_class) noexcept {
+    switch (gpu_class) {
+#if USEARCH_TARGET_BASIC_NVIDIA_AMPERE
+    case gpu_class_t::nvidia_ampere_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_NVIDIA_ADA
+    case gpu_class_t::nvidia_ada_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_NVIDIA_HOPPER
+    case gpu_class_t::nvidia_hopper_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_NVIDIA_BLACKWELL
+    case gpu_class_t::nvidia_blackwell_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_NVIDIA_BLACKWELLRTX
+    case gpu_class_t::nvidia_blackwellrtx_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_AMD_CDNA3
+    case gpu_class_t::amd_cdna3_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_AMD_CDNA4
+    case gpu_class_t::amd_cdna4_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_AMD_CDNA5
+    case gpu_class_t::amd_cdna5_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_APPLE_METAL7
+    case gpu_class_t::apple_metal7_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_APPLE_METAL9
+    case gpu_class_t::apple_metal9_k: return true;
+#endif
+#if USEARCH_TARGET_BASIC_APPLE_METAL10
+    case gpu_class_t::apple_metal10_k: return true;
+#endif
+    default: return false;
+    }
+}
+
 /** The vendor whose devices @p gpu_class serves, read off the C enum's per-vendor value ranges. */
 constexpr util::gpu_vendor_t gpu_vendor_of(gpu_class_t gpu_class) noexcept {
     util::u32_t const value = std::to_underlying(gpu_class);

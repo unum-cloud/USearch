@@ -59,6 +59,12 @@ USEARCH_EXPORT char const* usearch_capabilities_compiled(void) {
     return rendered.data();
 }
 
+USEARCH_EXPORT uint64_t usearch_dense_dtypes_compiled(void) { return dense_dtypes_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_shapes_metrics_compiled(void) { return shapes_metrics_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_shapes_dtypes_compiled(void) { return shapes_dtypes_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_sequence_metrics_compiled(void) { return sequence_metrics_compiled_k; }
+USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void) { return geospatial_relations_compiled_k; }
+
 USEARCH_EXPORT char const* usearch_capabilities_available(void) {
     static capabilities_name_t const rendered = []<cpu_class_t... classes_>(cpu_ladder<classes_...>) noexcept {
         auto const [ceiling, status] = pick_cpu_ceiling(usearch_cpu_class_unknown_k);

@@ -1199,6 +1199,14 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
 test("Library introspection", () => {
   assert.equal(typeof usearch.capabilitiesCompiled(), "string");
   assert.equal(typeof usearch.capabilitiesAvailable(), "string");
+  for (const compiled of [
+    usearch.denseDTypesCompiled,
+    usearch.shapesMetricsCompiled,
+    usearch.shapesDTypesCompiled,
+    usearch.sequenceMetricsCompiled,
+    usearch.geospatialRelationsCompiled,
+  ])
+    assert.equal(typeof compiled(), "bigint");
 });
 
 test("Traversal telemetry", async (t) => {
@@ -1290,16 +1298,44 @@ test("Reachability audits", () => {
 
 // region Modalities
 
+/** The mask each modality's members are compiled by, beside the CMake list that selects them. */
+const MEMBER_LISTS = new Map([
+  [usearch.ShapesMetric, [usearch.shapesMetricsCompiled, "USEARCH_SHAPES_METRICS"]],
+  [usearch.SequenceMetric, [usearch.sequenceMetricsCompiled, "USEARCH_SEQUENCE_METRICS"]],
+  [usearch.GeospatialRelation, [usearch.geospatialRelationsCompiled, "USEARCH_GEOSPATIAL_RELATIONS"]],
+]);
+
+/** Why this build cannot serve `member` of `members`, or any of them when `member` is absent;
+ *  null when it can. */
+function builtWithout(members, member) {
+  const [compiled, list] = MEMBER_LISTS.get(members);
+  const mask = compiled();
+  if (member === undefined) return mask ? null : `built without ${list}`;
+  // A numeric enum holds the library's value; a spelled one lists members in value order from one.
+  const value = typeof member === "number" ? member : Object.values(members).indexOf(member) + 1;
+  if ((mask >> BigInt(value)) & 1n) return null;
+  return `built without ${typeof member === "number" ? members[member].toLowerCase() : member} in ${list}`;
+}
+
+/** Skips `t` when this build cannot serve `member` of `members`, answering whether it did. */
+function skippedWithout(t, members, member) {
+  const reason = builtWithout(members, member);
+  if (reason) t.skip(reason);
+  return reason !== null;
+}
+
 /** A seeded generator, so every modality's random batch repeats run to run. */
 function seeded(seed) {
   let state = seed >>> 0 || 1;
   return () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 }
 
-/** The three basic modalities, each with its plans and a way to fill a batch of random entries. */
+/** The three basic modalities, each with why this build cannot serve its bare `initRam()`, its
+ *  plans, and a way to fill a batch of random entries. */
 const MODALITIES = {
   SequenceIndex: {
     type: usearch.SequenceIndex,
+    missing: builtWithout(usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment),
     plans: [usearch.SequenceRefinePlan, usearch.SequenceReshardPlan],
     entries(count, seed) {
       const random = seeded(seed);
@@ -1310,6 +1346,7 @@ const MODALITIES = {
   },
   ShapesIndex: {
     type: usearch.ShapesIndex,
+    missing: builtWithout(usearch.ShapesMetric, usearch.ShapesMetric.Chamfer),
     plans: [usearch.ShapesRefinePlan, usearch.ShapesReshardPlan],
     entries(count, seed) {
       const random = seeded(seed);
@@ -1320,6 +1357,7 @@ const MODALITIES = {
   },
   GeospatialIndex: {
     type: usearch.GeospatialIndex,
+    missing: builtWithout(usearch.GeospatialRelation),
     plans: [usearch.GeospatialRefinePlan, usearch.GeospatialReshardPlan],
     entries(count, seed) {
       const random = seeded(seed);
@@ -1344,11 +1382,18 @@ function built(modality, count, first = 0, seed = 0) {
 }
 
 for (const [name, modality] of Object.entries(MODALITIES)) {
+  const skip = modality.missing ?? false;
+
   test(`${name}: direct construction is refused`, () => {
     assert.throws(() => new modality.type(), { code: Status.InvalidArgument });
   });
 
-  test(`${name}: a fresh host index starts empty on a CPU class`, () => {
+  test(`${name}: initRam without the default member is unsupported`, (t) => {
+    if (!modality.missing) return t.skip("built with the default member");
+    assert.throws(() => modality.type.initRam(), { code: Status.Unsupported });
+  });
+
+  test(`${name}: a fresh host index starts empty on a CPU class`, { skip }, () => {
     const described = modality.type.initRam().describe();
     assert.equal(described.size, 0);
     assert.notEqual(described.cpuClass, "unknown");
@@ -1364,7 +1409,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     }
   });
 
-  test(`${name}: counts, contains and gets what it holds`, () => {
+  test(`${name}: counts, contains and gets what it holds`, { skip }, () => {
     const index = built(modality, 8);
     assert.equal(index.count(3n).entries, 1);
     assert.equal(index.contains(3n), true);
@@ -1372,7 +1417,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.equal(index.deferred(EXECUTOR).count(3n).wait().entries, 1, "a deferred count lands the same");
   });
 
-  test(`${name}: a checkpoint round-trips through a path and through memory`, () => {
+  test(`${name}: a checkpoint round-trips through a path and through memory`, { skip }, () => {
     const index = built(modality, 16);
     const file = path.join(os.tmpdir(), `usearch.test.${name}.safegraphs`);
     try {
@@ -1395,7 +1440,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.equal(modality.type.metadataReadBuffer(monolith).connectivity, index.describe().metadata.connectivity);
   });
 
-  test(`${name}: a refine reports a round over every entry`, () => {
+  test(`${name}: a refine reports a round over every entry`, { skip }, () => {
     const index = built(modality, 64);
     const report = index.on(EXECUTOR).refine();
     assert(VERDICTS.includes(report.verdict));
@@ -1405,7 +1450,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.equal(index.on(EXECUTOR).health().audited, 64);
   });
 
-  test(`${name}: a refine plan runs to its end and finishes once`, () => {
+  test(`${name}: a refine plan runs to its end and finishes once`, { skip }, () => {
     const index = built(modality, 64);
     const plan = new modality.plans[0]();
     assert.equal(plan.phase, "none");
@@ -1415,12 +1460,12 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.throws(() => index.on(EXECUTOR).refinePlanFinish(plan), { code: Status.InvalidArgument });
   });
 
-  test(`${name}: a refine plan needs an executor`, () => {
+  test(`${name}: a refine plan needs an executor`, { skip }, () => {
     const index = built(modality, 0);
     assert.throws(() => index.refine({ plan: new modality.plans[0]() }), { code: Status.InvalidArgument });
   });
 
-  test(`${name}: a reshard gathers every source into the target`, () => {
+  test(`${name}: a reshard gathers every source into the target`, { skip }, () => {
     const first = built(modality, 32);
     const donors = [1, 2].map((seed) => built(modality, 32, 32 * seed, seed));
     const report = first.on(EXECUTOR).reshard([first, ...donors], [first]);
@@ -1433,7 +1478,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     );
   });
 
-  test(`${name}: a reshard cuts one source into several targets`, () => {
+  test(`${name}: a reshard cuts one source into several targets`, { skip }, () => {
     const source = built(modality, 64);
     const targets = [0, 1].map(() => modality.type.initRam());
     source.on(EXECUTOR).reshard([source], targets, { seed: 7 });
@@ -1446,7 +1491,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert.equal(source.describe().size, 0);
   });
 
-  test(`${name}: a cut runs through a plan and a deferred finish`, () => {
+  test(`${name}: a cut runs through a plan and a deferred finish`, { skip }, () => {
     const source = built(modality, 64);
     const targets = [0, 1].map(() => modality.type.initRam());
     const plan = new modality.plans[1]();
@@ -1456,13 +1501,13 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     assert(VERDICTS.includes(source.deferred(EXECUTOR).reshardPlanFinish(plan).wait().verdict));
   });
 
-  test(`${name}: a recut of one handle is unsupported`, () => {
+  test(`${name}: a recut of one handle is unsupported`, { skip }, () => {
     const index = built(modality, 16);
     assert.throws(() => index.on(EXECUTOR).reshard([index], [index]), { code: Status.Unsupported });
     assert.equal(index.describe().size, 16);
   });
 
-  test(`${name}: malformed lists are refused and move nothing`, () => {
+  test(`${name}: malformed lists are refused and move nothing`, { skip }, () => {
     const first = built(modality, 8);
     const second = built(modality, 8, 8, 1);
     assert.throws(() => first.on(EXECUTOR).reshard([], [first]), { code: Status.InvalidArgument });
@@ -1473,7 +1518,8 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
   });
 }
 
-test("SequenceIndex: each sequence finds itself, and comes back folded", () => {
+test("SequenceIndex: each sequence finds itself, and comes back folded", (t) => {
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
   const index = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
   assert.equal(index.describe().metadata.metric, SequenceMetric.Utf8Containment);
@@ -1500,7 +1546,8 @@ function nucleotideSimilarities(self, similar) {
   return similarities;
 }
 
-test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", () => {
+test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", (t) => {
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.DnaOverlap)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
   const index = SequenceIndex.initRam({ metric: SequenceMetric.DnaOverlap });
   index.insert(
@@ -1512,7 +1559,8 @@ test("SequenceIndex: a DNA overlap finds the read a query reverse-complements", 
   assert.equal(matches.get(0).scores[0], 0);
 });
 
-test("SequenceIndex: an alignment under similarities ranks a near substitution above a far one", () => {
+test("SequenceIndex: an alignment under similarities ranks a near substitution above a far one", (t) => {
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.ProteinAlignment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
   const index = SequenceIndex.initRam({
     metric: SequenceMetric.ProteinAlignment,
@@ -1525,7 +1573,8 @@ test("SequenceIndex: an alignment under similarities ranks a near substitution a
   assert(nearest.scores[0] < nearest.scores[1]);
 });
 
-test("SequenceIndex: a containment finds the text holding a query, whatever its case, and takes no costs", () => {
+test("SequenceIndex: a containment finds the text holding a query, whatever its case, and takes no costs", (t) => {
+  if (skippedWithout(t, usearch.SequenceMetric, usearch.SequenceMetric.Utf8Containment)) return;
   const { SequenceIndex, SequenceMetric } = usearch;
   const index = SequenceIndex.initRam({ metric: SequenceMetric.Utf8Containment });
   index.insert(
@@ -1544,7 +1593,8 @@ test("SequenceIndex: a containment finds the text holding a query, whatever its 
   );
 });
 
-test("ShapesIndex: shapes of different point counts share a batch, and each finds itself", () => {
+test("ShapesIndex: shapes of different point counts share a batch, and each finds itself", (t) => {
+  if (skippedWithout(t, usearch.ShapesMetric, usearch.ShapesMetric.Hausdorff)) return;
   const random = seeded(42);
   const shapes = [5, 9, 13].map((points) => Float32Array.from({ length: 3 * points }, () => random()));
   const index = usearch.ShapesIndex.initRam({ metric: usearch.ShapesMetric.Hausdorff });
@@ -1564,7 +1614,8 @@ test("ShapesIndex: shapes of different point counts share a batch, and each find
   assertAlmostEqual(stored.get(0)[4], shapes[2][4], 1e-6);
 });
 
-test("GeospatialIndex: an observation finds itself, and the radius holds only the near ones", () => {
+test("GeospatialIndex: an observation finds itself, and the radius holds only the near ones", (t) => {
+  if (skippedWithout(t, usearch.GeospatialRelation, usearch.GeospatialRelation.Near)) return;
   const { GeospatialIndex, GeospatialRelation, observationsOf } = usearch;
   const places = observationsOf([
     { latitudeDegrees: 48.8566, longitudeDegrees: 2.3522 },

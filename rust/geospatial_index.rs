@@ -2445,8 +2445,8 @@ mod tests {
     use rand::{RngExt, SeedableRng};
 
     use super::*;
-    use crate::testing::{ScratchDirectory, assert_close, case_stream_key, executor, keys, refused};
-    use crate::types::Phase;
+    use crate::testing::{ScratchDirectory, assert_close, case_stream_key, executor, keys, refused, skipped};
+    use crate::types::{Phase, geospatial_relations_compiled};
 
     // region: Helpers
 
@@ -2480,6 +2480,25 @@ mod tests {
         ]
     }
 
+    /// Whether this build holds `relation`, announcing the skip when it does not.
+    fn built_with(relation: GeospatialRelation) -> bool {
+        let held = (geospatial_relations_compiled() >> relation as u32) & 1 != 0;
+        if !held {
+            let spelled = format!("{relation:?}").to_lowercase();
+            skipped(&format!("built without {spelled} in USEARCH_GEOSPATIAL_RELATIONS"));
+        }
+        held
+    }
+
+    /// Whether this build holds any relation, announcing the skip when it does not.
+    fn built_with_any_relation() -> bool {
+        let held = geospatial_relations_compiled() != 0;
+        if !held {
+            skipped("built without USEARCH_GEOSPATIAL_RELATIONS");
+        }
+        held
+    }
+
     fn size(index: &GeospatialIndex) -> Result<usize> {
         Ok(index.describe()?.size)
     }
@@ -2490,9 +2509,22 @@ mod tests {
 
     #[test]
     fn init_ram_starts_empty() {
+        if !built_with_any_relation() {
+            return;
+        }
         let described = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap().describe().unwrap();
         assert_eq!(described.size, 0);
         assert_eq!(described.gpu_class(), "unknown", "a host index names no GPU class");
+    }
+
+    /// A build leaving out every relation refuses a bare `init_ram` as unsupported, never as an
+    /// unknown kind.
+    #[test]
+    fn init_ram_without_the_default_member_is_unsupported() {
+        if geospatial_relations_compiled() != 0 {
+            return skipped("built with the default member");
+        }
+        assert!(refused(GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]), Status::Unsupported));
     }
 
     /// A VRAM index either opens on a GPU or answers the library's own refusal.
@@ -2509,9 +2541,12 @@ mod tests {
     // region: Ingest and Retrieval
 
     /// Mirrors the Geospatial Indexes snippet of rust/README.md line by line; only the function
-    /// around it and its closing `Ok(())` differ.
+    /// around it, the build gate and its closing `Ok(())` differ.
     #[test]
     fn readme_quickstart() -> Result<()> {
+        if !built_with(GeospatialRelation::Near) {
+            return Ok(());
+        }
         let index = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[])?;
         let stops = [
             GeospatialObservation::at(51.5308, -0.1238), // every other field unrecorded, NaN
@@ -2529,6 +2564,9 @@ mod tests {
     /// An observation searched for comes back first, at zero chord metres.
     #[test]
     fn finds_the_inserted_entry() {
+        if !built_with(GeospatialRelation::Near) {
+            return;
+        }
         let index = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap();
         let places = capitals();
         index.insert(keys(1, 3), &places).unwrap();
@@ -2544,6 +2582,9 @@ mod tests {
     /// not.
     #[test]
     fn within_reports_only_the_entries_inside_the_radius() {
+        if !built_with(GeospatialRelation::Near) {
+            return;
+        }
         let places = [
             GeospatialObservation::at(48.8566, 2.3522),
             GeospatialObservation::at(48.8656, 2.3522),
@@ -2562,6 +2603,9 @@ mod tests {
 
     #[test]
     fn gets_and_counts_every_entry_under_a_key() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap();
         let shared = Key::from(7u64);
         let places = capitals();
@@ -2585,6 +2629,9 @@ mod tests {
 
     #[test]
     fn rejects_mismatched_key_and_entry_counts() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = GeospatialIndex::init_ram(&GeospatialOptions::default(), &[]).unwrap();
         assert!(refused(index.insert(keys(0, 3), &capitals()[..1]), Status::ShapeMismatch));
         assert_eq!(size(&index).unwrap(), 0);
@@ -2596,6 +2643,9 @@ mod tests {
 
     #[test]
     fn saves_and_loads_a_file() {
+        if !built_with_any_relation() {
+            return;
+        }
         let scratch = ScratchDirectory::new("usearch-geospatial-saves_and_loads_a_file");
         let path = scratch.path().join("index.safegraphs");
         let index = populated_index(32, 0, case_stream_key(0)).unwrap();
@@ -2618,6 +2668,9 @@ mod tests {
 
     #[test]
     fn saves_and_loads_a_buffer() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = populated_index(32, 0, case_stream_key(0)).unwrap();
         let mut arena = Arena::new().unwrap();
         let saved = index.save_buffer(&mut arena).unwrap();
@@ -2641,6 +2694,9 @@ mod tests {
     /// findable.
     #[test]
     fn refine_reports_a_round_over_every_entry() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = populated_index(64, 0, case_stream_key(0)).unwrap();
         let report = index.on(&executor()).refine(GeospatialRefineConfig::default()).unwrap();
         assert!(report.changed <= report.reselected);
@@ -2651,6 +2707,9 @@ mod tests {
     /// A plan keeps a stopped round live for the next call, and its finish reports the whole plan.
     #[test]
     fn a_refine_plan_resumes_and_finishes() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = populated_index(64, 0, case_stream_key(0)).unwrap();
         let executor = executor();
         let (mut plan, mut phase) = (GeospatialRefinePlan::default(), PhaseProgress::default());
@@ -2679,6 +2738,9 @@ mod tests {
     /// A plan lives across calls on one executor, so a call on the calling thread cannot open one.
     #[test]
     fn a_refine_plan_needs_an_executor() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = populated_index(0, 0, case_stream_key(0)).unwrap();
         let mut plan = GeospatialRefinePlan::default();
         let refined =
@@ -2694,6 +2756,9 @@ mod tests {
     /// and live.
     #[test]
     fn gathers_several_sources_into_one_target() {
+        if !built_with_any_relation() {
+            return;
+        }
         let first = populated_index(32, 0, case_stream_key(0)).unwrap();
         let (second, third) = (
             populated_index(32, 32, case_stream_key(1)).unwrap(),
@@ -2716,6 +2781,9 @@ mod tests {
     /// continues where it stopped, and a deferred receiver closes it.
     #[test]
     fn a_stopped_gather_continues_through_its_plan() {
+        if !built_with_any_relation() {
+            return;
+        }
         let first = populated_index(16, 0, case_stream_key(0)).unwrap();
         let second = populated_index(16, 16, case_stream_key(1)).unwrap();
         let executor = executor();
@@ -2746,6 +2814,9 @@ mod tests {
     /// One source into several targets cuts it between them, and the source stays live but empty.
     #[test]
     fn reshards_one_source_into_several_targets() {
+        if !built_with_any_relation() {
+            return;
+        }
         let source = populated_index(64, 0, case_stream_key(0)).unwrap();
         let targets =
             [populated_index(0, 0, case_stream_key(0)).unwrap(), populated_index(0, 0, case_stream_key(0)).unwrap()];
@@ -2768,6 +2839,9 @@ mod tests {
     /// rounds, and a deferred receiver closes it.
     #[test]
     fn reshards_one_source_into_several_targets_through_a_plan() {
+        if !built_with_any_relation() {
+            return;
+        }
         let source = populated_index(64, 0, case_stream_key(0)).unwrap();
         let targets =
             [populated_index(0, 0, case_stream_key(0)).unwrap(), populated_index(0, 0, case_stream_key(0)).unwrap()];
@@ -2800,6 +2874,9 @@ mod tests {
     /// refuses.
     #[test]
     fn a_recut_of_one_handle_is_unsupported() {
+        if !built_with_any_relation() {
+            return;
+        }
         let index = populated_index(16, 0, case_stream_key(0)).unwrap();
         let recut = index.on(&executor()).reshard(GeospatialReshardConfig {
             sources: &[&index],
@@ -2814,6 +2891,9 @@ mod tests {
     /// every refusal leaves the entries where they were.
     #[test]
     fn refuses_malformed_lists_and_moves_nothing() {
+        if !built_with_any_relation() {
+            return;
+        }
         let (first, second) =
             (populated_index(8, 0, case_stream_key(0)).unwrap(), populated_index(8, 8, case_stream_key(1)).unwrap());
         let executor = executor();

@@ -243,7 +243,7 @@ static char const doc_SequenceIndex[] =                                         
     "submits it there and answers a `Deferred`. See `usearch.Executor`.\n"                         //
     "\n"                                                                                           //
     "Example:\n"                                                                                   //
-    "  >>> index = usearch.SequenceIndex.init_ram(usearch.SequenceMetric.PROTEIN_ALIGNMENT)\n"     //
+    "  >>> index = usearch.SequenceIndex.init_ram(usearch.SequenceMetric.UTF8_CONTAINMENT)\n"      //
     "  >>> index.insert([7], ['MKTAYIAKQR'])\n"                                                    //
     "  >>> key, distance = index.search(['MKTAYIAKQR'], 1)[0][0]\n"                                //
     "  >>> int(key), distance\n"                                                                   //
@@ -285,7 +285,7 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
         {ceiling_name(ceiling_classes), &ceiling_object},
     };
     memset(options, 0, sizeof(*options));
-    int metric = usearch_sequence_metric_protein_alignment_k;
+    int metric = usearch_sequence_metric_utf8_containment_k;
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 0, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         (metric_object &&
@@ -328,7 +328,7 @@ static PyObject* SequenceIndex_tp_new(PyTypeObject* type, PyObject* args, PyObje
 }
 
 static char const doc_SequenceIndex_init_ram[] =                                                  //
-    "``init_ram(metric=SequenceMetric.PROTEIN_ALIGNMENT, *, similarities=None, gap=None,\n"       //
+    "``init_ram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
     "connectivity=0, sketch_bytes=0, values_per_key=0, memory_domains=None,\n"                    //
     "cpu_class_ceiling=None) -> SequenceIndex``\n"                                                //
     "\n"                                                                                          //
@@ -393,7 +393,7 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
 }
 
 static char const doc_SequenceIndex_init_vram[] =                                                  //
-    "``init_vram(metric=SequenceMetric.PROTEIN_ALIGNMENT, *, similarities=None, gap=None,\n"       //
+    "``init_vram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
     "connectivity=0, sketch_bytes=0, values_per_key=0, devices=None,\n"                            //
     "gpu_class_ceiling=None) -> SequenceIndex``\n"                                                 //
     "\n"                                                                                           //

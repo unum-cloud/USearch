@@ -1449,23 +1449,96 @@ static void test_dense_round_trip() {
     std::remove(path);
 }
 
+/** A case over a member this build's selections leave out, skipped for @p reason. */
+static case_result_t skip_left_out(char const* reason) noexcept { return case_result_t::skipped(reason); }
+
+/** @p reason when @p mask, as a @c usearch_*_compiled query answers it, leaves out the member of
+ *  value @p value, else null. */
+static char const* left_out(std::uint64_t mask, unsigned value, char const* reason) noexcept {
+    return value < 64 && ((mask >> value) & 1) ? nullptr : reason;
+}
+
+/** Every modality a build leaves out whole refuses its constructor as unsupported. */
+static case_result_t test_left_out_modalities() {
+    bool checked = false;
+    if (!usearch_sequence_metrics_compiled()) {
+        auto [index, status] = us::sequence_index_t::init_ram({.metric = usearch_sequence_metric_utf8_containment_k});
+        expect_true(status.code == us::status_code_t::unsupported_k, "A build without sequences refuses them");
+        checked = true;
+    }
+    if (!usearch_shapes_metrics_compiled()) {
+        auto [index, status] = us::shapes_index_t::init_ram(
+            {.metric = usearch_shapes_metric_chamfer_k, .quantization = usearch_scalar_f32_k});
+        expect_true(status.code == us::status_code_t::unsupported_k, "A build without shapes refuses them");
+        checked = true;
+    }
+    if (!usearch_geospatial_relations_compiled()) {
+        auto [index, status] = us::geospatial_index_t::init_ram({});
+        expect_true(status.code == us::status_code_t::unsupported_k, "A build without geospatial refuses it");
+        checked = true;
+    }
+    return checked ? case_result_t {} : case_result_t::skipped("built with every modality");
+}
+
 int main(int argc, char** argv) {
     start_test_run(argc, argv);
-    run_test_case("test_readme_quickstart", test_readme_quickstart);
-    run_test_case("test_arena_devices_and_version", test_arena_devices_and_version);
-    run_test_case("test_awaited_calls", test_awaited_calls);
-    run_test_case("test_dense_round_trip", test_dense_round_trip);
+    std::uint64_t const dense = usearch_dense_dtypes_compiled(), sequence = usearch_sequence_metrics_compiled();
+    std::uint64_t const shapes = usearch_shapes_metrics_compiled(),
+                        geospatial = usearch_geospatial_relations_compiled();
+    char const* const needs_bf16 = left_out(dense, usearch_scalar_bf16_k, "built without bf16 in USEARCH_DENSE_DTYPES");
+    char const* const needs_containment = left_out(sequence, usearch_sequence_metric_utf8_containment_k,
+                                                   "built without utf8-containment in USEARCH_SEQUENCE_METRICS");
+    char const* const needs_sequences = needs_containment ? needs_containment
+                                        : (sequence & 0b110) != 0b110
+                                            ? "built without every sequence metric in USEARCH_SEQUENCE_METRICS"
+                                            : nullptr;
+    // Every shapes case stores f32 points, so it needs that width too
+    char const* const needs_shapes_f32 = left_out(usearch_shapes_dtypes_compiled(), usearch_scalar_f32_k,
+                                                  "built without f32 in USEARCH_SHAPES_DTYPES");
+    char const* const needs_chamfer = needs_shapes_f32 ? needs_shapes_f32
+                                                       : left_out(shapes, usearch_shapes_metric_chamfer_k,
+                                                                  "built without chamfer in USEARCH_SHAPES_METRICS");
+    char const* const needs_hausdorff = needs_shapes_f32
+                                            ? needs_shapes_f32
+                                            : left_out(shapes, usearch_shapes_metric_hausdorff_k,
+                                                       "built without hausdorff in USEARCH_SHAPES_METRICS");
+    char const* const needs_near = left_out(geospatial, usearch_geospatial_relation_near_k,
+                                            "built without near in USEARCH_GEOSPATIAL_RELATIONS");
+    run_test_case("test_left_out_modalities", test_left_out_modalities);
+    if (needs_bf16) {
+        for (char const* label : {"test_readme_quickstart", "test_arena_devices_and_version", "test_awaited_calls",
+                                  "test_dense_round_trip"})
+            run_test_case(label, skip_left_out, needs_bf16);
+    }
+    else {
+        run_test_case("test_readme_quickstart", test_readme_quickstart);
+        run_test_case("test_arena_devices_and_version", test_arena_devices_and_version);
+        run_test_case("test_awaited_calls", test_awaited_calls);
+        run_test_case("test_dense_round_trip", test_dense_round_trip);
+    }
     auto [executor, executor_status] = us::executor_t::for_ram();
     if (!expect_success(executor_status, "spawning an executor")) return finish_test_run();
     auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
     if (!expect_success(arena_status, "making an arena")) return finish_test_run();
-    run_test_case("test_sequences", test_sequences, executor, arena);
-    run_test_case("test_sequence_metrics", test_sequence_metrics, executor, arena);
-    run_test_case("test_shapes", test_shapes, executor, arena);
-    run_test_case("test_geospatial", test_geospatial, executor, arena);
-    run_test_case("test_plans_and_reshards<sequence_fixture_t>", test_plans_and_reshards<sequence_fixture_t>, executor);
-    run_test_case("test_plans_and_reshards<shapes_fixture_t>", test_plans_and_reshards<shapes_fixture_t>, executor);
-    run_test_case("test_plans_and_reshards<geospatial_fixture_t>", test_plans_and_reshards<geospatial_fixture_t>,
-                  executor);
+    if (needs_containment) run_test_case("test_sequences", skip_left_out, needs_containment);
+    else run_test_case("test_sequences", test_sequences, executor, arena);
+    if (needs_sequences) run_test_case("test_sequence_metrics", skip_left_out, needs_sequences);
+    else run_test_case("test_sequence_metrics", test_sequence_metrics, executor, arena);
+    if (needs_hausdorff) run_test_case("test_shapes", skip_left_out, needs_hausdorff);
+    else run_test_case("test_shapes", test_shapes, executor, arena);
+    if (needs_near) run_test_case("test_geospatial", skip_left_out, needs_near);
+    else run_test_case("test_geospatial", test_geospatial, executor, arena);
+    if (needs_containment)
+        run_test_case("test_plans_and_reshards<sequence_fixture_t>", skip_left_out, needs_containment);
+    else
+        run_test_case("test_plans_and_reshards<sequence_fixture_t>", test_plans_and_reshards<sequence_fixture_t>,
+                      executor);
+    if (needs_chamfer) run_test_case("test_plans_and_reshards<shapes_fixture_t>", skip_left_out, needs_chamfer);
+    else
+        run_test_case("test_plans_and_reshards<shapes_fixture_t>", test_plans_and_reshards<shapes_fixture_t>, executor);
+    if (needs_near) run_test_case("test_plans_and_reshards<geospatial_fixture_t>", skip_left_out, needs_near);
+    else
+        run_test_case("test_plans_and_reshards<geospatial_fixture_t>", test_plans_and_reshards<geospatial_fixture_t>,
+                      executor);
     return finish_test_run();
 }

@@ -85,7 +85,6 @@ wheel.packages = ["python/usearch"]
 
 [tool.scikit-build.cmake.define]
 USEARCH_BUILD_PYTHON = "ON"
-USEARCH_DENSE_DTYPES = "11"
 
 # `VERSION` is what every other SDK reads, so the wheel takes its version from the same file rather
 # than from a second copy that drifts.

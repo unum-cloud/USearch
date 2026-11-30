@@ -1787,6 +1787,32 @@ public static class USearchCapabilities
     public static string CapabilitiesCompiled() =>
         Marshal.PtrToStringUTF8(usearch_capabilities_compiled()) ?? "serial";
 
+    /// <summary>A mask of the dense storage scalars the linked binary was compiled with, bit <c>n</c> set for
+    /// the <see cref="Scalar"/> of value <c>n</c>; every other scalar is refused as
+    /// <see cref="Status.Unsupported"/>.</summary>
+    /// <returns>The mask of compiled scalars.</returns>
+    public static ulong DenseDTypesCompiled() => usearch_dense_dtypes_compiled();
+
+    /// <summary>A mask of the shapes metrics the linked binary was compiled with, bit <c>n</c> set for the
+    /// <see cref="ShapesMetric"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
+    /// <returns>The mask of compiled metrics.</returns>
+    public static ulong ShapesMetricsCompiled() => usearch_shapes_metrics_compiled();
+
+    /// <summary>A mask of the shapes storage widths the linked binary was compiled with, bit <c>n</c> set for
+    /// the <see cref="Scalar"/> of value <c>n</c>; zero when it leaves shapes out.</summary>
+    /// <returns>The mask of compiled widths.</returns>
+    public static ulong ShapesDTypesCompiled() => usearch_shapes_dtypes_compiled();
+
+    /// <summary>A mask of the sequence metrics the linked binary was compiled with, bit <c>n</c> set for the
+    /// <see cref="SequenceMetric"/> of value <c>n</c>; zero when it leaves sequences out.</summary>
+    /// <returns>The mask of compiled metrics.</returns>
+    public static ulong SequenceMetricsCompiled() => usearch_sequence_metrics_compiled();
+
+    /// <summary>A mask of the geospatial relations the linked binary was compiled with, bit <c>n</c> set for
+    /// the <see cref="GeospatialRelation"/> of value <c>n</c>; zero when it leaves geospatial indexes out.</summary>
+    /// <returns>The mask of compiled relations.</returns>
+    public static ulong GeospatialRelationsCompiled() => usearch_geospatial_relations_compiled();
+
     /// <summary>Lists the hardware capabilities the current machine offers at runtime, comma separated.
     /// Calls <c>usearch_capabilities_available</c>.</summary>
     /// <returns>The capability names.</returns>
@@ -2089,6 +2115,26 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial IntPtr usearch_capabilities_compiled();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_dense_dtypes_compiled();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_shapes_metrics_compiled();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_shapes_dtypes_compiled();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_sequence_metrics_compiled();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ulong usearch_geospatial_relations_compiled();
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

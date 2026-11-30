@@ -570,13 +570,14 @@ struct pack_view_t {
 };
 
 /**
- *  @brief One of four shape kinds over one quad of candidates: @c reset views the query
- *      pack, @c push stages up to a quad and then refuses, and @c drain scores what staged.
+ *  @brief The shape kind @p kernel_ over one quad of candidates: @c reset views the query pack,
+ *      @c push stages up to a quad and then refuses, and @c drain scores what staged.
  *
  *  A viewed pack stays valid until the drain that closes its quad, as the metric concept
  *  promises; a @b [points,3] cloud is packed into @c round_arena_, which every drain rewinds.
+ *  Only the kernels of @p kernel_ are named, so a metric of one kind compiles none of the others.
  */
-template <typename kit_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename kit_type_, nk_kernel_kind_t kernel_, typename allocator_type_ = forkunion_allocator_t>
 class shapes_metric {
   public:
     using kit_t = kit_type_;
@@ -593,9 +594,6 @@ class shapes_metric {
     }
 
   private:
-
-    /** Which of the four shape kernels scores the quads. */
-    nk_kernel_kind_t kernel_;
 
     /** The query packs of the last @c reset, one or a batch, in the one table the kernels read. */
     growing_buffer<void const*, allocator_t> queries_;
@@ -616,8 +614,7 @@ class shapes_metric {
     status_t last_status_ = status_code_t::success_k;
 
   public:
-    explicit shapes_metric(nk_kernel_kind_t kernel, allocator_t const& allocator) noexcept
-        : kernel_(kernel), queries_(allocator), round_arena_(allocator) {}
+    explicit shapes_metric(allocator_t const& allocator) noexcept : queries_(allocator), round_arena_(allocator) {}
     shapes_metric(shapes_metric const&) = delete;
     shapes_metric& operator=(shapes_metric const&) = delete;
     shapes_metric(shapes_metric&&) noexcept = default;
@@ -713,35 +710,49 @@ class shapes_metric {
         }
     }
 
+    /** Sizes into @p bytes the workspace the metric's kind needs for the widest clouds seen. */
+    nk_status_t workspace_size_(nk_size_t* bytes) const noexcept
+        requires(kernel_ != nk_kernel_hausdorffs_packed_k)
+    {
+        if constexpr (kernel_ == nk_kernel_chamfers_packed_k)
+            return kit_t::chamfers_workspace_size(widest_points_, widest_points_, bytes);
+        else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
+            return kit_t::wassersteinprocrustes_workspace_size(widest_points_, widest_points_, bytes);
+        else return kit_t::gromovwassersteins_workspace_size(widest_points_, widest_points_, bytes);
+    }
+
     /** Scores every query against the quad in one call into @p results, @b [queries,candidates],
-     *  with the kernel of the metric's one kind. */
-    status_t score_(distance_t* results, distance_t radius) noexcept {
+     *  with Hausdorff's kernel, which needs no workspace. */
+    status_t score_(distance_t* results, distance_t radius) noexcept
+        requires(kernel_ == nk_kernel_hausdorffs_packed_k)
+    {
+        std::size_t const count = staged_count_;
+        return status_of(kit_t::hausdorffs(queries_.data(), queries_.size(), staged_packs_.data(), count, results,
+                                           count * sizeof(distance_t), nullptr, &radius, nullptr));
+    }
+
+    /** Scores every query against the quad in one call into @p results, @b [queries,candidates],
+     *  with the kernel of the metric's one kind, in a workspace sized for the widest clouds. */
+    status_t score_(distance_t* results, distance_t radius) noexcept
+        requires(kernel_ != nk_kernel_hausdorffs_packed_k)
+    {
         void const* const* const queries = queries_.data();
         void const* const* const candidates = staged_packs_.data();
         std::size_t const queries_count = queries_.size(), count = staged_count_;
         std::size_t const stride = count * sizeof(distance_t);
-        if (kernel_ == nk_kernel_hausdorffs_packed_k)
-            return status_of(kit_t::hausdorffs(queries, queries_count, candidates, count, results, stride, nullptr,
-                                               &radius, nullptr));
-
         nk_size_t bytes = 0;
-        nk_status_t const sized =
-            kernel_ == nk_kernel_chamfers_packed_k
-                ? kit_t::chamfers_workspace_size(widest_points_, widest_points_, &bytes)
-            : kernel_ == nk_kernel_wassersteinprocrustes_packed_k
-                ? kit_t::wassersteinprocrustes_workspace_size(widest_points_, widest_points_, &bytes)
-                : kit_t::gromovwassersteins_workspace_size(widest_points_, widest_points_, &bytes);
-        if (sized != nk_success_k) return status_of(sized);
+        if (nk_status_t const sized = workspace_size_(&bytes); sized != nk_success_k) return status_of(sized);
         void* const workspace = round_arena_.allocate(bytes, nk_default_alignment_k);
         if (!workspace) return status_code_t::out_of_memory_k;
-        if (kernel_ == nk_kernel_chamfers_packed_k)
+        if constexpr (kernel_ == nk_kernel_chamfers_packed_k)
             return status_of(kit_t::chamfers(queries, queries_count, candidates, count, results, stride, nullptr,
                                              &radius, workspace, bytes, nullptr));
-        if (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
+        else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
             return status_of(kit_t::wassersteinprocrustes(queries, queries_count, candidates, count, results, stride,
                                                           nullptr, workspace, bytes, nullptr));
-        return status_of(kit_t::gromovwassersteins(queries, queries_count, candidates, count, results, stride, nullptr,
-                                                   workspace, bytes, nullptr));
+        else
+            return status_of(kit_t::gromovwassersteins(queries, queries_count, candidates, count, results, stride,
+                                                       nullptr, workspace, bytes, nullptr));
     }
 };
 

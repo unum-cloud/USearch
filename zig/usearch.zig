@@ -83,6 +83,11 @@ pub const ArenaDescription = types.ArenaDescription;
 pub const version = types.version;
 pub const capabilitiesCompiled = types.capabilitiesCompiled;
 pub const capabilitiesAvailable = types.capabilitiesAvailable;
+pub const denseDTypesCompiled = types.denseDTypesCompiled;
+pub const shapesMetricsCompiled = types.shapesMetricsCompiled;
+pub const shapesDTypesCompiled = types.shapesDTypesCompiled;
+pub const sequenceMetricsCompiled = types.sequenceMetricsCompiled;
+pub const geospatialRelationsCompiled = types.geospatialRelationsCompiled;
 
 // dense
 pub const ValueLookup = dense.ValueLookup;

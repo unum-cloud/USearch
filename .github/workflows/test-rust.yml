@@ -13,7 +13,7 @@ jobs:
   test_rust_ubuntu_gcc:
     name: Test Rust on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:cb2d7af7eb1c7d4f10015c3745102f202838c0ef1bb245770506b1db4bd9960d
+    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:7a8b56bf634e31e78fccefd48875b412dd17db8ffebec372bd27e28c4a1b6b9b
     defaults:
       run:
         shell: bash
@@ -37,7 +37,7 @@ jobs:
   test_rust_ubuntu_clang:
     name: Test Rust on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:cb2d7af7eb1c7d4f10015c3745102f202838c0ef1bb245770506b1db4bd9960d
+    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:7a8b56bf634e31e78fccefd48875b412dd17db8ffebec372bd27e28c4a1b6b9b
     defaults:
       run:
         shell: bash
@@ -94,7 +94,7 @@ jobs:
   build_rust_android:
     name: Build Rust for Android ${{ matrix.abi }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
     defaults:
       run:
         shell: bash

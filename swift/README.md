@@ -438,6 +438,8 @@ print(version(), capabilitiesCompiled(), capabilitiesAvailable())
 ```
 
 `health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a `refine` re-links them.
+`denseDTypesCompiled()`, `shapesMetricsCompiled()`, `shapesDTypesCompiled()`, `sequenceMetricsCompiled()` and `geospatialRelationsCompiled()` are masks of the members the linked build ships, bit `n` for the member the library numbers `n`, and a member left out is refused as `.unsupported`.
+Each member's `code` is its bit, as in `shapesMetricsCompiled() & (1 << ShapesMetric.chamfer.code) != 0`.
 
 ## Sequence Indexes
 

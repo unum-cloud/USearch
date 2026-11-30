@@ -583,6 +583,21 @@ napi_value usearch_js_capabilities_compiled(napi_env env, napi_callback_info inf
 /** Answers with the kernel families this machine can run, and dispatch picks from. */
 napi_value usearch_js_capabilities_available(napi_env env, napi_callback_info info);
 
+/** Answers with the dense storage dtypes this build holds, bit @c n for scalar value @c n. */
+napi_value usearch_js_dense_dtypes_compiled(napi_env env, napi_callback_info info);
+
+/** Answers with the shapes metrics this build holds, bit @c n for the metric of value @c n. */
+napi_value usearch_js_shapes_metrics_compiled(napi_env env, napi_callback_info info);
+
+/** Answers with the shapes storage widths this build holds, bit @c n for scalar value @c n. */
+napi_value usearch_js_shapes_dtypes_compiled(napi_env env, napi_callback_info info);
+
+/** Answers with the sequence metrics this build holds, bit @c n for the metric of value @c n. */
+napi_value usearch_js_sequence_metrics_compiled(napi_env env, napi_callback_info info);
+
+/** Answers with the geospatial relations this build holds, bit @c n for relation value @c n. */
+napi_value usearch_js_geospatial_relations_compiled(napi_env env, napi_callback_info info);
+
 #pragma endregion Classes and Probes
 
 #pragma region Index Verbs

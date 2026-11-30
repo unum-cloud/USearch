@@ -11,7 +11,9 @@ Date: August 16, 2026
 
 import os
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import NoReturn
 
 import numpy as np
@@ -19,7 +21,16 @@ import numpy.typing as npt
 import pytest
 
 import usearch
-from usearch import Arena, DenseIndex, DenseMetric, Executor, Scalar, UnsupportedError
+from usearch import (
+    Arena,
+    DenseIndex,
+    DenseMetric,
+    Executor,
+    GeospatialRelation,
+    Scalar,
+    SequenceMetric,
+    ShapesMetric,
+)
 from usearch.eval import exact_matches, random_vectors
 from usearch.keys import integers_to_keys, keys_to_integers
 
@@ -232,6 +243,31 @@ def requires_capability(codename: str) -> pytest.MarkDecorator:
     return pytest.mark.skipif(codename not in usearch.capabilities_available().split(","), reason=f"needs {codename}")
 
 
+_MEMBER_LISTS: dict[type[IntEnum], tuple[Callable[[], int], str]] = {
+    Scalar: (usearch.dense_dtypes_compiled, "USEARCH_DENSE_DTYPES"),
+    ShapesMetric: (usearch.shapes_metrics_compiled, "USEARCH_SHAPES_METRICS"),
+    SequenceMetric: (usearch.sequence_metrics_compiled, "USEARCH_SEQUENCE_METRICS"),
+    GeospatialRelation: (usearch.geospatial_relations_compiled, "USEARCH_GEOSPATIAL_RELATIONS"),
+}
+"""The mask each kind of member is compiled by, beside the CMake list that selects it."""
+
+
+def built_without(member: IntEnum | type[IntEnum]) -> str | None:
+    """Why this build cannot serve `member`, or any member of an enum passed whole; None when it can."""
+    members = member if isinstance(member, type) else type(member)
+    compiled, switch = _MEMBER_LISTS[members]
+    if member is members:
+        return None if compiled() else f"built without {switch}"
+    spelled = member.name.lower().replace("_", "-")
+    return None if compiled() >> member & 1 else f"built without {spelled} in {switch}"
+
+
+def requires_member(member: IntEnum | type[IntEnum]) -> pytest.MarkDecorator:
+    """Skips when this build left `member` out, or every member of an enum passed whole."""
+    reason = built_without(member)
+    return pytest.mark.skipif(reason is not None, reason=str(reason))
+
+
 # endregion Gates
 
 # region Builders
@@ -239,10 +275,9 @@ def requires_capability(codename: str) -> pytest.MarkDecorator:
 
 def init_ram_or_skip(**options) -> DenseIndex:
     """An index of *options*, or a skipped test when this build's `USEARCH_DENSE_DTYPES` left its quantization out."""
-    try:
-        return DenseIndex.init_ram(**options)
-    except UnsupportedError:
-        pytest.skip(f"built without {options['quantization'].name.lower()} in USEARCH_DENSE_DTYPES")
+    if reason := built_without(options["quantization"]):
+        pytest.skip(reason)
+    return DenseIndex.init_ram(**options)
 
 
 def build_index(

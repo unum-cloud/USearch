@@ -153,8 +153,7 @@ tasks.register("configureNativeLibrary", Exec) {
     inputs.files("$rootDir/CMakeLists.txt", "$rootDir/c/CMakeLists.txt", "$rootDir/src/CMakeLists.txt")
     outputs.file("${project.ext.usearchLibraryPath}/CMakeCache.txt")
     commandLine "cmake", "-B", project.ext.usearchLibraryPath, "-S", rootDir.toString(),
-        "-DUSEARCH_BUILD_LIBRARIES=1",
-        "-DUSEARCH_DENSE_DTYPES=11"
+        "-DUSEARCH_BUILD_LIBRARIES=1"
 }
 
 tasks.register("compileNativeLibrary", Exec) {

@@ -116,7 +116,7 @@ jobs:
     if: ${{ !failure() && !cancelled() }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 30
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -220,7 +220,7 @@ jobs:
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
     defaults:
       run:
         shell: bash
@@ -264,7 +264,7 @@ jobs:
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:3567d5ea6e6e885d9345f47e25ca22ef55b03fc38d08177ac630f1e0821832dd
+    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:162450827c228b4c70d21a5d4f3d714253cc4a9b6f844a1408920e2f7bd65a7b
     defaults:
       run:
         shell: bash

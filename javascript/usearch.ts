@@ -241,6 +241,31 @@ export function capabilitiesAvailable(): string {
   return compiled.capabilitiesAvailable();
 }
 
+/** The scalar types a dense index can store in this build, bit `n` set for scalar value `n`. */
+export function denseDTypesCompiled(): bigint {
+  return compiled.denseDTypesCompiled();
+}
+
+/** The shapes metrics this build holds, bit `n` set for metric value `n`, zero without any. */
+export function shapesMetricsCompiled(): bigint {
+  return compiled.shapesMetricsCompiled();
+}
+
+/** The scalars a shapes index stores in this build, bit `n` for scalar `n`, zero with no metric. */
+export function shapesDTypesCompiled(): bigint {
+  return compiled.shapesDTypesCompiled();
+}
+
+/** The sequence metrics this build holds, bit `n` set for metric value `n`, zero without any. */
+export function sequenceMetricsCompiled(): bigint {
+  return compiled.sequenceMetricsCompiled();
+}
+
+/** The geospatial relations this build holds, bit `n` for relation value `n`, zero without any. */
+export function geospatialRelationsCompiled(): bigint {
+  return compiled.geospatialRelationsCompiled();
+}
+
 const usearch = {
   Arena,
   Deferred,
@@ -292,13 +317,18 @@ const usearch = {
   Traversal,
   capabilitiesAvailable,
   capabilitiesCompiled,
+  denseDTypesCompiled,
   formatKey,
+  geospatialRelationsCompiled,
   integerFromKey,
   keyAt,
   keyBytes,
   keyFromInteger,
   observationsOf,
   parseKey,
+  sequenceMetricsCompiled,
+  shapesDTypesCompiled,
+  shapesMetricsCompiled,
   version,
 };
 export default usearch;

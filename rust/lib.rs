@@ -82,5 +82,6 @@ pub use types::{
     Blocking, CPUClass, Deferred, Deferring, Distance, Element, Error, Executor, GPUClass, GPUVendor, HostAccess, Key,
     Matches, Mood, On, Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency, Result,
     Scalar, Status, Tape, TapeEntries, TapeOffset, Traversal, capabilities_available, capabilities_compiled,
-    keys_from_arrow, rows, version,
+    dense_dtypes_compiled, geospatial_relations_compiled, keys_from_arrow, rows, sequence_metrics_compiled,
+    shapes_dtypes_compiled, shapes_metrics_compiled, version,
 };

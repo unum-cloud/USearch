@@ -177,6 +177,33 @@ fn build_library(manifest: &Path, chosen: Implementation, target_os: &str) -> Re
         engine.define(variable, sibling_source(links)?);
     }
 
+    // A changed list, or an unset one after a set one, must reach the cache, which a skipped
+    // configure never rewrites; unset means `CMakeLists.txt`'s default.
+    let cache = std::fs::read_to_string(PathBuf::from(env::var("OUT_DIR")?).join("build/CMakeCache.txt"));
+    let mut matches_cache = true;
+    for (list, default) in [
+        ("USEARCH_DENSE_DTYPES", "bf16;u1x8;i8;e4m3"),
+        ("USEARCH_SHAPES_METRICS", ""),
+        ("USEARCH_SHAPES_DTYPES", "f16;f32"),
+        ("USEARCH_SEQUENCE_METRICS", ""),
+        ("USEARCH_GEOSPATIAL_RELATIONS", ""),
+    ] {
+        println!("cargo:rerun-if-env-changed={list}");
+        let members = match env::var(list) {
+            Ok(members) => members,
+            Err(env::VarError::NotPresent) => String::from(default),
+            Err(error) => return Err(error.into()),
+        };
+        let entry = format!("{list}:STRING=");
+        matches_cache &= cache.as_ref().is_ok_and(|contents| {
+            contents.lines().any(|line| line.strip_prefix(entry.as_str()) == Some(members.as_str()))
+        });
+        engine.define(format!("{list}:STRING"), &members);
+    }
+    if !matches_cache {
+        engine.always_configure(true);
+    }
+
     // `cmake-rs` has no WASI system name to hand CMake, so the checked-in toolchain names the SDK and the
     // sysroot; the one thing a user sets is `WASI_SDK_PATH`.
     if target_os == "wasi" {
@@ -220,6 +247,7 @@ fn build_library(manifest: &Path, chosen: Implementation, target_os: &str) -> Re
     // engine's sources and an engine build ignores the stand-in's.
     println!("cargo:rerun-if-changed={}", manifest.join("CMakeLists.txt").display());
     watch(&manifest.join("c"));
+    watch(&manifest.join("cmake"));
     watch(&manifest.join("include"));
     for source in chosen.sources {
         watch(&manifest.join(source));

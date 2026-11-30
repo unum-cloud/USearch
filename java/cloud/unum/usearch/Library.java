@@ -325,6 +325,15 @@ final class Library {
         }
     }
 
+    /** Reads the mask a no-argument query answers. */
+    static long mask(MethodHandle query) {
+        try {
+            return (long) query.invokeExact();
+        } catch (Throwable failure) {
+            throw rethrow(failure);
+        }
+    }
+
     /** Reads the static string a name table spells for @p code. */
     static String text(MethodHandle namer, int code) {
         try {

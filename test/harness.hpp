@@ -786,6 +786,12 @@ inline constexpr char needs_64_lane_waves_k[] = "needs gpu_device_t::warp_lanes 
 /** Why an AMD case skips in a build that keeps no CDNA3 class. */
 inline constexpr char built_without_cdna3_k[] = "built without USEARCH_TARGET_AMD_CDNA3";
 
+/** A case over a member the build's selection leaves out, skipped for @p reason. */
+inline case_result_t skip_left_out(char const* reason) noexcept { return case_result_t::skipped(reason); }
+
+/** Whether bit @p value of a @c usearch_*_compiled mask is set, a member the build keeps. */
+inline bool kept_in(std::uint64_t mask, unsigned value) noexcept { return value < 64 && ((mask >> value) & 1); }
+
 /** Whether every check since it was made held, so a scenario stops before a broken step. */
 struct checks_held_t {
     std::size_t failed_before = test_run.failed_checks.load();

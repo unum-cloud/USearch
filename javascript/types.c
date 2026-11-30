@@ -1311,4 +1311,36 @@ napi_value usearch_js_capabilities_available(napi_env env, napi_callback_info in
     return usearch_js_static_string(env, usearch_capabilities_available());
 }
 
+/** Answers @p mask as a bigint, since JavaScript's bitwise operators on numbers see 32 bits. */
+static napi_value usearch_js_mask(napi_env env, uint64_t mask) {
+    napi_value value = NULL;
+    napi_create_bigint_uint64(env, mask, &value);
+    return value;
+}
+
+napi_value usearch_js_dense_dtypes_compiled(napi_env env, napi_callback_info info) {
+    (void)info;
+    return usearch_js_mask(env, usearch_dense_dtypes_compiled());
+}
+
+napi_value usearch_js_shapes_metrics_compiled(napi_env env, napi_callback_info info) {
+    (void)info;
+    return usearch_js_mask(env, usearch_shapes_metrics_compiled());
+}
+
+napi_value usearch_js_shapes_dtypes_compiled(napi_env env, napi_callback_info info) {
+    (void)info;
+    return usearch_js_mask(env, usearch_shapes_dtypes_compiled());
+}
+
+napi_value usearch_js_sequence_metrics_compiled(napi_env env, napi_callback_info info) {
+    (void)info;
+    return usearch_js_mask(env, usearch_sequence_metrics_compiled());
+}
+
+napi_value usearch_js_geospatial_relations_compiled(napi_env env, napi_callback_info info) {
+    (void)info;
+    return usearch_js_mask(env, usearch_geospatial_relations_compiled());
+}
+
 #pragma endregion Deferred Calls and Library Probes

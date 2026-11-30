@@ -33,6 +33,8 @@
 #include <string_view> // `std::string_view` - a case label's arguments
 #include <vector>      // `std::vector` - strings, offsets, matches
 
+#include <usearch_features.h> // `sequence_metric_compiled` - the sequence metrics a build keeps
+
 #include "usearch/sequence_index.h"
 #include "usearch/sequence/ram_index.hpp"
 #if USEARCH_ARCH_CUDA_
@@ -421,6 +423,7 @@ struct apple_cells_t {
     static metal_shared_allocator_t arena(executor_t& executor) noexcept {
         return metal_shared_allocator_t {executor.stream(0)};
     }
+    inline static constexpr gpu_vendor_t vendor_k = gpu_vendor_t::apple_k;
 
     /** The suite's own kernels, built into the process's pipelines on the stream's device, the kit
      *  whose scorers they pit against each other, and the shared memory they read, launched a
@@ -1327,6 +1330,21 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
     }
 }
 
+/** Runs the case @p call, labelled with its vendor and @p arguments, where the build keeps
+ *  @p metric_, and skips it elsewhere, since the typed faces bypass the C interface's admission. */
+template <usearch_sequence_metric_t metric_, typename check_type_>
+static void run_case(char const* call, std::string_view arguments, check_type_&& check) {
+    char const* const vendor = constant_of(cell_vendor_t::vendor_k);
+    std::string const label = arguments.empty() ? fmt::format("{}({})", call, vendor)
+                                                : fmt::format("{}({}, {})", call, vendor, arguments);
+    if constexpr (sequence_metric_compiled(metric_)) run_test_case(label.c_str(), check);
+    else {
+        std::string const reason = fmt::format("built without {} in USEARCH_SEQUENCE_METRICS",
+                                               usearch_sequence_metric_name(metric_));
+        run_test_case(label.c_str(), skip_left_out, reason.c_str());
+    }
+}
+
 #endif
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
 
@@ -1348,63 +1366,66 @@ void run_sequence_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& devi
     if (!expect_true(succeeded(spawn_status), "{} device #{} opens no stream", cell_vendor_t::runtime_k, ordinal))
         return;
     u64_t const seed = test_run.settings.seed;
-    auto const run = [&](char const* call, std::string_view arguments, auto&& check) {
-        if (arguments.empty()) run_test_case(fmt::format("{}({})", call, vendor).c_str(), check);
-        else run_test_case(fmt::format("{}({}, {})", call, vendor, arguments).c_str(), check);
-    };
     constexpr usearch_sequence_metric_t aligned_k = usearch_sequence_metric_protein_alignment_k;
     constexpr usearch_sequence_metric_t overlapped_k = usearch_sequence_metric_dna_overlap_k;
     constexpr usearch_sequence_metric_t containment_k = usearch_sequence_metric_utf8_containment_k;
-    run("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "short"), executor, 2048, 100, recall_samples_k);
     });
-    run("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "block"), executor, 256, 1100, recall_samples_k);
     });
-    run("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "overlap"), executor, 512, 200, recall_samples_k);
     });
-    run("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
+    run_case<overlapped_k>("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<overlapped_k>(stream_key(seed, "banded_overlap"), executor, 512, 200,
                                                     recall_samples_k);
     });
-    run("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned"), executor, 512, 200, recall_samples_k);
     });
-    run("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_two_stripes"), executor, 256, 300,
                                                  recall_samples_k);
     });
     // Strided alignments past one tile only need to match the exact costs; a host index over them
     // would spend its minutes on diversity pruning.
-    run("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_stripes"), executor, 256, 1100, 8,
                                                  recall_reference_t::exact_distances_k);
     });
-    run("test_sequence_vram_sharded", "", [&] { test_sequence_vram_sharded(stream_key(seed, "plural"), executor); });
-    run("test_sequence_vram_rounds", "", [&] { test_sequence_vram_rounds(stream_key(seed, "rounds"), executor); });
-    run("test_sequence_vram_cut_refused", "",
-        [&] { test_sequence_vram_cut_refused(stream_key(seed, "cut_refused"), executor); });
-    run("test_sequence_vram_get", "", [&] {
+    run_case<aligned_k>("test_sequence_vram_sharded", "",
+                        [&] { test_sequence_vram_sharded(stream_key(seed, "plural"), executor); });
+    run_case<aligned_k>("test_sequence_vram_rounds", "",
+                        [&] { test_sequence_vram_rounds(stream_key(seed, "rounds"), executor); });
+    run_case<aligned_k>("test_sequence_vram_cut_refused", "",
+                        [&] { test_sequence_vram_cut_refused(stream_key(seed, "cut_refused"), executor); });
+    run_case<containment_k>("test_sequence_vram_get", "", [&] {
         // The C interface names devices by their place in the listing, which `device` belongs to.
         test_sequence_vram_get(stream_key(seed, "get"),
                                static_cast<std::int32_t>(&device - test::gpu_devices().data()));
     });
-    run("test_alignment_pairs", "",
-        [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
+    // The pairs kernel is the suite's own, so it runs whichever metrics the build keeps.
+    run_test_case(fmt::format("test_alignment_pairs({})", vendor).c_str(),
+                  [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
 #endif
 #if USEARCH_ARCH_CUDA_
-    run("test_sequence_vram_adopted", "", [&] { test_sequence_vram_adopted(stream_key(seed, "adopted"), executor); });
+    run_case<aligned_k>("test_sequence_vram_adopted", "",
+                        [&] { test_sequence_vram_adopted(stream_key(seed, "adopted"), executor); });
     // A part of one pass, a pass and a tail, and two passes of a warp's sketching lanes.
     for (std::size_t const sketched : {std::size_t {64}, std::size_t {516}, std::size_t {1024}}) {
-        run("test_sequence_vram_sketches<containment_k>", fmt::format("{}", sketched),
-            [&] { test_sequence_vram_sketches<containment_k>(stream_key(seed, "hash_sketches"), sketched, executor); });
-        run("test_sequence_vram_sketches<aligned_k>", fmt::format("{}", sketched),
-            [&] { test_sequence_vram_sketches<aligned_k>(stream_key(seed, "smooth_sketches"), sketched, executor); });
+        run_case<containment_k>("test_sequence_vram_sketches<containment_k>", fmt::format("{}", sketched), [&] {
+            test_sequence_vram_sketches<containment_k>(stream_key(seed, "hash_sketches"), sketched, executor);
+        });
+        run_case<aligned_k>("test_sequence_vram_sketches<aligned_k>", fmt::format("{}", sketched), [&] {
+            test_sequence_vram_sketches<aligned_k>(stream_key(seed, "smooth_sketches"), sketched, executor);
+        });
     }
-    run("test_sequence_vram_sketches<overlapped_k>", "0",
-        [&] { test_sequence_vram_sketches<overlapped_k>(stream_key(seed, "no_sketches"), 0, executor); });
-    run("test_sequence_sketched_round_trip", "usearch_residency_vram_k", [&] {
+    run_case<overlapped_k>("test_sequence_vram_sketches<overlapped_k>", "0", [&] {
+        test_sequence_vram_sketches<overlapped_k>(stream_key(seed, "no_sketches"), 0, executor);
+    });
+    run_case<aligned_k>("test_sequence_sketched_round_trip", "usearch_residency_vram_k", [&] {
         test_sequence_sketched_round_trip(stream_key(seed, "sketched_round_trip"), usearch_residency_vram_k,
                                           static_cast<std::int32_t>(&device - test::gpu_devices().data()));
     });
@@ -1421,42 +1442,39 @@ void run_sequence_vram_cases<metal_executor_t>(gpu_device_t const& device) {
     auto [executor, spawn_status] = spawn_harness_executor<metal_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "Metal device #{} opens no stream", ordinal)) return;
     u64_t const seed = test_run.settings.seed;
-    char const* const vendor = constant_of(gpu_vendor_t::apple_k);
-    auto const run = [&](char const* call, std::string_view arguments, auto&& check) {
-        if (arguments.empty()) run_test_case(fmt::format("{}({})", call, vendor).c_str(), check);
-        else run_test_case(fmt::format("{}({}, {})", call, vendor, arguments).c_str(), check);
-    };
+    char const* const vendor = constant_of(cell_vendor_t::vendor_k);
     constexpr usearch_sequence_metric_t aligned_k = usearch_sequence_metric_protein_alignment_k;
     constexpr usearch_sequence_metric_t overlapped_k = usearch_sequence_metric_dna_overlap_k;
     constexpr usearch_sequence_metric_t containment_k = usearch_sequence_metric_utf8_containment_k;
-    run("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "short"), executor, 2048, 100, recall_samples_k);
     });
-    run("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "block"), executor, 256, 1100, recall_samples_k);
     });
-    run("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<containment_k>(stream_key(seed, "overlap"), executor, 512, 200, recall_samples_k);
     });
-    run("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
+    run_case<overlapped_k>("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<overlapped_k>(stream_key(seed, "banded_overlap"), executor, 512, 200,
                                                     recall_samples_k);
     });
-    run("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned"), executor, 512, 200, recall_samples_k);
     });
-    run("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_two_stripes"), executor, 256, 300,
                                                  recall_samples_k);
     });
     // Strided alignments past one tile only need to match the exact costs; a host index over them
     // would spend its minutes on diversity pruning.
-    run("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
         test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_stripes"), executor, 256, 1100, 8,
                                                  recall_reference_t::exact_distances_k);
     });
-    run("test_alignment_pairs", "",
-        [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
+    // The pairs kernel is the suite's own, so it runs whichever metrics the build keeps.
+    run_test_case(fmt::format("test_alignment_pairs({})", vendor).c_str(),
+                  [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
 }
 
 #endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_

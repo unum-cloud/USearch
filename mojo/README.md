@@ -443,6 +443,7 @@ print(library.version_name(), library.capabilities_available())
 ```
 
 `health` measures how much of the graph a search reaches from the root; entries it misses stay unfound until a `refine` re-links them.
+`library.dense_dtypes_compiled()`, `shapes_metrics_compiled()`, `shapes_dtypes_compiled()`, `sequence_metrics_compiled()` and `geospatial_relations_compiled()` are masks of the members the loaded build ships, bit `n` for the member of code `n`, and a member left out is refused with `UNSUPPORTED`.
 
 ## Sequence Indexes
 
@@ -462,7 +463,7 @@ var matches = index.search(query.view(), 1, arena)
 print(matches.query_keys(0)[0], matches.query_distances(0)[0])  # 1, whatever the case
 ```
 
-The metric is `SequenceMetric.PROTEIN_ALIGNMENT`, `DNA_OVERLAP` or `UTF8_CONTAINMENT`.
+The metric is `SequenceMetric.PROTEIN_ALIGNMENT`, `DNA_OVERLAP` or `UTF8_CONTAINMENT`, the default.
 Each metric stores a sequence folded, so `get` returns the stored form rather than the inserted bytes: packed class codes for a protein, one class code a byte for DNA, and case-folded UTF-8 for text.
 Optional `SequenceCosts` give 256 × 256 similarities between raw bytes and a gap cost in place of the metric's own, and a containment refuses them.
 `SequenceOptions.sketch_bytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.

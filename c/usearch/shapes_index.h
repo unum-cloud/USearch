@@ -277,8 +277,8 @@ typedef struct usearch_shapes_init_ram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c cpu_class_ceiling no class takes.
  *  - @c usearch_status_unknown_kind_k An unknown @c metric.
- *  - @c usearch_status_unsupported_k A @c quantization other than @c f16 or @c f32, or a
- *    @c cpu_class_ceiling below every compiled class this CPU runs.
+ *  - @c usearch_status_unsupported_k A @c quantization other than an @c f16 or @c f32 the build
+ *    keeps, or a @c cpu_class_ceiling below every compiled class this CPU runs.
  */
 USEARCH_EXPORT void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments);
 
@@ -318,8 +318,8 @@ typedef struct usearch_shapes_init_vram_t {
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_unknown_kind_k An unknown @c metric.
  *  - @c usearch_status_unsupported_k A kind other than Chamfer or Hausdorff, a @c quantization
- *    other than @c f16 or @c f32, a @c values_per_key bound, devices that load no class under
- *    @c gpu_class_ceiling, or @c f32 on Apple GPUs, short of the f32 contract.
+ *    other than an @c f16 or @c f32 the build keeps, a @c values_per_key bound, devices that load
+ *    no class under @c gpu_class_ceiling, or @c f32 on Apple GPUs, short of the f32 contract.
  *  - @c usearch_status_config_mismatch_k Devices of two classes.
  *  - @c usearch_status_device_k A device past the listing, one this build holds no kernels for,
  *    or a build without GPU kernels.

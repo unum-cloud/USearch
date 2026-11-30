@@ -37,6 +37,8 @@
 #include <span>     // `std::span`
 #include <vector>   // `std::vector`
 
+#include <usearch_features.h> // `geospatial_relations_compiled_k` - generated from `cmake/usearch_features.cmake`
+
 #include "usearch/types.h"
 #include "usearch/geospatial_index.h"
 
@@ -162,16 +164,25 @@ static bool reject_observations(usearch_geospatial_observation_t const* observat
     return false;
 }
 
-/** Refuses relations @p index cannot answer: unknown ones, and @c visible without terrain. */
+/** Refuses relations @p index cannot answer: unknown ones, ones this build's
+ *  @c USEARCH_GEOSPATIAL_RELATIONS leaves out, and @c visible without terrain. */
 static bool reject_relation(geospatial_index_t const& index, usearch_geospatial_relation_t relation,
                             usearch_outcome_t* outcome) {
-    if (reject_if(relation == usearch_geospatial_relation_visible_k && !index.options.terrain.present(),
-                  usearch_status_unsupported_k, "Lines of sight need a handle with terrain", outcome))
+    if (reject_if(relation <= usearch_geospatial_relation_unknown_k || relation > usearch_geospatial_relation_seen_k,
+                  usearch_status_unknown_kind_k, "Unknown geospatial relation", outcome))
         return true;
-    return reject_if(relation != usearch_geospatial_relation_near_k && relation != usearch_geospatial_relation_sees_k &&
-                         relation != usearch_geospatial_relation_seen_k &&
-                         relation != usearch_geospatial_relation_visible_k,
-                     usearch_status_unknown_kind_k, "Unknown geospatial relation", outcome);
+    if (reject_if(!((geospatial_relations_compiled_k >> relation) & 1), usearch_status_unsupported_k,
+                  "This build's USEARCH_GEOSPATIAL_RELATIONS leaves the relation out", outcome))
+        return true;
+    return reject_if(relation == usearch_geospatial_relation_visible_k && !index.options.terrain.present(),
+                     usearch_status_unsupported_k, "Lines of sight need a handle with terrain", outcome);
+}
+
+/** Refuses every handle where this build's @c USEARCH_GEOSPATIAL_RELATIONS keeps no relation, as
+ *  the engine compiles no geospatial variant then. */
+static bool reject_empty_relations(usearch_outcome_t* outcome) {
+    return reject_if(!geospatial_relations_compiled_k, usearch_status_unsupported_k,
+                     "This build's USEARCH_GEOSPATIAL_RELATIONS keeps no relation", outcome);
 }
 
 #pragma endregion Storage
@@ -391,7 +402,7 @@ static bool parse_prefix(geospatial_checkpoint_prefix_t& prefix, util::bytes_vie
  *  entries per key is the loader's to choose, since no checkpoint records it. */
 static bool read_from(geospatial_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
     geospatial_checkpoint_prefix_t prefix {};
-    if (!parse_prefix(prefix, blob, outcome)) return false;
+    if (reject_empty_relations(outcome) || !parse_prefix(prefix, blob, outcome)) return false;
     index.reset();
     if (!index.accommodate(prefix.entries)) {
         propagate_error(usearch_status_out_of_memory_k, outcome, "The checkpoint's entries could not be allocated");
@@ -458,6 +469,7 @@ char const* usearch_geospatial_relation_name(usearch_geospatial_relation_t relat
 void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_empty_relations(outcome)) return;
     if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
     terrain_grid_t terrain;
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
@@ -473,6 +485,7 @@ void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments) {
 void usearch_geospatial_init_vram(usearch_geospatial_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_empty_relations(outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -515,6 +528,7 @@ void usearch_geospatial_load_vram(usearch_geospatial_load_vram_t* arguments) {
     if (through_executor<usearch_geospatial_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_empty_relations(outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -523,6 +537,7 @@ void usearch_geospatial_load_vram_buffer(usearch_geospatial_load_vram_buffer_t* 
     if (through_executor<usearch_geospatial_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_empty_relations(outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }

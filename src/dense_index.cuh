@@ -235,7 +235,7 @@ static dense_verbs<residency_> const* pick_gpu_variant(gpu_ladder<classes_...>, 
                                                        gpu_placement_t const& placement) noexcept {
     dense_verbs<residency_> const* verbs = nullptr;
     auto rung = [&]<gpu_class_t class_>() noexcept {
-        if constexpr (gpu_class_compiled(class_))
+        if constexpr (dense_class_compiled(class_))
             if (!verbs && class_ <= placement.gpu_class && (placement.loaded & gpu_class_bit(class_)))
                 verbs = dense_class_tables<residency_, class_>::find(dtype);
     };

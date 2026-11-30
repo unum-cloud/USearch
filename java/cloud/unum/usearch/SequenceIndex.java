@@ -184,7 +184,7 @@ public final class SequenceIndex implements AutoCloseable {
      */
     public static final class SequenceOptions {
 
-        private SequenceMetric metric = SequenceMetric.PROTEIN_ALIGNMENT;
+        private SequenceMetric metric = SequenceMetric.UTF8_CONTAINMENT;
         private @Nullable SequenceCosts costs = null;
         private long connectivity = 0;
         private long sketchBytes = 0;
@@ -192,7 +192,7 @@ public final class SequenceIndex implements AutoCloseable {
         private @Nullable CPUClass cpuClassCeiling = null;
         private @Nullable GPUClass gpuClassCeiling = null;
 
-        /** A protein alignment index, with every optional field derived. */
+        /** A UTF-8 containment index, with every optional field derived. */
         public SequenceOptions() {}
 
         /** What the sequences are and the score ranking them. */

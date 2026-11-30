@@ -11,6 +11,8 @@
 #undef NDEBUG // ! A test's oracle must stay live in every build
 #include <fmt/format.h>
 
+#include <usearch_features.h> // `sequence_metrics_compiled_k` & kin - the members a build keeps
+
 #include "usearch/dense/vram_amd_index.hip"
 
 #include "vram_index.cuh"
@@ -40,9 +42,13 @@ void run_vram_amd_cases(gpu_device_t const& device) {
     auto [executor, spawn_status] = spawn_harness_executor<hip_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "ROCm device #{} opens no stream", ordinal)) return;
     run_vram_indexes_cases(executor);
-    test::sequence::run_sequence_vram_cases<hip_executor_t>(device);
-    test::shapes::run_shapes_vram_cases<hip_executor_t>(device);
-    test::geospatial::run_geospatial_vram_cases<hip_executor_t>(device);
+    // Cells link against kept members' GPU kits; among shapes, only Chamfer and Hausdorff have any.
+    if constexpr (sequence_metrics_compiled_k != 0) test::sequence::run_sequence_vram_cases<hip_executor_t>(device);
+    if constexpr (shapes_metric_compiled(usearch_shapes_metric_chamfer_k) ||
+                  shapes_metric_compiled(usearch_shapes_metric_hausdorff_k))
+        test::shapes::run_shapes_vram_cases<hip_executor_t>(device);
+    if constexpr (geospatial_relations_compiled_k != 0)
+        test::geospatial::run_geospatial_vram_cases<hip_executor_t>(device);
 }
 
 static bool const vram_amd_registered = (registered_suites({gpu_vendor_t::amd_k, &run_vram_amd_cases}), true);

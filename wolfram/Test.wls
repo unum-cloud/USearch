@@ -267,78 +267,105 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
     Expect[say["a buffer round trip"], sizeOf[family, verb["LoadRamBuffer"][verb["SaveBuffer"][index, $local]]], 16];
     DeleteFile[checkpoint]]
 
-(* The basic families take their own entries, and each one searched for comes back first under its own key. *)
-$sequences = SequenceInitRam["utf8-containment"]
-Expect["a fresh sequence index", KeyTake[SequenceDescribe[$sequences], {"Metric", "Size", "GPUClass"}],
-    <|"Metric" -> "utf8-containment", "Size" -> 0, "GPUClass" -> "unknown"|>]
-Expect["a sequence index on a CPU class", SequenceDescribe[$sequences]["CPUClass"] =!= "unknown", True]
-Expect["the metric a sequence index froze", SequenceDescribe[SequenceInitRam["dna-overlap"]]["Metric"], "dna-overlap"]
-Expect["text, bytes and byte values in one batch", SequenceInsert[SequenceIndexOn[$sequences, $executor],
-    {1, 2, 3}, {"kitten", ByteArray[ToCharacterCode["sitting"]], ToCharacterCode["mitten"]}], Null]
-Expect["the size after a sequence insertion", SequenceDescribe[$sequences]["Size"], 3]
-$found = SequenceSearch[$sequences, {"sitting"}, 1, $local]
-Expect["a sequence finds itself", $found["Keys"], {{2}}]
-Expect["a sequence at distance zero", First[First[$found["Scores"]]] == 0, True]
-Expect["the sequences under a key", Normal /@ SequenceGet[$sequences, 2, $local], {ToCharacterCode["sitting"]}]
-Expect["the sequence tally under a key", SequenceCount[$sequences, 2],
-    <|"Entries" -> 1, "TotalBytes" -> 7, "LargestBytes" -> 7|>]
-Expect["a verb takes only its own family's receivers", Head[ShapesDescribe[$sequences]], ShapesDescribe]
+(* The basic families take their own entries, and each one searched for comes back first under its own key. A member
+   the build leaves out of its list is skipped, and a family without its default refuses its constructor instead. *)
+compiledQ[mask_Integer, value_Integer] := BitGet[mask, value] == 1
+skipped[reason_String] := Print["Skipped: built without ", reason]
+defaultCompiledQ["Sequence"] := compiledQ[SequenceMetricsCompiled[], 3]
+defaultCompiledQ["Shapes"] := compiledQ[ShapesMetricsCompiled[], 1]
+defaultCompiledQ["Geospatial"] := GeospatialRelationsCompiled[] != 0
 (* Similarities of A, C, G and T to themselves, and of A and G to each other, at the byte values they share. *)
 nucleotides[self_Integer, near_Integer] := Normal[SparseArray[Join[Thread[({#, #} & /@ (ToCharacterCode["ACGT"] + 1)) ->
     self], {{66, 72} -> near, {72, 66} -> near}], {256, 256}]]
-Expect["a containment refuses costs", FailureQ[SequenceInitRam["utf8-containment", "Similarities" -> nucleotides[2, 0],
-    "Gap" -> 2]], True]
-Expect["an overlap finds the read a query reverse complements", With[{index = SequenceInitRam["dna-overlap"]},
-    SequenceInsert[index, {1, 2, 3}, {"ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA",
-        "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"}];
-    With[{found = SequenceSearch[index, {"TGCTGCAAATCGATCGTAACCGGTTAAGCC"}, 2, $local]},
-        {First[First[found["Keys"]]], First[First[found["Scores"]]] == 0}]], {2, True}]
-Expect["an alignment under costs ranks a near substitution above a far one", With[{index = SequenceInitRam[
-    "protein-alignment", "Similarities" -> nucleotides[4, 3], "Gap" -> 4]},
-    SequenceInsert[index, {1, 2}, {"GCGTTGCAACGT", "CCGTTGCAACGT"}];
-    With[{found = SequenceSearch[index, {"ACGTTGCAACGT"}, 2, $local]},
-        {First[First[found["Keys"]]], Less @@ First[found["Scores"]]}]], {1, True}]
-Expect["a containment finds the text holding a query whatever the case", With[{index = SequenceInitRam["utf8-containment"]},
-    SequenceInsert[index, {1, 2}, {"the quick brown fox jumps over the lazy dog",
-        "a journey of a thousand miles begins with a single step"}];
-    First[First[SequenceSearch[index, {"BROWN FOX jumps"}, 2, $local]["Keys"]]]], 1]
+
+If[defaultCompiledQ["Sequence"],
+    $sequences = SequenceInitRam[];
+    Expect["a fresh sequence index", KeyTake[SequenceDescribe[$sequences], {"Metric", "Size", "GPUClass"}],
+        <|"Metric" -> "utf8-containment", "Size" -> 0, "GPUClass" -> "unknown"|>];
+    Expect["a sequence index on a CPU class", SequenceDescribe[$sequences]["CPUClass"] =!= "unknown", True];
+    Expect["text, bytes and byte values in one batch", SequenceInsert[SequenceIndexOn[$sequences, $executor],
+        {1, 2, 3}, {"kitten", ByteArray[ToCharacterCode["sitting"]], ToCharacterCode["mitten"]}], Null];
+    Expect["the size after a sequence insertion", SequenceDescribe[$sequences]["Size"], 3];
+    $found = SequenceSearch[$sequences, {"sitting"}, 1, $local];
+    Expect["a sequence finds itself", $found["Keys"], {{2}}];
+    Expect["a sequence at distance zero", First[First[$found["Scores"]]] == 0, True];
+    Expect["the sequences under a key", Normal /@ SequenceGet[$sequences, 2, $local], {ToCharacterCode["sitting"]}];
+    Expect["the sequence tally under a key", SequenceCount[$sequences, 2],
+        <|"Entries" -> 1, "TotalBytes" -> 7, "LargestBytes" -> 7|>];
+    Expect["a verb takes only its own family's receivers", Head[ShapesDescribe[$sequences]], ShapesDescribe];
+    Expect["a containment refuses costs", FailureQ[SequenceInitRam["utf8-containment",
+        "Similarities" -> nucleotides[2, 0], "Gap" -> 2]], True];
+    Expect["a containment finds the text holding a query whatever the case",
+        With[{index = SequenceInitRam["utf8-containment"]},
+            SequenceInsert[index, {1, 2}, {"the quick brown fox jumps over the lazy dog",
+                "a journey of a thousand miles begins with a single step"}];
+            First[First[SequenceSearch[index, {"BROWN FOX jumps"}, 2, $local]["Keys"]]]], 1],
+    Expect["a sequence index without its default metric", SequenceInitRam[][[1]], "unsupported"];
+    skipped["utf8-containment in USEARCH_SEQUENCE_METRICS"]]
+If[compiledQ[SequenceMetricsCompiled[], 2],
+    Expect["the metric a sequence index froze", SequenceDescribe[SequenceInitRam["dna-overlap"]]["Metric"],
+        "dna-overlap"];
+    Expect["an overlap finds the read a query reverse complements", With[{index = SequenceInitRam["dna-overlap"]},
+        SequenceInsert[index, {1, 2, 3}, {"ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA",
+            "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"}];
+        With[{found = SequenceSearch[index, {"TGCTGCAAATCGATCGTAACCGGTTAAGCC"}, 2, $local]},
+            {First[First[found["Keys"]]], First[First[found["Scores"]]] == 0}]], {2, True}],
+    skipped["dna-overlap in USEARCH_SEQUENCE_METRICS"]]
+If[compiledQ[SequenceMetricsCompiled[], 1],
+    Expect["an alignment under costs ranks a near substitution above a far one", With[{index = SequenceInitRam[
+        "protein-alignment", "Similarities" -> nucleotides[4, 3], "Gap" -> 4]},
+        SequenceInsert[index, {1, 2}, {"GCGTTGCAACGT", "CCGTTGCAACGT"}];
+        With[{found = SequenceSearch[index, {"ACGTTGCAACGT"}, 2, $local]},
+            {First[First[found["Keys"]]], Less @@ First[found["Scores"]]}]], {1, True}],
+    skipped["protein-alignment in USEARCH_SEQUENCE_METRICS"]]
 
 SeedRandom[42];
 $points = RandomReal[1, {#, 3}] & /@ {5, 9, 13};
-$shapes = ShapesInitRam[]
-Expect["a fresh shapes index", KeyTake[ShapesDescribe[$shapes], {"Metric", "Quantization", "Size", "GPUClass"}],
-    <|"Metric" -> "chamfer", "Quantization" -> "f32", "Size" -> 0, "GPUClass" -> "unknown"|>]
-Expect["a shapes index on a CPU class", ShapesDescribe[$shapes]["CPUClass"] =!= "unknown", True]
-Expect["the metric a shapes index froze", ShapesDescribe[ShapesInitRam["hausdorff"]]["Metric"], "hausdorff"]
-Expect["shapes of different point counts in one batch", ShapesInsert[$shapes, {1, 2, 3}, $points], Null]
-Expect["the points stored", KeyTake[ShapesDescribe[$shapes], {"Size", "TotalPoints"}],
-    <|"Size" -> 3, "TotalPoints" -> 27|>]
-Expect["a shape finds itself", ShapesSearch[$shapes, {Last[$points]}, 1, $local]["Keys"], {{3}}]
-Expect["a shape in its inserted pose", Max[Abs[Flatten[First[ShapesGet[$shapes, 3, $local]] - Last[$points]]]] < 10^-6,
-    True]
-Expect["the shapes tally under a key", ShapesCount[$shapes, 3],
-    <|"Entries" -> 1, "TotalPoints" -> 13, "LargestPoints" -> 13|>]
+If[defaultCompiledQ["Shapes"],
+    $shapes = ShapesInitRam[];
+    Expect["a fresh shapes index", KeyTake[ShapesDescribe[$shapes], {"Metric", "Quantization", "Size", "GPUClass"}],
+        <|"Metric" -> "chamfer", "Quantization" -> "f32", "Size" -> 0, "GPUClass" -> "unknown"|>];
+    Expect["a shapes index on a CPU class", ShapesDescribe[$shapes]["CPUClass"] =!= "unknown", True];
+    Expect["shapes of different point counts in one batch", ShapesInsert[$shapes, {1, 2, 3}, $points], Null];
+    Expect["the points stored", KeyTake[ShapesDescribe[$shapes], {"Size", "TotalPoints"}],
+        <|"Size" -> 3, "TotalPoints" -> 27|>];
+    Expect["a shape finds itself", ShapesSearch[$shapes, {Last[$points]}, 1, $local]["Keys"], {{3}}];
+    Expect["a shape in its inserted pose",
+        Max[Abs[Flatten[First[ShapesGet[$shapes, 3, $local]] - Last[$points]]]] < 10^-6, True];
+    Expect["the shapes tally under a key", ShapesCount[$shapes, 3],
+        <|"Entries" -> 1, "TotalPoints" -> 13, "LargestPoints" -> 13|>],
+    Expect["a shapes index without its default metric", ShapesInitRam[][[1]], "unsupported"];
+    skipped["chamfer in USEARCH_SHAPES_METRICS"]]
+If[compiledQ[ShapesMetricsCompiled[], 2],
+    Expect["the metric a shapes index froze", ShapesDescribe[ShapesInitRam["hausdorff"]]["Metric"], "hausdorff"],
+    skipped["hausdorff in USEARCH_SHAPES_METRICS"]]
 
 $stops = located[{48.8566, 52.52, 40.7128}, {2.3522, 13.405, -74.006}];
-$geospatial = GeospatialInitRam[]
-Expect["a fresh geospatial index", KeyTake[GeospatialDescribe[$geospatial], {"Size", "GPUClass"}],
-    <|"Size" -> 0, "GPUClass" -> "unknown"|>]
-Expect["a geospatial index on a CPU class", GeospatialDescribe[$geospatial]["CPUClass"] =!= "unknown", True]
-Expect["observations with unrecorded fields", GeospatialInsert[$geospatial, {1, 2, 3}, $stops], Null]
-$found = GeospatialSearch[$geospatial, {$stops[[2]]}, 1, $local]
-Expect["an observation finds itself", $found["Keys"], {{2}}]
-Expect["an observation at zero chord metres", First[First[$found["Scores"]]] == 0, True]
-Expect["an observation within its stored rounding", With[{row = First[GeospatialGet[$geospatial, 2, $local]]},
-    {Max[Abs[row[[;; 2]] - {52.52, 13.405}]] < 10^-5, row[[3]]}], {True, Missing["NotRecorded"]}]
-Expect["the observations under a key", GeospatialCount[$geospatial, 2], 1]
-(* Two observations a kilometre apart fall inside a two-kilometre radius, and a far one does not. *)
-$nearby = GeospatialInitRam[]
-Expect["observations a kilometre apart", GeospatialInsert[$nearby, {1, 2, 3},
-    located[{48.8566, 48.8656, 52.52}, {2.3522, 2.3522, 13.405}]], Null]
-Expect["only the entries inside the radius", Sort[GeospatialWithin[$nearby, {First[$stops]}, 2000., $local]["Keys"]],
-    {1, 2}]
+Which[!defaultCompiledQ["Geospatial"],
+    Expect["a geospatial index without any relation", GeospatialInitRam[][[1]], "unsupported"];
+    skipped["any relation in USEARCH_GEOSPATIAL_RELATIONS"],
+  !compiledQ[GeospatialRelationsCompiled[], 1],
+    skipped["near in USEARCH_GEOSPATIAL_RELATIONS"],
+  True,
+    $geospatial = GeospatialInitRam[];
+    Expect["a fresh geospatial index", KeyTake[GeospatialDescribe[$geospatial], {"Size", "GPUClass"}],
+        <|"Size" -> 0, "GPUClass" -> "unknown"|>];
+    Expect["a geospatial index on a CPU class", GeospatialDescribe[$geospatial]["CPUClass"] =!= "unknown", True];
+    Expect["observations with unrecorded fields", GeospatialInsert[$geospatial, {1, 2, 3}, $stops], Null];
+    $found = GeospatialSearch[$geospatial, {$stops[[2]]}, 1, $local];
+    Expect["an observation finds itself", $found["Keys"], {{2}}];
+    Expect["an observation at zero chord metres", First[First[$found["Scores"]]] == 0, True];
+    Expect["an observation within its stored rounding", With[{row = First[GeospatialGet[$geospatial, 2, $local]]},
+        {Max[Abs[row[[;; 2]] - {52.52, 13.405}]] < 10^-5, row[[3]]}], {True, Missing["NotRecorded"]}];
+    Expect["the observations under a key", GeospatialCount[$geospatial, 2], 1];
+    (* Two observations a kilometre apart fall inside a two-kilometre radius, and a far one does not. *)
+    $nearby = GeospatialInitRam[];
+    Expect["observations a kilometre apart", GeospatialInsert[$nearby, {1, 2, 3},
+        located[{48.8566, 48.8656, 52.52}, {2.3522, 2.3522, 13.405}]], Null];
+    Expect["only the entries inside the radius",
+        Sort[GeospatialWithin[$nearby, {First[$stops]}, 2000., $local]["Keys"]], {1, 2}]]
 
-Scan[checkFamily, {"Sequence", "Shapes", "Geospatial"}]
+Scan[checkFamily, Select[{"Sequence", "Shapes", "Geospatial"}, defaultCompiledQ]]
 Print["Basic Indexes"]
 
 (* The one-to-many cut runs last, since the RAM engine's cut is known flaky and a crash ends the script. *)

@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Random;
 import java.util.UUID;
 
@@ -81,6 +83,33 @@ public class ModalitiesTest {
         assertEquals(status, assertThrows(USearchException.class, action).status());
     }
 
+    /** Skips a test needing a sequence metric the linked build left out. */
+    private static void assumeCompiled(SequenceMetric metric) {
+        assumeTrue(
+                (Types.sequenceMetricsCompiled() & (1L << metric.code())) != 0,
+                "built without " + metric + " in USEARCH_SEQUENCE_METRICS");
+    }
+
+    /** Skips a test needing a shapes metric the linked build left out. */
+    private static void assumeCompiled(ShapesMetric metric) {
+        assumeTrue(
+                (Types.shapesMetricsCompiled() & (1L << metric.code())) != 0,
+                "built without " + metric + " in USEARCH_SHAPES_METRICS");
+    }
+
+    /** Skips a test needing a geospatial relation the linked build left out. */
+    private static void assumeCompiled(GeospatialRelation relation) {
+        assumeTrue(
+                (Types.geospatialRelationsCompiled() & (1L << relation.ordinal())) != 0,
+                "built without " + relation.name().toLowerCase(Locale.ROOT) + " in USEARCH_GEOSPATIAL_RELATIONS");
+    }
+
+    /** Skips a test needing a geospatial index the linked build left out. */
+    private static void assumeGeospatialCompiled() {
+        assumeTrue(
+                Types.geospatialRelationsCompiled() != 0, "built without any relation in USEARCH_GEOSPATIAL_RELATIONS");
+    }
+
     /** Keys {@code first} up to {@code first + count}. */
     private static Key[] keys(int first, int count) {
         Key[] keys = new Key[count];
@@ -133,6 +162,7 @@ public class ModalitiesTest {
     }
 
     private static SequenceIndex sequenceBuilt(int count, int first, long seed) {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         SequenceIndex index = SequenceIndex.initRam(new SequenceOptions(), new int[0]);
         if (count != 0) {
             index.on(POOL).insert(keys(first, count), sequenceEntries(count, seed));
@@ -141,6 +171,7 @@ public class ModalitiesTest {
     }
 
     private static ShapesIndex shapesBuilt(int count, int first, long seed) {
+        assumeCompiled(ShapesMetric.CHAMFER);
         ShapesIndex index = ShapesIndex.initRam(new ShapesOptions(), new int[0]);
         if (count != 0) {
             index.on(POOL).insert(keys(first, count), shapesEntries(count, seed));
@@ -149,6 +180,7 @@ public class ModalitiesTest {
     }
 
     private static GeospatialIndex geospatialBuilt(int count, int first, long seed) {
+        assumeGeospatialCompiled();
         GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
         if (count != 0) {
             index.on(POOL).insert(keys(first, count), geospatialEntries(count, seed));
@@ -717,6 +749,7 @@ public class ModalitiesTest {
     /** Mirrors the snippet under Sequence Indexes in {@code java/README.md}. */
     @Test
     public void readmeSequenceSnippet() {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         Executor pool = POOL;
         try (SequenceIndex words = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
@@ -735,6 +768,7 @@ public class ModalitiesTest {
     /** Mirrors the snippet under Shape Indexes in {@code java/README.md}. */
     @Test
     public void readmeShapesSnippet() {
+        assumeCompiled(ShapesMetric.HAUSDORFF);
         Executor pool = POOL;
         try (ShapesIndex molecules =
                         ShapesIndex.initRam(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
@@ -752,6 +786,7 @@ public class ModalitiesTest {
     /** Mirrors the snippet under Geospatial Indexes in {@code java/README.md}. */
     @Test
     public void readmeGeospatialSnippet() {
+        assumeCompiled(GeospatialRelation.NEAR);
         Executor pool = POOL;
         try (GeospatialIndex places = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
                 Arena arena = new Arena(pool)) {
@@ -769,19 +804,46 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceInitRamStartsEmptyAndKeepsTheMetric() {
-        try (SequenceIndex index =
-                SequenceIndex.initRam(new SequenceOptions().metric(SequenceMetric.DNA_OVERLAP), new int[0])) {
+        if ((Types.sequenceMetricsCompiled() & (1L << SequenceMetric.UTF8_CONTAINMENT.code())) == 0) {
+            refuses(Status.UNSUPPORTED, () -> SequenceIndex.initRam(new SequenceOptions(), new int[0]));
+            return;
+        }
+        try (SequenceIndex index = SequenceIndex.initRam(new SequenceOptions(), new int[0])) {
             SequenceIndexDescription described = index.describe();
             assertEquals(0, described.size());
-            assertEquals(SequenceMetric.DNA_OVERLAP, described.metadata().metric());
-            assertEquals(4, described.metadata().classes());
+            assertEquals(SequenceMetric.UTF8_CONTAINMENT, described.metadata().metric());
             assertNotEquals("unknown", described.cpuClass());
             assertEquals("unknown", described.gpuClass());
         }
     }
 
     @Test
+    public void shapesInitRamStartsEmptyAndKeepsTheMetric() {
+        if ((Types.shapesMetricsCompiled() & (1L << ShapesMetric.CHAMFER.code())) == 0) {
+            refuses(Status.UNSUPPORTED, () -> ShapesIndex.initRam(new ShapesOptions(), new int[0]));
+            return;
+        }
+        try (ShapesIndex index = ShapesIndex.initRam(new ShapesOptions(), new int[0])) {
+            ShapesIndexDescription described = index.describe();
+            assertEquals(0, described.size());
+            assertEquals(ShapesMetric.CHAMFER, described.metadata().metric());
+        }
+    }
+
+    @Test
+    public void geospatialInitRamStartsEmpty() {
+        if (Types.geospatialRelationsCompiled() == 0) {
+            refuses(Status.UNSUPPORTED, () -> GeospatialIndex.initRam(new GeospatialOptions(), new int[0]));
+            return;
+        }
+        try (GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0])) {
+            assertEquals(0, index.describe().size());
+        }
+    }
+
+    @Test
     public void sequenceSearchGetAndCountReadTheInsertedEntries() {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         try (SequenceIndex index = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
                 Arena arena = new Arena(POOL)) {
@@ -800,6 +862,7 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceCostsRefuseWhatNoMetricReads() {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         SequenceCosts costs = new SequenceCosts(nucleotideSimilarities((byte) 2, (byte) 0), (byte) 2);
         refuses(
                 Status.CONFIG_MISMATCH,
@@ -824,6 +887,7 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceOverlapFindsTheReverseComplementedRead() {
+        assumeCompiled(SequenceMetric.DNA_OVERLAP);
         try (SequenceIndex index =
                         SequenceIndex.initRam(new SequenceOptions().metric(SequenceMetric.DNA_OVERLAP), new int[0]);
                 Arena arena = new Arena(POOL)) {
@@ -842,8 +906,13 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceAlignmentRanksBySimilarities() {
+        assumeCompiled(SequenceMetric.PROTEIN_ALIGNMENT);
         SequenceCosts near = new SequenceCosts(nucleotideSimilarities((byte) 4, (byte) 3), (byte) 4);
-        try (SequenceIndex index = SequenceIndex.initRam(new SequenceOptions().costs(near), new int[0]);
+        try (SequenceIndex index = SequenceIndex.initRam(
+                        new SequenceOptions()
+                                .metric(SequenceMetric.PROTEIN_ALIGNMENT)
+                                .costs(near),
+                        new int[0]);
                 Arena arena = new Arena(POOL)) {
             index.on(POOL).insert(keys(1, 2), Tape.ofStrings("GCGTTGCAACGT", "CCGTTGCAACGT"));
             Matches matches = index.on(POOL).search(Tape.ofStrings("ACGTTGCAACGT"), 2, arena);
@@ -854,6 +923,7 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceContainmentFindsTheHoldingText() {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         try (SequenceIndex index = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
                 Arena arena = new Arena(POOL)) {
@@ -884,6 +954,7 @@ public class ModalitiesTest {
 
     @Test
     public void sequenceInsertRefusesKeysTheTapeDoesNotMatch() {
+        assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         try (SequenceIndex index = SequenceIndex.initRam(new SequenceOptions(), new int[0])) {
             refuses(Status.SHAPE_MISMATCH, () -> index.insert(keys(0, 2), Tape.ofStrings("one")));
             assertEquals(0, index.describe().size());
@@ -892,6 +963,7 @@ public class ModalitiesTest {
 
     @Test
     public void shapesOfDifferentPointCountsShareOneBatch() {
+        assumeCompiled(ShapesMetric.HAUSDORFF);
         Random random = new Random(42);
         float[][] clouds = new float[3][];
         int[] points = {5, 9, 13};
@@ -937,6 +1009,7 @@ public class ModalitiesTest {
 
     @Test
     public void geospatialSearchFindsTheInsertedEntry() {
+        assumeCompiled(GeospatialRelation.NEAR);
         Observation[] batch = places(48.8566, 2.3522, 52.52, 13.405, 40.7128, -74.006);
         try (GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
                 Arena arena = new Arena(POOL)) {
@@ -956,6 +1029,7 @@ public class ModalitiesTest {
 
     @Test
     public void geospatialWithinReportsOnlyTheEntriesInsideTheRadius() {
+        assumeCompiled(GeospatialRelation.NEAR);
         Observation[] batch = places(48.8566, 2.3522, 48.8656, 2.3522, 52.52, 13.405);
         try (GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
                 Arena arena = new Arena(POOL)) {

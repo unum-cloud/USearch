@@ -19,6 +19,14 @@ import (
 
 // region: Helpers
 
+// skipWithoutSequenceMetric skips a test needing a metric the linked library left out.
+func skipWithoutSequenceMetric(t *testing.T, metric SequenceMetric) {
+	t.Helper()
+	if SequenceMetricsCompiled()&(1<<metric) == 0 {
+		t.Skipf("built without %s in USEARCH_SEQUENCE_METRICS", metric)
+	}
+}
+
 // randomSequences draws count lowercase sequences of 8 to 16 bytes.
 func randomSequences(count uint, seed int64) Tape {
 	generator := rand.New(rand.NewSource(seed))
@@ -42,7 +50,7 @@ func randomSequences(count uint, seed int64) Tape {
 func TestSequenceSearchFindsTheInsertedEntry(t *testing.T) {
 	t.Parallel()
 	options := DefaultSequenceOptions()
-	options.Metric = SequenceMetricUTF8Containment
+	skipWithoutSequenceMetric(t, options.Metric)
 	index, err := SequenceInitRam(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
@@ -92,6 +100,7 @@ func nucleotideSimilarities(self, near int8) []int8 {
 // searchFirst inserts the sequences under keys from 1 on and answers the two nearest to the query.
 func searchFirst(t *testing.T, options SequenceOptions, query string, sequences ...string) (*SequenceIndex, []Key, []Distance) {
 	t.Helper()
+	skipWithoutSequenceMetric(t, options.Metric)
 	index, err := SequenceInitRam(options, nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
@@ -133,7 +142,7 @@ func TestSequenceOverlapFindsTheReverseComplement(t *testing.T) {
 // Under costs that keep A near G, one A to G substitution ranks above one A to C.
 func TestSequenceAlignmentRanksByCosts(t *testing.T) {
 	t.Parallel()
-	options := DefaultSequenceOptions()
+	options := SequenceOptions{Metric: SequenceMetricProteinAlignment}
 	options.Costs = &SequenceCosts{Similarities: nucleotideSimilarities(4, 3), Gap: 4}
 	_, keys, distances := searchFirst(t, options, "ACGTTGCAACGT", "GCGTTGCAACGT", "CCGTTGCAACGT")
 	if keys[0] != KeyFromUint64(1) || distances[0] >= distances[1] {
@@ -145,7 +154,6 @@ func TestSequenceAlignmentRanksByCosts(t *testing.T) {
 func TestSequenceContainmentFindsTheHoldingText(t *testing.T) {
 	t.Parallel()
 	options := DefaultSequenceOptions()
-	options.Metric = SequenceMetricUTF8Containment
 	_, keys, distances := searchFirst(t, options, "BROWN FOX jumps",
 		"the quick brown fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step")
 	if keys[0] != KeyFromUint64(1) {
@@ -190,6 +198,7 @@ func TestSequenceMetricsReadBackFromTheirNames(t *testing.T) {
 // first.
 func buildSequence(t *testing.T, executor *Executor, count, first uint, seed int64) *SequenceIndex {
 	t.Helper()
+	skipWithoutSequenceMetric(t, DefaultSequenceOptions().Metric)
 	index, err := SequenceInitRam(DefaultSequenceOptions(), nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
@@ -219,6 +228,12 @@ func sizeSequence(t *testing.T, index *SequenceIndex) uint {
 
 func TestSequenceInitRamStartsEmpty(t *testing.T) {
 	t.Parallel()
+	if SequenceMetricsCompiled()&(1<<DefaultSequenceOptions().Metric) == 0 {
+		if _, err := SequenceInitRam(DefaultSequenceOptions(), nil); !errors.Is(err, StatusUnsupported) {
+			t.Errorf("a left-out metric initializes with %v", err)
+		}
+		return
+	}
 	index := buildSequence(t, nil, 0, 0, 0)
 	description, err := index.Describe()
 	if err != nil || description.Size != 0 || description.CPUClass == CPUClassUnknown ||

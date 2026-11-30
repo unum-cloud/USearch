@@ -92,6 +92,8 @@ func observationsView(
 public struct GeospatialRelation: Hashable, Sendable {
     /// The engine's own value.
     let raw: usearch_geospatial_relation_t
+    /// The number the library gives this relation, its bit in `geospatialRelationsCompiled()`.
+    public var code: UInt64 { UInt64(raw.rawValue) }
 
     /// No relation named, refused by every query.
     public static let unknown = GeospatialRelation(raw: usearch_geospatial_relation_unknown_k)

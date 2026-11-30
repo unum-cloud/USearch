@@ -58,6 +58,48 @@ public final class Types {
     }
 
     /**
+     * A mask of the dense storage scalars the linked binary was compiled with, bit {@code n} set for
+     * the {@link Scalar} whose {@link Scalar#code() code} is {@code n}; every other scalar is refused
+     * as {@link Status#UNSUPPORTED}.
+     */
+    public static long denseDTypesCompiled() {
+        return Library.mask(DENSE_DTYPES_COMPILED);
+    }
+
+    /**
+     * A mask of the shapes metrics the linked binary was compiled with, bit {@code n} set for the
+     * {@link ShapesIndex.ShapesMetric} whose code is {@code n}; zero when it leaves shapes out.
+     */
+    public static long shapesMetricsCompiled() {
+        return Library.mask(SHAPES_METRICS_COMPILED);
+    }
+
+    /**
+     * A mask of the shapes storage widths the linked binary was compiled with, bit {@code n} set for
+     * the {@link Scalar} whose {@link Scalar#code() code} is {@code n}; zero when it leaves shapes out.
+     */
+    public static long shapesDTypesCompiled() {
+        return Library.mask(SHAPES_DTYPES_COMPILED);
+    }
+
+    /**
+     * A mask of the sequence metrics the linked binary was compiled with, bit {@code n} set for the
+     * {@link SequenceIndex.SequenceMetric} whose code is {@code n}; zero when it leaves sequences out.
+     */
+    public static long sequenceMetricsCompiled() {
+        return Library.mask(SEQUENCE_METRICS_COMPILED);
+    }
+
+    /**
+     * A mask of the geospatial relations the linked binary was compiled with, bit {@code n} set for
+     * the {@link GeospatialIndex.GeospatialRelation} of ordinal {@code n}; zero when it leaves
+     * geospatial indexes out.
+     */
+    public static long geospatialRelationsCompiled() {
+        return Library.mask(GEOSPATIAL_RELATIONS_COMPILED);
+    }
+
+    /**
      * The hardware capabilities the current machine offers at runtime, comma separated. Calls
      * {@code usearch_capabilities_available}.
      */
@@ -2137,6 +2179,21 @@ public final class Types {
 
     private static final MethodHandle CAPABILITIES_COMPILED =
             Library.downcall("usearch_capabilities_compiled", FunctionDescriptor.of(Library.POINTER));
+
+    private static final MethodHandle DENSE_DTYPES_COMPILED =
+            Library.downcall("usearch_dense_dtypes_compiled", FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle SHAPES_METRICS_COMPILED =
+            Library.downcall("usearch_shapes_metrics_compiled", FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle SHAPES_DTYPES_COMPILED =
+            Library.downcall("usearch_shapes_dtypes_compiled", FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle SEQUENCE_METRICS_COMPILED =
+            Library.downcall("usearch_sequence_metrics_compiled", FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle GEOSPATIAL_RELATIONS_COMPILED =
+            Library.downcall("usearch_geospatial_relations_compiled", FunctionDescriptor.of(ValueLayout.JAVA_LONG));
 
     private static final MethodHandle CAPABILITIES_AVAILABLE =
             Library.downcall("usearch_capabilities_available", FunctionDescriptor.of(Library.POINTER));

@@ -115,7 +115,7 @@ pub const SequenceCosts = extern struct {
 /// beside their placement. Binding-only.
 pub const SequenceOptions = struct {
     /// What the sequences are and the score ranking them.
-    metric: SequenceMetric = .protein_alignment,
+    metric: SequenceMetric = .utf8_containment,
     /// The optional costs; null for the metric's own, and refused for `.utf8_containment`.
     costs: ?*const SequenceCosts = null,
     /// The optional connections-per-node bound; zero derives.
@@ -1468,10 +1468,16 @@ test { // analyze every declaration, the methods on each handle included
     std.testing.refAllDecls(TapeEntries(u8));
 }
 
+/// Whether the linked library was built with `metric` in `USEARCH_SEQUENCE_METRICS`.
+fn compiled(metric: SequenceMetric) bool {
+    return types.sequenceMetricsCompiled() & (@as(u64, 1) << @intCast(@intFromEnum(metric))) != 0;
+}
+
 test "sequences cross as one tape, and each search finds its own entry first" {
+    if (!compiled(.utf8_containment)) return std.testing.expectError(Error.Unsupported, SequenceIndex.initRam(.{}, &.{}));
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
-    var index = try SequenceIndex.initRam(.{ .metric = .utf8_containment }, &.{});
+    var index = try SequenceIndex.initRam(.{}, &.{});
     defer index.deinit();
     try index.on(executor).reserve(3, 0);
     const description = try index.describe();
@@ -1548,6 +1554,7 @@ test "sequences cross as one tape, and each search finds its own entry first" {
 }
 
 test "an overlap finds a read from its reverse complement at distance zero" {
+    if (!compiled(.dna_overlap)) return error.SkipZigTest;
     var index = try SequenceIndex.initRam(.{ .metric = .dna_overlap }, &.{});
     defer index.deinit();
 
@@ -1564,12 +1571,13 @@ test "an overlap finds a read from its reverse complement at distance zero" {
 }
 
 test "an alignment under costs ranks a near substitution above a far one" {
+    if (!compiled(.protein_alignment)) return error.SkipZigTest;
     var similarities = std.mem.zeroes([256][256]i8);
     for ("ACGT") |base| similarities[base][base] = 4;
     similarities['A']['G'] = 3;
     similarities['G']['A'] = 3;
     const costs: SequenceCosts = .{ .similarities = &similarities, .gap = 4 };
-    var index = try SequenceIndex.initRam(.{ .costs = &costs }, &.{});
+    var index = try SequenceIndex.initRam(.{ .metric = .protein_alignment, .costs = &costs }, &.{});
     defer index.deinit();
 
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2) };
@@ -1584,6 +1592,7 @@ test "an alignment under costs ranks a near substitution above a far one" {
 }
 
 test "a containment over text finds the entry holding the query, and takes no costs" {
+    if (!compiled(.utf8_containment)) return error.SkipZigTest;
     var index = try SequenceIndex.initRam(.{ .metric = .utf8_containment }, &.{});
     defer index.deinit();
 
@@ -1603,6 +1612,7 @@ test "a containment over text finds the entry holding the query, and takes no co
 }
 
 test "a sequence refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
+    if (!compiled(.utf8_containment)) return error.SkipZigTest;
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
     const words = "kittensittingmittenbittenfittingknitting";

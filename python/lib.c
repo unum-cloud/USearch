@@ -78,6 +78,13 @@ static PyMethodDef module_methods[] = {
     {"_refuse_host_read", (PyCFunction)api_refuse_host_read, METH_O, doc_refuse_host_read},                       //
     {"capabilities_compiled", (PyCFunction)api_capabilities_compiled, METH_NOARGS, doc_capabilities_compiled},    //
     {"capabilities_available", (PyCFunction)api_capabilities_available, METH_NOARGS, doc_capabilities_available}, //
+    {"dense_dtypes_compiled", (PyCFunction)api_dense_dtypes_compiled, METH_NOARGS, doc_dense_dtypes_compiled},    //
+    {"shapes_metrics_compiled", (PyCFunction)api_shapes_metrics_compiled, METH_NOARGS, doc_shapes_metrics_compiled},
+    {"shapes_dtypes_compiled", (PyCFunction)api_shapes_dtypes_compiled, METH_NOARGS, doc_shapes_dtypes_compiled},
+    {"sequence_metrics_compiled", (PyCFunction)api_sequence_metrics_compiled, METH_NOARGS,
+     doc_sequence_metrics_compiled},
+    {"geospatial_relations_compiled", (PyCFunction)api_geospatial_relations_compiled, METH_NOARGS,
+     doc_geospatial_relations_compiled},
     {NULL, NULL, 0, NULL},
 };
 

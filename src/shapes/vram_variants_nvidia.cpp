@@ -13,8 +13,9 @@
 #include "shapes_specializations.cuh"
 #include "usearch/shapes/vram_nvidia_metric.cuh"
 
-/** The bounds of the f16 then the f32 fatbin, linked in as raw bytes, from the table CMake writes
- *  for the class this unit compiles as; the other classes' tables stay unreferenced. */
+/** The bounds of the f16 then the f32 fatbin, of the widths @c USEARCH_SHAPES_DTYPES keeps,
+ *  linked in as raw bytes from the table CMake writes for the class this unit compiles as; the
+ *  other classes' tables stay unreferenced. */
 extern "C" util::byte_t const* const shapes_nvidia_ampere_bundles[];
 extern "C" util::byte_t const* const shapes_nvidia_ada_bundles[];
 extern "C" util::byte_t const* const shapes_nvidia_hopper_bundles[];
@@ -31,6 +32,7 @@ util::byte_t const* const* shapes_bundles() noexcept {
 
 template <>
 util::bytes_view_t shapes_nvidia_fatbin<cuda_class_k, nk_f16_k>::bytes() noexcept {
+    if constexpr (!shapes_dtype_compiled(usearch_scalar_f16_k)) return {};
     util::byte_t const* const* const bounds = shapes_bundles<cuda_class_k>();
     return {bounds[0], bounds[1]};
 }
@@ -41,8 +43,11 @@ template struct us::shapes::vram_nvidia_kits<shapes_vram_kit<nk::f16_t, cuda_cla
 
 template <>
 util::bytes_view_t shapes_nvidia_fatbin<cuda_class_k, nk_f32_k>::bytes() noexcept {
+    if constexpr (!shapes_dtype_compiled(usearch_scalar_f32_k)) return {};
     util::byte_t const* const* const bounds = shapes_bundles<cuda_class_k>();
-    return {bounds[2], bounds[3]};
+    // The table holds the kept widths alone, f16 first
+    std::size_t const rank = shapes_dtype_compiled(usearch_scalar_f16_k);
+    return {bounds[2 * rank], bounds[2 * rank + 1]};
 }
 template struct us::shapes::vram_nvidia_index<shapes_vram_kit<nk::f32_t, cuda_class_k>, util::u32_t,
                                               shapes_nvidia_fatbin<cuda_class_k, nk_f32_k>>;

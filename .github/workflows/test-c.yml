@@ -15,7 +15,7 @@ jobs:
   test_ubuntu_gcc:
     name: Test on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -41,7 +41,7 @@ jobs:
   test_ubuntu_asan:
     name: Test Debug Build under ASan on Ubuntu
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -62,7 +62,7 @@ jobs:
   test_ubuntu_tsan:
     name: Test under TSan on Ubuntu
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -82,7 +82,7 @@ jobs:
   verify_models:
     name: Check Promela Models and GenMC Clients
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:0b01113c29c05c399ab4366a0e7f656002597959ee8c30f6ebcd51da39a96326
+    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:fadf4fa2c51c50d8e80e1ccaca682bbcdaa9df93a67d51f573a4361f7af64b42
     defaults:
       run:
         shell: bash
@@ -98,7 +98,7 @@ jobs:
   test_ubuntu_clang:
     name: Test on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -116,11 +116,37 @@ jobs:
       - name: Test C and C++
         run: ctest --preset relwithdebinfo --exclude-regex '^usearch_test_cpp(_stub)?$'
 
+  # The `check` tree with every selection empty, and with one member of each, so a left-out member's refusals and the
+  # suites' skips stay compiled and green.
+  test_ubuntu_selection:
+    name: Test the ${{ matrix.selection }} Selection on Ubuntu with Clang 23
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        selection: [empty, minimal]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Pull Git Submodules
+        run: git submodule update --init --recursive
+      - name: Build C/C++ for the ${{ matrix.selection }} Selection
+        run: |
+          cmake --preset check_${{ matrix.selection }}
+          cmake --build --preset check_${{ matrix.selection }}
+      - name: Test C and C++ for the ${{ matrix.selection }} Selection
+        run: ctest --preset check_${{ matrix.selection }} --exclude-regex '^usearch_test_cpp(_stub)?$'
+
   # The C++23 floor: GCC 15, and Clang 22 over each standard library's own floor, libstdc++ 15 and libc++ 22.
   test_ubuntu_floor:
     name: Test the ${{ matrix.compiler }} Floor with ${{ matrix.stdlib }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -157,7 +183,7 @@ jobs:
     name: Build C Library on Old Kernel Headers
     runs-on: ubuntu-26.04
     timeout-minutes: 40
-    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:06e1f84e620916e95343782dd3ad585e9c1dfbbb7708b873ac4bf1387e6b5e82
+    container: ghcr.io/ashvardanian/fatwheels:manylinux@sha256:5f139fcc172c5aaddc2194c818ae2250d1ecc669ddd04621feeb4c53afbb9979
     defaults:
       run:
         shell: bash
@@ -247,7 +273,7 @@ jobs:
   build_cross_linux:
     name: Build for Linux ${{ matrix.arch }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -295,7 +321,7 @@ jobs:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
-    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:ff4feb361f90aeb7cd19a2718e4788bb2cbbf73764e10d2072b1fd784aa350dd
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:37ed62e501192d5ae2d1abed73758f6504cc8ad7c554aa01c0074dd9d9c174cd
     defaults:
       run:
         shell: bash
@@ -319,7 +345,7 @@ jobs:
     name: Build CUDA and ROCm Library without GPU Runtimes
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:ff4feb361f90aeb7cd19a2718e4788bb2cbbf73764e10d2072b1fd784aa350dd
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:37ed62e501192d5ae2d1abed73758f6504cc8ad7c554aa01c0074dd9d9c174cd
     defaults:
       run:
         shell: bash
@@ -342,7 +368,7 @@ jobs:
   test_wasm:
     name: Test on WebAssembly ${{ matrix.preset }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:3567d5ea6e6e885d9345f47e25ca22ef55b03fc38d08177ac630f1e0821832dd
+    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:162450827c228b4c70d21a5d4f3d714253cc4a9b6f844a1408920e2f7bd65a7b
     defaults:
       run:
         shell: bash
@@ -362,7 +388,7 @@ jobs:
   build_android:
     name: Build for Android ${{ matrix.abi }}
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
     defaults:
       run:
         shell: bash

@@ -43,6 +43,8 @@
 #include <span>      // `std::span`
 #include <vector>    // `std::vector`
 
+#include <usearch_features.h> // `member_compiled` - generated from `cmake/usearch_features.cmake`
+
 #include "usearch/types.h"
 #include "usearch/sequence_index.h"
 #include "usearch/sequence/alphabet.hpp" // `protein_similarities`, `dna_similarities`, `dna_complement`
@@ -116,10 +118,19 @@ static bool same_kind(sequence_index_options_t const& index, sequence_index_opti
            index.similarities == other.similarities && index.gap == other.gap;
 }
 
-/** Whether the kind is one this build implements at all. */
+/** Whether the kind is one the engine spells at all. */
 static bool known_metric(usearch_sequence_metric_t metric) {
     return metric == usearch_sequence_metric_protein_alignment_k || metric == usearch_sequence_metric_dna_overlap_k ||
            metric == usearch_sequence_metric_utf8_containment_k;
+}
+
+/** Refuses a metric no build spells with @c unknown_kind_k, and one this build's
+ *  @c USEARCH_SEQUENCE_METRICS leaves out with @c unsupported_k, as the engine does. */
+static bool reject_sequence_metric(usearch_sequence_metric_t metric, usearch_outcome_t* outcome) {
+    if (reject_if(!known_metric(metric), usearch_status_unknown_kind_k, "Unknown sequence metric", outcome))
+        return true;
+    return reject_if(!member_compiled(usearch_sequence_metrics_compiled(), metric), usearch_status_unsupported_k,
+                     "This build's USEARCH_SEQUENCE_METRICS leaves the metric out", outcome);
 }
 
 /**
@@ -546,6 +557,12 @@ static bool parse_prefix(sequence_checkpoint_prefix_t& prefix, util::bytes_view_
     return fits_blob(blob, sizeof(sequence_checkpoint_prefix_t) + table, prefix.payload_bytes, 1, outcome);
 }
 
+/** Refuses the metric the checkpoint in @p blob froze, once its prefix parses, as a load would. */
+static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    sequence_checkpoint_prefix_t prefix {};
+    return !parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome);
+}
+
 /** Writes what a checkpoint froze into @p metadata, answering whether its metric is one we know. */
 static bool describe(usearch_sequence_metadata_t& metadata, sequence_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
@@ -566,7 +583,7 @@ static bool adopt(sequence_index_options_t& options, sequence_checkpoint_prefix_
 /** Fills a fresh @p index from a checkpoint, which no other thread can see yet. */
 static bool read_from(sequence_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
     sequence_checkpoint_prefix_t prefix {};
-    if (!parse_prefix(prefix, blob, outcome)) return false;
+    if (!parse_prefix(prefix, blob, outcome) || reject_sequence_metric(prefix.metric, outcome)) return false;
     std::size_t const entries = prefix.entries;
     index.reset();
     if (!index.accommodate(entries)) {
@@ -692,9 +709,7 @@ void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
     if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
     usearch_sequence_metric_t const metric = arguments->metric;
     usearch_sequence_costs_t const* const costs = arguments->costs;
-    if (reject_if(!known_metric(metric), usearch_status_unknown_kind_k, "The stand-in does not implement that metric",
-                  outcome))
-        return;
+    if (reject_sequence_metric(metric, outcome)) return;
     if (reject_costs(metric, costs, outcome) || reject_sketch_bytes(metric, arguments->sketch_bytes, outcome)) return;
     usearch_sequence_index_handle_t* const index = new (std::nothrow) usearch_sequence_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
@@ -724,6 +739,7 @@ void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
 void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_sequence_metric(arguments->metric, outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -732,6 +748,9 @@ void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
     if (through_executor<usearch_sequence_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    std::vector<std::byte> blob;
+    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
+    if (reject_checkpoint_metric(blob, outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -766,6 +785,7 @@ void usearch_sequence_load_vram_buffer(usearch_sequence_load_vram_buffer_t* argu
     if (through_executor<usearch_sequence_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }

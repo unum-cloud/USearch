@@ -707,6 +707,11 @@ export interface Compiled {
   version(): string;
   capabilitiesCompiled(): string;
   capabilitiesAvailable(): string;
+  denseDTypesCompiled(): bigint;
+  shapesMetricsCompiled(): bigint;
+  shapesDTypesCompiled(): bigint;
+  sequenceMetricsCompiled(): bigint;
+  geospatialRelationsCompiled(): bigint;
 }
 
 /** Walks up from `directory` to the first ancestor holding a build or a prebuild tree. */

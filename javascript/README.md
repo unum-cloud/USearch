@@ -21,7 +21,8 @@ npm run build-js
 npm test
 ```
 
-The addon holds the dense storage types its CMake configure compiled: `npm run build-native` and the prebuilt addons pass `USEARCH_DENSE_DTYPES=11`, while a plain configure compiles `bf16`, `u1x8`, `i8` and `e4m3` alone, and the suite skips the kinds such a build refuses.
+The addon holds the members its CMake configure compiled, the `bf16`, `u1x8`, `i8` and `e4m3` dense types and no shapes, sequence or geospatial members by default, as the prebuilt addons do.
+The environment widens a source build, as `USEARCH_SEQUENCE_METRICS="utf8-containment" npm run build-native` does, and the suite skips what a build leaves out.
 
 ## Quickstart
 

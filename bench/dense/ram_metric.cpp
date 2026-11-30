@@ -28,6 +28,7 @@
 #include <cstring> // `std::strcmp`, `std::memcpy` - the dot lanes a finalizer takes
 
 #include <array>       // `std::array`
+#include <bit>         // `std::bit_ceil`
 #include <chrono>      // `std::chrono::steady_clock`, `std::chrono::milliseconds`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
@@ -251,14 +252,6 @@ static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noex
             universally_representable_values[(dimension_index + rotation) % universally_representable_values.size()]);
 }
 
-/** Round up to the next power of two so we can use a bitmask for cyclic indexing
- *  instead of a slow modulo on every loop iteration. */
-static std::size_t round_up_pow2(std::size_t value) noexcept {
-    std::size_t result = 1;
-    while (result < value) result <<= 1;
-    return result;
-}
-
 /** Pool footprint target - well above any current x86 L3 (16-128 MB), so candidate
  *  rows stream from RAM rather than cache and the query-load amortization actually matters. */
 constexpr std::size_t candidate_pool_target_bytes_k = 1ull << 28; // 256 MB
@@ -307,7 +300,8 @@ static nk::expected<candidate_pool<scalar_>> make_candidate_pool(std::size_t dim
     constexpr std::size_t dims_per_value = nk::dimensions_per_value<scalar_>();
     std::size_t const row_bytes = (dim / dims_per_value) * sizeof(scalar_);
     std::size_t const target_rows = max_of<std::size_t>(8, candidate_pool_target_bytes_k / row_bytes);
-    std::size_t const row_count = round_up_pow2(target_rows);
+    // A power of two, so cyclic indexing masks instead of taking a modulo on every iteration
+    std::size_t const row_count = std::bit_ceil(target_rows);
 
     auto [matrix, status] = nk::tensor<scalar_, nk::aligned_allocator<scalar_, 64>, 2>::zeros({row_count, dim});
     if (nk::failed(status)) return {{}, status};
@@ -322,7 +316,7 @@ static nk::expected<candidate_pool<scalar_>> make_candidate_pool(std::size_t dim
 
 /** Reports distances, candidate bytes - the query is reused - and scalar operations per call, one distance
  *  approximated as @c 2*dim multiply-add or bit-op pairs across all five kernels. */
-static void rate_distances(loop_t& loop, std::size_t dim, std::size_t distances_per_call,
+inline void rate_distances(loop_t& loop, std::size_t dim, std::size_t distances_per_call,
                            std::size_t bytes_per_call) noexcept {
     loop.rate("distances", static_cast<double>(distances_per_call));
     loop.rate("bytes", static_cast<double>(bytes_per_call));

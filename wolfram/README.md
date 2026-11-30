@@ -9,7 +9,7 @@ It exposes dense, sequence, shape and geospatial indexes, each on blocking and d
 The library is a subdirectory of the root project rather than a project of its own, so build it from the repository root:
 
 ```sh
-cmake -B build_release -D USEARCH_BUILD_WOLFRAM=1 -D USEARCH_DENSE_DTYPES=11 \
+cmake -B build_release -D USEARCH_BUILD_WOLFRAM=1 \
     -D USEARCH_WOLFRAM_PATH=/usr/local/Wolfram/Mathematica
 cmake --build build_release --config Release --target usearch_wolfram
 
@@ -20,7 +20,7 @@ cmake --build build_release --config Release --target usearch_wolfram
 ```
 
 Set `USEARCH_WOLFRAM_PATH` to your installation when it is not `/usr/local/Wolfram/Mathematica`; the SDK contributes only the `LibraryLink` headers under it.
-`USEARCH_DENSE_DTYPES=11` compiles every dense storage type; the default four, `bf16`, `u1x8`, `i8` and `e4m3`, build faster but refuse the other seven.
+The default build compiles the `bf16`, `u1x8`, `i8` and `e4m3` dense types and no shapes, sequence or geospatial members, and `-D USEARCH_DENSE_DTYPES` and its sibling lists name the members to compile instead.
 `usearch_wolfram` is the one library here without a `lib` prefix, because Wolfram finds a library dropped into `LibraryResources/$SystemID` by its bare name.
 
 The checks load the package against a built library and exit non-zero at the first failure:
@@ -318,6 +318,7 @@ Outputs & carry are copied before the Arena is reused.
 - `DenseHealth[receiver]` answers `<|"Audited"->…, "Reachable"->…, "DepthFromRoot"->…, …|>`: the entries published when the health check started, how many of them a search reaches, the depths of its two sweeps, the unlinked, underlinked and deepest entries, the unreached and stranded islands, and the undirected components.
 - `DenseCount[receiver, key]` counts the entries under one key.
 - `VersionName[]`, `CapabilitiesCompiled[]` and `CapabilitiesAvailable[]` describe the library itself.
+- `DenseDTypesCompiled[]`, `ShapesMetricsCompiled[]`, `ShapesDTypesCompiled[]`, `SequenceMetricsCompiled[]` and `GeospatialRelationsCompiled[]` are masks of the members the build ships, bit n for the member the library numbers n, and a member left out is refused as `"unsupported"`.
 
 ## Sequence Indexes
 
@@ -332,7 +333,7 @@ matches["Keys"]      (* {{1}} *)
 matches["Scores"]    (* {{0.0000225306}}, under 2^-15: every query window held, whatever the case *)
 ```
 
-Metrics are `protein-alignment`, the default, `dna-overlap` and `utf8-containment`.
+Metrics are `protein-alignment`, `dna-overlap` and `utf8-containment`, the default.
 Each stores a sequence folded, so `SequenceGet` returns the stored form rather than the inserted bytes: packed class codes for a protein, one class code a byte for DNA, and case-folded UTF-8 for text.
 `"Similarities"` is a 256 × 256 integer matrix of scores between raw bytes, beside its `"Gap"` cost, replacing the metric's own costs, which the library folds into classes of bytes sharing their rows and columns, and a containment refuses them:
 

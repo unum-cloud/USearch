@@ -133,8 +133,8 @@ public readonly struct SequenceOptions
     /// <summary>The upper bound on entries sharing one key; zero is unbounded.</summary>
     public ulong ValuesPerKey { get; init; }
 
-    /// <summary>A protein alignment index, with every optional field derived.</summary>
-    public static SequenceOptions Default => new() { Metric = SequenceMetric.ProteinAlignment };
+    /// <summary>A UTF-8 containment index, with every optional field derived.</summary>
+    public static SequenceOptions Default => new() { Metric = SequenceMetric.Utf8Containment };
 }
 
 /// <summary>The scoring kind and geometry a checkpoint froze. Mirrors

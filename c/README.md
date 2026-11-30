@@ -9,10 +9,10 @@ It exposes all four modalities, each served by the engine in RAM, on NVMe and on
 ## Installation
 
 ```sh
-cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_DENSE_DTYPES=11 && cmake --build build_release --config Release
+cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 && cmake --build build_release --config Release
 ```
 
-That leaves both libraries in `build_release/`, holding all eleven dense storage types; precompiled ones ship on the [releases page](https://github.com/unum-cloud/USearch/releases).
+That leaves both libraries in `build_release/`, holding the default selection; precompiled ones ship on the [releases page](https://github.com/unum-cloud/USearch/releases).
 Put `c/` on the include path, or `include/` once installed, where the C headers sit beside the C++ ones, and link either library.
 One header, `usearch/usearch.h`, pulls in every modality: `dense_index.h`, `sequence_index.h`, `shapes_index.h` and `geospatial_index.h`.
 `ctest --test-dir build_release -R usearch_test_c` runs the smoke test in `c/test.c`.
@@ -22,7 +22,7 @@ It holds both stripped libraries, the C headers, the C++ wrappers in `cpp/usearc
 A top-level build installs by default; the engine headers needing NumKong, ForkUnion, StringZilla or SmashTable never install, so their users vendor USearch through `FetchContent`.
 
 ```sh
-cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_INSTALL=1 -D USEARCH_DENSE_DTYPES=11
+cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_INSTALL=1
 cmake --build build_release --config Release
 cpack --config build_release/CPackConfig.cmake # usearch-<version>-<platform>-sdk.tar.gz, a ZIP on Windows
 ```
@@ -392,8 +392,8 @@ A dense index holds fixed-width vectors under one metric, with the `dimensions`,
 A batch of rows is a `usearch_rows_view_t`: a base pointer, a byte stride, the values per row, and the scalar kind they hold, converted on the way in where it differs from storage.
 A zero stride repeats the first row, as in BLAS, and the call's `count` alone is the batch axis.
 Vectors are quantized on insertion into the index's `quantization`, from `f64` down to `i8`, `u8`, the four 8- and 6-bit floats `e5m2`, `e4m3`, `e3m2` and `e2m3`, and packed 4- and 1-bit integers.
-The library compiles the first `USEARCH_DENSE_DTYPES` storage types of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, and refuses the rest with `usearch_status_unsupported_k`.
-The precompiled binaries hold all eleven, while a CMake build takes the first four unless configured with `-D USEARCH_DENSE_DTYPES=11`.
+The library compiles the storage types `USEARCH_DENSE_DTYPES` lists of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, and refuses the rest with `usearch_status_unsupported_k`.
+The precompiled binaries and a default CMake build hold `bf16`, `u1x8`, `i8` and `e4m3`, and `usearch_dense_dtypes_compiled` reports the set as a mask.
 
 USearch comes pre-packaged with NumKong, bringing SIMD-accelerated distance kernels for x86, Arm, RISC-V and GPUs.
 The dense metric kinds are:

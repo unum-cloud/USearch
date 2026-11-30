@@ -22,7 +22,7 @@ jobs:
     name: Publish Rust to crates.io
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:cb2d7af7eb1c7d4f10015c3745102f202838c0ef1bb245770506b1db4bd9960d
+    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:7a8b56bf634e31e78fccefd48875b412dd17db8ffebec372bd27e28c4a1b6b9b
     defaults:
       run:
         shell: bash

@@ -453,6 +453,11 @@ unsafe extern "C" {
     pub fn usearch_version_name() -> *const c_char;
     pub fn usearch_capabilities_compiled() -> *const c_char;
     pub fn usearch_capabilities_available() -> *const c_char;
+    pub fn usearch_dense_dtypes_compiled() -> u64;
+    pub fn usearch_shapes_metrics_compiled() -> u64;
+    pub fn usearch_shapes_dtypes_compiled() -> u64;
+    pub fn usearch_sequence_metrics_compiled() -> u64;
+    pub fn usearch_geospatial_relations_compiled() -> u64;
     pub fn usearch_cpu_class_name(cpu_class: usearch_cpu_class_t) -> *const c_char;
     // Only the class round-trip test reads these until the classes gain `FromStr`
     #[cfg(test)]
@@ -686,6 +691,35 @@ pub fn capabilities_compiled() -> &'static str {
 /// Comma-separated hardware capabilities this machine offers at runtime.
 pub fn capabilities_available() -> &'static str {
     unsafe { static_string(usearch_capabilities_available()) }
+}
+
+/// The scalars a dense index can store in this build, bit `n` set for the [`Scalar`] of value `n`.
+pub fn dense_dtypes_compiled() -> u64 {
+    unsafe { usearch_dense_dtypes_compiled() }
+}
+
+/// The shapes metrics this build holds, bit `n` set for the [`ShapesMetric`](crate::ShapesMetric)
+/// of value `n`, and zero without any.
+pub fn shapes_metrics_compiled() -> u64 {
+    unsafe { usearch_shapes_metrics_compiled() }
+}
+
+/// The scalars a shapes index can store in this build, bit `n` set for the [`Scalar`] of value
+/// `n`, and zero without any shapes metric.
+pub fn shapes_dtypes_compiled() -> u64 {
+    unsafe { usearch_shapes_dtypes_compiled() }
+}
+
+/// The sequence metrics this build holds, bit `n` set for the
+/// [`SequenceMetric`](crate::SequenceMetric) of value `n`, and zero without any.
+pub fn sequence_metrics_compiled() -> u64 {
+    unsafe { usearch_sequence_metrics_compiled() }
+}
+
+/// The geospatial relations this build holds, bit `n` set for the
+/// [`GeospatialRelation`](crate::GeospatialRelation) of value `n`, and zero without any.
+pub fn geospatial_relations_compiled() -> u64 {
+    unsafe { usearch_geospatial_relations_compiled() }
 }
 
 // endregion: Errors and Introspection

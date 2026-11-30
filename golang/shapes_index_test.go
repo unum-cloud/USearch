@@ -19,6 +19,14 @@ import (
 
 // region: Helpers
 
+// skipWithoutShapesMetric skips a test needing a metric the linked library left out.
+func skipWithoutShapesMetric(t *testing.T, metric ShapesMetric) {
+	t.Helper()
+	if ShapesMetricsCompiled()&(1<<metric) == 0 {
+		t.Skipf("built without %s in USEARCH_SHAPES_METRICS", metric)
+	}
+}
+
 // randomShapes draws count shapes of 4 to 12 points in the unit cube.
 func randomShapes(count uint, seed int64) Tape {
 	generator := rand.New(rand.NewSource(seed))
@@ -41,6 +49,7 @@ func randomShapes(count uint, seed int64) Tape {
 // its points.
 func TestShapesSearchFindsTheInsertedEntry(t *testing.T) {
 	t.Parallel()
+	skipWithoutShapesMetric(t, ShapesMetricHausdorff)
 	generator := rand.New(rand.NewSource(42))
 	shapes := make([][]float32, 3)
 	for position, points := range []int{5, 9, 13} {
@@ -112,6 +121,7 @@ func TestShapesMetricsReadBackFromTheirNames(t *testing.T) {
 // buildShapes fills a fresh host index with count random entries under consecutive keys from first.
 func buildShapes(t *testing.T, executor *Executor, count, first uint, seed int64) *ShapesIndex {
 	t.Helper()
+	skipWithoutShapesMetric(t, DefaultShapesOptions().Metric)
 	index, err := ShapesInitRam(DefaultShapesOptions(), nil)
 	if err != nil {
 		t.Fatalf("the index must initialize: %v", err)
@@ -141,6 +151,12 @@ func sizeShapes(t *testing.T, index *ShapesIndex) uint {
 
 func TestShapesInitRamStartsEmpty(t *testing.T) {
 	t.Parallel()
+	if ShapesMetricsCompiled()&(1<<DefaultShapesOptions().Metric) == 0 {
+		if _, err := ShapesInitRam(DefaultShapesOptions(), nil); !errors.Is(err, StatusUnsupported) {
+			t.Errorf("a left-out metric initializes with %v", err)
+		}
+		return
+	}
 	index := buildShapes(t, nil, 0, 0, 0)
 	description, err := index.Describe()
 	if err != nil || description.Size != 0 || description.CPUClass == CPUClassUnknown ||

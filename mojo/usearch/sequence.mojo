@@ -186,13 +186,13 @@ struct SequenceOptions[similarities_origin: ImmOrigin = ImmUntrackedOrigin](Impl
 
     def __init__(
         out self,
-        metric: SequenceMetric = SequenceMetric.PROTEIN_ALIGNMENT,
+        metric: SequenceMetric = SequenceMetric.UTF8_CONTAINMENT,
         costs: Optional[SequenceCosts[Self.similarities_origin]] = Optional[SequenceCosts[Self.similarities_origin]](),
         connectivity: Int = 0,
         sketch_bytes: Int = 0,
         values_per_key: Int = 0,
     ):
-        """Describes an index by its metric, protein alignment unless told otherwise.
+        """Describes an index by its metric, UTF-8 containment unless told otherwise.
 
         Args:
             metric: The metric the graph is frozen under.

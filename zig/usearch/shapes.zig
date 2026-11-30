@@ -1465,7 +1465,13 @@ fn sum(comptime values: []const usize) usize {
     return total;
 }
 
+/// Whether the linked library was built with `metric` in `USEARCH_SHAPES_METRICS`.
+fn compiled(metric: ShapesMetric) bool {
+    return types.shapesMetricsCompiled() & (@as(u64, 1) << @intCast(@intFromEnum(metric))) != 0;
+}
+
 test "shapes of different point counts share one tape, and each finds itself first" {
+    if (!compiled(.hausdorff)) return error.SkipZigTest;
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
     var index = try ShapesIndex.initRam(.{ .metric = .hausdorff }, &.{});
@@ -1534,6 +1540,7 @@ test "shapes of different point counts share one tape, and each finds itself fir
 }
 
 test "a shapes refine keeps a stopped round in a plan, and a reshard refuses what it cannot move" {
+    if (!compiled(.chamfer)) return std.testing.expectError(Error.Unsupported, ShapesIndex.initRam(.{}, &.{}));
     var executor = try Executor.forRam(.{ .threads = 2 });
     defer executor.deinit();
     const cloud, const offsets = sketch(6, .{ 4, 5, 6, 7, 8, 9 });

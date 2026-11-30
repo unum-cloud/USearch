@@ -40,6 +40,8 @@
 #include <span>      // `std::span`
 #include <vector>    // `std::vector`
 
+#include <usearch_features.h> // `member_compiled` - generated from `cmake/usearch_features.cmake`
+
 #include "usearch/types.h"
 #include "usearch/shapes_index.h"
 
@@ -145,10 +147,25 @@ static double distance(shapes_index_t const& index, std::span<double const> quer
     return util::max_of(forward_worst, reverse_worst);
 }
 
-/** Whether the kind is one this build implements. The transport kinds need a solver and
- *  an SVD, which a brute-force stand-in deliberately leaves out. */
+/** Whether the kind is one the engine spells at all. */
 static bool known_metric(usearch_shapes_metric_t metric) {
-    return metric == usearch_shapes_metric_chamfer_k || metric == usearch_shapes_metric_hausdorff_k;
+    return metric >= usearch_shapes_metric_chamfer_k && metric <= usearch_shapes_metric_wasserstein_procrustes_k;
+}
+
+/** Refuses a kind no build spells with @c unknown_kind_k, and with @c unsupported_k one this
+ *  build's @c USEARCH_SHAPES_METRICS leaves out or the stand-in does not score: the transport kinds
+ *  need a solver and an SVD, which a brute-force stand-in deliberately leaves out. */
+static bool reject_shapes_metric(usearch_shapes_metric_t metric, usearch_outcome_t* outcome) {
+    if (reject_if(!known_metric(metric), usearch_status_unknown_kind_k, "Unknown shapes metric", outcome)) return true;
+    return reject_if(!member_compiled(usearch_shapes_metrics_compiled(), metric), usearch_status_unsupported_k,
+                     "This build's USEARCH_SHAPES_METRICS or the stand-in leaves the metric out", outcome);
+}
+
+/** Refuses with @c unsupported_k any width but f16 and f32, and one @c USEARCH_SHAPES_DTYPES
+ *  leaves out. */
+static bool reject_shapes_dtype(usearch_scalar_t quantization, usearch_outcome_t* outcome) {
+    return reject_if(!member_compiled(usearch_shapes_dtypes_compiled(), quantization), usearch_status_unsupported_k,
+                     "This build's USEARCH_SHAPES_DTYPES leaves the width out", outcome);
 }
 
 /** Widens entry @p entry of a tape into doubles, sized by its own point count. */
@@ -290,7 +307,15 @@ static bool parse_prefix(shapes_checkpoint_prefix_t& prefix, util::bytes_view_t 
     return fits_blob(blob, sizeof(shapes_checkpoint_prefix_t), prefix.payload_bytes, 1, outcome);
 }
 
-/** Writes what a checkpoint froze into @p metadata, answering whether we implement its metric. */
+/** Refuses the kind the checkpoint in @p blob froze, once its prefix parses, as a load would. */
+static bool reject_checkpoint_metric(util::bytes_view_t blob, usearch_outcome_t* outcome) {
+    shapes_checkpoint_prefix_t prefix {};
+    return !parse_prefix(prefix, blob, outcome) || reject_shapes_metric(prefix.metric, outcome) ||
+           reject_shapes_dtype(prefix.quantization, outcome);
+}
+
+/** Writes what a checkpoint froze into @p metadata, answering whether the engine spells its
+ *  kind. */
 static bool describe(usearch_shapes_metadata_t& metadata, shapes_checkpoint_prefix_t const& prefix) {
     if (!known_metric(prefix.metric)) return false;
     metadata = {prefix.metric, prefix.quantization, prefix.points, prefix.connectivity};
@@ -311,7 +336,9 @@ static bool adopt(shapes_index_options_t& options, shapes_checkpoint_prefix_t co
 /** Fills a fresh @p index from a checkpoint, which no other thread can see yet. */
 static bool read_from(shapes_index_t& index, util::bytes_view_t blob, usearch_outcome_t* outcome) {
     shapes_checkpoint_prefix_t prefix {};
-    if (!parse_prefix(prefix, blob, outcome)) return false;
+    if (!parse_prefix(prefix, blob, outcome) || reject_shapes_metric(prefix.metric, outcome) ||
+        reject_shapes_dtype(prefix.quantization, outcome))
+        return false;
     std::size_t const entries = prefix.entries;
     index.reset();
     if (!index.accommodate(entries)) {
@@ -409,11 +436,7 @@ void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
-    if (reject_if(!known_metric(arguments->metric), usearch_status_unknown_kind_k,
-                  "The stand-in implements chamfer and hausdorff only", outcome))
-        return;
-    if (reject_if(arguments->quantization != usearch_scalar_f16_k && arguments->quantization != usearch_scalar_f32_k,
-                  usearch_status_unsupported_k, "Points are stored as f16 or f32 only", outcome))
+    if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
         return;
     usearch_shapes_index_handle_t* const index = new (std::nothrow) usearch_shapes_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
@@ -427,6 +450,8 @@ void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
 void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
+        return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -458,6 +483,9 @@ void usearch_shapes_load_vram(usearch_shapes_load_vram_t* arguments) {
     if (through_executor<usearch_shapes_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    std::vector<std::byte> blob;
+    if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
+    if (reject_checkpoint_metric(blob, outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }
@@ -466,6 +494,7 @@ void usearch_shapes_load_vram_buffer(usearch_shapes_load_vram_buffer_t* argument
     if (through_executor<usearch_shapes_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }

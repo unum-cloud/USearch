@@ -1938,6 +1938,41 @@ USEARCH_EXPORT char const* usearch_version_name(void);
 USEARCH_EXPORT char const* usearch_capabilities_compiled(void);
 
 /**
+ *  @brief Retrieves the dense storage dtypes this binary compiled, the members of
+ *      @c USEARCH_DENSE_DTYPES; every other dtype is refused with @c usearch_status_unsupported_k.
+ *  @return A mask with bit @c n set for the @c usearch_scalar_t of value @c n.
+ */
+USEARCH_EXPORT uint64_t usearch_dense_dtypes_compiled(void);
+
+/**
+ *  @brief Retrieves the shapes metrics this binary compiled, the members of
+ *      @c USEARCH_SHAPES_METRICS; zero where it leaves the modality out.
+ *  @return A mask with bit @c n set for the @c usearch_shapes_metric_t of value @c n.
+ */
+USEARCH_EXPORT uint64_t usearch_shapes_metrics_compiled(void);
+
+/**
+ *  @brief Retrieves the shapes storage widths this binary compiled, the members of
+ *      @c USEARCH_SHAPES_DTYPES; zero where it leaves the modality out.
+ *  @return A mask with bit @c n set for the @c usearch_scalar_t of value @c n.
+ */
+USEARCH_EXPORT uint64_t usearch_shapes_dtypes_compiled(void);
+
+/**
+ *  @brief Retrieves the sequence metrics this binary compiled, the members of
+ *      @c USEARCH_SEQUENCE_METRICS; zero where it leaves the modality out.
+ *  @return A mask with bit @c n set for the @c usearch_sequence_metric_t of value @c n.
+ */
+USEARCH_EXPORT uint64_t usearch_sequence_metrics_compiled(void);
+
+/**
+ *  @brief Retrieves the geospatial relations this binary compiled, the members of
+ *      @c USEARCH_GEOSPATIAL_RELATIONS; zero where it leaves the modality out.
+ *  @return A mask with bit @c n set for the @c usearch_geospatial_relation_t of value @c n.
+ */
+USEARCH_EXPORT uint64_t usearch_geospatial_relations_compiled(void);
+
+/**
  *  @brief Retrieves the kernel families of the newest CPU class the current machine runs.
  *  @return A comma-separated static string with capability names, empty where the machine runs
  *      no class this build compiled, as a monoversioned build on an older CPU.

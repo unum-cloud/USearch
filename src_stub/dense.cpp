@@ -58,16 +58,12 @@
 #include <unordered_map> // `std::unordered_map`
 #include <vector>        // `std::vector`
 
+#include <usearch_features.h> // `dense_dtype_compiled` - generated from `cmake/usearch_features.cmake`
+
 #include "usearch/types.h"
 #include "usearch/dense_index.h"
 
 #include "lib.hpp"
-
-/** How many storage dtypes the engine's build keeps, from the front of its ladder; CMake passes the
- *  engine's own count, so only builds that bypass CMake take this default. */
-#if !defined(USEARCH_DENSE_DTYPES)
-#define USEARCH_DENSE_DTYPES 4
-#endif
 
 namespace util = unum::usearch::utilities;
 
@@ -159,15 +155,15 @@ static bool reject_view(usearch_rows_view_t const& rows, std::size_t count, dens
 }
 
 /** Refuses a quantization the engine never stores - f32, f64, i32 or no scalar at all - and one
- *  its build's @c USEARCH_DENSE_DTYPES leaves off the front of the ladder, as the engine does. */
+ *  its build's @c USEARCH_DENSE_DTYPES leaves out, as the engine does. */
 static bool reject_unstored(usearch_scalar_t quantization, usearch_outcome_t* outcome) {
     static constexpr usearch_scalar_t ladder_k[] = {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k,
                                                     usearch_scalar_e4m3_k, usearch_scalar_f16_k,  usearch_scalar_u8_k,
                                                     usearch_scalar_e5m2_k, usearch_scalar_i4x2_k, usearch_scalar_u4x2_k,
                                                     usearch_scalar_e3m2_k, usearch_scalar_e2m3_k};
-    for (std::size_t rung = 0; rung != std::size(ladder_k); ++rung)
-        if (ladder_k[rung] == quantization)
-            return reject_if(rung >= USEARCH_DENSE_DTYPES, usearch_status_unsupported_k,
+    for (usearch_scalar_t const stored : ladder_k)
+        if (stored == quantization)
+            return reject_if(!dense_dtype_compiled(quantization), usearch_status_unsupported_k,
                              "This build's USEARCH_DENSE_DTYPES leaves the quantization out", outcome);
     return reject_if(true, usearch_status_unknown_kind_k, "Unsupported quantization", outcome);
 }
@@ -465,6 +461,7 @@ void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments) {
 void usearch_dense_init_vram(usearch_dense_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_unstored(arguments->quantization, outcome)) return;
     if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
 }

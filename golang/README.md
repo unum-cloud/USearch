@@ -655,6 +655,7 @@ fmt.Println(usearch.Version(), usearch.CapabilitiesCompiled(), usearch.Capabilit
 
 `Health` measures how much of the graph a search reaches from the root and answers a `Reachability`; entries it misses stay unfound until a `Refine` re-links them.
 Every enumeration reads back from the name its `String` prints, as `DenseMetricFromName`, `ScalarFromName` or `CPUClassFromName` do.
+`DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` are masks of the members the linked build ships, bit n for the member of value n, and a member left out is refused with `StatusUnsupported`.
 
 ## Sequence Indexes
 

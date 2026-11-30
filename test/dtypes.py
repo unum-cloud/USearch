@@ -41,6 +41,24 @@ def test_capabilities_are_reported():
     assert isinstance(usearch.capabilities_available(), str)
 
 
+@pytest.mark.parametrize(
+    ("compiled", "members"),
+    [
+        (usearch.dense_dtypes_compiled, usearch.Scalar),
+        (usearch.shapes_metrics_compiled, usearch.ShapesMetric),
+        (usearch.shapes_dtypes_compiled, usearch.Scalar),
+        (usearch.sequence_metrics_compiled, usearch.SequenceMetric),
+        (usearch.geospatial_relations_compiled, usearch.GeospatialRelation),
+    ],
+    ids=["dense", "shapes", "shapes-dtypes", "sequence", "geospatial"],
+)
+def test_compiled_members_are_enum_values(compiled, members: type[IntEnum]):
+    """Each bit a member mask sets is the value of a member its enum names."""
+    mask = compiled()
+    assert isinstance(mask, int)
+    assert mask & ~sum(1 << member for member in members) == 0
+
+
 def test_extension_names_itself():
     """The extension is `usearch.lib`, and its types are re-exported from the package."""
     assert usearch.lib.__name__ == "usearch.lib"

@@ -11,10 +11,14 @@
 #pragma once
 
 #include <cstddef> // `std::size_t`
+#include <cstdint> // `std::uint64_t` - the mask of kept dtypes
 
-#include <array> // `std::array` - a scored batch's keys and rows, a list's dtypes
-#include <bit>   // `std::bit_cast` - the C key struct & `uuid128_t` share sixteen bytes
-#include <span>  // `std::span` - a scored batch, the bounds of a class's device code
+#include <array>       // `std::array` - a scored batch's keys and rows, a list's dtypes
+#include <bit>         // `std::bit_cast` - the C key struct & `uuid128_t` share sixteen bytes
+#include <span>        // `std::span` - a scored batch, the bounds of a class's device code
+#include <type_traits> // `std::conditional_t` - a dtype kept or dropped
+
+#include <usearch_features.h> // `dense_dtypes_compiled_k` - generated from `cmake/usearch_features.cmake`
 
 #include <numkong/types.h>    // `nk_dtype_t`
 #include <numkong/vector.hpp> // `nk::vector_view` - the rows a value lookup resolves
@@ -27,15 +31,31 @@
 
 #pragma region Type Lists
 
-/** How many storage dtypes the dense variants cover, from the front of the ladder bf16, u1, i8,
- *  e4m3, f16, u8, e5m2, i4, u4, e3m2, e2m3. CMake passes it, so only the builds bypassing CMake
- *  take this default. */
-#if !defined(USEARCH_DENSE_DTYPES)
-#define USEARCH_DENSE_DTYPES 4
-#endif
-#if USEARCH_DENSE_DTYPES < 1 || USEARCH_DENSE_DTYPES > 11
-#error "USEARCH_DENSE_DTYPES must be an integer from 1 to 11"
-#endif
+/** The C scalar vocabulary beside NumKong's - independent enumerations, so both crossings read
+ *  one table. */
+struct scalar_dtype_pair_t {
+    usearch_scalar_t scalar;
+    nk_dtype_t dtype;
+};
+inline constexpr scalar_dtype_pair_t scalar_dtype_pairs_k[] = {
+    {usearch_scalar_f64_k, nk_f64_k},   {usearch_scalar_f32_k, nk_f32_k},   {usearch_scalar_bf16_k, nk_bf16_k},
+    {usearch_scalar_f16_k, nk_f16_k},   {usearch_scalar_e5m2_k, nk_e5m2_k}, {usearch_scalar_e4m3_k, nk_e4m3_k},
+    {usearch_scalar_e3m2_k, nk_e3m2_k}, {usearch_scalar_e2m3_k, nk_e2m3_k}, {usearch_scalar_i8_k, nk_i8_k},
+    {usearch_scalar_i4x2_k, nk_i4_k},   {usearch_scalar_i32_k, nk_i32_k},   {usearch_scalar_u8_k, nk_u8_k},
+    {usearch_scalar_u4x2_k, nk_u4_k},   {usearch_scalar_u1x8_k, nk_u1_k},
+};
+
+constexpr nk_dtype_t nk_dtype_of(usearch_scalar_t scalar) noexcept {
+    for (scalar_dtype_pair_t const& pair : scalar_dtype_pairs_k)
+        if (pair.scalar == scalar) return pair.dtype;
+    return nk_dtype_unknown_k;
+}
+
+constexpr usearch_scalar_t usearch_scalar_of(nk_dtype_t dtype) noexcept {
+    for (scalar_dtype_pair_t const& pair : scalar_dtype_pairs_k)
+        if (pair.dtype == dtype) return pair.scalar;
+    return usearch_scalar_unknown_k;
+}
 
 /** Storage dtypes in ladder order, the one list every dense class unit folds its variants over. */
 template <nk_dtype_t... dtypes_>
@@ -51,31 +71,27 @@ struct dtype_list {
     }
 };
 
-/** Takes dtypes off the front of a pack into @p taken_type_ until @p count_ are taken. */
-template <std::size_t count_, typename taken_type_, nk_dtype_t... rest_>
-struct first_dtypes_of {
-    using type = taken_type_;
+/** The dtypes of @p list_type_ whose C scalar @p mask_ sets, in the list's order, after
+ *  @p kept_type_. */
+template <std::uint64_t mask_, typename list_type_, typename kept_type_ = dtype_list<>>
+struct kept_dtypes;
+template <std::uint64_t mask_, nk_dtype_t... kept_>
+struct kept_dtypes<mask_, dtype_list<>, dtype_list<kept_...>> {
+    using type = dtype_list<kept_...>;
 };
-template <std::size_t count_, nk_dtype_t... taken_, nk_dtype_t next_, nk_dtype_t... rest_>
-    requires(count_ != 0)
-struct first_dtypes_of<count_, dtype_list<taken_...>, next_, rest_...> {
-    using type = typename first_dtypes_of<count_ - 1, dtype_list<taken_..., next_>, rest_...>::type;
-};
-
-/** The leading @p count_ dtypes of @p list_type_, as a @c dtype_list. */
-template <std::size_t count_, typename list_type_>
-struct first_dtypes;
-template <std::size_t count_, nk_dtype_t... dtypes_>
-struct first_dtypes<count_, dtype_list<dtypes_...>> {
-    using type = typename first_dtypes_of<count_, dtype_list<>, dtypes_...>::type;
+template <std::uint64_t mask_, nk_dtype_t next_, nk_dtype_t... rest_, nk_dtype_t... kept_>
+struct kept_dtypes<mask_, dtype_list<next_, rest_...>, dtype_list<kept_...>> {
+    using type = typename kept_dtypes<mask_, dtype_list<rest_...>,
+                                      std::conditional_t<member_compiled(mask_, usearch_scalar_of(next_)),
+                                                         dtype_list<kept_..., next_>, dtype_list<kept_...>>>::type;
 };
 
-/** Every dense storage dtype, in the order the variants cover them from the front. */
+/** Every dense storage dtype, in the order of the variants and of each GPU class's bundles. */
 using dense_ladder_dtypes_t = dtype_list<nk_bf16_k, nk_u1_k, nk_i8_k, nk_e4m3_k, nk_f16_k, nk_u8_k, nk_e5m2_k, nk_i4_k,
                                          nk_u4_k, nk_e3m2_k, nk_e2m3_k>;
 
 /** The dense storage dtypes this build compiles variants for. */
-using dense_dtypes_t = typename first_dtypes<USEARCH_DENSE_DTYPES, dense_ladder_dtypes_t>::type;
+using dense_dtypes_t = typename kept_dtypes<dense_dtypes_compiled_k, dense_ladder_dtypes_t>::type;
 
 #pragma endregion Type Lists
 

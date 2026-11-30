@@ -23,7 +23,7 @@ jobs:
     name: Create Library for Linux ${{ matrix.arch }}
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
     defaults:
       run:
         shell: bash
@@ -109,7 +109,7 @@ jobs:
         include:
           - arch: x64
             platform: windows-amd64
-            configure: -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_DENSE_DTYPES=11
+            configure: --preset msvc2026_x64
           - arch: arm64
             platform: windows-arm64
             configure: --preset msvc2026_arm64
@@ -138,7 +138,7 @@ jobs:
     name: Create Library for Android ${{ matrix.arch }}
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
     defaults:
       run:
         shell: bash

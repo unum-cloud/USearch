@@ -15,6 +15,15 @@ import Testing
 
 import USearch
 
+/// The members the cases need, by the numbers the library gives them.
+private let shipsChamfer = shapesMetricsCompiled() & (UInt64(1) << ShapesMetric.chamfer.code) != 0
+private let shipsHausdorff = shapesMetricsCompiled() & (UInt64(1) << ShapesMetric.hausdorff.code) != 0
+private let shipsProteinAlignment = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.proteinAlignment.code) != 0
+private let shipsDNAOverlap = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.dnaOverlap.code) != 0
+private let shipsUTF8Containment = sequenceMetricsCompiled() & (UInt64(1) << SequenceMetric.utf8Containment.code) != 0
+private let shipsNear = geospatialRelationsCompiled() & (UInt64(1) << GeospatialRelation.near.code) != 0
+private let shipsGeospatial = geospatialRelationsCompiled() != 0
+
 /// One executor per test, so no test waits behind another's calls.
 private func executor() throws(USearchError) -> Executor { try Executor.forRam() }
 
@@ -347,25 +356,29 @@ private func reshardRefusesMalformedListsAndMovesNothing<Index: Modality>(_ moda
 
 @Suite("Modality Plans")
 struct ModalityPlanTests {
-    @Test func sequenceRefine() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func sequenceRefine() throws {
         try refineReportsARoundOverEveryEntry(SequenceIndex.self)
         try refinePlanResumesAndFinishes(SequenceIndex.self)
         try refinePlanNeedsAnExecutor(SequenceIndex.self)
     }
 
-    @Test func shapesRefine() throws {
+    @Test(.enabled(if: shipsChamfer, "built without chamfer in USEARCH_SHAPES_METRICS"))
+    func shapesRefine() throws {
         try refineReportsARoundOverEveryEntry(ShapesIndex.self)
         try refinePlanResumesAndFinishes(ShapesIndex.self)
         try refinePlanNeedsAnExecutor(ShapesIndex.self)
     }
 
-    @Test func geospatialRefine() throws {
+    @Test(.enabled(if: shipsGeospatial, "built without any relation in USEARCH_GEOSPATIAL_RELATIONS"))
+    func geospatialRefine() throws {
         try refineReportsARoundOverEveryEntry(GeospatialIndex.self)
         try refinePlanResumesAndFinishes(GeospatialIndex.self)
         try refinePlanNeedsAnExecutor(GeospatialIndex.self)
     }
 
-    @Test func sequenceReshard() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func sequenceReshard() throws {
         try reshardGathersEverySource(SequenceIndex.self)
         try reshardCutsOneSourceIntoSeveralTargets(SequenceIndex.self)
         try reshardCutRunsThroughAPlan(SequenceIndex.self)
@@ -373,7 +386,8 @@ struct ModalityPlanTests {
         try reshardRefusesMalformedListsAndMovesNothing(SequenceIndex.self)
     }
 
-    @Test func shapesReshard() throws {
+    @Test(.enabled(if: shipsChamfer, "built without chamfer in USEARCH_SHAPES_METRICS"))
+    func shapesReshard() throws {
         try reshardGathersEverySource(ShapesIndex.self)
         try reshardCutsOneSourceIntoSeveralTargets(ShapesIndex.self)
         try reshardCutRunsThroughAPlan(ShapesIndex.self)
@@ -381,7 +395,8 @@ struct ModalityPlanTests {
         try reshardRefusesMalformedListsAndMovesNothing(ShapesIndex.self)
     }
 
-    @Test func geospatialReshard() throws {
+    @Test(.enabled(if: shipsGeospatial, "built without any relation in USEARCH_GEOSPATIAL_RELATIONS"))
+    func geospatialReshard() throws {
         try reshardGathersEverySource(GeospatialIndex.self)
         try reshardCutsOneSourceIntoSeveralTargets(GeospatialIndex.self)
         try reshardCutRunsThroughAPlan(GeospatialIndex.self)
@@ -397,7 +412,8 @@ struct SequenceIndexTests {
 
     /// Mirrors the snippet under `## Sequence Indexes` in `swift/README.md`, line for line but for
     /// the `#expect` lines standing in for its `print`.
-    @Test func readmeSnippet() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func readmeSnippet() throws {
         let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
         let texts = ["The quick brown fox", "A lazy dog", "Pack my box"].map { Array($0.utf8) }
         try index.insert(keys: [1, 2, 3], sequences: texts)
@@ -407,12 +423,17 @@ struct SequenceIndexTests {
         #expect(matches[0][0].distance < 1.0 / 32768)
     }
 
-    /// A fresh index describes itself as empty, on a CPU class, with the metric it froze.
+    /// A fresh index describes itself as empty, on a CPU class, with the metric it froze, and a
+    /// build leaving that metric out refuses it.
     @Test func initRamStartsEmpty() throws {
-        let described = try SequenceIndex.initRam(SequenceOptions(metric: .dnaOverlap)).describe()
+        guard shipsUTF8Containment else {
+            #expect(failureStatus(of: try SequenceIndex.initRam()) == .unsupported)
+            return
+        }
+        let described = try SequenceIndex.initRam().describe()
         #expect(described.size == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
-        #expect(described.metadata.metric == .dnaOverlap)
+        #expect(described.metadata.metric == .utf8Containment)
     }
 
     /// A VRAM index either opens on a GPU or forwards the status the library answered.
@@ -423,7 +444,8 @@ struct SequenceIndexTests {
 
     /// Every text searched for comes back first under its own key, at distance zero, and reads
     /// back as it was stored.
-    @Test func searchFindsTheInsertedEntry() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func searchFindsTheInsertedEntry() throws {
         let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
         try index.insert(keys: [1, 2, 3], sequences: ["kitten", "sitting", "mitten"].map { Array($0.utf8) })
         #expect(try index.describe().size == 3)
@@ -439,7 +461,8 @@ struct SequenceIndexTests {
     }
 
     /// A checkpoint keeps every entry and the metric, and its metadata reads without loading it.
-    @Test func checkpointRoundTrips() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func checkpointRoundTrips() throws {
         let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
         try index.insert(keys: [1, 2], sequences: [Array("kitten".utf8), Array("sitting".utf8)])
         let path = temporaryPath()
@@ -464,7 +487,8 @@ struct SequenceIndexTests {
     }
 
     /// The library refuses the costs no metric reads, and the binding counts what has no count.
-    @Test func costsReachTheLibrary() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func costsReachTheLibrary() throws {
         let similarities = Self.nucleotideSimilarities(match: 2, near: 0)
         let costs = SequenceCosts(similarities: similarities, gap: 2)
         let containment = SequenceOptions(metric: .utf8Containment, costs: costs)
@@ -475,7 +499,8 @@ struct SequenceIndexTests {
     }
 
     /// A query that is the reverse complement of a read finds that read first, at distance zero.
-    @Test func overlapFindsAReverseComplement() throws {
+    @Test(.enabled(if: shipsDNAOverlap, "built without dna-overlap in USEARCH_SEQUENCE_METRICS"))
+    func overlapFindsAReverseComplement() throws {
         let index = try SequenceIndex.initRam(SequenceOptions(metric: .dnaOverlap))
         let reads = [
             "ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
@@ -489,9 +514,10 @@ struct SequenceIndexTests {
 
     /// Under costs placing `A` close to `G`, one `A` to `G` substitution ranks above one
     /// `A` to `C`.
-    @Test func alignmentWeighsCosts() throws {
+    @Test(.enabled(if: shipsProteinAlignment, "built without protein-alignment in USEARCH_SEQUENCE_METRICS"))
+    func alignmentWeighsCosts() throws {
         let costs = SequenceCosts(similarities: Self.nucleotideSimilarities(match: 4, near: 3), gap: 4)
-        let index = try SequenceIndex.initRam(SequenceOptions(costs: costs))
+        let index = try SequenceIndex.initRam(SequenceOptions(metric: .proteinAlignment, costs: costs))
         try index.insert(keys: [1, 2], sequences: ["GCGTTGCAACGT", "CCGTTGCAACGT"].map { Array($0.utf8) })
         let matches = try index.search([Array("ACGTTGCAACGT".utf8)], wanted: 2, arena: try Arena())
         #expect(matches[0][0].key == 1)
@@ -499,7 +525,8 @@ struct SequenceIndexTests {
     }
 
     /// Containment needs no costs: a query held by one text finds it first, whatever the case.
-    @Test func containmentFindsTheHoldingText() throws {
+    @Test(.enabled(if: shipsUTF8Containment, "built without utf8-containment in USEARCH_SEQUENCE_METRICS"))
+    func containmentFindsTheHoldingText() throws {
         let index = try SequenceIndex.initRam(SequenceOptions(metric: .utf8Containment))
         let texts = [
             "the quick brown fox jumps over the lazy dog", "a journey of a thousand miles begins with a single step",
@@ -521,7 +548,8 @@ struct ShapesIndexTests {
 
     /// Mirrors the snippet under `## Shape Indexes` in `swift/README.md`, line for line but for the
     /// `#expect` lines standing in for its `print`.
-    @Test func readmeSnippet() throws {
+    @Test(.enabled(if: shipsHausdorff, "built without hausdorff in USEARCH_SHAPES_METRICS"))
+    func readmeSnippet() throws {
         let index = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff))
         let water: [Float] = [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0]
         let methane: [Float] = [0, 0, 0, 0.63, 0.63, 0.63, -0.63, -0.63, 0.63, -0.63, 0.63, -0.63, 0.63, -0.63, -0.63]
@@ -531,12 +559,17 @@ struct ShapesIndexTests {
         #expect(matches[0][0].key == 2)
     }
 
-    /// A fresh index describes itself as empty with the metric it froze.
+    /// A fresh index describes itself as empty with the metric it froze, and a build leaving that
+    /// metric out refuses it.
     @Test func initRamStartsEmpty() throws {
-        let described = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff)).describe()
+        guard shipsChamfer else {
+            #expect(failureStatus(of: try ShapesIndex.initRam()) == .unsupported)
+            return
+        }
+        let described = try ShapesIndex.initRam().describe()
         #expect(described.size == 0 && described.totalPoints == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
-        #expect(described.metadata.metric == .hausdorff)
+        #expect(described.metadata.metric == .chamfer)
     }
 
     /// A VRAM index either opens on a GPU or forwards the status the library answered.
@@ -547,7 +580,8 @@ struct ShapesIndexTests {
 
     /// Shapes of different point counts share one batch, each finds itself first, and each reads
     /// back with its point count.
-    @Test func searchFindsTheInsertedEntry() throws {
+    @Test(.enabled(if: shipsChamfer, "built without chamfer in USEARCH_SHAPES_METRICS"))
+    func searchFindsTheInsertedEntry() throws {
         var draw = SplitMix(state: 42)
         let shapes = [5, 9, 13].map { points in (0 ..< 3 * points).map { _ in Float.random(in: 0 ..< 1, using: &draw) }
         }
@@ -565,7 +599,8 @@ struct ShapesIndexTests {
     }
 
     /// A checkpoint keeps every entry and the geometry, and its metadata reads without loading it.
-    @Test func checkpointRoundTrips() throws {
+    @Test(.enabled(if: shipsHausdorff, "built without hausdorff in USEARCH_SHAPES_METRICS"))
+    func checkpointRoundTrips() throws {
         let index = try ShapesIndex.initRam(ShapesOptions(metric: .hausdorff))
         try index.insert(keys: [1], shapes: [[0, 0, 0, 1, 0, 0, 0, 1, 0] as [Float]])
         let path = temporaryPath()
@@ -591,7 +626,8 @@ struct GeospatialIndexTests {
 
     /// Mirrors the snippet under `## Geospatial Indexes` in `swift/README.md`, line for line but
     /// for the `#expect` lines standing in for its `print`.
-    @Test func readmeSnippet() throws {
+    @Test(.enabled(if: shipsNear, "built without near in USEARCH_GEOSPATIAL_RELATIONS"))
+    func readmeSnippet() throws {
         let index = try GeospatialIndex.initRam()
         let stops = [
             GeospatialObservation(latitudeDegrees: 51.5308, longitudeDegrees: -0.1238, accuracyMetres: 5),
@@ -605,8 +641,13 @@ struct GeospatialIndexTests {
         #expect(Set(nearby[0].map(\.key)) == [1, 2])
     }
 
-    /// A fresh index describes itself as empty, on a CPU class.
+    /// A fresh index describes itself as empty, on a CPU class, and a build leaving every relation
+    /// out refuses it.
     @Test func initRamStartsEmpty() throws {
+        guard shipsGeospatial else {
+            #expect(failureStatus(of: try GeospatialIndex.initRam()) == .unsupported)
+            return
+        }
         let described = try GeospatialIndex.initRam().describe()
         #expect(described.size == 0)
         #expect(described.cpuClass != nil && described.gpuClass == nil)
@@ -619,7 +660,8 @@ struct GeospatialIndexTests {
     }
 
     /// An observation searched for comes back first at zero chord metres, and reads back in place.
-    @Test func searchFindsTheInsertedEntry() throws {
+    @Test(.enabled(if: shipsNear, "built without near in USEARCH_GEOSPATIAL_RELATIONS"))
+    func searchFindsTheInsertedEntry() throws {
         let places = [(48.8566, 2.3522), (52.52, 13.405), (40.7128, -74.006)].map {
             GeospatialObservation(latitudeDegrees: $0.0, longitudeDegrees: $0.1)
         }
@@ -636,7 +678,8 @@ struct GeospatialIndexTests {
 
     /// Two observations a kilometre apart fall inside a two-kilometre radius, and a far one does
     /// not.
-    @Test func withinReportsOnlyTheEntriesInsideTheRadius() throws {
+    @Test(.enabled(if: shipsNear, "built without near in USEARCH_GEOSPATIAL_RELATIONS"))
+    func withinReportsOnlyTheEntriesInsideTheRadius() throws {
         let places = [(48.8566, 2.3522), (48.8656, 2.3522), (52.52, 13.405)].map {
             GeospatialObservation(latitudeDegrees: $0.0, longitudeDegrees: $0.1)
         }
@@ -647,7 +690,8 @@ struct GeospatialIndexTests {
     }
 
     /// A checkpoint keeps every observation.
-    @Test func checkpointRoundTrips() throws {
+    @Test(.enabled(if: shipsGeospatial, "built without any relation in USEARCH_GEOSPATIAL_RELATIONS"))
+    func checkpointRoundTrips() throws {
         let index = try GeospatialIndex.initRam()
         try index.insert(keys: [1], observations: [GeospatialObservation(latitudeDegrees: 0, longitudeDegrees: 0)])
         let path = temporaryPath()

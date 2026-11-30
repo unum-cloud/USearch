@@ -244,6 +244,8 @@ static void test_sequence_costs_refused() {
         {usearch_sequence_metric_protein_alignment_k, nullptr, 66, usearch_status_config_mismatch_k},
     }};
     for (refusal_t const& refusal : refusals) {
+        // A metric the build leaves out is refused before its costs are read.
+        if (!kept_in(usearch_sequence_metrics_compiled(), refusal.metric)) continue;
         usearch_sequence_index_t index = nullptr;
         usearch_outcome_t outcome {};
         usearch_sequence_init_ram_t arguments {};
@@ -253,6 +255,34 @@ static void test_sequence_costs_refused() {
         expect_status(outcome, refusal.status);
         expect_true(index == nullptr);
     }
+}
+
+/** Every metric the build leaves out is refused as unsupported by an init on either residency,
+ *  before any device is asked. */
+static case_result_t test_sequence_metrics_left_out() {
+    std::uint64_t const compiled = usearch_sequence_metrics_compiled();
+    if (kept_in(compiled, usearch_sequence_metric_protein_alignment_k) &&
+        kept_in(compiled, usearch_sequence_metric_dna_overlap_k) &&
+        kept_in(compiled, usearch_sequence_metric_utf8_containment_k))
+        return case_result_t::skipped("built with every sequence metric");
+    for (usearch_sequence_metric_t const metric :
+         {usearch_sequence_metric_protein_alignment_k, usearch_sequence_metric_dna_overlap_k,
+          usearch_sequence_metric_utf8_containment_k}) {
+        if (kept_in(compiled, metric)) continue;
+        usearch_sequence_index_t index = nullptr;
+        usearch_outcome_t outcome {};
+        usearch_sequence_init_ram_t ram {};
+        ram.index = &index, ram.outcome = &outcome, ram.metric = metric;
+        usearch_sequence_init_ram(&ram);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+        usearch_sequence_init_vram_t vram {};
+        vram.index = &index, vram.outcome = &outcome, vram.metric = metric;
+        usearch_sequence_init_vram(&vram);
+        expect_status(outcome, usearch_status_unsupported_k);
+        expect_true(index == nullptr);
+    }
+    return {};
 }
 
 /** A checkpoint recording its classes twice is refused as malformed by a metadata read and by a
@@ -317,6 +347,7 @@ static void test_sequence_device_scan(sweep_cell_t const& cell, util::u64_t seed
     for (usearch_sequence_metric_t const metric :
          {usearch_sequence_metric_protein_alignment_k, usearch_sequence_metric_dna_overlap_k,
           usearch_sequence_metric_utf8_containment_k}) {
+        if (!kept_in(usearch_sequence_metrics_compiled(), metric)) continue;
         handle<sequence_verbs_t> index = open_index<sequence_verbs_t>(
             session, sequence_geometry_t {{metric, 0}, nullptr}, cell.shards);
         if (!expect_true(bool(index))) return;
@@ -334,9 +365,15 @@ void run_sequence_abi_cases() {
                                                                   "usearch_sequence_metric_dna_overlap_k",
                                                                   "usearch_sequence_metric_utf8_containment_k"};
     constexpr std::array<std::string_view, 3> metric_names_k {"protein-alignment", "dna-overlap", "utf8-containment"};
+    constexpr std::array<char const*, 3> left_out_reasons_k {
+        "built without protein-alignment in USEARCH_SEQUENCE_METRICS",
+        "built without dna-overlap in USEARCH_SEQUENCE_METRICS",
+        "built without utf8-containment in USEARCH_SEQUENCE_METRICS"};
+    std::uint64_t const compiled = usearch_sequence_metrics_compiled();
     run_test_case("test_metric_names<sequence_verbs_t>", test_metric_names<sequence_verbs_t>);
     run_test_case("test_sequence_metric_spellings", test_sequence_metric_spellings);
     run_test_case("test_sequence_costs_refused", test_sequence_costs_refused);
+    run_test_case("test_sequence_metrics_left_out", test_sequence_metrics_left_out);
     for (sweep_cell_t const& cell : diagonal_sweep(usearch_scalar_unknown_k)) {
         // The best class sweeps every metric, and a class set as the ceiling the first.
         std::size_t const metrics_count = cell.cpu_class == usearch_cpu_class_unknown_k ? metrics_k.size() : 1;
@@ -345,14 +382,19 @@ void run_sequence_abi_cases() {
             sequence_geometry_t const geometry {{metrics_k[metric], 0}, nullptr};
             std::string const label = fmt::format("test_sequence_metric({}, {}, {}, {})", constant_of(cell.residency),
                                                   constant_of(cell.cpu_class), cell.shards, metric_constants_k[metric]);
-            run_test_case(label.c_str(), test_sequence_metric, cell, geometry,
-                          stream_key(test_run.settings.seed, name));
+            if (!kept_in(compiled, metrics_k[metric]))
+                run_test_case(label.c_str(), skip_left_out, left_out_reasons_k[metric]);
+            else
+                run_test_case(label.c_str(), test_sequence_metric, cell, geometry,
+                              stream_key(test_run.settings.seed, name));
         }
         if (cell.cpu_class != usearch_cpu_class_unknown_k) continue;
         std::string const folded_label = fmt::format("test_sequence_folded_texts({}, {}, {})",
                                                      constant_of(cell.residency), constant_of(cell.cpu_class),
                                                      cell.shards);
-        run_test_case(folded_label.c_str(), test_sequence_folded_texts, cell);
+        if (!kept_in(compiled, usearch_sequence_metric_utf8_containment_k))
+            run_test_case(folded_label.c_str(), skip_left_out, left_out_reasons_k[2]);
+        else run_test_case(folded_label.c_str(), test_sequence_folded_texts, cell);
         if (cell.residency == usearch_residency_vram_k) {
             std::string const scan_label = fmt::format("test_sequence_device_scan({}, {})", constant_of(cell.cpu_class),
                                                        cell.shards);
@@ -363,6 +405,10 @@ void run_sequence_abi_cases() {
         if (cell.residency != usearch_residency_ram_k || cell.shards != 1) continue;
         std::string const label = fmt::format("test_sequence_metric_repeated_field({}, {}, {})",
                                               constant_of(cell.residency), constant_of(cell.cpu_class), cell.shards);
+        if (!kept_in(compiled, usearch_sequence_metric_dna_overlap_k)) {
+            run_test_case(label.c_str(), skip_left_out, left_out_reasons_k[1]);
+            continue;
+        }
         run_test_case(label.c_str(), test_sequence_metric_repeated_field, cell,
                       sequence_geometry_t {{usearch_sequence_metric_dna_overlap_k, 0}, nullptr},
                       stream_key(test_run.settings.seed, fmt::format("sequence {} repeated-field", name_of(cell))));

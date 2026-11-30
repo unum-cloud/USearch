@@ -35,6 +35,12 @@ NAPI_MODULE_INIT() {
         {"version", NULL, usearch_js_version, NULL, NULL, NULL, napi_default, NULL},
         {"capabilitiesCompiled", NULL, usearch_js_capabilities_compiled, NULL, NULL, NULL, napi_default, NULL},
         {"capabilitiesAvailable", NULL, usearch_js_capabilities_available, NULL, NULL, NULL, napi_default, NULL},
+        {"denseDTypesCompiled", NULL, usearch_js_dense_dtypes_compiled, NULL, NULL, NULL, napi_default, NULL},
+        {"shapesMetricsCompiled", NULL, usearch_js_shapes_metrics_compiled, NULL, NULL, NULL, napi_default, NULL},
+        {"shapesDTypesCompiled", NULL, usearch_js_shapes_dtypes_compiled, NULL, NULL, NULL, napi_default, NULL},
+        {"sequenceMetricsCompiled", NULL, usearch_js_sequence_metrics_compiled, NULL, NULL, NULL, napi_default, NULL},
+        {"geospatialRelationsCompiled", NULL, usearch_js_geospatial_relations_compiled, NULL, NULL, NULL, napi_default,
+         NULL},
     };
 
     // The state goes first: defining a class needs nothing, but instantiating one checks the seal.
