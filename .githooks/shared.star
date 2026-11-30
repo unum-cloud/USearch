@@ -6249,6 +6249,400 @@ jobs:
       - run: echo probe
 """))
 
+# A toolchain package as one whole token: GCC under its apt and dnf names, Clang, lld, LLVM, libc++, build-essential and
+# the cross toolchains with their sysroots; a Homebrew formula may carry its `@` version.
+TOOLCHAIN_PACKAGE = (r"\s((gcc|g\+\+|clang|lld|llvm)(-[0-9]+)?|(gcc|g\+\+)(-[0-9]+)?-multilib|gcc-c\+\+|gcc-toolset-[^\s;&|]*|" +
+                     r"libc\+\+[^\s;&|]*|build-essential|crossbuild-essential-[^\s;&|]+|libc6-dev-[^\s;&|]*-cross|" +
+                     r"(gcc|g\+\+|binutils)-[^\s;&|]*linux-gnu[^\s;&|]*)([:=@][^\s;&|]*)?(\s|$)")
+INSTALL_COMMAND = r"\b(apt|apt-get|dnf|yum|brew)(\s+-[^\s;&|]+)*\s+install"
+INSTALLED_TOOLCHAIN = INSTALL_COMMAND + r"[^;&|]*?" + TOOLCHAIN_PACKAGE
+TOOLCHAIN_DIRECTORY = r"(llvm|clang|gcc|toolchain|sysroot|/opt/compiler|(cuda|rocm)[^/\s]*/bin)"
+# A toolchain directory written to GITHUB_PATH, anywhere in LD_LIBRARY_PATH, or first or last in PATH.
+REPOINTED_TOOLCHAIN = (TOOLCHAIN_DIRECTORY + r"\S*\s*>>\s*\S?\$\{?(env:)?GITHUB_PATH|" +
+                       r"\bLD_LIBRARY_PATH\s*[=:]\s*\S*" + TOOLCHAIN_DIRECTORY + "|" +
+                       r"\bPATH=(\S?[^:\s]*" + TOOLCHAIN_DIRECTORY + r"|\S*:[^:\s]*" + TOOLCHAIN_DIRECTORY + r"[^:\s]*(\s|$))")
+COMPILER_FLAG = r"-D\s*CMAKE_(C|CXX)_COMPILER(:[A-Z]+)?="
+COMPILER_VARIABLE = r"^\s+(CC|CXX)\s*:|\b(CC|CXX)="
+# One `key: value` of a matrix line or include entry, the value a flow list or a scalar up to the next comma or brace.
+MATRIX_ENTRY = r"([A-Za-z_][A-Za-z0-9_-]*):\s*(\[[^\]]*\]|[^,{}\s][^,{}]*)"
+
+def _linux_job_lines(job):
+    """The lines a workflow job denies when it may run on Linux: in a container, or when its runner label, the literal
+    values of the matrix key it names, or the quoted results of its expression include one naming neither macOS, Xcode
+    nor Windows."""
+    if job == None:
+        return []
+    runs_on = job["runs_on"]
+    keyed = re.match(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}", runs_on)
+    if keyed:
+        labels = job["matrix"].get(keyed.group(1), [])
+    elif "${{" in runs_on:
+        labels = [found.group(2) for found in re.finditer(r"(&&|\|\|)\s*'([^']*)'", runs_on)]
+    else:
+        labels = runs_on.strip("[]").split(",")
+    linux = job["container"]
+    for label in labels:
+        name = label.strip(" \"'").lower()
+        linux = linux or (name != "" and not "$" in name and re.match("(macos|xcode|windows)", name) == None)
+    if not linux:
+        return []
+    return job["lines"] + (job["flags"] if job["chooses_compiler"] else [])
+
+def _workflows_choose_toolchains_once(c):
+    denied = []
+    job = None
+    in_jobs = False
+    job_indent = 0
+    installing = False
+    for number, line in enumerate(c.lines(), 1):
+        if re.match(r"\s*(#|$)", line):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if job == None or indent == 0 or (in_jobs and indent <= job_indent):
+            denied += _linux_job_lines(job)
+            job = {"lines": [], "flags": [], "chooses_compiler": False, "runs_on": "", "container": False, "matrix": {},
+                   "key_indent": 0, "matrix_indent": 0}
+            if indent == 0:
+                in_jobs = re.match(r"jobs:\s*(#.*)?$", line) != None
+                job_indent = 0
+        elif in_jobs and job_indent == 0:
+            job_indent = indent
+        elif job["key_indent"] == 0:
+            job["key_indent"] = indent
+        key = re.match(r"\s*(runs-on|container):(.*)", line) if indent == job["key_indent"] else None
+        if key and key.group(1) == "container":
+            job["container"] = True
+        elif key:
+            job["runs_on"] = key.group(2).strip()
+        if indent <= job["matrix_indent"]:
+            job["matrix_indent"] = 0
+        if job["matrix_indent"]:
+            for entry in re.finditer(MATRIX_ENTRY, line):
+                job["matrix"][entry.group(1)] = job["matrix"].get(entry.group(1), []) + entry.group(2).strip("[]").split(",")
+        if re.match(r"\s*matrix:\s*$", line):
+            job["matrix_indent"] = indent
+        continued = installing and re.match(r"[^;&|]*?" + TOOLCHAIN_PACKAGE, line) != None
+        installed = re.search(INSTALLED_TOOLCHAIN, line)
+        # apt, dnf and yum run only on Linux, whatever the job's runner; brew and the paths count only on Linux jobs.
+        if c.is_added(number) and (continued or (installed != None and installed.group(1) != "brew")):
+            denied.append(number)
+        elif c.is_added(number) and (installed != None or re.search(REPOINTED_TOOLCHAIN, line) != None):
+            job["lines"].append(number)
+        if c.is_added(number) and re.search(COMPILER_FLAG, line) != None:
+            job["flags"].append(number)
+        job["chooses_compiler"] = job["chooses_compiler"] or re.search(COMPILER_VARIABLE, line) != None
+        # A backslash keeps the install's package list going on the next line.
+        opened = re.search(INSTALL_COMMAND + r"[^;&|]*\\$", line)
+        installing = (opened != None and opened.group(1) != "brew") or (installing and re.match(r"[^;&|]*\\$", line) != None)
+    denied += _linux_job_lines(job)
+    if not denied:
+        return []
+    return [c.deny(sorted(denied), "%s installs or re-points a toolchain in a CI row; toolchains come from the FatWheels\n" % c.path() +
+                                   "            image, chosen once through the image default or CC and CXX:")]
+
+check("workflows_choose_toolchains_once", _workflows_choose_toolchains_once,
+      paths = [".github/workflows/*.yml", ".github/workflows/*.yaml"],
+      patterns = {"package": TOOLCHAIN_PACKAGE, "flag": COMPILER_FLAG, "path": REPOINTED_TOOLCHAIN})
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-23 lld-23 libc++-23-dev libc++abi-23-dev
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: |
+          apt-get install -y --no-install-recommends cmake qemu-user \
+            gcc-15-powerpc64le-linux-gnu g++-15-powerpc64le-linux-gnu
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: |
+          sudo apt-get install -y liburing-dev libjemalloc-dev libibverbs-dev
+          gcc --version
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: |
+          sudo apt-get install -y liburing-dev && \
+            clang-23 --version
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    env:
+      CC: clang-23
+      CXX: clang++-23
+    steps:
+      - name: Configure
+        run: cmake --preset release -D CMAKE_C_COMPILER=clang-23 -D CMAKE_CXX_COMPILER=clang++-23
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Choose
+        run: echo "CC=gcc-16" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release -DCMAKE_C_COMPILER="$CC"
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  chosen:
+    name: Chosen
+    runs-on: ubuntu-latest
+    env:
+      CC: clang-23
+    steps:
+      - name: Configure
+        run: cmake --preset release
+  flagged:
+    name: Flagged
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure
+        run: cmake --preset release -D CMAKE_C_COMPILER=clang-23
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    env:
+      CC: clang-23
+      CXX: clang++-23
+    steps:
+      - name: Configure
+        run: cmake --preset cuda -D CMAKE_C_COMPILER_TARGET=aarch64-linux-gnu -D CMAKE_CUDA_HOST_COMPILER="$CXX"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Point
+        run: echo "/usr/local/cuda-13.4/bin" >> $GITHUB_PATH
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Point
+        run: echo "LD_LIBRARY_PATH=/opt/rh/gcc-toolset-15/root/usr/lib64:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Point
+        run: |
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link
+        run: LD_LIBRARY_PATH="$RUNNER_TEMP/prefix/lib" clang-23 -o consumer consumer.c -L "$RUNNER_TEMP/prefix/lib"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: sudo apt-get install -y build-essential llvm-23 g++-multilib libc6-dev-arm64-cross
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install
+        run: sudo apt-get install -y llvm-23-dev libclang-23-dev liburing-dev
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build
+        run: export PATH="/usr/lib/llvm-23/bin:$PATH"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build
+        run: PATH=$PATH:/opt/rh/gcc-toolset-15/root/usr/bin cmake --build build
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cmake -B build -D CMAKE_PREFIX_PATH=/usr/lib/llvm-23
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: xcode-27
+    steps:
+      - name: Install
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Install
+        run: brew install llvm@21
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-26, ubuntu-26.04]
+    steps:
+      - name: Install
+        run: brew install llvm
+"""))
+example(accepts = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { name: macOS, runner: macos-26 }
+          - name: Windows
+            runner: windows-2025
+    env:
+      CC: clang
+    steps:
+      - name: Install
+        run: brew install llvm
+      - name: Configure
+        run: cmake -B build -D CMAKE_C_COMPILER=clang
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    env:
+      CC: clang-23
+    steps:
+      - name: Configure
+        run: cmake --preset release -D CMAKE_C_COMPILER="$CC"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ${{ inputs.runner }}
+    container: debian:trixie
+    steps:
+      - name: Point
+        run: echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: macos-26
+    steps:
+      - name: Install on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld ninja-build
+"""))
+example(rejects = "workflows_choose_toolchains_once", path = ".github/workflows/probe.yml", text = source_file(".github/workflows/probe.yml", r"""name: Probe
+on: push
+jobs:
+  probe:
+    name: Probe
+    runs-on: ubuntu-26.04
+    container: rockylinux:9
+    steps:
+      - name: Install
+        run: yum install -y gcc-c++ make
+"""))
+
 BANNER_PATHS = ["*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hxx", "*.cu", "*.cuh", "*.hip", "*.metal", "*.pml",
                 "*.py", "*.pyi", "*.pyx", "*.rs", "*.go", "*.zig", "*.mojo", "*.js", "*.mjs", "*.cjs", "*.ts", "*.mts",
                 "*.tsx", "*.swift", "*.java", "*.kt", "*.cs", "*.toml", "*.yml", "*.yaml", "*.cmake", "*CMakeLists.txt",
