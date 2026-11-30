@@ -14,23 +14,23 @@ jobs:
   test_python_ubuntu_gcc:
     name: Test Python ${{ matrix.python-version }} on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.15t"]
     timeout-minutes: 30
     env:
-      CC: gcc-16
-      CXX: g++-16
+      CC: gcc-16.2
+      CXX: g++-16.2
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          sudo apt update
-          sudo apt install -y build-essential g++-16 lld libjemalloc-dev libomp-dev
       - name: Set Up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v7
         with:
@@ -48,6 +48,10 @@ jobs:
   test_python_ubuntu_clang:
     name: Test Python ${{ matrix.python-version }} on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -61,13 +65,6 @@ jobs:
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt update
-          sudo apt install -y build-essential clang-23 lld libjemalloc-dev
       - name: Set Up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v7
         with:
@@ -76,9 +73,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --group test .
-        env:
-          CXX: clang++-23
-          CC: clang++-23 # Override the default compiler
       - name: Assert the GIL Stays Disabled
         if: ${{ endsWith(matrix.python-version, 't') }}
         run: python -c "import sys, usearch; assert not sys._is_gil_enabled(), 'importing usearch re-enabled the GIL'"

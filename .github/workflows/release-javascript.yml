@@ -22,26 +22,10 @@ jobs:
         run: .github/scripts/check-release.sh "$GITHUB_REF_NAME"
 
   build_javascript:
-    name: Build JavaScript Native Modules for ${{ matrix.os }} ${{ matrix.arch }}
+    name: Build JavaScript Native Modules for macOS
     needs: hooks
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, x86]
-        # Windows pre-build is not working
-        # - windows-latest
-        os: [macos-26, ubuntu-26.04]
-        exclude:
-          - arch: x86
-            os: macos-26
-          - arch: x86
-            os: ubuntu-26.04
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-26
     timeout-minutes: 15
-    env:
-      CC: gcc
-      CXX: g++
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
@@ -52,35 +36,55 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          architecture: ${{ matrix.arch }}
+          architecture: x64
 
-      - name: Update Compilers
-        if: matrix.os == 'ubuntu-26.04'
-        run: |
-          sudo apt update
-          sudo apt install -y cmake build-essential libjemalloc-dev libomp-dev
-          sudo apt install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu g++-aarch64-linux-gnu
         # NPM installation fails spuriously all the time
       - name: Install Dependencies
         run: |
           npm install --ignore-scripts
-      - name: Prebuild for One Target
-        run: npm run prebuild
-        if: matrix.os != 'macos-26'
       - name: Prebuild for Both macOS Architectures
         run: npm run prebuild && npm run prebuild-arm64
         env:
           CC: clang
           CXX: clang++
-        if: matrix.os == 'macos-26'
       - name: Inspect the Prebuilt Binaries
         run: file prebuilds/*/*
-        if: matrix.os == 'macos-26'
-      - name: Extra for Cross Build
-        if: matrix.os == 'ubuntu-26.04'
+      - name: Upload Prebuilds
+        uses: actions/upload-artifact@v7
+        with:
+          name: prebuilds-macos-26-x64
+          path: prebuilds
+          retention-days: 1
+
+  build_javascript_linux:
+    name: Build JavaScript Native Modules for Linux
+    needs: hooks
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    env:
+      CC: gcc-15
+      CXX: g++-15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Pull Git Submodules
+        run: git submodule update --init --recursive
+      - name: Set Up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Dependencies
+        run: npm install --ignore-scripts
+      - name: Prebuild for x64
+        run: npm run prebuild
+      - name: Prebuild for Arm64
         env:
-          CC: aarch64-linux-gnu-gcc
-          CXX: aarch64-linux-gnu-g++
+          CC: aarch64-linux-gnu-gcc-15
+          CXX: aarch64-linux-gnu-g++-15
           AR: aarch64-linux-gnu-ar
           AS: aarch64-linux-gnu-as
           LD: aarch64-linux-gnu-ld
@@ -91,13 +95,13 @@ jobs:
       - name: Upload Prebuilds
         uses: actions/upload-artifact@v7
         with:
-          name: prebuilds-${{ matrix.os }}-${{ matrix.arch }}
+          name: prebuilds-ubuntu-26.04-x64
           path: prebuilds
           retention-days: 1
 
   publish_javascript:
     name: Publish JavaScript to npm
-    needs: build_javascript
+    needs: [build_javascript, build_javascript_linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15

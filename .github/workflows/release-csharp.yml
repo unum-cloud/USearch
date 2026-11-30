@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025-vs2026]
+        os: [macos-26, windows-2025-vs2026]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -39,16 +39,6 @@ jobs:
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-
-      - name: Build C Library for Linux
-        if: matrix.os == 'ubuntu-26.04'
-        run: |
-          sudo apt update
-          sudo apt install -y build-essential libjemalloc-dev libomp-dev
-          cmake --preset library -B build_artifacts -D USEARCH_WITH_JEMALLOC=1
-          cmake --build build_artifacts
-          mkdir -p "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
-          cp "${{ github.workspace }}/build_artifacts/libusearch_shared.so" "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
 
       - name: Build C Library for macOS
         if: matrix.os == 'macos-26'
@@ -72,9 +62,37 @@ jobs:
           name: usearch-csharp-dependencies-${{ matrix.os }}
           path: ${{ github.workspace }}/csharp/lib/**/*
 
+  # A container sees the workspace at its own mount, which `github.workspace` does not name, so paths stay relative.
+  build_csharp_linux:
+    name: Build C Dependencies for C# on Linux
+    needs: hooks
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Pull Git Submodules
+        run: git submodule update --init --recursive
+      - name: Build C Library
+        run: |
+          apt-get update && apt-get install -y libjemalloc-dev
+          cmake --preset library -B build_artifacts -D USEARCH_WITH_JEMALLOC=1
+          cmake --build build_artifacts
+          mkdir -p csharp/lib/runtimes/linux-x64/native
+          cp build_artifacts/libusearch_shared.so csharp/lib/runtimes/linux-x64/native
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: usearch-csharp-dependencies-ubuntu-26.04
+          path: csharp/lib/**/*
+
   publish_csharp:
     name: Publish C# to NuGet
-    needs: build_csharp
+    needs: [build_csharp, build_csharp_linux]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment:

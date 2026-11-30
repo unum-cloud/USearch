@@ -7,31 +7,26 @@ permissions:
   contents: read
 
 env:
-  ANDROID_NDK_VERSION: 30.0.16248370
   ANDROID_SDK_VERSION: 28
 
 jobs:
   test_rust_ubuntu_gcc:
     name: Test Rust on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:cb2d7af7eb1c7d4f10015c3745102f202838c0ef1bb245770506b1db4bd9960d
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CC: gcc-16
-      CXX: g++-16
+      CC: gcc-16.2
+      CXX: g++-16.2
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: gcc-16.2
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          sudo apt update
-          sudo apt install -y build-essential g++-16 lld libjemalloc-dev libomp-dev
-      - name: Set Up Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: "1.100"
-          components: clippy
       - name: Lint Rust
         run: cargo clippy --all-targets -- -D warnings
       - name: Build Rust
@@ -42,6 +37,10 @@ jobs:
   test_rust_ubuntu_clang:
     name: Test Rust on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:rust@sha256:cb2d7af7eb1c7d4f10015c3745102f202838c0ef1bb245770506b1db4bd9960d
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CC: clang-23
@@ -51,17 +50,6 @@ jobs:
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt update
-          sudo apt install -y build-essential clang-23 lld libjemalloc-dev
-      - name: Set Up Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: "1.100"
       - name: Build Rust
         run: cargo build
       - name: Test Rust
@@ -106,6 +94,10 @@ jobs:
   build_rust_android:
     name: Build Rust for Android ${{ matrix.abi }}
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -127,25 +119,14 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Install NDK
-        run: |
-          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install "ndk;${{ env.ANDROID_NDK_VERSION }}"
-
-      - name: Set Up Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: "1.100"
-          targets: ${{
-
+      # The image links each Android target through the NDK's Clang, and the C++ build takes the same one.
       - name: Set Up Rust Env
         run: |
-          TOOLCHAIN=${ANDROID_HOME}/ndk/${{ env.ANDROID_NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin/
+          TOOLCHAIN=${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin
           NDK_CLANG=$(find ${TOOLCHAIN} -name "${{ matrix.processor }}*${{ env.ANDROID_SDK_VERSION }}-clang")
           echo "CC_${{ matrix.target }}=${NDK_CLANG}" >> ${GITHUB_ENV}
           echo "CXX_${{ matrix.target }}=${NDK_CLANG}++" >> ${GITHUB_ENV}
           echo "AR_${{ matrix.target }}=${TOOLCHAIN}/llvm-ar" >> ${GITHUB_ENV}
-          echo "CARGO_${{ matrix.target }}=${NDK_CLANG}" >> ${GITHUB_ENV}
-          echo "CARGO_${{ matrix.target }}=${TOOLCHAIN}/llvm-ar" >> ${GITHUB_ENV}
 
       - name: Build Rust
         run: cargo build --target ${{ matrix.target }}

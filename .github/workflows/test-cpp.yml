@@ -11,7 +11,10 @@ jobs:
   test_cpp_stub:
     name: Test C++ on Ubuntu against the Stub Library
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:72fe32c38e24b07f517ee67f1ef127626b4b209262f07a29711640cf0f6021b2
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     steps:
       - name: Checkout Repository
@@ -20,18 +23,22 @@ jobs:
           submodules: recursive
       - name: Compile Each Header Alone
         run: for header in cpp/usearch/*.hpp; do $CXX -std=c++23 -fsyntax-only -I c -I cpp -x c++ "$header"; done
+      # No preset, as the development ones name Clang, so CMake takes the compiler from CXX like the header check.
       - name: Build the Stub Suite
         run: |
-          cmake --preset debug -D USEARCH_BUILD_STUB=ON -D USEARCH_BUILD_TEST=ON
-          cmake --build --preset debug --target usearch_test_cpp_stub
+          cmake -B build_debug -G Ninja -D CMAKE_BUILD_TYPE=Debug -D USEARCH_BUILD_STUB=ON -D USEARCH_BUILD_TEST=ON
+          cmake --build build_debug --target usearch_test_cpp_stub
       - name: Test the Stub Suite
-        run: ctest --preset debug --tests-regex '^usearch_test_cpp_stub$' --no-tests=error --output-on-failure
+        run: ctest --test-dir build_debug --tests-regex '^usearch_test_cpp_stub$' --no-tests=error --output-on-failure
 
   test_cpp_engine:
     name: Test C++ on Ubuntu against the Engine
     needs: test_cpp_stub
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:72fe32c38e24b07f517ee67f1ef127626b4b209262f07a29711640cf0f6021b2
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 90
     steps:
       - name: Checkout Repository
@@ -41,7 +48,7 @@ jobs:
       # The whole tree builds, so the fixtures the engine suite requires, like a seeded checkpoint, build with it.
       - name: Build the Engine Suite
         run: |
-          cmake --preset debug -D USEARCH_BUILD_LIBRARIES=ON -D USEARCH_BUILD_TEST=ON
-          cmake --build --preset debug
+          cmake -B build_debug -G Ninja -D CMAKE_BUILD_TYPE=Debug -D USEARCH_BUILD_LIBRARIES=ON -D USEARCH_BUILD_TEST=ON
+          cmake --build build_debug
       - name: Test the Engine Suite
-        run: ctest --preset debug --tests-regex '^usearch_test_cpp$' --no-tests=error --output-on-failure
+        run: ctest --test-dir build_debug --tests-regex '^usearch_test_cpp$' --no-tests=error --output-on-failure

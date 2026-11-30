@@ -13,19 +13,19 @@ jobs:
   test_javascript_ubuntu_gcc:
     name: Test JavaScript on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CC: gcc-16
-      CXX: g++-16
+      CC: gcc-16.2
+      CXX: g++-16.2
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          sudo apt update
-          sudo apt install -y build-essential g++-16 lld libjemalloc-dev libomp-dev
       - name: Set Up Node.js
         uses: actions/setup-node@v7
         with:
@@ -40,6 +40,10 @@ jobs:
   test_javascript_ubuntu_clang:
     name: Test JavaScript on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       CC: clang-23
@@ -49,13 +53,6 @@ jobs:
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt update
-          sudo apt install -y build-essential clang-23 lld libjemalloc-dev
       - name: Set Up Node.js
         uses: actions/setup-node@v7
         with:

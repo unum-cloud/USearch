@@ -41,20 +41,20 @@ jobs:
       - name: Test
         run: swift test
 
-  validate_swift_linux:
-    name: Validate Swift Package on Linux ${{ matrix.arch }}
+  # NumKong's artifact bundle builds from the submodule in the image, as `swift:6.4` holds no CMake.
+  build_numkong_swift_linux:
+    name: Build NumKong Artifact Bundle for Linux ${{ matrix.arch }}
     needs: hooks
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 30
-    container: swift:6.4
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     strategy:
       matrix:
         arch: [x86_64, arm64]
-    env:
-      NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.artifactbundle
     steps:
-      - name: Install CMake
-        run: apt-get update && apt-get install -y cmake ninja-build
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
@@ -62,7 +62,39 @@ jobs:
       - name: Build NumKong Artifact Bundle
         working-directory: numkong
         run: |
-          cmake --preset swift -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
+          cmake --preset swift
           cmake --build --preset swift
+      - name: Upload NumKong Artifact Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: numkong-swift-${{ matrix.arch }}
+          path: numkong/build_swift/NumKongC.artifactbundle
+          if-no-files-found: error
+          retention-days: 1
+
+  validate_swift_linux:
+    name: Validate Swift Package on Linux ${{ matrix.arch }}
+    needs: build_numkong_swift_linux
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    container: swift:6.4
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      matrix:
+        arch: [x86_64, arm64]
+    env:
+      NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.artifactbundle
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Download NumKong Artifact Bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: numkong-swift-${{ matrix.arch }}
+          path: numkong/build_swift/NumKongC.artifactbundle
       - name: Test
         run: swift test

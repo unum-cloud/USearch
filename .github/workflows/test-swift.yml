@@ -9,8 +9,6 @@ permissions:
   contents: read
 
 env:
-  ANDROID_NDK_VERSION: 30.0.16248370
-  WASI_SDK_VERSION: "34"
   WASMTIME_VERSION: v50.0.1
   SWIFT_VERSION: 6.4.0
 
@@ -46,12 +44,47 @@ jobs:
       - name: Test Swift
         run: swift test
 
+  # NumKong's artifact bundles build from the submodule in the images, as `swift:6.4` holds no CMake.
+  build_numkong_swift:
+    name: Build NumKong Artifact Bundle for ${{ matrix.target }}
+    runs-on: ${{ matrix.target == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    container: ${{ matrix.target == 'wasi' && 'ghcr.io/ashvardanian/fatwheels:wasm@sha256:3567d5ea6e6e885d9345f47e25ca22ef55b03fc38d08177ac630f1e0821832dd' || 'ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635' }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64, aarch64, wasi]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build NumKong Artifact Bundle
+        working-directory: numkong
+        run: |
+          cmake --preset swift \
+            ${{ matrix.target == 'wasi' && '-D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-wasm32-wasi.cmake -D NUMKONG_MARCH=v128' || '' }}
+          cmake --build --preset swift
+      - name: Upload NumKong Artifact Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: numkong-swift-${{ matrix.target }}
+          path: numkong/build_swift/NumKongC.artifactbundle
+          if-no-files-found: error
+          retention-days: 1
+
   test_swift_linux:
     name: Test Swift on Linux ${{ matrix.arch }}
-    needs: build_swift_artifacts
+    needs: [build_swift_artifacts, build_numkong_swift]
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 30
     container: swift:6.4
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -60,8 +93,6 @@ jobs:
       USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
       NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.artifactbundle
     steps:
-      - name: Install CMake
-        run: apt-get update && apt-get install -y cmake ninja-build
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
@@ -70,11 +101,11 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: swift-artifactbundle
-      - name: Build NumKong Artifact Bundle
-        working-directory: numkong
-        run: |
-          cmake --preset swift -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
-          cmake --build --preset swift
+      - name: Download NumKong Artifact Bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: numkong-swift-${{ matrix.arch }}
+          path: numkong/build_swift/NumKongC.artifactbundle
       - name: Test Swift
         run: swift test
 
@@ -124,19 +155,20 @@ jobs:
   build_swift_android:
     name: Build Swift Artifact Bundles for Android
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Install NDK
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${{ env.ANDROID_NDK_VERSION }}"
       - name: Build Artifact Bundles
         run: |
           set -euo pipefail
-          toolchain="${ANDROID_HOME}/ndk/${{ env.ANDROID_NDK_VERSION }}/build/cmake/android.toolchain.cmake"
+          toolchain="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake"
           abi() {
             local abi=$1 arch=$2
             local triples
@@ -183,39 +215,37 @@ jobs:
   # Strict SIMD128, which every SIMD engine validates, as one archive serves every Swift WASI module.
   test_swift_wasi:
     name: Test Swift on WebAssembly WASI
+    needs: [build_swift_artifacts, build_numkong_swift]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     container: swift:6.4
+    defaults:
+      run:
+        shell: bash
     env:
-      USEARCH_SWIFT_ARTIFACT: build_swift/USearchC.artifactbundle
+      USEARCH_SWIFT_ARTIFACT: USearchC.artifactbundle.zip
       NUMKONG_SWIFT_ARTIFACT: build_swift/NumKongC.artifactbundle
     steps:
-      - name: Install CMake and Wasmtime
+      - name: Install Wasmtime
         run: |
-          apt-get update && apt-get install -y cmake ninja-build curl xz-utils
+          apt-get update && apt-get install -y curl xz-utils
           curl https://wasmtime.dev/install.sh -sSf | bash -s -- --version "$WASMTIME_VERSION"
           "$HOME/.wasmtime/bin/wasmtime" --version
-          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Install WASI SDK and Swift SDK for WebAssembly
-        run: |
-          curl -sSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" \
-            | tar xz -C "$HOME"
-          echo "WASI_SDK_PATH=$HOME/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux" >> "$GITHUB_ENV"
-          swift sdk install "https://download.swift.org/swift-${SWIFT_VERSION}-release/wasm-sdk/swift-${SWIFT_VERSION}-RELEASE/swift-${SWIFT_VERSION}-RELEASE_wasm.artifactbundle.tar.gz" --checksum f07b7be3c586d92d7a07051fc6d303b87ebea67eadc40640ba59d5a8b79aa86d
-      - name: Build NumKong Artifact Bundle
-        working-directory: numkong
-        run: |
-          cmake --preset swift -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-wasm32-wasi.cmake -D NUMKONG_MARCH=v128
-          cmake --build --preset swift
-      - name: Build Artifact Bundle
-        run: |
-          cmake --preset swift -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-wasm32-wasi.cmake \
-            -D USEARCH_SWIFT_TRIPLES=wasm32-unknown-wasip1
-          cmake --build --preset swift
+      - name: Download Artifact Bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: swift-artifactbundle
+      - name: Download NumKong Artifact Bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: numkong-swift-wasi
+          path: numkong/build_swift/NumKongC.artifactbundle
+      - name: Install Swift SDK for WebAssembly
+        run: swift sdk install "https://download.swift.org/swift-${SWIFT_VERSION}-release/wasm-sdk/swift-${SWIFT_VERSION}-RELEASE/swift-${SWIFT_VERSION}-RELEASE_wasm.artifactbundle.tar.gz" --checksum f07b7be3c586d92d7a07051fc6d303b87ebea67eadc40640ba59d5a8b79aa86d
       - name: Build Library and Tests
         run: swift build --build-tests --swift-sdk "swift-${SWIFT_VERSION}-RELEASE_wasm"
       - name: Test under Wasmtime

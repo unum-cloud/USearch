@@ -122,13 +122,10 @@ before-build = [
 ]
 repair-wheel-command = "auditwheel repair --lib-sdir . -w {dest_dir} {wheel}"
 
-# Use more recent images for the most popular SIMD-capable CPU architectures, to have access to newer compilers.
-# Otherwise, prepare yourself to all kinds of AVX-512 issues and other SIMD-related pain.
-# You can keep track of the most recent images on Quay:
-# - for `manylinux`: https://quay.io/search?q=manylinux
-# - for `musllinux`: https://quay.io/search?q=musllinux
-manylinux-aarch64-image = "manylinux_2_28"
-manylinux-x86_64-image = "manylinux_2_28"
+# The glibc wheels build in FatWheels' `manylinux_2_28` image, pinned by digest, whose GCC and CMake meet the floors.
+# The `musllinux` ones keep PyPA's image, tracked on Quay: https://quay.io/search?q=musllinux
+manylinux-aarch64-image = "ghcr.io/ashvardanian/fatwheels:manylinux@sha256:06e1f84e620916e95343782dd3ad585e9c1dfbbb7708b873ac4bf1387e6b5e82"
+manylinux-x86_64-image = "ghcr.io/ashvardanian/fatwheels:manylinux@sha256:06e1f84e620916e95343782dd3ad585e9c1dfbbb7708b873ac4bf1387e6b5e82"
 musllinux-aarch64-image = "musllinux_1_2"
 musllinux-x86_64-image = "musllinux_1_2"
 

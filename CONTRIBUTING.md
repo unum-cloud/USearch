@@ -29,7 +29,7 @@ git config core.hooksPath .githooks
 
 Our primary C++ implementation uses CMake for builds.
 The headers need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Building from source needs CMake 4.3, which `pip install cmake` provides where the system package is older.
+Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 The C interface in `c/usearch/*.h` stays C99, and the Python and JavaScript glue around it compiles as C11.
 If this is your first experience with CMake, use the following commands to get started:
 

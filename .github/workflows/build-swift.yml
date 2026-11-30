@@ -18,10 +18,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ANDROID_NDK_VERSION: 30.0.16248370
-  WASI_SDK_VERSION: "34"
-
 jobs:
   # The files the release commit stamps that land in the Swift artifacts: the headers' version macros and the bundle's.
   bump_version:
@@ -120,14 +116,15 @@ jobs:
     if: ${{ !failure() && !cancelled() }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 30
-    container: swift:6.4
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
     steps:
-      - name: Install CMake
-        run: apt-get update && apt-get install -y cmake ninja-build
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
@@ -140,11 +137,8 @@ jobs:
           path: .
       - name: Build Artifact Bundle
         run: |
-          cmake --preset swift -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
+          cmake --preset swift
           cmake --build --preset swift
-      # SE-0482 admits libraries that need nothing beyond the C library and runtime.
-      - name: Audit Artifact Bundle
-        run: swift package experimental-audit-binary-artifact build_swift/USearchC.artifactbundle
       - name: Upload Artifact Bundle
         uses: actions/upload-artifact@v7
         with:
@@ -152,6 +146,34 @@ jobs:
           path: build_swift/USearchC.artifactbundle
           if-no-files-found: error
           retention-days: 1
+
+  # SE-0482 admits libraries that need nothing beyond the C library and runtime.
+  audit_swift_linux:
+    name: Audit Swift Artifact Bundle for Linux ${{ matrix.arch }}
+    needs: build_swift_linux
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    container: swift:6.4
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Download Artifact Bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: swift-part-linux-${{ matrix.arch }}
+          path: build_swift/USearchC.artifactbundle
+      - name: Audit Artifact Bundle
+        run: swift package experimental-audit-binary-artifact build_swift/USearchC.artifactbundle
 
   # Swift on Windows links the MSVC ABI, so the archive comes from `cl`, which only a developer prompt puts on the
   # `PATH` for the Ninja generator the preset picks.
@@ -198,6 +220,10 @@ jobs:
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     steps:
       - name: Checkout Repository
@@ -210,16 +236,13 @@ jobs:
         with:
           name: swift-version
           path: .
-      - name: Install NDK
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${{ env.ANDROID_NDK_VERSION }}"
       - name: Build Artifact Bundle
         run: |
           set -euo pipefail
           abi() {
             local abi=$1 arch=$2
             cmake -S . -B "build_$abi" --preset swift -D USEARCH_SWIFT_DIRECTORY="$PWD/build_swift" \
-              -D CMAKE_TOOLCHAIN_FILE="${ANDROID_HOME}/ndk/${{ env.ANDROID_NDK_VERSION }}/build/cmake/android.toolchain.cmake" \
+              -D CMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
               -D ANDROID_ABI="$abi" -D ANDROID_PLATFORM=android-28 \
               -D USEARCH_SWIFT_TRIPLES="$(seq -f "$arch-unknown-linux-android%g" -s ';' 28 36)"
             cmake --build "build_$abi"
@@ -241,6 +264,10 @@ jobs:
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:3567d5ea6e6e885d9345f47e25ca22ef55b03fc38d08177ac630f1e0821832dd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     steps:
       - name: Checkout Repository
@@ -253,11 +280,6 @@ jobs:
         with:
           name: swift-version
           path: .
-      - name: Install WASI SDK
-        run: |
-          curl -sSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" \
-            | tar xz -C "$HOME"
-          echo "WASI_SDK_PATH=$HOME/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux" >> "$GITHUB_ENV"
       - name: Build Artifact Bundle
         run: |
           cmake --preset swift -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-wasm32-wasi.cmake \
@@ -274,7 +296,7 @@ jobs:
   # Each part's variants go through the same CMake script that wrote them, into one bundle.
   merge_swift_artifact_bundle:
     name: Merge Swift Artifact Bundle
-    needs: [build_swift_linux, build_swift_windows, build_swift_android, build_swift_wasi]
+    needs: [audit_swift_linux, build_swift_windows, build_swift_android, build_swift_wasi]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

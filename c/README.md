@@ -2,7 +2,7 @@
 
 This is the C 99 interface every other binding wraps: the headers in `c/usearch/`, compiled into `libusearch_shared` and `libusearch_static`.
 Building the library needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Building from source needs CMake 4.3, which `pip install cmake` provides where the system package is older.
+Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 Calling it takes any C99 compiler.
 It exposes all four modalities, each served by the engine in RAM, on NVMe and on NVIDIA, AMD and Apple GPUs, short of geospatial sets and `f32` shapes on Apple; `-D USEARCH_BUILD_STUB=1` adds a brute-force stand-in under the same names.
 

@@ -13,57 +13,58 @@ jobs:
   test_csharp_ubuntu_gcc:
     name: Test C# on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
-      CC: gcc-16
-      CXX: g++-16
+      CC: gcc-16.2
+      CXX: g++-16.2
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          sudo apt update
-          sudo apt install -y build-essential g++-16 lld libjemalloc-dev libomp-dev
+      - name: Install Dependencies
+        run: apt-get update && apt-get install -y libjemalloc-dev libicu-dev
+      # No preset, as the development ones name Clang, so CMake takes the row's compiler from CC and CXX alone.
       - name: Build the Shared C Library
         run: |
-          cmake --preset relwithdebinfo -D CMAKE_C_COMPILER=gcc-16 -D CMAKE_CXX_COMPILER=g++-16 -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_WITH_JEMALLOC=1
-          cmake --build --preset relwithdebinfo --target usearch_shared
+          cmake -B build_relwithdebinfo -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo -D USEARCH_BUILD_LIBRARIES=ON \
+            -D USEARCH_WITH_JEMALLOC=ON
+          cmake --build build_relwithdebinfo --target usearch_shared
       - name: Set Up .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
+      # A container sees the workspace at its own mount, which `github.workspace` does not name, so paths stay relative.
       - name: Test .NET
         run: |
-          mkdir -p "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
-          cp "${{ github.workspace }}/build_relwithdebinfo/libusearch_shared.so" "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
+          mkdir -p lib/runtimes/linux-x64/native
+          cp ../build_relwithdebinfo/libusearch_shared.so lib/runtimes/linux-x64/native
           dotnet test -c Debug --logger "console;verbosity=detailed"
         shell: bash
-        working-directory: ${{ github.workspace }}/csharp
+        working-directory: csharp
 
   test_csharp_ubuntu_clang:
     name: Test C# on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
-    env:
-      CC: clang-23
-      CXX: clang++-23
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
-      - name: Install Toolchain
-        run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-          sudo apt update
-          sudo apt install -y build-essential clang-23 lld libjemalloc-dev
+      - name: Install Dependencies
+        run: apt-get update && apt-get install -y libjemalloc-dev libicu-dev
       - name: Build the Shared C Library
         run: |
-          cmake --preset relwithdebinfo -D CMAKE_C_COMPILER=clang-23 -D CMAKE_CXX_COMPILER=clang++-23 -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_WITH_JEMALLOC=1
+          cmake --preset relwithdebinfo -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_WITH_JEMALLOC=1
           cmake --build --preset relwithdebinfo --target usearch_shared
       - name: Set Up .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v6
@@ -71,11 +72,11 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - name: Test .NET
         run: |
-          mkdir -p "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
-          cp "${{ github.workspace }}/build_relwithdebinfo/libusearch_shared.so" "${{ github.workspace }}/csharp/lib/runtimes/linux-x64/native"
+          mkdir -p lib/runtimes/linux-x64/native
+          cp ../build_relwithdebinfo/libusearch_shared.so lib/runtimes/linux-x64/native
           dotnet test -c Debug --logger "console;verbosity=detailed"
         shell: bash
-        working-directory: ${{ github.workspace }}/csharp
+        working-directory: csharp
 
   test_csharp_macos:
     name: Test C# on macOS

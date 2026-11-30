@@ -9,9 +9,7 @@ permissions:
 
 env:
   GO_VERSION: "^1.24.0"
-  ANDROID_NDK_VERSION: 30.0.16248370
   ANDROID_SDK_VERSION: 28
-  EMSCRIPTEN_VERSION: 6.0.9
 
 jobs:
   hooks:
@@ -28,9 +26,11 @@ jobs:
     name: Create Debian Package for ${{ matrix.arch }} ${{ matrix.target }}
     needs: hooks
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:245a516be5150bd61545eacb259c0478b3a55dcd10235c0ecc230e1eba162635
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 10
-    permissions:
-      contents: write
     env:
       CC: clang
       CXX: clang++
@@ -59,11 +59,6 @@ jobs:
           version=$(cat VERSION)
           echo "version=$version" >> $GITHUB_OUTPUT
 
-      - name: Install Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld make crossbuild-essential-arm64 crossbuild-essential-armhf libjemalloc-dev
-
       - name: Build C/C++
         run: |
           # Configure and build the project
@@ -88,11 +83,15 @@ jobs:
           echo -e "Package: usearch\nVersion: ${{ steps.set_version.outputs.version }}\nMaintainer: Ash Vardanian\nArchitecture: ${{ matrix.arch }}\nDescription: Faster & Smaller Single-File Search Engine for Vectors & Texts" > "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/DEBIAN/control"
           dpkg-deb --build "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}"
 
-      - name: Upload Library
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" *.so *.deb --clobber
+      - name: Upload Package
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-deb-${{ matrix.arch }}
+          path: |
+            *.so
+            *.deb
+          if-no-files-found: error
+          retention-days: 1
 
   create_windows_dll_library:
     name: Create Library for Windows ${{ matrix.arch }}
@@ -209,9 +208,11 @@ jobs:
     name: Create Library for Android ${{ matrix.abi }}
     needs: hooks
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:android@sha256:32fd2eb236311bd664258c190beaf62173e567e5772abbfe70fea2b6664380cd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 10
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -233,34 +234,24 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Get Version
-        id: set_version
-        run: |
-          version=$(cat VERSION)
-          echo "version=$version" >> $GITHUB_OUTPUT
-
-      - name: Install NDK
-        run: |
-          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install "ndk;${{ env.ANDROID_NDK_VERSION }}"
-
       - name: Build C/C++
         run: |
-          export ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/${{ env.ANDROID_NDK_VERSION }}"
           cmake --preset ${{ matrix.preset }} -B build_artifacts -D ANDROID_PLATFORM=${{ env.ANDROID_SDK_VERSION }}
           cmake --build build_artifacts
 
-      - name: Package Library
+      - name: Stage Library
         run: |
           mkdir pkg
           cp build_artifacts/libusearch_shared.so pkg/
           for root in c include cpp; do cp -r $root/usearch pkg/; done
-          (cd pkg && zip -r ../usearch_android_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}.zip libusearch_shared.so usearch)
 
-      - name: Upload Archive
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" *.zip --clobber
+      - name: Upload Staged Library
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android_${{ matrix.arch }}
+          path: pkg/
+          if-no-files-found: error
+          retention-days: 1
 
   # One archive per checked-in Emscripten toolchain: a WebAssembly module holds one SIMD tier, width and threads
   # choice, so each row is a whole build, and its C test runs under Node before anything is packed.
@@ -268,47 +259,63 @@ jobs:
     name: Create WASM Library for ${{ matrix.archive }}
     needs: hooks
     runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:3567d5ea6e6e885d9345f47e25ca22ef55b03fc38d08177ac630f1e0821832dd
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 10
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { archive: wasm32_emscripten, node: 22 }
-          - { archive: wasm64_emscripten, node: 24 }
+        archive: [wasm32_emscripten, wasm64_emscripten]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Get Version
-        id: set_version
-        run: |
-          version=$(cat VERSION)
-          echo "version=$version" >> $GITHUB_OUTPUT
-
-      - name: Set Up Emscripten
-        uses: mymindstorm/setup-emsdk@v16
-        with:
-          version: ${{ env.EMSCRIPTEN_VERSION }}
-      - name: Set Up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ matrix.node }}
-
       - name: Build and Test WASM with CMake
         run: |
           cmake --workflow --preset ${{ matrix.archive }}
+          mkdir pkg
+          cp build_${{ matrix.archive }}/libusearch_static.a pkg/
+          for root in c include cpp; do cp -r $root/usearch pkg/; done
 
-          cd build_${{ matrix.archive }}
-          for root in c include cpp; do cp -r ../$root/usearch .; done
-          tar -czf ../usearch_${{ matrix.archive }}_${{ steps.set_version.outputs.version }}.tar.gz libusearch_static.a usearch
-          zip -r ../usearch_${{ matrix.archive }}_${{ steps.set_version.outputs.version }}.zip libusearch_static.a usearch
+      - name: Upload Staged Library
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.archive }}
+          path: pkg/
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Upload Archives
-        shell: bash
+  # The images carry neither `gh` nor `zip`, so the runner archives what the image jobs staged and releases it all.
+  upload_release_archives:
+    name: Upload Linux, Android and WASM Archives
+    needs: [hooks, create_linux_deb_package, create_android_library, create_wasm_library]
+    if: ${{ !cancelled() && needs.hooks.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Download Staged Packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release
+      - name: Archive and Upload
+        working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" usearch_${{ matrix.archive }}_*.tar.gz usearch_${{ matrix.archive }}_*.zip --clobber
+        run: |
+          shopt -s nullglob
+          version=$(cat ../VERSION)
+          for staged in release-android_* release-wasm*; do
+            name="usearch_${staged#release-}_${version}"
+            (cd "$staged" && zip -qr "../$name.zip" .)
+            if [[ $staged == release-wasm* ]]; then (cd "$staged" && tar -czf "../$name.tar.gz" *); fi
+          done
+          gh release upload "$GITHUB_REF_NAME" release-deb-*/* ./*.zip ./*.tar.gz --clobber

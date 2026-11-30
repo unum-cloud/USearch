@@ -2,7 +2,7 @@
 
 The C++ SDK is a header-only C++23 layer over the stable C ABI in `c/usearch/`, linking the same pre-instantiated `libusearch_static` or `libusearch_shared`, so no index template is instantiated in your build.
 Its headers need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Building from source needs CMake 4.3, which `pip install cmake` provides where the system package is older.
+Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 It includes nothing but the C headers and the standard library, throws nothing, and allocates nothing on any call path.
 It exposes dense, sequence, shape and geospatial indexes, and the Apache Arrow converters.
 Every symbol is documented in its header under `cpp/usearch/`, and `usearch/usearch.hpp` includes them all.
