@@ -332,8 +332,9 @@ void test_multimap_uncovered_slots() noexcept {
     expect_equal(ledger.live_bytes, 0);
 }
 
-using keyed_nodes_t = util::keyed_nodes<util::u64_t, util::u32_t, util::chunk_schedule<10, 20>, std::size_t {1} << 32,
-                                        std::allocator<util::byte_t>, fu::standard_atomic_ref>;
+using keyed_nodes_t =
+    util::keyed_nodes<util::u64_t, util::u32_t, util::chunk_schedule<10, 20>, (std::numeric_limits<util::u32_t>::max)(),
+                      std::allocator<util::byte_t>, fu::standard_atomic_ref>;
 
 /** Keys file from an empty table with no reserve first, duplicates spread across nodes, and a
  *  reader sees only the nodes below the watermark it passes. */

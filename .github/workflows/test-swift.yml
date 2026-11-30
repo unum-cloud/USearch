@@ -83,7 +83,7 @@ jobs:
   test_swift_windows:
     name: Test Swift on Windows ${{ matrix.arch }}
     needs: build_swift_artifacts
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

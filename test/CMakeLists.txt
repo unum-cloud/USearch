@@ -23,14 +23,14 @@ add_test(NAME usearch_test_header_only_witness COMMAND usearch_test_header_only_
 # fill, search and recut with no sibling on the include path, so a stray include fails here instead of hiding behind the
 # suites' links.
 add_executable(usearch_test_header_core header_core.cpp)
-target_compile_features(usearch_test_header_core PRIVATE cxx_std_20)
+target_compile_features(usearch_test_header_core PRIVATE cxx_std_23)
 target_include_directories(usearch_test_header_core PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/c)
 add_test(NAME usearch_test_header_core COMMAND usearch_test_header_core)
 
 # The Linux kernel ABI mirrors match the kernel's own spelling, checked at compile time against the build's headers.
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(usearch_test_kernel_abi OBJECT kernel_abi.cpp)
-    target_compile_features(usearch_test_kernel_abi PRIVATE cxx_std_20)
+    target_compile_features(usearch_test_kernel_abi PRIVATE cxx_std_23)
     target_include_directories(usearch_test_kernel_abi PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/c)
     target_link_libraries(usearch_test_kernel_abi PRIVATE forkunion::cpp numkong::header)
 endif ()

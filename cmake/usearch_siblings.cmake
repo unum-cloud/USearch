@@ -74,7 +74,7 @@ usearch_sibling(
 
 # The siblings are what `dense/`, the NVMe and VRAM tiers and the modalities are written against, while `usearch::header`
 # stays the dependency-free RAM tier of `basic/` and links none of them. `usearch_setup_target` puts their include
-# directories on every compiled target, rather than linking the targets, to keep the C++20 feature requirement off the
+# directories on every compiled target, rather than linking the targets, to keep the C++23 feature requirement off the
 # pure-C ones; each `header` carries the C ABI it links. ForkUnion's `cpp/` holds `fu::pool_t`, which the executors own,
 # and its archive comes with the engine that links `forkunion::cpp`.
 set(usearch_sibling_includes_

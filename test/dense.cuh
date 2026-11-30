@@ -5084,6 +5084,9 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
 
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
+    // The genuine overflow_k belongs to the ID-space ceiling alone, refused before any
+    // counter dance or allocation.
+    expect_equal(index.reserve({index_type_::max_node_count_k + 1}).status, status_code_t::overflow_k);
     auto [capacity, status] = index.reserve({contested_rows_count});
     expect_true(status == status_code_t::success_k);
     expect_true(capacity >= contested_rows_count);
@@ -5135,12 +5138,6 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
     expect_equal(winners_count, 2u);
     expect_equal(index.size(), capacity);
     expect_contiguous_ids(std::span {winner_ids}, prefill_rows_count);
-
-    // The genuine overflow_k belongs to the ID-space ceiling alone, refused before any
-    // counter dance or allocation - a probe only a 32-bit ID space can express.
-    using node_id_t = typename index_type_::node_id_t;
-    if constexpr (sizeof(node_id_t) == 4)
-        expect_equal(index.reserve({std::size_t {1} << 33}).status, status_code_t::overflow_k);
 
     // A lifted budget makes a refused batch retryable.
     ledger.byte_budget = (std::numeric_limits<std::ptrdiff_t>::max)();

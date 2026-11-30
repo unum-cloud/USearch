@@ -8,7 +8,7 @@ target_include_directories(
     usearch_cpp INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/cpp> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(usearch_cpp INTERFACE usearch::abi usearch::static)
-target_compile_features(usearch_cpp INTERFACE cxx_std_20)
+target_compile_features(usearch_cpp INTERFACE cxx_std_23)
 
 # The smoke test against the engine, linked as the C one is. It skips `usearch_setup_target`, whose SPDK archives the
 # engine's archive already carries in its interface, and takes only the warnings and sanitizers from it.
@@ -25,7 +25,7 @@ endif ()
 if (USEARCH_BUILD_TEST AND USEARCH_BUILD_STUB)
     add_executable(usearch_test_cpp_stub test.cpp)
     target_include_directories(usearch_test_cpp_stub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_features(usearch_test_cpp_stub PRIVATE cxx_std_20)
+    target_compile_features(usearch_test_cpp_stub PRIVATE cxx_std_23)
     target_link_libraries(
         usearch_test_cpp_stub PRIVATE usearch::abi usearch_static_stub fmt::fmt usearch_warnings usearch_sanitizers
     )

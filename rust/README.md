@@ -1,7 +1,8 @@
 # USearch for Rust
 
 The crate links the pre-instantiated C library and calls the stable C ABI in `c/usearch/` through `extern "C"` declarations, so no index template is instantiated in your build.
-It needs Rust 1.100 or newer, CMake 3.28 and a C++20 compiler.
+It needs Rust 1.100 or newer and a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+Building from source needs CMake 4.3, which `pip install cmake` provides where the system package is older.
 It exposes dense, sequence, shape and geospatial indexes.
 Detailed symbol documentation lives on [docs.rs](https://docs.rs/usearch).
 

@@ -12,7 +12,6 @@ env:
   ANDROID_NDK_VERSION: 30.0.16248370
   ANDROID_SDK_VERSION: 28
   EMSCRIPTEN_VERSION: 6.0.9
-  MINGW_VERSION: 12.2.0
 
 jobs:
   hooks:
@@ -98,7 +97,7 @@ jobs:
   create_windows_dll_library:
     name: Create Library for Windows ${{ matrix.arch }}
     needs: hooks
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-2025-vs2026' || 'windows-2025' }}
+    runs-on: windows-2025-vs2026
     timeout-minutes: 10
     permissions:
       contents: write
@@ -112,24 +111,13 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
 
-      - name: Set Up CMake
-        uses: jwlawson/actions-setup-cmake@v2
-
       - name: Set Up Go
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: Set Up MinGW
-        if: matrix.arch != 'arm64'
-        uses: egor-tensin/setup-mingw@v3
-        with:
-          platform: ${{ matrix.arch }}
-          version: ${{ env.MINGW_VERSION }}
-
-      - name: Set Up MSVC for ARM64
-        if: matrix.arch == 'arm64'
+      - name: Set Up MSVC
         uses: microsoft/setup-msbuild@v3
 
       - name: Get Version
@@ -139,22 +127,9 @@ jobs:
           version=$(cat VERSION)
           echo "version=$version" >> $GITHUB_OUTPUT
 
-      - name: Build Library with MinGW
-        if: matrix.arch != 'arm64'
+      - name: Build Library with MSVC
         run: |
-          cmake -DCMAKE_BUILD_TYPE=Release -DUSEARCH_BUILD_LIBRARIES=1 -DUSEARCH_DENSE_DTYPES=11 -B ./build_release
-          cmake --build ./build_release --config Release
-          mkdir pkg
-          copy .\build_release\libusearch_shared.dll pkg\
-          xcopy /E /I .\c\usearch pkg\usearch
-          xcopy /E /I .\include\usearch pkg\usearch
-          xcopy /E /I .\cpp\usearch pkg\usearch
-          tar -cf usearch_windows_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}.tar -C pkg libusearch_shared.dll usearch
-
-      - name: Build Library with MSVC for Arm64
-        if: matrix.arch == 'arm64'
-        run: |
-          cmake --preset msvc2026_arm64 -B ./build_release
+          cmake --preset msvc2026_${{ matrix.arch }} -B ./build_release
           cmake --build ./build_release --config Release --target usearch_shared
           mkdir pkg
           copy .\build_release\libusearch_shared.dll pkg\
@@ -162,6 +137,17 @@ jobs:
           xcopy /E /I .\include\usearch pkg\usearch
           xcopy /E /I .\cpp\usearch pkg\usearch
           tar -cf usearch_windows_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}.tar -C pkg libusearch_shared.dll usearch
+
+      # A generator falling back to another platform would ship a DLL under the wrong archive name.
+      - name: Verify DLL Architecture
+        shell: bash
+        run: |
+          case "${{ matrix.arch }}" in
+            x64) expected='PE32\+ .*x86-64' ;;
+            x86) expected='PE32 .*Intel 80386' ;;
+            arm64) expected='PE32\+ .*Aarch64' ;;
+          esac
+          file pkg/libusearch_shared.dll | grep -Eq "$expected"
 
       - name: Upload Archive
         shell: bash

@@ -241,7 +241,7 @@ list(APPEND usearch_cpu_definitions_ ${usearch_monoversioned_definition_})
 # CUDA fatbin or a HIP offload bundle, with @p target_'s includes and definitions; the bundle links into @p target_
 # page-aligned in a read-only section through an assembler stub, under `<name>_bundle_start` and `<name>_bundle_end`, so
 # it travels into archives too. With no codes the bundle is empty, and its devices refuse to load it. NVCC pairs with
-# `CMAKE_CUDA_HOST_COMPILER` when set, splits its optimizations across four threads per architecture while compiling the
+# `CMAKE_CUDA_HOST_COMPILER`, splits its optimizations across four threads per architecture while compiling the
 # architectures in parallel, and `CMAKE_CUDA_FLAGS` reach its pass, as `CMAKE_CUDA_FLAGS_<CONFIG>` replaces its
 # optimization levels. The device pass compiles @p source_, or the `DEVICE` source when the unit keeps its kernels
 # apart, as a dense unit does per dtype and an AMD unit must: HIP-Clang refuses a kernel's address in device code, so a
@@ -260,13 +260,10 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
     # its debug pass also takes its device compiler and assembler down to `-O0`, without `-G`'s device debug
     # information.
     if (vendor_ STREQUAL "nvidia")
-        set(host_compiler_ ${CMAKE_CXX_COMPILER})
-        if (CMAKE_CUDA_HOST_COMPILER)
-            set(host_compiler_ ${CMAKE_CUDA_HOST_COMPILER})
-        endif ()
         # NVCC's default leaves Turing and Ampere cubins uncompressed, ten times their compressed size.
-        set(device_only_ "${CUDAToolkit_NVCC_EXECUTABLE};-x;cu;--fatbin;--compress-mode=size;-ccbin;${host_compiler_}"
-                         --expt-relaxed-constexpr -split-compile=4 --threads=0
+        set(device_only_
+            "${CUDAToolkit_NVCC_EXECUTABLE};-x;cu;--fatbin;--compress-mode=size;-ccbin;${CMAKE_CUDA_HOST_COMPILER}"
+            --expt-relaxed-constexpr -split-compile=4 --threads=0
         )
         separate_arguments(device_flags_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS}")
         # CUDA 13.4's front end cannot lower `__dp4a` at `-O0`, so `cicc` keeps `-O1` even in Debug.
@@ -298,14 +295,14 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
         set(includes_ "-I$<JOIN:$<TARGET_PROPERTY:${target_},INCLUDE_DIRECTORIES>,$<SEMICOLON>-I>")
         set(definitions_ "-D$<JOIN:$<TARGET_PROPERTY:${target_},COMPILE_DEFINITIONS>,$<SEMICOLON>-D>")
         if (dependencies_only_)
-            list(APPEND dependencies_only_ -std=c++20 ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
+            list(APPEND dependencies_only_ -std=c++23 ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
                  ${device_source_}
             )
         endif ()
         add_custom_command(
             OUTPUT ${bundle_}
             ${dependencies_only_}
-            COMMAND ${device_only_} -std=c++20 ${optimization_} ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
+            COMMAND ${device_only_} -std=c++23 ${optimization_} ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
                     ${device_flags_} ${dependencies_} ${device_source_} -o ${bundle_}
             DEPENDS ${device_source_}
             DEPFILE ${bundle_}.d

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.3)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" usearch_version_name_ LIMIT_COUNT 1)
 # `project()` takes the numeric core alone, so a candidate's suffix stays in the name.
 if (NOT usearch_version_name_ MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
@@ -18,11 +18,6 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # The file runs top to bottom: the options and the settings they validate, the defaults every target is created under,
 # the header-only targets, the siblings and the other dependencies, the wiring every compiled target shares, the
 # subdirectories, and the install and export rules.
-
-# Allow CMake 3.13+ to override options when using FetchContent / add_subdirectory
-if (POLICY CMP0077)
-    cmake_policy(SET CMP0077 NEW)
-endif ()
 
 # Options
 option(USEARCH_INSTALL "Install the C ABI, the C++ SDK, both libraries and the dependency-free RAM tier"
@@ -133,9 +128,6 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # interface target, `usearch::cpp`. It links no sibling: the file set names the dependency-free RAM tier, the basic
 # graph index, its sharded index and the utilities they stand on, ten headers on the standard library alone, and it is
 # what installs. The rest of `include/` reaches the siblings, which `usearch_setup_target` hands every compiled unit.
-# Concepts are the main reason C++20 is the base language level, with `std::atomic_ref` and the
-# `<bit>` helpers close behind - and the interface target must say so, or external consumers get an unbuildable
-# contract.
 add_library(usearch_header INTERFACE)
 add_library(${PROJECT_NAME}::header ALIAS usearch_header)
 set_target_properties(usearch_header PROPERTIES EXPORT_NAME header)
@@ -161,7 +153,7 @@ target_sources(
               include/usearch/basic/ram_index.hpp
               include/usearch/basic/ram_indexes.hpp
 )
-target_compile_features(usearch_header INTERFACE cxx_std_20)
+target_compile_features(usearch_header INTERFACE cxx_std_23)
 # A media list draws its identity from `BCryptGenRandom` on Windows.
 target_link_libraries(usearch_header INTERFACE usearch_abi $<$<PLATFORM_ID:Windows>:bcrypt>)
 include(GNUInstallDirs)
@@ -185,6 +177,15 @@ endif ()
 find_package(Threads REQUIRED)
 
 include(cmake/usearch_flags.cmake)
+# NVCC hosts on CUDAHOSTCXX, else on a cached host, else on the C++ compiler, the order CMake's CUDA detection reads,
+# for NumKong's CUDA units fetched next and USearch's own alike.
+if (USEARCH_CUDA_ARCH)
+    if (NOT "$ENV{CUDAHOSTCXX}" STREQUAL "")
+        set(CMAKE_CUDA_HOST_COMPILER "$ENV{CUDAHOSTCXX}")
+    elseif (NOT CMAKE_CUDA_HOST_COMPILER)
+        set(CMAKE_CUDA_HOST_COMPILER "${CMAKE_CXX_COMPILER}")
+    endif ()
+endif ()
 include(cmake/usearch_siblings.cmake)
 # The floor lands after the siblings, so MSVC's `native` reads which capabilities NumKong found this host runs. Each
 # class unit picks its own floor and the host-tuned suites override it, so every target applies the floor itself.
@@ -256,7 +257,7 @@ function (usearch_setup_target target_)
                     $<BUILD_INTERFACE:forkunion::cpu_capabilities_compiled>
         )
     endif ()
-    set_target_properties(${target_} PROPERTIES CXX_STANDARD 20)
+    set_target_properties(${target_} PROPERTIES CXX_STANDARD 23)
 
     # Every library holds the `lib` prefix, Windows included, so one file name serves every platform.
     get_target_property(target_type_ ${target_} TYPE)

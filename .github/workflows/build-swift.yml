@@ -159,7 +159,7 @@ jobs:
     name: Build Swift Artifact Bundle for Windows ${{ matrix.arch }}
     needs: bump_version
     if: ${{ !failure() && !cancelled() }}
-    runs-on: ${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-2025' }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-2025-vs2026' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

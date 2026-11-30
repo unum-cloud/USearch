@@ -63,7 +63,7 @@ jobs:
   test_ubuntu_tsan:
     name: Test under TSan on Ubuntu
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:d229196426ec02f358ab84b845434906180cd93d9ae37987651a078b277d17bb
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:72fe32c38e24b07f517ee67f1ef127626b4b209262f07a29711640cf0f6021b2
     timeout-minutes: 60
     steps:
       - name: Checkout Repository
@@ -80,7 +80,7 @@ jobs:
   verify_models:
     name: Check Promela Models and GenMC Clients
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:c29899edae67fe85f0fa80ec3dfaa577a24e297cd4796c0fcdddda60a9010415
+    container: ghcr.io/ashvardanian/fatwheels:verify@sha256:34dafe1cd7762afaa147379dbdc24cc1b6b013b4f394f243a4132b8e9909915f
     timeout-minutes: 45
     steps:
       - name: Checkout Repository
@@ -113,6 +113,39 @@ jobs:
           cmake --build --preset relwithdebinfo
       - name: Test C and C++
         run: ctest --preset relwithdebinfo --exclude-regex '^usearch_test_cpp(_stub)?$'
+
+  # The C++23 floor: GCC 15, and Clang 21 over each standard library's own floor, libstdc++ 15 and libc++ 21.
+  test_ubuntu_floor:
+    name: Test the ${{ matrix.compiler }} Floor with ${{ matrix.stdlib }}
+    runs-on: ubuntu-26.04
+    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:72fe32c38e24b07f517ee67f1ef127626b4b209262f07a29711640cf0f6021b2
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [GCC 15, Clang 21]
+        stdlib: [libstdc++ 15, libc++ 21]
+        exclude:
+          - { compiler: GCC 15, stdlib: libc++ 21 }
+    env:
+      CC: ${{ matrix.compiler == 'GCC 15' && 'gcc-15' || 'clang-21' }}
+      CXX: ${{ matrix.compiler == 'GCC 15' && 'g++-15' || 'clang++-21' }}
+      # CMake reads CXXFLAGS into every compile and LDFLAGS into every link, so `-stdlib` reaches both.
+      CXXFLAGS: ${{ matrix.stdlib == 'libc++ 21' && '-stdlib=libc++' || '' }}
+      LDFLAGS: ${{ matrix.stdlib == 'libc++ 21' && '-stdlib=libc++' || '' }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Pull Git Submodules
+        run: git submodule update --init --recursive
+      # No preset, as the development ones name Clang, so CMake takes the row's compiler from CC and CXX alone.
+      - name: Build C/C++
+        run: |
+          cmake -B build_floor -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo -D USEARCH_BUILD_TEST=ON \
+            -D USEARCH_BUILD_LIBRARIES=ON
+          cmake --build build_floor
+      - name: Test C and C++
+        run: ctest --test-dir build_floor --output-on-failure
 
   # Linux 4.18 headers prove the kernel mirrors suffice, and the runner's newer kernel that they match.
   test_old_kernel_headers:
@@ -232,35 +265,24 @@ jobs:
           test -e build_library/libusearch_shared.so
 
   # Each machine profile compiles the shared library for one CPU class and one GPU code, compile only; the Arm ones build
-  # natively on Arm runners, where the CUDA image also exists. Clang 22 compiles the host units, as Ubuntu 24.04's GCC
-  # predates Olympus, and the family codes like `100f` need CMake 3.31, where Ubuntu 24.04 ships 3.28.
-  # Venice builds in AMD's image instead, as its preset compiles `gfx1250`.
+  # natively on Arm runners, in FatWheels' GPU image, whose Clang 22 hosts both the units and NVCC.
   build_machine_profile:
     name: Build Machine Profile ${{ matrix.preset }}
     runs-on: ${{ contains(fromJSON('["grace_hopper", "vera_rubin"]'), matrix.preset) && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
-    container: ${{ matrix.preset == 'venice_mi450' && 'rocm/dev-ubuntu-26.04:10.0.0-full' || 'nvidia/cuda:13.4.3-devel-ubuntu26.04' }}
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:9ae59d9972a418f362bee4f97c31408ca1bb09848d2b8c82ec7b1e53d9966572
     strategy:
       fail-fast: false
       matrix:
         preset: [xeon4_hopper, xeon6_blackwell, venice_mi450, grace_hopper, vera_rubin]
     steps:
-      - name: Install Toolchain
-        run: |
-          apt-get update && apt-get install -y ninja-build g++ git python3-pip curl gnupg
-          pip install --break-system-packages "cmake>=3.31"
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-22 main" \
-            > /etc/apt/sources.list.d/llvm.list
-          apt-get update && apt-get install -y clang-22 lld-22
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Compile Shared Library
         run: |
-          cmake --preset ${{ matrix.preset }} -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22 \
-            -D CMAKE_CUDA_HOST_COMPILER=clang++-22
+          cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} --parallel 2
 
   # Compile-only: one library holds both GPU vendors' kernels and links neither runtime, since each driver opens at
@@ -269,28 +291,15 @@ jobs:
     name: Build CUDA and ROCm Library without GPU Runtimes
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    container: rocm/dev-ubuntu-26.04:10.0.0-full
+    container: ghcr.io/ashvardanian/fatwheels:gpu@sha256:9ae59d9972a418f362bee4f97c31408ca1bb09848d2b8c82ec7b1e53d9966572
     steps:
-      # ROCm 10's Clang is LLVM 23, under which NVCC 13.4's front end rejects libstdc++'s `<atomic>`, so NVCC hosts
-      # on Clang 22.
-      - name: Install Toolchain
-        run: |
-          apt-get update && apt-get install -y ninja-build git curl gnupg python3-pip binutils
-          pip install --break-system-packages "cmake>=3.31"
-          curl -sSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
-          dpkg -i cuda-keyring_1.1-1_all.deb
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-22 main" \
-            > /etc/apt/sources.list.d/llvm.list
-          apt-get update && apt-get install -y clang-22 cuda-minimal-build-13-4 cuda-driver-dev-13-4
-          echo "/usr/local/cuda-13.4/bin" >> "$GITHUB_PATH"
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Compile Shared Library
         run: |
-          cmake --preset linux_cuda_rocm -D CMAKE_CUDA_HOST_COMPILER=clang++-22
+          cmake --preset linux_cuda_rocm
           cmake --build --preset linux_cuda_rocm --target usearch_shared --parallel 2
       - name: Check No GPU Runtime Is Linked
         run: |

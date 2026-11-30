@@ -48,19 +48,6 @@ static expected<reshard_report_t> ram_indexes_gather(indexes_type_& target, inde
     return reshard(std::span<indexes_type_* const> {sources}, std::span<indexes_type_* const> {targets}, executor);
 }
 
-/** No-op sibling picked when the cell cannot be compiled on this target: its serial
- *  kernels are not adapted yet, or the requested kit is absent from the build. */
-template <                                          //
-    nk_dtype_t dtype_, nk_kernel_kind_t kernel_,    //
-    typename waiter_type_ = fu::standard_yield_t,   //
-    cpu_class_t cpu_class_ = cpu_class_t::serial_k, //
-    template <typename> class atomic_ref_ = fu::standard_atomic_ref>
-static case_result_t test_ram_indexes_configuration(u64_t) {
-    if constexpr (!a_quads_supported_kernel<kernel_, typename nk::type_for<dtype_>::type, nk_cap_serial_k>)
-        return case_result_t::skipped(needs_serial_kernels_k);
-    else return case_result_t::skipped(needs_kit_target_k);
-}
-
 /**
  *  @brief An insertion arriving while a gather into the index runs answers @c contended_k and
  *      places nothing, and a gather meeting a batch in flight answers the same and leaves the
@@ -1111,53 +1098,59 @@ static void test_ram_indexes_hints(u64_t seed) {
     expect_true(held == std::byte {1});
 }
 
+/** The sharded dense cell of one dtype, kernel and CPU class, skipped where this target cannot
+ *  compile it: its serial kernels are not adapted yet, or the build lacks the requested kit. */
 template <                                          //
     nk_dtype_t dtype_, nk_kernel_kind_t kernel_,    //
     typename waiter_type_ = fu::standard_yield_t,   //
     cpu_class_t cpu_class_ = cpu_class_t::serial_k, //
     template <typename> class atomic_ref_ = fu::standard_atomic_ref>
-    requires a_testable_dense_cell<dtype_, kernel_, numkong_capabilities_of(cpu_class_)>
 static case_result_t test_ram_indexes_configuration(u64_t seed) {
+    if constexpr (!a_quads_supported_kernel<kernel_, typename nk::type_for<dtype_>::type, nk_cap_serial_k>)
+        return case_result_t::skipped(needs_serial_kernels_k);
+    else if constexpr (!a_compiled_dense_cell<dtype_, numkong_capabilities_of(cpu_class_)>)
+        return case_result_t::skipped(needs_kit_target_k);
+    else {
+        using indexes_t = ram_indexes_for<dtype_, cpu_class_, waiter_type_, atomic_ref_>;
+        if (!dense_cell_admitted<numkong_capabilities_of(cpu_class_), atomic_ref_>())
+            return case_result_t::skipped(needs_capabilities_k);
 
-    using indexes_t = ram_indexes_for<dtype_, cpu_class_, waiter_type_, atomic_ref_>;
-    if (!dense_cell_admitted<numkong_capabilities_of(cpu_class_), atomic_ref_>())
-        return case_result_t::skipped(needs_capabilities_k);
-
-    // The suite is composed here, not reflected: every call below is a capability claim
-    // this sharded, executor-driven category makes about itself.
-    test_dense_indexes_guards<indexes_t, kernel_>(seed);
-    test_dense_indexes_duplicate_keys<indexes_t, kernel_>(seed);
-    dense_expect_duplicates_build<indexes_t, kernel_>(seed);
-    test_dense_indexes_save_load<indexes_t, kernel_>(seed);
-    test_dense_indexes_part_load<indexes_t, kernel_>(seed);
-    test_dense_indexes_pooled_save<indexes_t, kernel_>(seed);
-    test_dense_indexes_buffer_round_trip<indexes_t, kernel_>(seed);
-    test_dense_indexes_cancelled_load<indexes_t, kernel_>(seed);
-    test_dense_indexes_concurrent_add<indexes_t, kernel_>(seed);
-    test_dense_indexes_search_race<indexes_t, kernel_>(seed);
-    test_dense_indexes_scan<indexes_t, kernel_>(seed);
-    test_dense_indexes_arena_growth<indexes_t, kernel_>(seed);
-    test_dense_indexes_refine<indexes_t, kernel_>(seed);
-    test_dense_indexes_gather<indexes_t, kernel_>(seed);
-    test_dense_indexes_gather_many<indexes_t, kernel_>(seed);
-    test_ram_indexes_gather_refusals<indexes_t, kernel_>(seed);
-    test_ram_indexes_abandoned_plan<indexes_t, kernel_>(seed);
-    test_ram_indexes_wide_executor<indexes_t, kernel_>(seed);
-    test_ram_indexes_sample<indexes_t, kernel_>(seed);
-    test_ram_indexes_generations<indexes_t, kernel_>(seed);
-    test_ram_indexes_recut<indexes_t, kernel_>(seed);
-    test_ram_indexes_clear_race<indexes_t, kernel_>(seed);
-    test_dense_indexes_cut<indexes_t, kernel_>(seed);
-    test_dense_indexes_growth<indexes_t, kernel_>(seed);
-    test_dense_indexes_products<indexes_t, kernel_>(seed);
-    test_dense_indexes_indexer_search<indexes_t, kernel_>(seed);
-    test_dense_indexes_maxsim<indexes_t, kernel_>(seed);
-    test_dense_indexes_attend<indexes_t, kernel_>(seed);
-    test_ram_indexes_filtered_algebra<indexes_t, kernel_>(seed);
-    test_ram_indexes_maxsim_spanning<indexes_t, kernel_>(seed);
-    test_ram_indexes_exact_scans<indexes_t, kernel_>(seed);
-    test_ram_indexes_hints<indexes_t, kernel_>(seed);
-    return {};
+        // The suite is composed here, not reflected: every call below is a capability claim
+        // this sharded, executor-driven category makes about itself.
+        test_dense_indexes_guards<indexes_t, kernel_>(seed);
+        test_dense_indexes_duplicate_keys<indexes_t, kernel_>(seed);
+        dense_expect_duplicates_build<indexes_t, kernel_>(seed);
+        test_dense_indexes_save_load<indexes_t, kernel_>(seed);
+        test_dense_indexes_part_load<indexes_t, kernel_>(seed);
+        test_dense_indexes_pooled_save<indexes_t, kernel_>(seed);
+        test_dense_indexes_buffer_round_trip<indexes_t, kernel_>(seed);
+        test_dense_indexes_cancelled_load<indexes_t, kernel_>(seed);
+        test_dense_indexes_concurrent_add<indexes_t, kernel_>(seed);
+        test_dense_indexes_search_race<indexes_t, kernel_>(seed);
+        test_dense_indexes_scan<indexes_t, kernel_>(seed);
+        test_dense_indexes_arena_growth<indexes_t, kernel_>(seed);
+        test_dense_indexes_refine<indexes_t, kernel_>(seed);
+        test_dense_indexes_gather<indexes_t, kernel_>(seed);
+        test_dense_indexes_gather_many<indexes_t, kernel_>(seed);
+        test_ram_indexes_gather_refusals<indexes_t, kernel_>(seed);
+        test_ram_indexes_abandoned_plan<indexes_t, kernel_>(seed);
+        test_ram_indexes_wide_executor<indexes_t, kernel_>(seed);
+        test_ram_indexes_sample<indexes_t, kernel_>(seed);
+        test_ram_indexes_generations<indexes_t, kernel_>(seed);
+        test_ram_indexes_recut<indexes_t, kernel_>(seed);
+        test_ram_indexes_clear_race<indexes_t, kernel_>(seed);
+        test_dense_indexes_cut<indexes_t, kernel_>(seed);
+        test_dense_indexes_growth<indexes_t, kernel_>(seed);
+        test_dense_indexes_products<indexes_t, kernel_>(seed);
+        test_dense_indexes_indexer_search<indexes_t, kernel_>(seed);
+        test_dense_indexes_maxsim<indexes_t, kernel_>(seed);
+        test_dense_indexes_attend<indexes_t, kernel_>(seed);
+        test_ram_indexes_filtered_algebra<indexes_t, kernel_>(seed);
+        test_ram_indexes_maxsim_spanning<indexes_t, kernel_>(seed);
+        test_ram_indexes_exact_scans<indexes_t, kernel_>(seed);
+        test_ram_indexes_hints<indexes_t, kernel_>(seed);
+        return {};
+    }
 }
 
 /** The recut of rows whose norms spread alone over shards the kits of @p cpu_class_ serve, skipped

@@ -5,6 +5,10 @@
  *  @brief Vector Search helper structures and types
  */
 #pragma once
+#if !(__cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG > 202002L))
+#error "USearch requires C++23 or later"
+#endif
+
 #include <cassert> // `assert` on the `to_span` and `compact_neighbors` contracts
 #include <cstddef> // `std::byte`
 #include <cstdint> // `std::uint32_t`, `std::uint64_t`

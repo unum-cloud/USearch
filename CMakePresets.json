@@ -1,15 +1,15 @@
 {
   "version": 6,
   "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 28,
+    "major": 4,
+    "minor": 3,
     "patch": 0
   },
   "configurePresets": [
     {
       "name": "base",
       "hidden": true,
-      "description": "Ninja, a build tree named after the preset, and a compilation database for the language server. No compiler is pinned here: the developer presets inherit `clang`, and CI rows override with -D CMAKE_CXX_COMPILER. Export CMAKE_C_COMPILER_LAUNCHER, CMAKE_CXX_COMPILER_LAUNCHER and CMAKE_CUDA_COMPILER_LAUNCHER, like `ccache`, to cache objects.",
+      "description": "Ninja, a build tree named after the preset, and a compilation database for the language server. No compiler is pinned here: the developer presets inherit `clang`, and CI rows pick theirs through CC and CXX. Export CMAKE_C_COMPILER_LAUNCHER, CMAKE_CXX_COMPILER_LAUNCHER and CMAKE_CUDA_COMPILER_LAUNCHER, like `ccache`, to cache objects.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build_${presetName}",
       "cacheVariables": {
@@ -124,7 +124,6 @@
       "displayName": "CUDA Check - fastest compile cycle with the `.cu` units",
       "description": "Same as `check`, plus the `.cu` units, with `cicc` and `ptxas` at `-O0` too, since optimizing each class unit's kernels is what dominates their build.",
       "cacheVariables": {
-        "CMAKE_CUDA_HOST_COMPILER": "clang++",
         "USEARCH_CUDA_ARCH": "native"
       }
     },
@@ -212,7 +211,6 @@
         "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
         "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
         "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O2 -lineinfo -DNDEBUG",
-        "CMAKE_CUDA_HOST_COMPILER": "clang++",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_BENCH": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -246,13 +244,13 @@
       "hidden": true,
       "inherits": [
         "base",
-        "linux",
-        "llvm"
+        "linux"
       ],
-      "description": "One machine: its CPU floor, every kernel-library capability spelled as 1 or 0, and its one GPU code.",
+      "description": "One machine: its CPU floor, every kernel-library capability spelled as 1 or 0, and its one GPU code. It names no compiler, so CC, CXX and CUDAHOSTCXX pick them, and links through `lld`.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_CUDA_HOST_COMPILER": "clang++",
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fuse-ld=lld",
         "USEARCH_BUILD_TEST": "OFF",
         "USEARCH_BUILD_BENCH": "OFF",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -361,7 +359,7 @@
       "name": "vera_rubin",
       "inherits": "machine",
       "displayName": "Vera with Rubin - compile only",
-      "description": "Olympus cores need Clang 22 or GCC 15 and CUDA 13.4 names no Rubin code, so it compiles 100f; WFET is on, as no compiler macro reports it, and SVE off, as on Grace.",
+      "description": "Olympus cores need Clang 22 or GCC 15 and CUDA 13.5 names no Rubin code, so it compiles 100f; WFET is on, as no compiler macro reports it, and SVE off, as on Grace.",
       "cacheVariables": {
         "USEARCH_MARCH": "olympus",
         "USEARCH_CUDA_ARCH": "100f",
@@ -460,7 +458,7 @@
         "linux"
       ],
       "displayName": "Linux CUDA and ROCm - the C library with both GPU vendors",
-      "description": "ROCm's Clang compiles every host unit and the AMD code objects, and NVCC hosts on it for the NVIDIA bundles, into one library that links neither vendor's runtime. One code per vendor, compile only.",
+      "description": "ROCm's Clang compiles every host unit and the AMD code objects, and NVCC hosts on `CUDAHOSTCXX` for the NVIDIA bundles, into one library that links neither vendor's runtime. One code per vendor, compile only.",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "/opt/rocm/llvm/bin/clang",
         "CMAKE_CXX_COMPILER": "/opt/rocm/llvm/bin/clang++",
@@ -604,6 +602,20 @@
       ],
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
+      "cacheVariables": {
+        "USEARCH_BUILD_TEST": "ON",
+        "USEARCH_BUILD_LIBRARIES": "ON",
+        "USEARCH_DENSE_DTYPES": "11"
+      }
+    },
+    {
+      "name": "msvc2026_x86",
+      "inherits": [
+        "base",
+        "windows"
+      ],
+      "generator": "Visual Studio 18 2026",
+      "architecture": "Win32",
       "cacheVariables": {
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",

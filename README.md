@@ -42,7 +42,7 @@ x86 • Arm • RISC-V • WebAssembly • CUDA • ROCm • Metal
 
 USearch is an open-source proximity-graph index for nearest-neighbor search over dense vectors, sequences, shapes & geospatial sets.
 The same graph serves as a sparse operand, folding sparse matrix products, MaxSim scoring & softmax attention into its traversal, and one checkpoint opens in RAM, VRAM or on NVMe without being rewritten.
-Its core is a header-only C++ 20 library with no external dependencies, a commitment to lightweight systems.
+Its core is a header-only C++ 23 library with no external dependencies, a commitment to lightweight systems.
 [ClickHouse][clickhouse-code], [DuckDB][duckdb-docs], [ScyllaDB](https://github.com/scylladb/vector-store) & [YugabyteDB][yugabyte-code] embed it for vector search.
 
 - ✅ __One Vector Index, Three Goals__ - Search, Sparse Matrix Multiplications, & Flash Attention folded into the graph walk.
@@ -388,7 +388,7 @@ The C++ core also exposes lower-level kits & custom folds, & each binding's guid
 
 ```bash
 usearch/
-├── include/usearch/  the header-only C++ 20 engine, one folder per layer & modality
+├── include/usearch/  the header-only C++ 23 engine, one folder per layer & modality
 │   ├── utilities/    devices, shards, walks, buffers, sorts & the SafeGraphs format
 │   ├── basic/        the reference graph index the other three modalities instantiate
 │   ├── dense/        dense vectors in RAM, on NVMe & on NVIDIA, AMD & Apple GPUs

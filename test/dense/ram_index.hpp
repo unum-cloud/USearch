@@ -579,77 +579,71 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     expect_equal(ledger.live_bytes, 0);
 }
 
-/** No-op sibling picked when the cell cannot be compiled on this target: its serial
- *  kernels are not adapted yet, or the requested kit is absent from the build. */
+/** The dense cell of one dtype, kernel and capability ceiling, skipped where this target cannot
+ *  compile it: its serial kernels are not adapted yet, or the build lacks the requested kit. */
 template <                                        //
     nk_dtype_t dtype_, nk_kernel_kind_t kernel_,  //
     typename waiter_type_ = fu::standard_yield_t, //
     nk_capability_t caps_ = nk_cap_serial_k,      //
     template <typename> class atomic_ref_ = fu::standard_atomic_ref>
-static case_result_t test_ram_index_configuration(u64_t) {
+static case_result_t test_ram_index_configuration(u64_t seed) {
     if constexpr (!a_quads_supported_kernel<kernel_, typename nk::type_for<dtype_>::type, nk_cap_serial_k>)
         return case_result_t::skipped(needs_serial_kernels_k);
-    else return case_result_t::skipped(needs_kit_target_k);
-}
+    else if constexpr (!a_compiled_dense_cell<dtype_, caps_>) return case_result_t::skipped(needs_kit_target_k);
+    else {
+        using index_t =
+            ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+                      typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+                      typename elementwise_ladder<caps_>::kit_t,
+                      typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
+                      typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_, dummy_cache_hints_t,
+                      counting_allocator_t, counting_allocator_t, std::allocator<byte_t>>;
 
-template <                                        //
-    nk_dtype_t dtype_, nk_kernel_kind_t kernel_,  //
-    typename waiter_type_ = fu::standard_yield_t, //
-    nk_capability_t caps_ = nk_cap_serial_k,      //
-    template <typename> class atomic_ref_ = fu::standard_atomic_ref>
-    requires a_testable_dense_cell<dtype_, kernel_, caps_>
-static case_result_t test_ram_index_configuration(u64_t seed) {
+        if (!dense_cell_admitted<caps_, atomic_ref_>()) return case_result_t::skipped(needs_capabilities_k);
 
-    using index_t = ram_index<typename quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                              typename tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                              typename elementwise_ladder<caps_>::kit_t,
-                              typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
-                              typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_,
-                              dummy_cache_hints_t, counting_allocator_t, counting_allocator_t, std::allocator<byte_t>>;
+        using geometry_t = typename index_t::geometry_t;
+        using scalar_t = typename index_t::scalar_t;
+        auto make_index =
+            [](allocation_ledger_t& ledger,
+               geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_values_k), connectivity_16_k}) {
+                return std::unique_ptr<index_t>(new (std::nothrow) index_t(
+                    kernel_, geometry, counting_allocator_t(ledger), counting_allocator_t(ledger)));
+            };
 
-    if (!dense_cell_admitted<caps_, atomic_ref_>()) return case_result_t::skipped(needs_capabilities_k);
-
-    using geometry_t = typename index_t::geometry_t;
-    using scalar_t = typename index_t::scalar_t;
-    auto make_index = [](allocation_ledger_t& ledger,
-                         geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_values_k), connectivity_16_k}) {
-        return std::unique_ptr<index_t>(
-            new (std::nothrow) index_t(kernel_, geometry, counting_allocator_t(ledger), counting_allocator_t(ledger)));
-    };
-
-    test_ram_index_keys<index_t, kernel_>(make_index, seed);
-    test_dense_guards<index_t>(make_index, seed);
-    test_dense_three_vectors<index_t, kernel_>(make_index, seed);
-    test_dense_growth_and_recall<index_t, kernel_>(make_index, seed);
-    test_dense_refine_settles<index_t, kernel_>(make_index, seed);
-    test_dense_duplicate_basin<index_t, kernel_>(make_index, seed);
-    test_dense_health_audits<index_t, kernel_>(make_index, seed);
-    test_ram_index_audit_components<index_t>(make_index, seed);
-    test_ram_index_rounds<index_t, kernel_>(make_index, seed);
-    test_dense_heal_islands<index_t>(make_index, seed);
-    test_dense_round_in_place<index_t, kernel_>(make_index, seed);
-    test_dense_cut<index_t, kernel_>(make_index, seed);
-    test_dense_predicated_search<index_t, kernel_>(make_index, seed);
-    test_dense_scan<index_t, kernel_>(make_index, seed);
-    test_dense_multiply<index_t, kernel_>(make_index, seed);
-    test_dense_attend<index_t, kernel_>(make_index, seed);
-    test_dense_indexer_search<index_t, kernel_>(make_index, seed);
-    test_dense_save_load_round_trip<index_t, kernel_>(make_index, seed);
-    test_dense_load_hostile<index_t, kernel_>(make_index, seed);
-    test_dense_load_append<index_t, kernel_>(make_index, seed);
-    test_dense_concurrent_build<index_t, kernel_>(make_index, seed);
-    test_dense_concurrent_search<index_t, kernel_>(make_index, seed);
-    test_dense_save_race<index_t, kernel_>(make_index, seed);
-    test_dense_immutable_parity<index_t, kernel_>(make_index, seed);
-    using concurrent_cursor_t = ram_cursor<index_t, synchronization_t::concurrent_k, //
-                                           counting_allocator_t>;
-    using immutable_cursor_t = ram_cursor<index_t, synchronization_t::immutable_k, //
-                                          counting_allocator_t>;
-    test_dense_cursor<index_t, concurrent_cursor_t, immutable_cursor_t>(make_index, seed);
-    test_dense_allocation_budget<index_t, kernel_>(make_index, seed);
-    test_dense_frontier_shedding<index_t>(make_index, seed);
-    test_dense_overflow_race<index_t>(make_index, seed);
-    return {};
+        test_ram_index_keys<index_t, kernel_>(make_index, seed);
+        test_dense_guards<index_t>(make_index, seed);
+        test_dense_three_vectors<index_t, kernel_>(make_index, seed);
+        test_dense_growth_and_recall<index_t, kernel_>(make_index, seed);
+        test_dense_refine_settles<index_t, kernel_>(make_index, seed);
+        test_dense_duplicate_basin<index_t, kernel_>(make_index, seed);
+        test_dense_health_audits<index_t, kernel_>(make_index, seed);
+        test_ram_index_audit_components<index_t>(make_index, seed);
+        test_ram_index_rounds<index_t, kernel_>(make_index, seed);
+        test_dense_heal_islands<index_t>(make_index, seed);
+        test_dense_round_in_place<index_t, kernel_>(make_index, seed);
+        test_dense_cut<index_t, kernel_>(make_index, seed);
+        test_dense_predicated_search<index_t, kernel_>(make_index, seed);
+        test_dense_scan<index_t, kernel_>(make_index, seed);
+        test_dense_multiply<index_t, kernel_>(make_index, seed);
+        test_dense_attend<index_t, kernel_>(make_index, seed);
+        test_dense_indexer_search<index_t, kernel_>(make_index, seed);
+        test_dense_save_load_round_trip<index_t, kernel_>(make_index, seed);
+        test_dense_load_hostile<index_t, kernel_>(make_index, seed);
+        test_dense_load_append<index_t, kernel_>(make_index, seed);
+        test_dense_concurrent_build<index_t, kernel_>(make_index, seed);
+        test_dense_concurrent_search<index_t, kernel_>(make_index, seed);
+        test_dense_save_race<index_t, kernel_>(make_index, seed);
+        test_dense_immutable_parity<index_t, kernel_>(make_index, seed);
+        using concurrent_cursor_t = ram_cursor<index_t, synchronization_t::concurrent_k, //
+                                               counting_allocator_t>;
+        using immutable_cursor_t = ram_cursor<index_t, synchronization_t::immutable_k, //
+                                              counting_allocator_t>;
+        test_dense_cursor<index_t, concurrent_cursor_t, immutable_cursor_t>(make_index, seed);
+        test_dense_allocation_budget<index_t, kernel_>(make_index, seed);
+        test_dense_frontier_shedding<index_t>(make_index, seed);
+        test_dense_overflow_race<index_t>(make_index, seed);
+        return {};
+    }
 }
 
 /** The starved cell: the same index over ledgered traversal scratch, so a refused re-table

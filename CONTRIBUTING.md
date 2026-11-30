@@ -25,10 +25,12 @@ The repository holds its own hooks, gating each staged file against the formatte
 git config core.hooksPath .githooks
 ```
 
-## C++ 20 & C 99
+## C++ 23 & C 99
 
 Our primary C++ implementation uses CMake for builds.
-The headers need C++20, the C interface in `c/usearch/*.h` stays C99, and the Python and JavaScript glue around it compiles as C11.
+The headers need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+Building from source needs CMake 4.3, which `pip install cmake` provides where the system package is older.
+The C interface in `c/usearch/*.h` stays C99, and the Python and JavaScript glue around it compiles as C11.
 If this is your first experience with CMake, use the following commands to get started:
 
 ```sh
@@ -72,9 +74,9 @@ ctest --preset release            # runs the suites
 ```
 
 Every preset writes into `build_<preset name>` and exports a `compile_commands.json` for the language server.
-The development ones build with LLVM through Ninja and link with `lld`; `tsan` uses GCC, and CI rows override the compiler with `-D CMAKE_CXX_COMPILER`.
+The development ones build with LLVM through Ninja and link with `lld`; `tsan` uses GCC, and CI rows pick their compiler once, through `CC` and `CXX`.
 `check` compiles every suite at `-O0` with warnings as errors.
-The rest match CI: `library` for the C library alone, `linux_arm64`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_arm64`.
+The rest match CI: `library` for the C library alone, `linux_arm64`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
 Three of them are about GPUs: `cuda` compiles the CUDA suites for the host GPU alone, which is the fastest way to iterate and the tree the repo's `.clangd` reads, while `cuda_release` emits a fat binary spanning every architecture through both Blackwell lines; `rocm` and `metal` do the same for AMD and Apple.
 `xeon4_hopper`, `xeon6_blackwell`, `grace_hopper` and `vera_rubin` compile the C library for one machine alone: its CPU through `USEARCH_MARCH` in a monoversioned build, `USEARCH_MULTIVERSIONED=OFF`, and its one GPU code through `USEARCH_CUDA_ARCH`.
 `cuda_trace` adds `-ftime-trace`, dropping a profile beside every object for when a translation unit starts dominating the build.
@@ -88,17 +90,16 @@ Machine-specific overrides - a different compiler, `ccache`, a CUDA toolkit outs
             "name": "cuda_local",
             "inherits": "cuda",
             "binaryDir": "${sourceDir}/build_cuda",
+            "environment": {
+                "CUDAHOSTCXX": "clang++-22"
+            },
             "cacheVariables": {
-                "CMAKE_CUDA_HOST_COMPILER": "/usr/bin/g++-14",
                 "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
             }
         }
     ]
 }
 ```
-
-The CUDA presets need CMake 3.31 or newer - the release that learned the Blackwell architectures - while the CPU-only build stays on the 3.28 floor.
-Ubuntu's own package predates the former, so [Kitware's repository](https://apt.kitware.com) is the way to get it.
 
 The CMakeLists.txt file has a number of options you can pass:
 
@@ -126,6 +127,7 @@ The CMakeLists.txt file has a number of options you can pass:
     Hopper's `wgmma` and datacenter Blackwell's `tcgen05` need family codes, so their classes hold the `90a` and `100f` cubins instead.
     A native or named code compiles as SASS alone, with no PTX.
     NVCC compiles only device code, into fatbins the binaries embed; nothing links `libcuda` or the CUDA runtime, as the library opens the driver at first use.
+    Outside the FatWheels images, export `CUDAHOSTCXX` once to pick NVCC's host compiler.
     A NumKong GPU tier turns on in the CUDA tests only when every code runs it, so the release set exercises the Ampere one; iterate on one GPU with its family code, like `100f`, to test that generation's kits.
   - `USEARCH_ROCM_ARCH` - the AMD processor: `all` for gfx942, gfx950, gfx1250 and gfx1251, `native` for those `rocm_agent_enumerator` lists, or one like `gfx942`; each class embeds a code object per resolved processor it runs on, and a class with none does not exist.
   - `USEARCH_METAL_ARCH` - the Apple family: `all` for the `apple7`, `apple9` and `apple10` classes, or one of them, as Metal compiles the kernels on the device.
@@ -1351,6 +1353,12 @@ It builds the Swift binaries for that version, stamps every version site and the
 `.github/scripts/check-release.sh` then checks that commit, even in a clone where `core.hooksPath` is unset, before the script tags it and pushes both.
 Then it publishes the GitHub release with the binaries attached, marking `X.Y.Z-rc.N` candidates as prereleases.
 Publishing starts every `release-<binding>.yml` at once, and each runs `check-release.sh` before it builds anything, so each registry trusts only its own binding's file.
+
+## Continuous Integration
+
+CI rows run inside the FatWheels images, pinned by digest, which carry every toolchain: see FatWheels' Scope for the vocabulary.
+A row chooses its compiler once, through the image default or `CC` and `CXX`, and never installs a compiler, edits `PATH` or `LD_LIBRARY_PATH` for one, or repeats it as `-D CMAKE_*_COMPILER`.
+This project's own dependencies, such as liburing, SPDK and jemalloc, install in its CI or vendor in its build, never in an image.
 
 ## Working on Sub-Modules
 

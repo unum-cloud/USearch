@@ -12,6 +12,9 @@
  *  during one call, so no fault ever unwinds through the library.
  */
 #pragma once
+#if !(__cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG > 202002L))
+#error "USearch requires C++23 or later"
+#endif
 
 #include <cassert> // `assert`
 #include <cstddef> // `std::size_t`, `std::ptrdiff_t`

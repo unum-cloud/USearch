@@ -79,7 +79,7 @@ Issues = "https://github.com/unum-cloud/USearch/issues"
 build-dir = "build_python/{wheel_tag}"
 build.targets = ["usearch_python"]
 install.components = ["usearch_python"]
-cmake.version = ">=3.28"
+cmake.version = ">=4.3"
 minimum-version = "build-system.requires"
 wheel.packages = ["python/usearch"]
 

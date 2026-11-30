@@ -11,7 +11,7 @@ abstract: >-
   sequences, shapes and geospatial sets. The same graph serves as a sparse operand, folding sparse
   matrix products, late-interaction MaxSim scoring and softmax attention into its traversal, and
   one checkpoint opens in RAM, on NVMe drives, or in the VRAM of NVIDIA, AMD and Apple GPUs without
-  being rewritten. Its core is a header-only C++ 20 library with no external dependencies, and
+  being rewritten. Its core is a header-only C++ 23 library with no external dependencies, and
   ClickHouse, DuckDB, ScyllaDB and YugabyteDB embed it for vector search.
 keywords:
   - nearest-neighbor search

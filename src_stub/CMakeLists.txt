@@ -35,7 +35,7 @@ foreach (target_ usearch_shared_stub usearch_static_stub)
         ${target_}
         PROPERTIES PREFIX "lib"
                    POSITION_INDEPENDENT_CODE ON
-                   CXX_STANDARD 20
+                   CXX_STANDARD 23
                    CXX_STANDARD_REQUIRED ON
                    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stub"
                    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stub"

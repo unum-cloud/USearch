@@ -61,16 +61,6 @@ elseif (USEARCH_CUDA_ARCH)
     message(FATAL_ERROR "USEARCH_CUDA_ARCH takes all, native or one code like 100f, not `${USEARCH_CUDA_ARCH}`")
 endif ()
 
-# Three-digit "a" & "f" entries are only understood from CMake 3.31 onward, while the CPU-only build stays on the 3.28
-# floor that stock Ubuntu 24.04 ships. The floor follows the codes actually asked for, so a single-code build on a
-# distribution CMake is never refused for a capability it does not use.
-if (CMAKE_VERSION VERSION_LESS 3.31 AND usearch_cuda_architectures_ MATCHES "1[0-9][0-9][af]")
-    message(
-        FATAL_ERROR
-            "USEARCH_CUDA_ARCH resolves to \"${usearch_cuda_architectures_}\", with a three-digit \"a\" or \"f\" code, which needs CMake 3.31 or newer, found ${CMAKE_VERSION} - name a plain code instead"
-    )
-endif ()
-
 # The AMD units embed one code object per resolved processor of their class, and the CDNA3 floor also for CDNA4, which
 # keeps every instruction its kits use; CDNA5 drops `v_dot4_i32_i8` and `v_dot2_f32_f16`, so only its own unit runs it.
 # `all` is gfx942 for CDNA3, gfx950 for CDNA4 and gfx1250 and gfx1251 for CDNA5, and `native` the processors
@@ -105,7 +95,7 @@ endif ()
 # NVCC is only a device compiler here, so the toolkit is found for its paths alone, and every NVIDIA and AMD unit links
 # its device bundle through an assembler stub. Both serve every directory below, which inherits them.
 if (USEARCH_CUDA_ARCH)
-    find_package(CUDAToolkit 13 REQUIRED)
+    find_package(CUDAToolkit 13.5 REQUIRED)
 endif ()
 if (USEARCH_CUDA_ARCH OR USEARCH_ROCM_ARCH)
     enable_language(ASM)
