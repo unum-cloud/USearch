@@ -625,17 +625,17 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
     for (std::size_t query = 0; query != queries_count && held(); ++query) {
         std::vector<sz_size_t> found;
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
-            node_id_type_ const id = ids(query, rank);
+            node_id_type_ const id = ids[query, rank];
             if (id == (std::numeric_limits<node_id_type_>::max)()) break;
             // The candidates keep 31 bits of a float, so containment's fixed point loses a
             // mantissa bit more on the device.
-            f32_t const distance = distances(query, rank);
+            f32_t const distance = distances[query, rank];
             if (!expect_true(id < count)) break;
-            distance_errors.add(distance, static_cast<f32_t>(exact(query, id)));
-            expect_true(found.empty() || found.back() <= exact(query, id));
+            distance_errors.add(distance, static_cast<f32_t>(exact[query, id]));
+            expect_true(found.empty() || found.back() <= exact[query, id]);
             auto const [stored_key, key_status] = vram_index.key_of(id);
             expect_true(succeeded(key_status) && stored_key == keys[id]);
-            found.push_back(exact(query, id));
+            found.push_back(exact[query, id]);
         }
         expect_equal(found.size(), wanted_k);
         vram_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
@@ -660,7 +660,7 @@ template <typename cells_type_>
 struct sequence_vram_shards {
     using index_t = typename cells_type_::template index_t<usearch_sequence_metric_protein_alignment_k, u32_t>;
 
-    std::unique_ptr<index_t> operator()(int device) const noexcept {
+    static std::unique_ptr<index_t> operator()(int device) noexcept {
         std::unique_ptr<index_t> shard(new (std::nothrow) index_t {cells_type_::storage(device)});
         if (shard) configure_cell<usearch_sequence_metric_protein_alignment_k>(*shard);
         return shard;
@@ -770,7 +770,7 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
     for (std::size_t query = 0; query != recall_samples_k; ++query) {
         std::vector<sz_size_t> found;
         for (std::size_t rank = 0; rank != counts[query]; ++rank)
-            found.push_back(static_cast<sz_size_t>(found_distances(query, rank)));
+            found.push_back(static_cast<sz_size_t>(found_distances[query, rank]));
         sharded_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
     }
 
@@ -791,8 +791,8 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
     std::size_t single_matched = 0;
     for (std::size_t query = 0; query != recall_samples_k; ++query) {
         std::vector<sz_size_t> found;
-        for (std::size_t rank = 0; rank != wanted_k && ids(query, rank) != (std::numeric_limits<u32_t>::max)(); ++rank)
-            found.push_back(static_cast<sz_size_t>(found_distances(query, rank)));
+        for (std::size_t rank = 0; rank != wanted_k && ids[query, rank] != (std::numeric_limits<u32_t>::max)(); ++rank)
+            found.push_back(static_cast<sz_size_t>(found_distances[query, rank]));
         single_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
     }
     expect_true(sharded_matched + recall_margin_k * recall_samples_k * wanted_k >= single_matched);

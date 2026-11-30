@@ -252,7 +252,7 @@ inline void sample_gauss_newton(f32_t const* references, f32_t const* distances,
 /** A callback that ignores every node, spelling the callbacks @ref a_sample_source checks. */
 struct ignore_nodes_t {
     template <typename node_id_type_>
-    void operator()(shard_node<node_id_type_>) const noexcept {}
+    static void operator()(shard_node<node_id_type_>) noexcept {}
 };
 
 /**

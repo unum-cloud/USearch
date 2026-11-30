@@ -27,6 +27,7 @@
 #include <concepts>    // `std::same_as`, `std::convertible_to` - the stream and executor concepts
 #include <span>        // `std::span` - the listing written
 #include <type_traits> // `std::is_enum_v`, `std::is_same_v` - a kernel symbol's arguments
+#include <utility>     // `std::to_underlying` - a kernel symbol's enum arguments
 #include <variant>     // `std::variant`, `std::monostate` - one alternative per vendor
 
 #include <numkong/types.h> // `nk_dtype_t` - a kernel symbol's dtype argument
@@ -579,8 +580,7 @@ void append_itanium_argument(vram_kernel_symbol_t& symbol, argument_type_ argume
     else if constexpr (std::is_enum_v<argument_type_>) {
         symbol.append("L");
         symbol.append(kernel_enum_mangling(argument));
-        symbol.append_value(
-            static_cast<unsigned long long>(static_cast<std::underlying_type_t<argument_type_>>(argument)));
+        symbol.append_value(static_cast<unsigned long long>(std::to_underlying(argument)));
         symbol.append("E");
     }
     else {

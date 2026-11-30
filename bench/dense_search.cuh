@@ -266,8 +266,8 @@ struct bench_indexer_heads {
     /** The stored heads of queries @b [first,first+queries), as the search verbs take them. */
     indexer_heads<scalar_type_> rows(std::size_t first, std::size_t queries) const noexcept {
         nk::matrix_view<scalar_type_> const stored {heads.data(), widened_heads.extent(0), widened_heads.extent(1)};
-        return {stored(nk::range(first * count(), (first + queries) * count()), nk::slice),
-                weights(nk::range(first, first + queries), nk::slice)};
+        return {stored[nk::range(first * count(), (first + queries) * count()), nk::slice],
+                weights[nk::range(first, first + queries), nk::slice]};
     }
 };
 
@@ -327,7 +327,7 @@ bool open_indexer_heads(index_type_ const& index, streamed_dataset_type_ const& 
             for (std::size_t head = 0; head != heads.count(); ++head)
                 for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
                     navigation[query * dimensions + dimension] +=
-                        heads.weights(query, head) * heads.widened_heads(query * heads.count() + head, dimension);
+                        heads.weights[query, head] * heads.widened_heads[query * heads.count() + head, dimension];
         heads.navigation = stage_widened<scalar_t>(std::move(navigation), streamed.scale);
     }
     f32_t const* const widened = heads.widened_heads.data();

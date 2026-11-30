@@ -439,11 +439,11 @@ static bool match_dense_rows(punned_dense_index<residency_> punned, usearch_exec
                     search_config_t chunk_config, std::size_t resolved, std::size_t taking) noexcept {
         std::size_t const first = resolved / rows_per_query, matched = taking / rows_per_query;
         nk::range_t const chunk_range = nk::range(first, first + matched);
-        ranked_matches_span_t const matches {keys(chunk_range, nk::slice), scores(chunk_range, nk::slice),
+        ranked_matches_span_t const matches {keys[chunk_range, nk::slice], scores[chunk_range, nk::slice],
                                              std::span<std::size_t> {outputs.counts + first, matched}};
         ranked_hints_view_t const chunk_hints = hints.counts.empty()
                                                     ? ranked_hints_view_t {}
-                                                    : ranked_hints_view_t {hints.keys(chunk_range, nk::slice),
+                                                    : ranked_hints_view_t {hints.keys[chunk_range, nk::slice],
                                                                            hints.counts.subspan(first, matched)};
         return verb(chunk_rows, chunk_hints, matches, chunk_config, executor);
     };
@@ -1552,7 +1552,7 @@ USEARCH_EXPORT void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
             nk::range_t const chunk_range = nk::range(first, first + taking);
             ranked_hints_view_t const chunk_hints = hints.counts.empty()
                                                         ? ranked_hints_view_t {}
-                                                        : ranked_hints_view_t {hints.keys(chunk_range, nk::slice),
+                                                        : ranked_hints_view_t {hints.keys[chunk_range, nk::slice],
                                                                                hints.counts.subspan(first, taking)};
             maxsim_queries_view_t const queries {all.slice(first_row, rebased[taking]),
                                                  {rebased, taking + 1},

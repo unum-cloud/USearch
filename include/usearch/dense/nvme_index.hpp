@@ -778,8 +778,8 @@ struct nvme_index {
         void finish_walk(walk_t const& walk) noexcept {
             std::size_t const kept = min_of(walk.results.size(), inputs.node_ids.extent(1));
             for (std::size_t rank = 0; rank != kept; ++rank) {
-                inputs.node_ids(row, rank) = walk.results[rank].node_id;
-                inputs.distances(row, rank) = walk.results[rank].distance;
+                inputs.node_ids[row, rank] = walk.results[rank].node_id;
+                inputs.distances[row, rank] = walk.results[rank].distance;
             }
             inputs.counts[row] = kept;
         }

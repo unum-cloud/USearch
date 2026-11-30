@@ -445,7 +445,7 @@ struct positions_nvme_fixture_t {
 
     /** Each position in units of the equatorial radius, as the library samples observations. */
     struct coordinates_t {
-        void operator()(earth_observation_t const& value, std::span<f32_t, 3> xyz) const noexcept {
+        static void operator()(earth_observation_t const& value, std::span<f32_t, 3> xyz) noexcept {
             constexpr f64_t radius_centimetres_k = NUMKONG_EARTH_ELLIPSOID_EQUATORIAL_RADIUS * centimetres_per_metre_k;
             xyz[0] = static_cast<f32_t>(value.position.x_centimetres / radius_centimetres_k);
             xyz[1] = static_cast<f32_t>(value.position.y_centimetres / radius_centimetres_k);

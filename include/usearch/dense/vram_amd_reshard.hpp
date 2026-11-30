@@ -24,7 +24,7 @@
 #include <bitset>      // `std::bitset` - the devices a bin's fold buffers map for
 #include <span>        // `std::span`
 #include <type_traits> // `std::is_same_v`
-#include <utility>     // `std::exchange`
+#include <utility>     // `std::exchange`, `std::to_underlying`
 
 #include "usearch/dense/types.hpp" // `reshard_config_t`, `reshard_report_t`
 #include "usearch/dense/ram_indexes.hpp"
@@ -236,8 +236,8 @@ struct [[nodiscard]] vram_amd_reshard_plan {
     /** A host shard and a device shard never share a placement, so every target shard ranks as
      *  another placement's. */
     struct placement_of_t {
-        bool operator()(ram_shard_t const&) const noexcept { return false; }
-        bool operator()(vram_shard_t const&) const noexcept { return true; }
+        static bool operator()(ram_shard_t const&) noexcept { return false; }
+        static bool operator()(vram_shard_t const&) noexcept { return true; }
     };
 
     /** One bin: the run of @c members_ from @c first, shards of one source going side by side into
@@ -615,7 +615,7 @@ struct [[nodiscard]] vram_amd_reshard_plan {
                         folded_.reselected_nodes += shard_at_(members_[bin.first + place]).index->size();
                 }
             }
-            fold_step_ = static_cast<fold_step_t>(static_cast<u8_t>(fold_step_) + 1);
+            fold_step_ = static_cast<fold_step_t>(std::to_underlying(fold_step_) + 1);
             if (fold_step_ != fold_step_t::reselect_k &&
                 on_visited(folded_.reselected_nodes, moved_entries_) == continuation_t::cancel_k)
                 return status_code_t::cancelled_k;

@@ -102,7 +102,7 @@ struct hills_t {
     hills_t() {
         for (std::size_t row = 0; row != rows_k; ++row)
             for (std::size_t column = 0; column != columns_k; ++column)
-                heights(row, column) = static_cast<f32_t>(30 + 25 * std::sin(row * 0.11) * std::cos(column * 0.07));
+                heights[row, column] = static_cast<f32_t>(30 + 25 * std::sin(row * 0.11) * std::cos(column * 0.07));
         grid.heights = heights.data();
         nk_size_t bytes = 0;
         [[maybe_unused]] nk_status_t const sized = kit_t::terrain_pack_size(rows_k, columns_k, &bytes);
@@ -217,7 +217,7 @@ static void test_geospatial_vram_collection(u64_t seed, std::int32_t ordinal, ob
         earth_observation_t const probe = encoded(queries[query], hills);
         for (std::size_t entry = 0; entry != count; ++entry)
             if (related(static_cast<relation_t>(relation), radius_metres, probe, stored[entry], hills))
-                exact(query, exact_counts[query]++) =
+                exact[query, exact_counts[query]++] =
                     std::sqrt(static_cast<f64_t>(chord_squared(probe.position, stored[entry].position))) /
                     centimetres_per_metre_k;
         nk::vector_span<f64_t> const chords = exact.span().row(query).as_vector();
@@ -279,10 +279,10 @@ static void test_geospatial_vram_collection(u64_t seed, std::int32_t ordinal, ob
         for (std::size_t query = 0; query != recall_samples_k && !matched.counts.empty(); ++query) {
             std::size_t const expected = min_of(wanted_k, exact_counts[query]);
             if (!expected) continue;
-            f64_t const threshold = exact(query, expected - 1) * (1 + 1e-9) + 1e-6;
+            f64_t const threshold = exact[query, expected - 1] * (1 + 1e-9) + 1e-6;
             std::size_t found = 0;
             for (std::size_t rank = 0; rank != matched.counts[query]; ++rank)
-                found += matched.metres(query, rank) <= threshold;
+                found += matched.metres[query, rank] <= threshold;
             hits += min_of(found, expected), possible += expected;
         }
         return possible ? static_cast<f64_t>(hits) / possible : 1.0;
@@ -320,17 +320,17 @@ static void test_geospatial_vram_collection(u64_t seed, std::int32_t ordinal, ob
         earth_observation_t const probe = encoded(queries[query], hills);
         expect_equal(vram_matches.counts[query], min_of(wanted_k, exact_counts[query]));
         for (std::size_t rank = 0; rank != vram_matches.counts[query]; ++rank) {
-            std::optional<u64_t> const minted = us::tools::offset_of_key(seed, vram_matches.keys(query, rank));
+            std::optional<u64_t> const minted = us::tools::offset_of_key(seed, vram_matches.keys[query, rank]);
             if (!expect_true(minted && *minted < count)) return;
             u64_t const entry = *minted;
-            f64_t const metres = vram_matches.metres(query, rank);
+            f64_t const metres = vram_matches.metres[query, rank];
             f64_t const chord = std::sqrt(static_cast<f64_t>(chord_squared(probe.position, stored[entry].position))) /
                                 centimetres_per_metre_k;
             expect_true(related(static_cast<relation_t>(relation), radius_metres, probe, stored[entry], hills));
             expect_true(std::abs(metres - chord) <= 1e-6 * max_of(chord, 1.0));
             expect_true(count > expansion || (rank < exact_counts[query] &&
-                                              std::abs(metres - exact(query, rank)) <= 1e-6 * max_of(chord, 1.0)));
-            expect_true(!rank || vram_matches.metres(query, rank - 1) <= metres);
+                                              std::abs(metres - exact[query, rank]) <= 1e-6 * max_of(chord, 1.0)));
+            expect_true(!rank || vram_matches.metres[query, rank - 1] <= metres);
         }
     }
     f64_t const ram_recall = recall(ram_matches), vram_recall = recall(vram_matches);

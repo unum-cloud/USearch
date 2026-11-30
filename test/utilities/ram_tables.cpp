@@ -31,7 +31,7 @@ namespace unum::usearch::test::utilities {
 
 /** Sends every key to one bucket, so probe chains reach their worst case. */
 struct colliding_hash_t {
-    std::size_t operator()(util::u64_t) const noexcept { return 0; }
+    static std::size_t operator()(util::u64_t) noexcept { return 0; }
 };
 
 /** A watermark past every node, so a lookup sees whatever was filed. */

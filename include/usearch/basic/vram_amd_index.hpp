@@ -24,7 +24,7 @@
 #include <limits>           // `std::numeric_limits` - the node-ID type's sentinel
 #include <memory>           // `std::unique_ptr` - an audit's pinned counters
 #include <span>             // `std::span` - the caller's node offsets, a snapshot's columns
-#include <utility>          // `std::exchange` - a moved-from plan forgets its index
+#include <utility>          // `std::exchange` - a moved-from plan forgets its index, `std::to_underlying`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the published words
 
@@ -693,7 +693,7 @@ struct vram_amd_ragged_graph {
      *    pass the reserved tape.
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
-        if (!std::has_single_bit(static_cast<u32_t>(config.connectivity))) return {0, status_code_t::config_mismatch_k};
+        if (!std::has_single_bit(std::to_underlying(config.connectivity))) return {0, status_code_t::config_mismatch_k};
         if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
         std::size_t const frozen = connectivity();
         if (frozen && frozen != config.connectivity) return {capacity(), status_code_t::config_mismatch_k};
@@ -4065,7 +4065,7 @@ struct vram_amd_ragged_graph {
             if (succeeded(queued)) queued = launch_graph_(*graph_kernels, kernel, blocks, graph, stream);
         };
         auto island_step = [&](vram_kernel_t kernel, vram_island_pass_t pass) noexcept {
-            health.pass = static_cast<u32_t>(pass);
+            health.pass = std::to_underlying(pass);
             launch(kernel, striding);
         };
         // Each pass of a fixpoint zeroes the counters of its parity, which the one after it reads.
@@ -4089,7 +4089,7 @@ struct vram_amd_ragged_graph {
             passes(vram_kernel_t::health_islands_k, counters->marked, nullptr);
             break;
         case step_t::components_k:
-            health.pass = static_cast<u32_t>(plan.island_pass_);
+            health.pass = std::to_underlying(plan.island_pass_);
             if (plan.island_pass_ != vram_island_pass_t::settle_k) {
                 passes(vram_kernel_t::island_components_k, counters->relabeled, nullptr);
                 break;
@@ -4106,7 +4106,7 @@ struct vram_amd_ragged_graph {
                 island_step(vram_kernel_t::label_islands_k, pass);
             [[fallthrough]];
         case step_t::labels_k:
-            health.pass = static_cast<u32_t>(vram_island_pass_t::weak_k);
+            health.pass = std::to_underlying(vram_island_pass_t::weak_k);
             passes(vram_kernel_t::label_islands_k, counters->relabeled, nullptr);
             zeroed(counters->components);
             island_step(vram_kernel_t::label_islands_k, vram_island_pass_t::weak_count_k);

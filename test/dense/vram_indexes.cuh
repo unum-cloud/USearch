@@ -118,7 +118,7 @@ void test_dense_indexes_planned_insert(u64_t seed, typename indexes_type_::execu
     nk::vector<key_t> keys = make_vector<key_t>(2 * rows_count);
     for (std::size_t row = 0; row != keys.size(); ++row) keys[row] = dense_key<key_t>(1 + row);
     auto rows_of = [&](std::size_t first, std::size_t count) noexcept {
-        return vectors(nk::range(first, first + count), nk::slice);
+        return vectors[nk::range(first, first + count), nk::slice];
     };
     auto keys_of = [&](std::size_t first, std::size_t count) noexcept {
         return std::span<key_t const> {keys.data() + first, count};
@@ -181,7 +181,7 @@ void test_dense_vram_indexes_indexer_search(u64_t seed, typename indexes_type_::
         for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(row);
         expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
 
-        auto const queries = vectors(nk::range(std::size_t {0}, queries_count), nk::slice);
+        auto const queries = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
         dense_indexer_inputs<scalar_t> const inputs = dense_make_indexer_inputs(vectors.view(), queries_count);
         typename indexes_type_::search_config_t const exhaustive {rows_count, wanted};
         nk::matrix<key_t> found_keys = make_matrix<key_t>(queries_count, wanted);
@@ -197,8 +197,8 @@ void test_dense_vram_indexes_indexer_search(u64_t seed, typename indexes_type_::
         nk::vector<f64_t> ranked = make_vector<f64_t>(rows_count);
         for (std::size_t query = 0; query != queries_count; ++query) {
             nk::range_t const kept = nk::range(std::size_t {0}, counts[query]);
-            dense_expect_indexer_matches(inputs, query, ranked_keys(query, kept, nk::slice).as_vector(),
-                                         ranked_distances(query, kept, nk::slice).as_vector(),
+            dense_expect_indexer_matches(inputs, query, ranked_keys[query, kept, nk::slice].as_vector(),
+                                         ranked_distances[query, kept, nk::slice].as_vector(),
                                          to_writable_span(ranked));
         }
         return;
@@ -240,7 +240,7 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
     std::size_t* const device_counts = arena.template allocate<std::size_t>(queries_count);
     if (!expect_true(device_keys && device_distances && device_counts)) return;
 
-    auto const queries = vectors(nk::range(std::size_t {0}, queries_count), nk::slice);
+    auto const queries = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
     typename indexes_type_::search_config_t const exhaustive {rows_count, wanted};
     nk::matrix<key_t> host_keys = make_matrix<key_t>(queries_count, wanted);
     nk::matrix<key_t> merged_keys = make_matrix<key_t>(queries_count, wanted);
@@ -278,11 +278,11 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
         expect_equal(merged_counts[query], found);
         if (merged_counts[query] != found) continue;
         for (std::size_t rank = 0; rank != found; ++rank)
-            merge_errors.add(merged_distances(query, rank), host_distances(query, rank));
+            merge_errors.add(merged_distances[query, rank], host_distances[query, rank]);
         key_t* const host_row = host_keys.row(query).data();
         key_t* const merged_row = merged_keys.row(query).data();
         for (std::size_t begin = 0, end = 0; begin != found; begin = end) {
-            while (end != found && host_distances(query, end) == host_distances(query, begin)) ++end;
+            while (end != found && host_distances[query, end] == host_distances[query, begin]) ++end;
             // A run the width cuts may keep different ties on either side.
             if (end == wanted) break;
             auto const by_number = [](key_t const& first, key_t const& second) noexcept {
@@ -807,7 +807,7 @@ void test_dense_vram_indexes_generations(u64_t seed, typename indexes_type_::exe
     auto insert = [&](indexes_type_& indexes, std::size_t first, std::size_t count) {
         return indexes
             .insert(std::span<key_t const> {keys.data() + first, count},
-                    vectors(nk::range(first, first + count), nk::slice), driver.executor)
+                    vectors[nk::range(first, first + count), nk::slice], driver.executor)
             .status;
     };
     auto shard_sizes = [](indexes_type_ const& indexes) {

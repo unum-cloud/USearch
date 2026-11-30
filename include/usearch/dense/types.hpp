@@ -162,14 +162,14 @@ constexpr dtype_t dtype_of(nk_dtype_t dtype) noexcept {
 
 /** Orders scored nodes nearest-first; the comparator of the sorted result candidates. */
 struct closer_scored_node_t {
-    inline bool operator()(scored_node_t first, scored_node_t second) const noexcept {
+    static bool operator()(scored_node_t first, scored_node_t second) noexcept {
         return first.distance < second.distance;
     }
 };
 
 /** Orders scored nodes furthest-first; the comparator of the max-heap frontier. */
 struct further_scored_node_t {
-    inline bool operator()(scored_node_t first, scored_node_t second) const noexcept {
+    static bool operator()(scored_node_t first, scored_node_t second) noexcept {
         return first.distance > second.distance;
     }
 };
@@ -428,8 +428,8 @@ struct indexer_heads {
     /** The heads of query row @p query alone. */
     indexer_heads row(std::size_t query) const noexcept {
         std::size_t const heads_count = weights.extent(1);
-        return {heads(nk::range(query * heads_count, (query + 1) * heads_count), nk::slice),
-                weights(nk::range(query, query + 1), nk::slice)};
+        return {heads[nk::range(query * heads_count, (query + 1) * heads_count), nk::slice],
+                weights[nk::range(query, query + 1), nk::slice]};
     }
 };
 
@@ -687,8 +687,8 @@ class maxsim_reducer {
             for (std::size_t row = 0; row != rows_per_query_; ++row) {
                 std::size_t const ranking = query * rows_per_query_ + row;
                 for (std::size_t hit = 0; hit != row_counts[ranking]; ++hit)
-                    staged[ranked++] = {row_keys(ranking, hit), static_cast<u32_t>(row),
-                                        1 - static_cast<f64_t>(row_distances(ranking, hit))};
+                    staged[ranked++] = {row_keys[ranking, hit], static_cast<u32_t>(row),
+                                        1 - static_cast<f64_t>(row_distances[ranking, hit])};
             }
 
             // Grouped by key in place, each key's run adds every row's best dot once, restoring the row slots.
@@ -707,8 +707,8 @@ class maxsim_reducer {
             std::size_t const kept = min_of(keys.extent(1), unique);
             partial_sort(to_writable_span(staged_).first(unique), kept, better_);
             for (std::size_t rank = 0; rank != kept; ++rank)
-                keys(query, rank) = staged[rank].key,
-                            scores(query, rank) = static_cast<score_type_>(staged[rank].score);
+                keys[query, rank] = staged[rank].key,
+                            scores[query, rank] = static_cast<score_type_>(staged[rank].score);
             counts[query] = kept;
             scored[query] = unique;
             written += kept;

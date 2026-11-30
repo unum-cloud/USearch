@@ -182,9 +182,9 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
                             std::span<f32_t const> distances) {
         std::size_t mismatches = 0;
         std::span<util::uuid128_t const> const wanted_keys = to_span(expected_keys.view().row(query).as_vector());
-        f32_t const last = expected_distances(query, wanted_k - 1);
+        f32_t const last = expected_distances[query, wanted_k - 1];
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
-            distance_errors.add(distances[rank], expected_distances(query, rank));
+            distance_errors.add(distances[rank], expected_distances[query, rank]);
             bool const before_cut = distances[rank] < last * (1 - 1e-3f);
             mismatches += before_cut &&
                           std::find(wanted_keys.begin(), wanted_keys.end(), keys[rank]) == wanted_keys.end();
@@ -203,8 +203,8 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
             expect_equal(source.search(values[query], {nodes_k}, metric, context).status, status_code_t::success_k);
             for (std::size_t rank = 0; rank != wanted_k && rank < context.results.size(); ++rank) {
                 auto const key = source.key_of(context.results[rank].node_id);
-                expected_keys(query, rank) = uuid_of(static_cast<u64_t>(key.value));
-                expected_distances(query, rank) = context.results[rank].distance;
+                expected_keys[query, rank] = uuid_of(static_cast<u64_t>(key.value));
+                expected_distances[query, rank] = context.results[rank].distance;
             }
         }
         expect_equal(safegraphs_write_index(std::string_view {path}, source, embedding_codec_t {}, serial,

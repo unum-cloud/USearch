@@ -20,7 +20,7 @@
 #include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy`
 
 #include <span>    // `std::span` - the device list an executor opens over
-#include <utility> // `std::exchange`, `std::move`, `std::swap`
+#include <utility> // `std::exchange`, `std::move`, `std::swap`, `std::to_underlying`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the executor's held word, the pipeline count
 #include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - the pipeline tables
@@ -230,7 +230,7 @@ enum metal_family_t : std::size_t {
 inline u32_t apple_family_of(metal_api_t const& api, void* device) noexcept {
     for (metal_family_t const family :
          {metal_family_apple10_k, metal_family_apple9_k, metal_family_apple8_k, metal_family_apple7_k})
-        if (metal_send<bool>(api, device, "supportsFamily:", static_cast<std::size_t>(family)))
+        if (metal_send<bool>(api, device, "supportsFamily:", std::to_underlying(family)))
             return static_cast<u32_t>(family - metal_family_apple7_k + 7);
     return 0;
 }

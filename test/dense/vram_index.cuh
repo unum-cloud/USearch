@@ -99,10 +99,10 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
         broad_insert.expansion_factor = 1024;
         std::size_t const half = dense_growth_nodes_k / 2;
         expect_equal(
-            index.insert({keys.data(), half}, vectors(nk::range(0, half), nk::slice), {}, context, broad_insert).status,
+            index.insert({keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, context, broad_insert).status,
             status_code_t::success_k);
         auto const [inserted, inserted_status] = index.insert({keys.data() + half, keys.size() - half},
-                                                              vectors(nk::range(half, keys.size()), nk::slice), {},
+                                                              vectors[nk::range(half, keys.size()), nk::slice], {},
                                                               context, broad_insert);
         expect_true(inserted_status == status_code_t::success_k && inserted.tail_compactions == 0 &&
                     inserted.tail_dropped == 0);
@@ -306,7 +306,7 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
                 status_code_t::success_k);
             return index;
         };
-        auto queries = vectors(nk::range(0, recall_samples_k), nk::slice);
+        auto queries = vectors[nk::range(0, recall_samples_k), nk::slice];
 
         // Stopped at the barrier opening each phase, from the opening health check to the restitch,
         // the round keeps what ran and no search does worse for it.

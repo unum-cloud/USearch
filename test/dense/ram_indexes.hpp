@@ -65,7 +65,7 @@ static void test_ram_indexes_gather_refusals(u64_t seed) {
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(part * (rounds + 1), dimensions,
                                                           stream_key(seed, "indexes_gather_refusals"));
-    auto rows_of = [&](std::size_t first) { return vectors(nk::range(first, first + part), nk::slice); };
+    auto rows_of = [&](std::size_t first) { return vectors[nk::range(first, first + part), nk::slice]; };
     nk::vector<key_t> keys = make_vector<key_t>(part * (rounds + 1));
     for (std::size_t row = 0; row != keys.size(); ++row) keys[row] = dense_key<key_t>(1 + row);
     auto keys_of = [&](std::size_t first) { return std::span<key_t const> {keys.data() + first, part}; };
@@ -88,7 +88,7 @@ static void test_ram_indexes_gather_refusals(u64_t seed) {
     {
         auto [plan, plan_status] = target.plan_insert(1, drivers[0].executor);
         expect_true(succeeded(plan_status));
-        expect_equal(plan.insert(0, std::span<key_t const> {&next_key, 1}, vectors(nk::range(0, 1), nk::slice),
+        expect_equal(plan.insert(0, std::span<key_t const> {&next_key, 1}, vectors[nk::range(0, 1), nk::slice],
                                  to_writable_span(drivers[0].traversals)),
                      status_code_t::success_k);
         expect_equal(ram_indexes_gather(target, source, drivers[1].executor).status, status_code_t::contended_k);
@@ -301,7 +301,7 @@ static void test_ram_indexes_generations(u64_t seed) {
     nk::vector<key_t> keys = make_vector<key_t>(rows);
     for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
     auto rows_of = [&](std::size_t first, std::size_t count) {
-        return vectors(nk::range(first, first + count), nk::slice);
+        return vectors[nk::range(first, first + count), nk::slice];
     };
     auto keys_of = [&](std::size_t first, std::size_t count) {
         return std::span<key_t const> {keys.data() + first, count};
@@ -381,7 +381,7 @@ static void test_ram_indexes_generations(u64_t seed) {
             expect_true(
                 succeeded(straddled
                               .insert(std::span<key_t const> {straddled_keys.data() + first, count},
-                                      straddled_vectors(nk::range(first, first + count), nk::slice), driver.executor)
+                                      straddled_vectors[nk::range(first, first + count), nk::slice], driver.executor)
                               .status));
         }
         expect_true((shard_sizes(straddled) == std::vector<std::size_t> {2500, 2500, 2500, 2500, 2000, 2000}));
@@ -560,10 +560,10 @@ static void test_ram_indexes_recut_spread(u64_t seed) {
     auto hits = [](ranked_t const& walked, ranked_t const& exact) {
         std::size_t hits = 0;
         for (std::size_t query = 0; query != recall_samples_k; ++query) {
-            f64_t const farthest = exact.distances(query, recall_wanted_k - 1);
+            f64_t const farthest = exact.distances[query, recall_wanted_k - 1];
             f64_t const tolerance = 1e-3 * max_of(std::fabs(farthest), 1.0);
             for (std::size_t rank = 0; rank != walked.counts[query]; ++rank)
-                hits += walked.distances(query, rank) <= farthest + tolerance;
+                hits += walked.distances[query, rank] <= farthest + tolerance;
         }
         return hits;
     };
@@ -710,7 +710,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
         search_config_t scan;
         scan.traversal = traversal_t::scan_k;
 
-        auto const left = vectors(nk::range(std::size_t {0}, queries_count), nk::slice);
+        auto const left = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
         nk::vector<key_t> product_keys = make_vector<key_t>(queries_count * rows_count);
         nk::vector<dot_result_t> products = make_vector<dot_result_t>(queries_count * rows_count);
         std::array<std::size_t, queries_count + 1> offsets {};
@@ -733,7 +733,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
         }
 
         // Every even document's exact score: each query row's best dot among its tokens, summed.
-        auto const queries = vectors(nk::range(std::size_t {0}, queries_count * tokens_per_query), nk::slice);
+        auto const queries = vectors[nk::range(std::size_t {0}, queries_count * tokens_per_query), nk::slice];
         nk::matrix<f64_t> exact = make_matrix<f64_t>(queries_count, documents_count);
         for (std::size_t row = 0; row != queries_count * tokens_per_query; ++row)
             for (std::size_t document = 0; document != documents_count; ++document) {
@@ -742,7 +742,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
                     best = max_of(best, static_cast<f64_t>(dense_native_dot(
                                             queries.row(row).as_vector(),
                                             vectors.view().row(document * tokens_per_document + token).as_vector())));
-                exact(row / tokens_per_query, document) += best;
+                exact[row / tokens_per_query, document] += best;
             }
         nk::vector<key_t> found_keys = make_vector<key_t>(queries_count * wanted);
         nk::vector<f64_t> found_scores = make_vector<f64_t>(queries_count * wanted);
@@ -768,7 +768,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
                     std::size_t const document = dense_key_number(found_keys[first + rank]);
                     expect_true(document < documents_count && document % 2 == 0);
                     if (document < documents_count)
-                        score_errors.add(found_scores[first + rank], exact(query, document));
+                        score_errors.add(found_scores[first + rank], exact[query, document]);
                 }
             }
         }
@@ -820,7 +820,7 @@ static void test_ram_indexes_maxsim_spanning(u64_t seed) {
         expect_equal(spanning, documents_count);
 
         nk::vector<f64_t> exact = make_vector<f64_t>(documents_count);
-        auto const queries = vectors(nk::range(std::size_t {0}, tokens_per_query), nk::slice);
+        auto const queries = vectors[nk::range(std::size_t {0}, tokens_per_query), nk::slice];
         for (std::size_t row = 0; row != tokens_per_query; ++row)
             for (std::size_t document = 0; document != documents_count; ++document) {
                 f64_t best = std::numeric_limits<f64_t>::lowest();
@@ -862,8 +862,8 @@ static void test_ram_indexes_maxsim_spanning(u64_t seed) {
         for (std::size_t document = 0; document != documents_count; ++document)
             if (exact[document] > exact[best]) best = document;
         nk::matrix<key_t> hint_keys = make_matrix<key_t>(1, 2);
-        hint_keys(0, 0) = dense_key<key_t>(1 + best);
-        hint_keys(0, 1) = dense_key<key_t>(1 + documents_count);
+        hint_keys[0, 0] = dense_key<key_t>(1 + best);
+        hint_keys[0, 1] = dense_key<key_t>(1 + documents_count);
         std::array<std::size_t, 1> const hint_counts {2};
         search_config_t narrow {};
         narrow.expansion_factor = 1;
@@ -913,7 +913,7 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
         scan.traversal = traversal_t::scan_k;
 
         // As wide as a matrix engine's tile, so a tiled class streams the batch through it.
-        auto const left = vectors(nk::range(std::size_t {0}, left_count), nk::slice);
+        auto const left = vectors[nk::range(std::size_t {0}, left_count), nk::slice];
         nk::vector<key_t> product_keys = make_vector<key_t>(left_count * wanted);
         nk::vector<dot_result_t> products = make_vector<dot_result_t>(left_count * wanted);
         std::array<std::size_t, left_count + 1> offsets {};
@@ -1004,7 +1004,7 @@ static void test_ram_indexes_hints(u64_t seed) {
     for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(row < shared_count ? 1 : 1 + row);
     expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
 
-    auto const queries = vectors(nk::range(rows_count - queries_count, rows_count), nk::slice);
+    auto const queries = vectors[nk::range(rows_count - queries_count, rows_count), nk::slice];
     nk::matrix<key_t> exact_keys = make_matrix<key_t>(queries_count, 1);
     nk::matrix<distance_t> exact_distances = make_matrix<distance_t>(queries_count, 1);
     nk::vector<std::size_t> exact_counts = make_vector<std::size_t>(queries_count);
@@ -1019,9 +1019,9 @@ static void test_ram_indexes_hints(u64_t seed) {
     nk::vector<std::size_t> zero_counts = make_vector<std::size_t>(queries_count);
     std::fill_n(hint_counts.data(), queries_count, hint_columns);
     for (std::size_t query = 0; query != queries_count; ++query) {
-        hint_keys(query, 0) = exact_keys(query, 0);
-        hint_keys(query, 1) = dense_key<key_t>(2);
-        hint_keys(query, 2) = dense_key<key_t>(rows_count + 1 + query);
+        hint_keys[query, 0] = exact_keys[query, 0];
+        hint_keys[query, 1] = dense_key<key_t>(2);
+        hint_keys[query, 2] = dense_key<key_t>(rows_count + 1 + query);
     }
     search_config_t narrow {};
     narrow.expansion_factor = 16;
@@ -1074,9 +1074,9 @@ static void test_ram_indexes_hints(u64_t seed) {
 
     std::size_t plain_hits = 0, hinted_hits = 0;
     for (std::size_t query = 0; query != queries_count; ++query) {
-        f64_t const exact = exact_distances(query, 0), tolerance = 1e-3 * max_of(std::fabs(exact), 1.0);
-        plain_hits += plain.counts[query] && plain.distances(query, 0) <= exact + tolerance;
-        hinted_hits += hinted.counts[query] && hinted.distances(query, 0) <= exact + tolerance;
+        f64_t const exact = exact_distances[query, 0], tolerance = 1e-3 * max_of(std::fabs(exact), 1.0);
+        plain_hits += plain.counts[query] && plain.distances[query, 0] <= exact + tolerance;
+        hinted_hits += hinted.counts[query] && hinted.distances[query, 0] <= exact + tolerance;
     }
     expect_true(hinted_hits >= plain_hits);
     expect_equal(hinted_hits, queries_count);

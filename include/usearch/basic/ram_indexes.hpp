@@ -121,7 +121,7 @@ struct ram_indexes {
 
     /** The engine relation of a walk that brings none, for every shard alike. */
     struct unrelated_t {
-        dummy_predicate_t operator()(index_t const&) const noexcept { return {}; }
+        static dummy_predicate_t operator()(index_t const&) noexcept { return {}; }
     };
 
     /** Every shard as SAMPLE reads it below the watermarks of @c watermarks_snapshot, scored by the

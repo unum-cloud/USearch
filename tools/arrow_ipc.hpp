@@ -25,6 +25,7 @@
 
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
+#include <utility>     // `std::to_underlying` - the IPC enums stored
 
 #include "usearch/arrow_abi.h" // `ArrowSchema`, `ArrowArray`
 
@@ -1131,7 +1132,7 @@ inline std::size_t ipc_build_field(ipc_flatbuffer_builder_t& builder, ipc_field_
     std::size_t positions[6];
     std::size_t const table = builder.table(slots, positions);
     builder.store(positions[4], std::uint8_t(field.nullability == ipc_nullability_t::nullable_k));
-    builder.store(positions[5], static_cast<std::uint8_t>(ipc_field_type_of(field.type)));
+    builder.store(positions[5], std::to_underlying(ipc_field_type_of(field.type)));
     builder.link(positions[0], builder.string(field.name));
     builder.link(positions[1], ipc_build_type(builder, field));
     builder.link(positions[2], ipc_build_fields(builder, field.children));
@@ -1163,8 +1164,8 @@ inline std::size_t ipc_build_message(ipc_flatbuffer_builder_t& builder, ipc_mess
     std::size_t const root = builder.claim(4, 4);
     builder.link(root, builder.table(slots, positions));
     builder.store(positions[0], static_cast<std::int64_t>(body_bytes));
-    builder.store(positions[2], static_cast<std::int16_t>(ipc_metadata_version_5_k));
-    builder.store(positions[3], static_cast<std::uint8_t>(header_type));
+    builder.store(positions[2], std::to_underlying(ipc_metadata_version_5_k));
+    builder.store(positions[3], std::to_underlying(header_type));
     return positions[1];
 }
 
@@ -1290,7 +1291,7 @@ inline ipc_status_t ipc_write_footer(ipc_schema_t const& schema, std::span<ipc_b
     std::size_t positions[4];
     std::size_t const root = builder.claim(4, 4);
     builder.link(root, builder.table(slots, positions));
-    builder.store(positions[3], static_cast<std::int16_t>(ipc_metadata_version_5_k));
+    builder.store(positions[3], std::to_underlying(ipc_metadata_version_5_k));
     builder.link(positions[0], ipc_build_schema(builder, schema));
     builder.link(positions[1], builder.vector(0, ipc_flatbuffer_block_bytes_k));
     std::size_t const vector = builder.vector(blocks.size(), ipc_flatbuffer_block_bytes_k);

@@ -16,6 +16,7 @@
 #include <numbers>     // `std::numbers::log2e_v`, `std::numbers::ln2_v` - the base-2 softmax
 #include <span>        // `std::span`
 #include <type_traits> // `std::is_same_v` - the tiles kit a scan streams through
+#include <utility>     // `std::to_underlying` - the connectivity checked
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref`
 #include <forkunion/types.hpp>   // `fu::wait_capped_t`
@@ -358,9 +359,9 @@ struct tiles_scorer {
             nullptr);
         assert(scored == nk_success_k && "A matrix engine scores any call");
         for (std::size_t row = 0; row != rows; ++row) {
-            raw_dot_t const* const row_dots = &dots(row, 0);
+            raw_dot_t const* const row_dots = &dots[row, 0];
             dot_result_t const row_sumsq = row_norms.empty() ? dot_result_t {} : row_norms[row].sumsq;
-            f32_t* const distances = &step_distances(row, 0);
+            f32_t* const distances = &step_distances[row, 0];
             for (std::size_t first = 0; first < columns; first += quad_lanes_k) {
                 std::size_t const lanes = min_of(quad_lanes_k, columns - first);
                 alignas(16) quad<dot_result_t> sumsqs;
@@ -405,10 +406,10 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
     std::size_t const rows_count = rows.extent(0), columns = thresholds.size();
     for (std::size_t offset = 0; offset < rows_count; offset += scorer_type_::step_rows_k) {
         std::size_t const step_rows = min_of(scorer_type_::step_rows_k, rows_count - offset);
-        scorer.score(rows(nk::range(offset, offset + step_rows), nk::slice),
+        scorer.score(rows[nk::range(offset, offset + step_rows), nk::slice],
                      row_norms.empty() ? row_norms : row_norms.subspan(offset, step_rows), step_distances);
         auto distances_of = [&](std::size_t row) noexcept {
-            return std::span<f32_t const>(&step_distances(row - offset, 0), columns);
+            return std::span<f32_t const>(&step_distances[row - offset, 0], columns);
         };
         auto keep_entry = [&](scan_payload_t row) noexcept {
             std::span<f32_t const> const distances = distances_of(row);
@@ -454,7 +455,7 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
     std::size_t segment = 0;
     for (std::size_t offset = 0; offset < rows_count; offset += tiles_kit_type_::stream_rows_k) {
         std::size_t const step_rows = min_of(tiles_kit_type_::stream_rows_k, rows_count - offset);
-        nk::matrix_view<scalar_type_> const task = rows(nk::range(offset, offset + step_rows), nk::slice);
+        nk::matrix_view<scalar_type_> const task = rows[nk::range(offset, offset + step_rows), nk::slice];
         [[maybe_unused]] nk_status_t const scored = tiles_kit_type_::dots_packed(
             task.raw_values_data(), packed, dots.data(), step_rows, columns, dimensions,
             static_cast<std::size_t>(task.stride_bytes(0)), static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0,
@@ -500,8 +501,8 @@ void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename scalar_
  *  one rank of the pool instead of all of them. */
 struct single_zero_rescoring_t {
     template <typename ids_type_, typename keys_type_, typename norms_type_, typename scores_type_>
-    void operator()(ids_type_ const&, keys_type_ const&, norms_type_ const&, scores_type_&,
-                    std::size_t) const noexcept {}
+    static void operator()(ids_type_ const&, keys_type_ const&, norms_type_ const&, scores_type_&,
+                           std::size_t) noexcept {}
 
     /** The ascending @p scored quad past its leading zeros, all of them once @p candidates hold
      *  one, all but the last otherwise. */
@@ -533,7 +534,7 @@ struct indexer_rescoring {
         for (std::size_t head = 0; head != heads.heads.extent(0); ++head) {
             scores_result<dot_type_, fan_out_> const head_scores = dense::scores<quads_kit_type_>(
                 nk_kernel_dot_k, heads.heads.row(head).as_vector(), {}, keys, norms);
-            dot_type_ const weight = dot_type_(heads.weights(0, head));
+            dot_type_ const weight = dot_type_(heads.weights[0, head]);
             for (std::size_t lane = 0; lane != count; ++lane)
                 indexed[lane] += weight * max_of(head_scores.dots[lane], dot_type_ {});
         }
@@ -3359,7 +3360,7 @@ struct ram_index {
             std::span<vector_norms_t const> const row_norms = row_norms_(norms);
             for (std::size_t row = 0; row < count; row += scan_scorer_t::step_rows_k) {
                 std::size_t const rows = min_of<std::size_t>(scan_scorer_t::step_rows_k, count - row);
-                index_->scan_gathered_(neighborhood(nk::range(row, row + rows), nk::slice), static_cast<node_id_t>(row),
+                index_->scan_gathered_(neighborhood[nk::range(row, row + rows), nk::slice], static_cast<node_id_t>(row),
                                        row_norms.empty() ? row_norms : row_norms.subspan(row, rows), neighborhood,
                                        norms, packs, thresholds, keep, context, cache_bytes_, row);
             }
@@ -4255,10 +4256,10 @@ struct ram_index {
         search_result_t attended;
         for (std::size_t first = 0; first != rows_count; first += head_count) {
             attention_rescoring<quads_kit_t, elementwise_kit_t, value_lookup_type_> const rescoring {
-                queries(nk::range(first, first + head_count), nk::slice),
+                queries[nk::range(first, first + head_count), nk::slice],
                 value_lookup,
                 score_scale,
-                outputs(nk::range(first, first + head_count), nk::slice),
+                outputs[nk::range(first, first + head_count), nk::slice],
                 carry.subspan(first, head_count),
                 status};
             rescoring.clear();
@@ -5141,7 +5142,7 @@ struct ram_index {
         if (!kernel_supported<quads_kit_t>(kernel_)) return status_code_t::unknown_kind_k;
         // Sub-byte rows fill whole storage values: a kernel's tail loads would drop a ragged tail.
         if (!geometry_.dimensions || geometry_.dimensions % nk::dimensions_per_value<scalar_t>() ||
-            !std::has_single_bit(static_cast<u32_t>(geometry_.connectivity)))
+            !std::has_single_bit(std::to_underlying(geometry_.connectivity)))
             return status_code_t::config_mismatch_k;
         return status_code_t::success_k;
     }
@@ -6109,7 +6110,7 @@ struct ram_index {
         std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions());
         for (std::size_t first_column = 0, block = 0; first_column < columns; first_column += block_columns, ++block)
             scan_scorer_t::pack(
-                queries(nk::range(first_column, min_of(first_column + block_columns, columns)), nk::slice),
+                queries[nk::range(first_column, min_of(first_column + block_columns, columns)), nk::slice],
                 packs + block * pack_stride);
     }
 
@@ -6157,7 +6158,7 @@ struct ram_index {
                         return keep(first_column + column, candidate);
                     };
                     scan_scorer_t const scorer {kernel_,
-                                                queries(nk::range(first_column, first_column + width), nk::slice),
+                                                queries[nk::range(first_column, first_column + width), nk::slice],
                                                 query_norms.subspan(first_column, width), packs + block * pack_stride,
                                                 context.step_dots.span()};
                     scan_block(scorer, stored, static_cast<node_id_t>(first + block_first), row_norms,
@@ -6195,7 +6196,7 @@ struct ram_index {
             auto keep_column = [&](std::size_t column, scored_node_t candidate) noexcept {
                 return keep(start + column, candidate);
             };
-            scan_scorer_t const scorer {kernel_, queries(nk::range(start, block_bound), nk::slice),
+            scan_scorer_t const scorer {kernel_, queries[nk::range(start, block_bound), nk::slice],
                                         query_norms.subspan(start, block_bound - start), packs + block * pack_stride,
                                         context.step_dots.span()};
             scan_block(scorer, rows, first, row_norms, thresholds.subspan(start, block_bound - start),

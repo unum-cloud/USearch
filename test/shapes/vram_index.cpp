@@ -67,7 +67,7 @@ static void generate_clouds(cloud_kind_t kind, u64_t seed, nk::matrix_span<f64_t
     for (std::size_t prototype = 0; prototype != prototypes_k; ++prototype) {
         prototype_points[prototype] = shapes_min_points_k + points_distribution(random_generator);
         for (std::size_t coordinate = 0; coordinate != prototype_points[prototype] * 3; ++coordinate)
-            prototypes(prototype, coordinate) = 2 * centered(random_generator);
+            prototypes[prototype, coordinate] = 2 * centered(random_generator);
     }
     for (std::size_t entry = 0; entry != clouds.extent(0); ++entry) {
         f64_t* const cloud = clouds.row(entry).data();
@@ -207,7 +207,7 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     generate_clouds(kind, seed, clouds.span(), to_writable_span(points));
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         for (std::size_t coordinate = 0; coordinate != points[entry] * 3; ++coordinate)
-            stored(entry, coordinate) = narrowed_value<scalar_type_>(clouds(entry, coordinate));
+            stored[entry, coordinate] = narrowed_value<scalar_type_>(clouds[entry, coordinate]);
         nk_size_t pack_bytes = 0;
         if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
         offsets.push_back(offsets.back() + pack_bytes);
@@ -232,9 +232,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             void const* const entry_pack = tape.data() + offsets[entry];
             distance_t const infinity = std::numeric_limits<distance_t>::infinity();
             expect_true((kernel == nk_kernel_hausdorffs_packed_k
-                             ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, &exact(query, entry),
+                             ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, &exact[query, entry],
                                                         sizeof(distance_t), nullptr, &infinity, nullptr)
-                             : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, &exact(query, entry),
+                             : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, &exact[query, entry],
                                                       sizeof(distance_t), nullptr, &infinity, nullptr, 0, nullptr)) ==
                         nk_success_k);
         }
@@ -316,11 +316,11 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     for (std::size_t query = 0; query != recall_samples_k && held(); ++query) {
         std::size_t found_count = 0;
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
-            u32_t const id = ids(query, rank);
+            u32_t const id = ids[query, rank];
             if (id == (std::numeric_limits<u32_t>::max)()) break;
-            f64_t const distance = distances(query, rank);
+            f64_t const distance = distances[query, rank];
             expect_true(id < count);
-            if (id < count) distance_errors.add(distance, exact(query, id));
+            if (id < count) distance_errors.add(distance, exact[query, id]);
             expect_true(found_count == 0 || found[found_count - 1] <= distance);
             found[found_count++] = distance;
         }

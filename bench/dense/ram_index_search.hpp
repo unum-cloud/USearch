@@ -27,6 +27,7 @@
 
 #include <chrono> // `std::chrono::steady_clock`
 #include <memory> // `std::unique_ptr`
+#include <utility> // `std::to_underlying` - a status code printed
 #include <vector> // `std::vector`
 
 #include <fmt/format.h>
@@ -284,7 +285,7 @@ bool run_refinement(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& 
     for (std::size_t pass = 0; pass != max_refines; ++pass) {
         auto [plan, plan_status] = bench.index->plan_refine(config);
         if (failed(plan_status)) {
-            fmt::println("Failed to open refinement round {}: status {}", pass, int(plan_status.code));
+            fmt::println("Failed to open refinement round {}: status {}", pass, std::to_underlying(plan_status.code));
             return false;
         }
         for (std::unique_ptr<typename bench_t::traversal_t> const& traversal : bench.traversals)
@@ -314,7 +315,7 @@ bool run_refinement(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& 
         }
         auto const [pass_result, pass_status] = plan.finish();
         if (failed(pass_status)) {
-            fmt::println("Refinement pass {} failed: status {}", pass, int(pass_status.code));
+            fmt::println("Refinement pass {} failed: status {}", pass, std::to_underlying(pass_status.code));
             return false;
         }
         changed_per_pass.push_back(pass_result.changed_nodes);
@@ -484,7 +485,7 @@ int stage_and_run(bench_launch<dataset_scalar_type_> const& launch, nk_kernel_ki
     // Self-queries keep the harness usable on a lone vectors file, without recall.
     nk::matrix_view<dataset_scalar_type_> const source_queries =
         dataset.has_queries() ? dataset.queries()
-                              : sliced_vectors(nk::range(std::size_t {0}, min_of<std::size_t>(1000, rows)), nk::slice);
+                              : sliced_vectors[nk::range(std::size_t {0}, min_of<std::size_t>(1000, rows)), nk::slice];
 
     bench_context_type_ bench {launch.settings, kernel};
     streamed_t streamed {bench, sliced_vectors, source_queries};

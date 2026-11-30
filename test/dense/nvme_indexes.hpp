@@ -218,7 +218,7 @@ struct nvme_reference {
     /** The first @p count rows, which the scenarios query with. */
     nk::matrix_view<scalar_t> leading_rows(std::size_t count) const noexcept {
         nk::matrix_view<scalar_t> const rows = vectors.view();
-        return rows(nk::range(std::size_t {0}, count), nk::slice);
+        return rows[nk::range(std::size_t {0}, count), nk::slice];
     }
 
   private:
@@ -340,8 +340,8 @@ void test_nvme_indexes_hints(u64_t seed) {
     std::fill_n(hint_counts.data(), queries_count, hint_columns);
     for (std::size_t query = 0; query != queries_count; ++query) {
         std::span<key_t const> const nearest_keys = exact.keys_of(query);
-        hint_keys(query, 0) = nearest_keys[0];
-        hint_keys(query, 1) = dense_key<key_t>(rows_count + 1 + query);
+        hint_keys[query, 0] = nearest_keys[0];
+        hint_keys[query, 1] = dense_key<key_t>(rows_count + 1 + query);
     }
     ranked_hints_view<key_t> const hints {hint_keys.view(), to_span(hint_counts)};
     typename ram_t::search_config_t ram_config {};
@@ -398,7 +398,7 @@ void test_nvme_indexes_hints(u64_t seed) {
         for (std::size_t query = 0; query != query_offsets.size(); ++query) query_offsets[query] = 2 * query;
         nk::matrix<key_t> grouped_keys = make_matrix<key_t>(grouped_count, hint_columns);
         for (std::size_t query = 0; query != grouped_count; ++query)
-            grouped_keys(query, 0) = hint_keys(2 * query, 0), grouped_keys(query, 1) = hint_keys(2 * query, 1);
+            grouped_keys[query, 0] = hint_keys[2 * query, 0], grouped_keys[query, 1] = hint_keys[2 * query, 1];
         nk::vector<std::size_t> grouped_counts = make_vector<std::size_t>(grouped_count);
         std::fill_n(grouped_counts.data(), grouped_count, hint_columns);
         ranked_hints_view<key_t> const grouped {grouped_keys.view(), to_span(grouped_counts)};
@@ -1083,7 +1083,7 @@ void test_nvme_indexes_pipelined(u64_t seed) {
     };
     std::size_t hop_by_hop_hits = 0, pipelined_hits = 0, hop_by_hop_trips = 0, pipelined_trips = 0;
     for (std::size_t query = 0; query != queries_count; ++query) {
-        auto const row = queries(nk::range(query, query + 1), nk::slice);
+        auto const row = queries[nk::range(query, query + 1), nk::slice];
         auto const [hop_by_hop, hop_by_hop_status] = lone.search(viewed, row, shallow.executor, wanted);
         expect_equal(hop_by_hop_status, status_code_t::success_k);
         hop_by_hop_hits += hits(lone, 0, query), hop_by_hop_trips += hop_by_hop.round_trips;
@@ -1263,7 +1263,7 @@ void test_nvme_index_search(u64_t seed) {
         auto const query_vector = queries.row(query).as_vector();
         auto const query_norms = norms<typename quads_ladder<scalar_t, nk_cap_serial_k>::kit_t>(query_vector);
         for (std::size_t rank = 0; rank != min_of(counts[query], wanted); ++rank) {
-            node_id_t const node = ids(query, rank);
+            node_id_t const node = ids[query, rank];
             expect_true(node < rows_count && !found[node]);
             if (node >= rows_count || found[node]) continue;
             found[node] = true;
@@ -1271,8 +1271,8 @@ void test_nvme_index_search(u64_t seed) {
             auto const stored_norms = norms<typename quads_ladder<scalar_t, nk_cap_serial_k>::kit_t>(stored);
             f32_t const exact = distance<typename quads_ladder<scalar_t, nk_cap_serial_k>::kit_t>(
                 kernel_, query_vector, query_norms, stored, stored_norms);
-            exact_errors.add(distances(query, rank), exact);
-            ram_errors.add(distances(query, rank), ram.distances(query, rank));
+            exact_errors.add(distances[query, rank], exact);
+            ram_errors.add(distances[query, rank], ram.distances[query, rank]);
         }
     }
     expect_errors("part distances", comparison_family_t::approximate_k, comparison_verdict_t::assert_k, exact_errors,
@@ -1337,7 +1337,7 @@ struct rewrite_fixture {
         for (std::size_t shard = 0; shard != shards; ++shard) expect_true(succeeded(group.emplace(no_memory_domain_k)));
         expect_true(succeeded(group.reserve({count}).status));
         auto const all = vectors.view();
-        auto const rows = all(nk::range(first, first + count), nk::slice);
+        auto const rows = all[nk::range(first, first + count), nk::slice];
         expect_true(succeeded(
             group.insert(std::span<key_t const> {keys.data() + first, count}, rows, builder.executor).status));
     }
@@ -1427,7 +1427,7 @@ struct rewrite_fixture {
     void expect_self_recall(nvme_t& viewed, std::size_t first, std::size_t count, char const* label) {
         nvme_rankings<nvme_t> ranked {count, rewrite_wanted_k};
         expect_equal(
-            ranked.search(viewed, vectors(nk::range(first, first + count), nk::slice), driver.executor, 0).status,
+            ranked.search(viewed, vectors[nk::range(first, first + count), nk::slice], driver.executor, 0).status,
             status_code_t::success_k);
         std::size_t hits = 0;
         for (std::size_t row = 0; row != count; ++row)
@@ -1631,8 +1631,8 @@ void test_nvme_rewrites_refine(u64_t seed) {
             reinterpret_cast<node_id_t*>(bytes.data() + header.data_offset + header.neighbors.data.first),
             rewrite_entries_k, connectivity};
         for (std::size_t row = 0; row != rewrite_entries_k; ++row) {
-            if (row) neighbors(row, 0) = 0;
-            for (std::size_t slot = 1; slot != connectivity; ++slot) neighbors(row, slot) = node_id_unknown_k;
+            if (row) neighbors[row, 0] = 0;
+            for (std::size_t slot = 1; slot != connectivity; ++slot) neighbors[row, slot] = node_id_unknown_k;
         }
         auto [file, open_status] = seekable_file_t::open(thinned.monolith.data(), file_access_t::truncate_read_write_k);
         expect_equal(open_status, status_code_t::success_k);
@@ -2146,7 +2146,7 @@ struct nvme_staged_indexes {
     std::size_t get(key_t const& key, vectors_span_t vectors, std::size_t wanted, executor_t& executor) noexcept {
         std::size_t entries = 0;
         std::size_t const rows = min_of(wanted, vectors.extent(0));
-        status_t const gotten = viewed.get({&key, 1}, vectors(nk::range(std::size_t {0}, rows), nk::slice),
+        status_t const gotten = viewed.get({&key, 1}, vectors[nk::range(std::size_t {0}, rows), nk::slice],
                                            {&entries, 1}, rows, executor);
         return succeeded(gotten) ? entries : 0;
     }
@@ -2275,8 +2275,8 @@ void test_nvme_widened_keys(u64_t seed) {
     expect_true(wide_rankings.counts == narrow_rankings.counts);
     for (std::size_t query = 0; query != queries_count; ++query)
         for (std::size_t rank = 0; rank != wanted; ++rank) {
-            uuid128_t const& key = wide_rankings.keys(query, rank);
-            expect_equal(wide_rankings.distances(query, rank), narrow_rankings.distances(query, rank));
+            uuid128_t const& key = wide_rankings.keys[query, rank];
+            expect_equal(wide_rankings.distances[query, rank], narrow_rankings.distances[query, rank]);
             expect_true(key == uuid_of(number_of(key)) && number_of(key) <= rows_count);
         }
 }

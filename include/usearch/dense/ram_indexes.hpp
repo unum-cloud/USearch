@@ -1424,7 +1424,7 @@ struct ram_indexes {
             ranked_hints_view<key_t> const block_hints =
                 hints.counts.empty()
                     ? ranked_hints_view<key_t> {}
-                    : ranked_hints_view<key_t> {hints.keys(nk::range(first, first + taking), nk::slice),
+                    : ranked_hints_view<key_t> {hints.keys[nk::range(first, first + taking), nk::slice],
                                                 hints.counts.subspan(first, taking)};
             return maxsim_block_(queries, query_offsets.subspan(first, taking + 1), first, nominating, config,
                                  capacity_of(rows), scored.subspan(first, taking), traversal, watermarks, epoch,
@@ -2201,7 +2201,7 @@ struct ram_indexes {
                        columns_};
             for (std::size_t first = 0; first < columns_; first += tiles_kit_t::pack_columns_k) {
                 std::size_t const width = min_of(tiles_kit_t::pack_columns_k, columns_ - first);
-                vectors_view_t const pack_rows = query_rows(nk::range(first, first + width), nk::slice);
+                vectors_view_t const pack_rows = query_rows[nk::range(first, first + width), nk::slice];
                 [[maybe_unused]] nk_status_t const packing = tiles_kit_t::pack(
                     pack_rows.raw_values_data(), width, owner.dimensions(),
                     static_cast<std::size_t>(pack_rows.stride_bytes(0)),
@@ -2255,7 +2255,7 @@ struct ram_indexes {
                 std::size_t const width = min_of(tiles_kit_t::pack_columns_k, columns_ - first);
                 fold_tiles<tiles_kit_t>(
                     rows, packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, ends_.first(segments),
-                    maxima_(nk::range(std::size_t {0}, segments), nk::range(first, first + width), nk::slice),
+                    maxima_[nk::range(std::size_t {0}, segments), nk::range(first, first + width), nk::slice],
                     traversal_.step_dots.span());
             }
             traversal_.computed_distances += gathered_ * columns_;

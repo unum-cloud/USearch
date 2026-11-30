@@ -51,14 +51,14 @@ struct scored_node {
 
     /** Orders scored nodes nearest-first; the comparator of the sorted results. */
     struct closer_t {
-        bool operator()(scored_node first, scored_node second) const noexcept {
+        static bool operator()(scored_node first, scored_node second) noexcept {
             return first.distance < second.distance;
         }
     };
 
     /** Orders scored nodes furthest-first; the comparator of the frontier heap. */
     struct further_t {
-        bool operator()(scored_node first, scored_node second) const noexcept {
+        static bool operator()(scored_node first, scored_node second) noexcept {
             return first.distance > second.distance;
         }
     };

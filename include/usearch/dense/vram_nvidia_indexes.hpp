@@ -1468,8 +1468,8 @@ struct vram_nvidia_indexes {
                 return {{}, begun};
             auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys(rows, nk::slice),
-                                      matches.scores(rows, nk::slice), matches.counts.subspan(first, taking));
+                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking));
             };
             return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);
         });
@@ -1515,13 +1515,13 @@ struct vram_nvidia_indexes {
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(widest, config.count, widest, config, heads); failed(begun))
                 return {{}, begun};
-            auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
+            auto search_window = [&, &indexer = heads](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
                 indexer_heads<scalar_t> const window_heads {
-                    heads.heads(nk::range(first * heads_count, (first + taking) * heads_count), nk::slice),
-                    heads.weights(rows, nk::slice)};
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys(rows, nk::slice),
-                                      matches.scores(rows, nk::slice), matches.counts.subspan(first, taking),
+                    indexer.heads[nk::range(first * heads_count, (first + taking) * heads_count), nk::slice],
+                    indexer.weights[rows, nk::slice]};
+                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking),
                                       window_heads);
             };
             return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);

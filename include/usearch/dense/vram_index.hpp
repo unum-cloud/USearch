@@ -21,7 +21,7 @@
 #include <memory>      // `std::unique_ptr` - an audit's pinned counters
 #include <span>        // `std::span` - the parts' bases, the counts of a graph product
 #include <type_traits> // `std::is_same_v`
-#include <utility>     // `std::exchange` - a moved-from plan forgets its index, `std::forward`
+#include <utility>     // `std::exchange` - a moved-from plan forgets its index, `std::forward`, `std::to_underlying`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the published words
 #include <forkunion/types.hpp>   // `fu::wait_capped_t` - the watermark's turn
@@ -3504,7 +3504,7 @@ struct vram_shard_core {
             if (succeeded(queued)) queued = kernels_.launch_(*kernels, kernel, 0, blocks, 0, stream, arguments);
         };
         auto island_step = [&](vram_kernel_t kernel, vram_island_pass_t pass) noexcept {
-            health.pass = static_cast<u32_t>(pass);
+            health.pass = std::to_underlying(pass);
             launch(kernel, striding);
         };
         // Each pass of a fixpoint zeroes the counters of its parity, which the one after it reads.
@@ -3528,7 +3528,7 @@ struct vram_shard_core {
             passes(vram_kernel_t::health_islands_k, counters->marked, nullptr);
             break;
         case step_t::components_k:
-            health.pass = static_cast<u32_t>(plan.island_pass_);
+            health.pass = std::to_underlying(plan.island_pass_);
             if (plan.island_pass_ != vram_island_pass_t::settle_k) {
                 passes(vram_kernel_t::island_components_k, counters->relabeled, nullptr);
                 break;
@@ -3545,7 +3545,7 @@ struct vram_shard_core {
                 island_step(vram_kernel_t::label_islands_k, pass);
             [[fallthrough]];
         case step_t::labels_k:
-            health.pass = static_cast<u32_t>(vram_island_pass_t::weak_k);
+            health.pass = std::to_underlying(vram_island_pass_t::weak_k);
             passes(vram_kernel_t::label_islands_k, counters->relabeled, nullptr);
             zeroed(counters->components);
             island_step(vram_kernel_t::label_islands_k, vram_island_pass_t::weak_count_k);

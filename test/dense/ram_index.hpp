@@ -454,7 +454,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         return index;
     };
     nk::matrix_view<scalar_t> const rows = vectors.view();
-    auto queries = rows(nk::range(0, recall_samples_k), nk::slice);
+    auto queries = rows[nk::range(0, recall_samples_k), nk::slice];
 
     // Stopped at the barrier opening each phase, from the opening health check to the restitch, the
     // round keeps what ran and no search does worse for it.
@@ -529,8 +529,8 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
             auto target = shuffled_vectors.row(into).as_vector();
             for (std::size_t dimension = 0; dimension != dimensions; ++dimension) target[dimension] = source[dimension];
             for (std::size_t slot = 0; slot != connectivity_16_k; ++slot) {
-                node_id_t const link = saved_links(entry, slot);
-                shuffled_links(into, slot) = link == node_id_unknown_k ? link : moved(link);
+                node_id_t const link = saved_links[entry, slot];
+                shuffled_links[into, slot] = link == node_id_unknown_k ? link : moved(link);
             }
         }
         std::unique_ptr<index_type_> const plain = load(saved_vectors.view(), saved_neighbors.view(), to_span(keys));
@@ -551,7 +551,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         std::unique_ptr<index_type_> const index = make_index(ledger);
         expect_true(succeeded(index->reserve({entries}).status));
         expect_true(succeeded(
-            index->insert(std::span(keys).first(entries), rows(nk::range(0, entries), nk::slice), {}, context).status));
+            index->insert(std::span(keys).first(entries), rows[nk::range(0, entries), nk::slice], {}, context).status));
         bool converged = false;
         for (std::size_t round = 0; round != rounds && !converged; ++round) {
             auto const [round_report, round_status] = ram_index_round(*index, {}, context, ignore_barriers);
@@ -571,7 +571,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
             for (std::size_t slot = 0; slot != connectivity_16_k; ++slot) {
                 bool found = false;
                 for (std::size_t other = 0; other != connectivity_16_k; ++other)
-                    found |= links_before(entry, slot) == links_after(entry, other);
+                    found |= links_before[entry, slot] == links_after[entry, other];
                 differing += !found;
             }
         expect_equal(differing, 0u);

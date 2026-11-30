@@ -14,6 +14,7 @@
 #include <initializer_list> // `std::initializer_list` - the ordinals a call names
 #include <string>           // `std::string` - a code spelled for `std::strtol`, an outcome printed
 #include <string_view>      // `std::string_view` - architectures and codes
+#include <utility>          // `std::to_underlying` - a class printed
 #include <vector>           // `std::vector` - a machine, its listing and its loaded classes
 
 #include "harness.hpp" // `expect_true`, `expect_equal`, `run_test_case`
@@ -78,7 +79,7 @@ static outcome_t outcome(gpu_class_t gpu_class) { return {util::status_code_t::s
 static outcome_t outcome(util::status_code_t status) { return {status, gpu_class_t::unknown_k}; }
 
 static std::string format_as(outcome_t const& placed) {
-    return succeeded(placed.status) ? fmt::format("class {}", static_cast<util::u32_t>(placed.gpu_class))
+    return succeeded(placed.status) ? fmt::format("class {}", std::to_underlying(placed.gpu_class))
                                     : std::string {status_to_string(placed.status)};
 }
 

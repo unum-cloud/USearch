@@ -1147,7 +1147,7 @@ float narrow_to_f32(scalar_ value) noexcept {
     else if constexpr (std::is_same_v<scalar_, nk::e5m2_t>) nk_e5m2_to_f32_best(&value.raw_, &result, nk_cap_serial_k);
     else if constexpr (std::is_same_v<scalar_, nk::e2m3_t>) nk_e2m3_to_f32_best(&value.raw_, &result, nk_cap_serial_k);
     else if constexpr (std::is_same_v<scalar_, nk::e3m2_t>) nk_e3m2_to_f32_best(&value.raw_, &result, nk_cap_serial_k);
-    else static_assert(sizeof(scalar_) == 0, "not a narrow float");
+    else static_assert(false, "not a narrow float");
     return result;
 }
 
@@ -1161,7 +1161,7 @@ scalar_ f32_to_narrow(float value) noexcept {
     else if constexpr (std::is_same_v<scalar_, nk::e5m2_t>) nk_f32_to_e5m2_best(&value, &result.raw_, nk_cap_serial_k);
     else if constexpr (std::is_same_v<scalar_, nk::e2m3_t>) nk_f32_to_e2m3_best(&value, &result.raw_, nk_cap_serial_k);
     else if constexpr (std::is_same_v<scalar_, nk::e3m2_t>) nk_f32_to_e3m2_best(&value, &result.raw_, nk_cap_serial_k);
-    else static_assert(sizeof(scalar_) == 0, "not a narrow float");
+    else static_assert(false, "not a narrow float");
     return result;
 }
 
@@ -1196,8 +1196,8 @@ auto make_scalar(unsigned value) noexcept {
  *  thread, so a stalled wait stays stalled on every retry until another thread moves the word. */
 struct flaky_waiter_t {
     template <typename value_type_, typename thread_index_type_, typename bound_type_ = util::wait_capped_t>
-    void operator()(value_type_ const* watched, value_type_ observed, thread_index_type_ thread,
-                    bound_type_ = {}) const noexcept {
+    static void operator()(value_type_ const* watched, value_type_ observed, thread_index_type_ thread,
+                           bound_type_ = {}) noexcept {
         split_mix_generator_t draw {reinterpret_cast<util::u64_t>(watched) ^ static_cast<util::u64_t>(observed) ^
                                     (static_cast<util::u64_t>(thread) << 48)};
         std::size_t const yields = util::uniform_below<util::u32_t> {64}(draw) == 0 ? 4096 : 1;
@@ -1663,8 +1663,8 @@ void expect_hints(handle<verbs_type_>& index, typename verbs_type_::queries_t qu
     nk::vector<std::size_t> counts = make_vector<std::size_t>(count);
     std::fill_n(counts.data(), count, 2);
     for (std::size_t query = 0; query != count; ++query) {
-        keys(query, 0) = std::bit_cast<usearch_key_t>(found.keys[offsets[query]]);
-        keys(query, 1) = key_of_offset(index.session->seed, (std::numeric_limits<util::u64_t>::max)() - query);
+        keys[query, 0] = std::bit_cast<usearch_key_t>(found.keys[offsets[query]]);
+        keys[query, 1] = key_of_offset(index.session->seed, (std::numeric_limits<util::u64_t>::max)() - query);
     }
     usearch_matches_view_t const hints {keys.data(), nullptr, counts.data(), 2};
     copied_matches_t hinted;
@@ -1782,9 +1782,9 @@ void expect_sample(handle<verbs_type_>& index, std::size_t count) {
         for (std::size_t draw = 0; draw != keys.size(); ++draw) {
             std::optional<util::u64_t> const offset = offset_of_key(index.session->seed, keys[draw]);
             misdrawn += !offset || *offset >= count || ordinals[draw] != 0 || drawn_before(keys[draw], draw);
-            misdrawn += parented[draw] && !drawn_before(parents(draw, 0), draw);
-            misdrawn += !std::isfinite(coordinates(draw, 0)) || !std::isfinite(coordinates(draw, 1)) ||
-                        !std::isfinite(coordinates(draw, 2));
+            misdrawn += parented[draw] && !drawn_before(parents[draw, 0], draw);
+            misdrawn += !std::isfinite(coordinates[draw, 0]) || !std::isfinite(coordinates[draw, 1]) ||
+                        !std::isfinite(coordinates[draw, 2]);
         }
         expect_true(misdrawn == 0);
     }

@@ -1191,8 +1191,8 @@ struct vram_apple_graph {
                 ids[slot] = (std::numeric_limits<node_id_t>::max)();
         for (std::size_t query = 0; query != queries_count; ++query)
             for (std::size_t rank = 0; rank != config.count; ++rank) {
-                result_ids(query, rank) = ids[query * config.count + rank];
-                result_distances(query, rank) = distances[query * config.count + rank];
+                result_ids[query, rank] = ids[query * config.count + rank];
+                result_distances[query, rank] = distances[query * config.count + rank];
             }
         vram_telemetry_block_t const spent = context.spent();
         search_result_t result;

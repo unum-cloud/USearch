@@ -1198,7 +1198,7 @@ struct geospatial_vram_nvidia_build_t {
     using face_t =
         us::geospatial::vram_nvidia_index<geospatial_vram_kit<cuda_class_k>, util::u32_t, geospatial_nvidia_fatbin_t>;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
+    static std::unique_ptr<face_t> operator()(int device) noexcept {
         return std::unique_ptr<face_t> {new (std::nothrow) face_t(util::cuda_virtual_memory_allocator<util::byte_t> {
             gpu_drivers().cuda, gpu_drivers().extensions.cuda, device})};
     }
@@ -1737,7 +1737,7 @@ struct geospatial_vram_amd_build {
     using face_t = us::geospatial::vram_amd_index<geospatial_vram_kit<gpu_class_>, util::u32_t,
                                                   geospatial_amd_code_object<gpu_class_>>;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
+    static std::unique_ptr<face_t> operator()(int device) noexcept {
         return std::unique_ptr<face_t> {new (std::nothrow) face_t(util::hip_virtual_memory_allocator<util::byte_t> {
             gpu_drivers().hip, gpu_drivers().extensions.hip, device})};
     }

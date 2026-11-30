@@ -447,8 +447,8 @@ static void measure_distances_tile(loop_t& loop, environment_t const& env, std::
     auto [storage, storage_status] = nk::matrix<scalar_>::zeros({queries_k + rows_k, dim});
     if (nk::failed(storage_status)) return loop.skip("storage allocation failed");
     for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
-    nk::matrix_view<scalar_> const queries = storage(nk::range(std::size_t {0}, queries_k), nk::slice);
-    nk::matrix_view<scalar_> const rows = storage(nk::range(queries_k, queries_k + rows_k), nk::slice);
+    nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
+    nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
     std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
     nk_size_t packed_bytes = 0;
     if (tiles_kit_t::pack_size(queries_k, dim, &packed_bytes) != nk_success_k) return loop.skip("pack size failed");

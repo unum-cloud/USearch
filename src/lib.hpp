@@ -24,6 +24,7 @@
 #include <string_view>      // `std::string_view` - checkpoint paths
 #include <thread>           // `std::this_thread::get_id` - the thread running the holding call's body
 #include <type_traits>      // `std::is_same_v` - the residency discrimination
+#include <utility>          // `std::to_underlying` - the C enums checked against the engine's
 #include <variant>          // `std::variant`, `std::visit`
 
 #include <forkunion/atomics.hpp>      // `fu::standard_atomic_ref` & kin - the classes' atomic references
@@ -1227,8 +1228,8 @@ inline util::status_t every_known_gpu(usearch_gpu_class_t ceiling, util::growing
 }
 
 // The device listing crosses the ABI by casts, so the C vendors and classes mirror the engine's.
-static_assert(static_cast<util::u32_t>(util::gpu_vendor_t::apple_k) == usearch_gpu_vendor_apple_k);
-static_assert(static_cast<util::u32_t>(gpu_class_t::apple_metal10_k) == usearch_gpu_class_apple_metal10_k);
+static_assert(std::to_underlying(util::gpu_vendor_t::apple_k) == usearch_gpu_vendor_apple_k);
+static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == usearch_gpu_class_apple_metal10_k);
 
 #pragma endregion Residencies
 

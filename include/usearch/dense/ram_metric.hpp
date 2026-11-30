@@ -3051,7 +3051,7 @@ nk::matrix_view<scalar_type_> import_rows(rows_view_t source, std::size_t first,
     for (std::size_t row = 0; row != count; ++row)
         import_row<elementwise_kit_type_, rmscast_kit_type_>(source, first + row, kernel, staging.row(row).as_vector(),
                                                              widened);
-    return staging(nk::range(0, count), nk::slice);
+    return staging[nk::range(0, count), nk::slice];
 }
 
 /** Writes @p native, one row in @p native_dtype, as row @p row of @p target in its scalar: a byte
@@ -3796,7 +3796,7 @@ struct score_step_loop {
         for (std::size_t row = 0; row != rows; ++row) {
             vector_view_t const row_vector = step.row(row).as_vector();
             norms_t const own_norms = row_norms.empty() ? norms_t {} : row_norms[row];
-            f32_t* const distances = &step_distances(row, 0);
+            f32_t* const distances = &step_distances[row, 0];
             for (std::size_t first = 0; first < columns; first += quad_lanes_k) {
                 std::size_t const lanes = min_of(quad_lanes_k, columns - first);
                 quad<vector_view_t> lane_queries;
@@ -3819,8 +3819,8 @@ struct score_step_loop {
 /** The walks' default rescoring: none, so every node keeps the score the kit gave it. */
 struct dummy_rescoring_t {
     template <typename ids_type_, typename keys_type_, typename norms_type_, typename scores_type_>
-    void operator()(ids_type_ const&, keys_type_ const&, norms_type_ const&, scores_type_&,
-                    std::size_t) const noexcept {}
+    static void operator()(ids_type_ const&, keys_type_ const&, norms_type_ const&, scores_type_&,
+                           std::size_t) noexcept {}
 };
 
 /** The empty tiles kit: the platform has no matrix engine for the scalar, so every scan stays on

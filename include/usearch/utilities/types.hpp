@@ -25,7 +25,7 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::type_identity_t`, `std::conditional_t` - the kit cascades
-#include <utility>     // `std::make_index_sequence` - a round's tail at its static extent
+#include <utility>     // `std::make_index_sequence` - a round's tail at its static extent, `std::to_underlying`
 
 #include "usearch/types.h"                  // `usearch_status_t` and the `USEARCH_OS_*_` identity
 #include "usearch/utilities/sanitizers.hpp" // `annotate_lock_shared_started` - the gate's TSan annotations
@@ -527,7 +527,7 @@ struct [[nodiscard]] expected<value_type_&, status_type_> {
  *  canonical score. */
 struct unseeded_factory_t {
     template <typename allocator_type_>
-    expected<unseeded_t> operator()(allocator_type_ const&, std::size_t) const noexcept {
+    static expected<unseeded_t> operator()(allocator_type_ const&, std::size_t) noexcept {
         return {{}, status_code_t::success_k};
     }
 };
@@ -1195,7 +1195,7 @@ struct [[nodiscard]] refine_report_t {
         // and a report no round filled yields to any that one did.
         auto const rank = [](refine_verdict_t verdict) noexcept {
             constexpr u8_t ranks_k[] = {0, 3, 1, 2, 4};
-            return ranks_k[static_cast<u8_t>(verdict)];
+            return ranks_k[std::to_underlying(verdict)];
         };
         if (rank(other.verdict) > rank(verdict)) verdict = other.verdict;
         opening += other.opening;
@@ -1525,7 +1525,7 @@ struct wait_capped_t {};
  */
 struct dummy_waiter_t {
     template <typename value_type_, typename thread_index_type_, typename bound_type_ = wait_capped_t>
-    void operator()(value_type_ const*, value_type_, thread_index_type_, bound_type_ = {}) const noexcept {}
+    static void operator()(value_type_ const*, value_type_, thread_index_type_, bound_type_ = {}) noexcept {}
 };
 
 /** The compiled-out cache hints, the default everywhere: a prefetcher over them hints nothing. */
@@ -1719,7 +1719,7 @@ struct standard_atomic_ref<value_type_ const> {
  *  observer: accepts any arguments and does nothing. */
 struct dummy_callback_t {
     template <typename... args_types_>
-    void operator()(args_types_&&...) const noexcept {}
+    static void operator()(args_types_&&...) noexcept {}
 };
 
 /** The compiled-out default filter: admits anything it is asked about. Walks key on its
@@ -1727,13 +1727,13 @@ struct dummy_callback_t {
  *  answers the same. */
 struct dummy_predicate_t {
     template <typename... args_types_>
-    constexpr admission_t operator()(args_types_&&...) const noexcept {
+    static constexpr admission_t operator()(args_types_&&...) noexcept {
         return admission_t::admit_k;
     }
 
     template <typename item_type_, std::size_t extent_>
-    constexpr void operator()(std::span<item_type_ const, extent_>,
-                              std::span<admission_t, extent_> admissions) const noexcept {
+    static constexpr void operator()(std::span<item_type_ const, extent_>,
+                                     std::span<admission_t, extent_> admissions) noexcept {
         for (admission_t& admission : admissions) admission = admission_t::admit_k;
     }
 };
@@ -1911,7 +1911,7 @@ struct node_predicate {
  *  verb runs to completion with no cancellation checks surviving inlining. */
 struct dummy_progress_t {
     template <typename... args_types_>
-    constexpr continuation_t operator()(args_types_&&...) const noexcept {
+    static constexpr continuation_t operator()(args_types_&&...) noexcept {
         return continuation_t::continue_k;
     }
 };
@@ -2423,7 +2423,7 @@ namespace util = utilities;
  *  half into the other, then mix again - @ref unum::usearch::utilities::mix_bits twice. */
 template <>
 struct std::hash<unum::usearch::utilities::uuid128_t> {
-    std::size_t operator()(unum::usearch::utilities::uuid128_t const& key) const noexcept {
+    static std::size_t operator()(unum::usearch::utilities::uuid128_t const& key) noexcept {
         namespace util = unum::usearch::utilities;
         struct halves_t {
             util::u64_t low, high;

@@ -218,7 +218,7 @@ expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_*
 /** Gives a loaded index's writer back as the plan that held it ends. */
 struct end_rewrite_t {
     template <typename indexes_type_>
-    void operator()(indexes_type_* index) const noexcept {
+    static void operator()(indexes_type_* index) noexcept {
         index->end_rewrite();
     }
 };
@@ -717,7 +717,7 @@ struct [[nodiscard]] nvme_reshard_plan {
 
     /** Ends the life of a RAM index built inside the workspace, which keeps its bytes. */
     struct destroy_in_place_t {
-        void operator()(ram_index_t* index) const noexcept { std::destroy_at(index); }
+        static void operator()(ram_index_t* index) noexcept { std::destroy_at(index); }
     };
     using ram_index_ptr_t = std::unique_ptr<ram_index_t, destroy_in_place_t>;
     using ram_cursor_t =
@@ -2560,7 +2560,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions_());
         for (std::size_t block = 0; block != blocks; ++block) {
             std::size_t const first = block * block_columns;
-            scan_scorer_t::pack(neighborhood(nk::range(first, min_of(first + block_columns, width)), nk::slice),
+            scan_scorer_t::pack(neighborhood[nk::range(first, min_of(first + block_columns, width)), nk::slice],
                                 slices.packs + block * pack_stride);
         }
 
@@ -2589,10 +2589,10 @@ struct [[nodiscard]] nvme_reshard_plan {
                     return farthest_.distance;
                 };
                 scan_scorer_t const scorer {kernel_(),
-                                            neighborhood(nk::range(first_column, first_column + columns), nk::slice),
+                                            neighborhood[nk::range(first_column, first_column + columns), nk::slice],
                                             std::span<vector_norms_t const>(norms).subspan(first_column, columns),
                                             slices.packs + block * pack_stride, share.dots};
-                scan_block(scorer, neighborhood(nk::range(first, first + count), nk::slice),
+                scan_block(scorer, neighborhood[nk::range(first, first + count), nk::slice],
                            static_cast<node_id_t>(first), std::span<vector_norms_t const>(norms).subspan(first, count),
                            thresholds, share.step_distances, admits, keep);
             }

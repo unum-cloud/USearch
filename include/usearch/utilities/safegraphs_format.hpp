@@ -1431,7 +1431,7 @@ inline constexpr int host_device_k = -1;
 
 /** The copy a reader of host bytes takes: no host read calls it, and it reaches no device. */
 struct no_device_copy_t {
-    status_t operator()(bytes_span_t, bytes_view_t) const noexcept { return status_code_t::unsupported_k; }
+    static status_t operator()(bytes_span_t, bytes_view_t) noexcept { return status_code_t::unsupported_k; }
 };
 
 /**

@@ -30,7 +30,7 @@
 #include <mutex>        // `std::mutex` - the growth hold
 #include <shared_mutex> // `std::shared_mutex` - walks share the storage, growth takes it alone
 #include <span>         // `std::span`
-#include <utility>      // `std::exchange`, `std::forward`
+#include <utility>      // `std::exchange`, `std::forward`, `std::to_underlying`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the published words
 #include <forkunion/types.hpp>   // `fu::wait_capped_t` - the watermark's turn
@@ -2493,10 +2493,10 @@ struct vram_apple_index {
 
     /** The pipeline of @p kernel at @p candidate_slots slots, built at the first @c reserve. */
     metal_pipeline_state_t pipeline_(vram_kernel_t kernel, u32_t candidate_slots) const noexcept {
-        return pipelines_[static_cast<u32_t>(kernel)][gpu_rung_index(candidate_slots)];
+        return pipelines_[std::to_underlying(kernel)][gpu_rung_index(candidate_slots)];
     }
     metal_pipeline_state_t pipeline_(vram_dense_kernel_t kernel, u32_t candidate_slots) const noexcept {
-        return dense_pipelines_[static_cast<u32_t>(kernel)][gpu_rung_index(candidate_slots)];
+        return dense_pipelines_[std::to_underlying(kernel)][gpu_rung_index(candidate_slots)];
     }
 
     /** Builds every pipeline this dtype's kernels need, once at the first @c reserve, so no launch
@@ -2513,14 +2513,14 @@ struct vram_apple_index {
             auto const [state, status] = kernels->pipeline(*context->api, context->device, source, symbol.text);
             if (failed(status)) return status;
             if (state.max_threads < metal_simdgroups_k * metal_simdgroup_width_k) return status_code_t::unsupported_k;
-            pipelines_[static_cast<u32_t>(rung.kernel)][gpu_rung_index(rung.slots)] = state;
+            pipelines_[std::to_underlying(rung.kernel)][gpu_rung_index(rung.slots)] = state;
         }
         for (metal_rung<vram_dense_kernel_t> const rung : metal_dense_rungs) {
             metal_kernel_symbol(symbol, rung);
             auto const [state, status] = kernels->pipeline(*context->api, context->device, source, symbol.text);
             if (failed(status)) return status;
             if (state.max_threads < metal_simdgroups_k * metal_simdgroup_width_k) return status_code_t::unsupported_k;
-            dense_pipelines_[static_cast<u32_t>(rung.kernel)][gpu_rung_index(rung.slots)] = state;
+            dense_pipelines_[std::to_underlying(rung.kernel)][gpu_rung_index(rung.slots)] = state;
         }
         return status_code_t::success_k;
     }
@@ -2753,8 +2753,8 @@ struct vram_apple_index {
                                                                           offsets.second_offset);
         for (std::size_t query = 0; query != offsets.queries; ++query)
             for (std::size_t rank = 0; rank != offsets.count; ++rank) {
-                result_ids(query, rank) = ids[query * offsets.count + rank];
-                if (wants_distances) result_distances(query, rank) = distances[query * offsets.count + rank];
+                result_ids[query, rank] = ids[query * offsets.count + rank];
+                if (wants_distances) result_distances[query, rank] = distances[query * offsets.count + rank];
             }
     }
 
@@ -2819,8 +2819,8 @@ struct vram_apple_index {
         std::size_t total = 0;
         for (std::size_t row = 0; row != offsets.queries; ++row) {
             for (std::size_t pair = 0; pair != offsets.count; ++pair) {
-                node_ids(row, pair) = ids[row * offsets.count + pair];
-                products(row, pair) = dot_result_t::from_raw(dots[row * offsets.count + pair]);
+                node_ids[row, pair] = ids[row * offsets.count + pair];
+                products[row, pair] = dot_result_t::from_raw(dots[row * offsets.count + pair]);
             }
             counts[row] = scored[row];
             total += scored[row];
@@ -3398,7 +3398,7 @@ struct vram_apple_index {
                                 : kernel_ == nk_kernel_dot_k || kernel_ == nk_kernel_angular_k ||
                                       kernel_ == nk_kernel_sqeuclidean_k || kernel_ == nk_kernel_euclidean_k;
         if (!scored) return status_code_t::unknown_kind_k;
-        if (!geometry_.dimensions || !std::has_single_bit(static_cast<u32_t>(geometry_.connectivity)))
+        if (!geometry_.dimensions || !std::has_single_bit(std::to_underlying(geometry_.connectivity)))
             return status_code_t::config_mismatch_k;
         if (neighbors_allocator_.device() != device_.ordinal) return status_code_t::config_mismatch_k;
         metal_context_t* const context = vectors_allocator_.context();
@@ -3472,8 +3472,8 @@ struct vram_apple_index {
 
     /** Every shared and every dense kernel's pipeline per candidate rung, owned by the device's
      *  registry. */
-    metal_pipeline_state_t pipelines_[static_cast<u32_t>(vram_kernel_t::count_k)][gpu_rungs_per_kernel_k] = {};
-    metal_pipeline_state_t dense_pipelines_[static_cast<u32_t>(vram_dense_kernel_t::count_k)][gpu_rungs_per_kernel_k] =
+    metal_pipeline_state_t pipelines_[std::to_underlying(vram_kernel_t::count_k)][gpu_rungs_per_kernel_k] = {};
+    metal_pipeline_state_t dense_pipelines_[std::to_underlying(vram_dense_kernel_t::count_k)][gpu_rungs_per_kernel_k] =
         {};
 
     /** Shared by every walk while its command buffer runs, taken alone by growth. */

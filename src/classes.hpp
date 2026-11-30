@@ -15,6 +15,7 @@
 #include <cstdint> // `std::int32_t` - the ordinals a placement names
 
 #include <span> // `std::span` - the listing a placement resolves against
+#include <utility> // `std::to_underlying` - a class's bit in a mask
 
 #include <numkong/capabilities.h>     // `nk_capability_t` - the compute masks a class lowers to
 #include <stringzilla/capabilities.h> // `sz_capability_t` - the string masks a class lowers to
@@ -493,7 +494,7 @@ constexpr bool basic_class_compiled(cpu_class_t cpu_class) noexcept {
 using gpu_class_mask_t = util::u32_t;
 
 constexpr gpu_class_mask_t gpu_class_bit(gpu_class_t gpu_class) noexcept {
-    return gpu_class_mask_t {1} << static_cast<util::u32_t>(gpu_class);
+    return gpu_class_mask_t {1} << std::to_underlying(gpu_class);
 }
 
 /** Whether the build compiled device code for @p gpu_class, as CMake decided and told the dispatch
@@ -539,7 +540,7 @@ constexpr bool gpu_class_compiled(gpu_class_t gpu_class) noexcept {
 
 /** The vendor whose devices @p gpu_class serves, read off the C enum's per-vendor value ranges. */
 constexpr util::gpu_vendor_t gpu_vendor_of(gpu_class_t gpu_class) noexcept {
-    util::u32_t const value = static_cast<util::u32_t>(gpu_class);
+    util::u32_t const value = std::to_underlying(gpu_class);
     return value == usearch_gpu_class_unknown_k         ? util::gpu_vendor_t::unknown_k
            : value <= usearch_gpu_class_nvidia_rubin_k  ? util::gpu_vendor_t::nvidia_k
            : value <= usearch_gpu_class_amd_cdna5_k     ? util::gpu_vendor_t::amd_k

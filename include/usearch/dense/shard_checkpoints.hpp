@@ -38,7 +38,7 @@
 #include <bit>         // `std::has_single_bit` - a part's connectivity
 #include <span>        // `std::span` - the custom fields & the part offsets
 #include <string_view> // `std::string_view` - the checkpoint paths
-#include <utility>     // `std::move`, `std::exchange`
+#include <utility>     // `std::move`, `std::exchange`, `std::to_underlying`
 
 #include <forkunion/topology.hpp> // `fu::ram_page_size` - the alignment of a direct read
 
@@ -973,7 +973,7 @@ struct [[nodiscard]] shard_load_plan {
         connectivity_t const connectivity = static_cast<connectivity_t>(
             regular_width(first.neighbors.shape).value_or(0));
         std::size_t const dimensions = regular_width(first.value.shape).value_or(0);
-        if (!std::has_single_bit(static_cast<u32_t>(connectivity)))
+        if (!std::has_single_bit(std::to_underlying(connectivity)))
             return {status_code_t::malformed_k, "Part connectivity is not a power of two"};
         if (!dimensions) return {status_code_t::malformed_k, "Part vectors have zero dimensions"};
         std::size_t const bound = shards.shard_capacity(), retired = shards.retired_shards();

@@ -1335,8 +1335,8 @@ struct vram_apple_indexes {
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
             auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys(rows, nk::slice),
-                                      matches.scores(rows, nk::slice), matches.counts.subspan(first, taking));
+                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking));
             };
             return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);
         });
@@ -1379,13 +1379,13 @@ struct vram_apple_indexes {
             config.count = static_cast<typename index_t::candidates_count_t>(matches.keys.extent(1));
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
-            auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
+            auto search_window = [&, &indexer = heads](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
                 indexer_heads<scalar_t> const window_heads {
-                    heads.heads(nk::range(first * heads_count, (first + taking) * heads_count), nk::slice),
-                    heads.weights(rows, nk::slice)};
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys(rows, nk::slice),
-                                      matches.scores(rows, nk::slice), matches.counts.subspan(first, taking),
+                    indexer.heads[nk::range(first * heads_count, (first + taking) * heads_count), nk::slice],
+                    indexer.weights[rows, nk::slice]};
+                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking),
                                       window_heads);
             };
             return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);
@@ -1473,9 +1473,9 @@ struct vram_apple_indexes {
                 // Shards append as they finish until a row's stride fills, so a full row keeps
                 // whichever pairs came first.
                 auto merge_shard = [&](std::size_t shard, traversal_context_t const& traversal) noexcept {
-                    nk::matrix_span<node_id_t> const shard_ids = ids_wide(nk::all, shard_columns(shard), nk::slice);
-                    nk::matrix_span<dot_result_t> const shard_products = products_wide(nk::all, shard_columns(shard),
-                                                                                       nk::slice);
+                    nk::matrix_span<node_id_t> const shard_ids = ids_wide[nk::all, shard_columns(shard), nk::slice];
+                    nk::matrix_span<dot_result_t> const shard_products =
+                        products_wide[nk::all, shard_columns(shard), nk::slice];
                     std::span<u32_t> const scored_counts = shard_counts(shard);
                     typename index_t::keyed_t const& shard_keys = shards_[shard].index->keys();
                     [[maybe_unused]] std::size_t const read_pairs = shards_[shard].index->read_multiply_(
@@ -1485,8 +1485,8 @@ struct vram_apple_indexes {
                         std::size_t const staged = products.staging_of(first + row);
                         std::size_t const shard_scored = scored_counts[row];
                         for (std::size_t pair = 0; pair != min_of(shard_scored, wanted - kept); ++pair) {
-                            products.keys[staged + kept + pair] = shard_keys[shard_ids(row, pair)];
-                            products.scores[staged + kept + pair] = shard_products(row, pair);
+                            products.keys[staged + kept + pair] = shard_keys[shard_ids[row, pair]];
+                            products.scores[staged + kept + pair] = shard_products[row, pair];
                         }
                         scored[first + row] += shard_scored;
                     }
@@ -1582,10 +1582,10 @@ struct vram_apple_indexes {
             // The reducer writes a rectangle, which the queries' stagings on the tape are.
             nk::matrix_span<key_t> const staged_keys = nk::matrix_span<key_t> {
                 matches.keys.data() + matches.staging_of(0), groups_count,
-                stride}(nk::all, nk::range(std::size_t {0}, kept), nk::slice);
+                stride}[nk::all, nk::range(std::size_t {0}, kept), nk::slice];
             nk::matrix_span<score_type_> const staged_scores = nk::matrix_span<score_type_> {
                 matches.scores.data() + matches.staging_of(0), groups_count,
-                stride}(nk::all, nk::range(std::size_t {0}, kept), nk::slice);
+                stride}[nk::all, nk::range(std::size_t {0}, kept), nk::slice];
             auto maxsim_window = [&](std::size_t first, std::size_t taking) noexcept -> expected<search_result_t> {
                 nk::matrix_span<key_t> const ranked_keys {row_keys.data(), taking, width};
                 nk::matrix_span<distance_t> const ranked_distances {row_distances.data(), taking, width};
@@ -1596,7 +1596,7 @@ struct vram_apple_indexes {
                 std::size_t const first_group = first / rows_per_query, groups = taking / rows_per_query;
                 nk::range_t const window_groups = nk::range(first_group, first_group + groups);
                 ranked.count = reduce(ranked_keys, ranked_distances, ranked_counts,
-                                      staged_keys(window_groups, nk::slice), staged_scores(window_groups, nk::slice),
+                                      staged_keys[window_groups, nk::slice], staged_scores[window_groups, nk::slice],
                                       to_writable_span(group_counts).first(groups),
                                       scored.subspan(first_group, groups));
                 return {ranked, search_status};
@@ -2221,9 +2221,9 @@ struct vram_apple_indexes {
                 return shards_[shard].index->submit_search_(queries, traversal, config, visible, heads...).status;
             };
             auto merge_shard = [&](std::size_t shard, traversal_context_t const& traversal) noexcept {
-                nk::matrix_span<node_id_t> const shard_ids = ids_wide(nk::all, shard_columns(shard), nk::slice);
-                nk::matrix_span<distance_t> const shard_distances = distances_wide(nk::all, shard_columns(shard),
-                                                                                   nk::slice);
+                nk::matrix_span<node_id_t> const shard_ids = ids_wide[nk::all, shard_columns(shard), nk::slice];
+                nk::matrix_span<distance_t> const shard_distances =
+                    distances_wide[nk::all, shard_columns(shard), nk::slice];
                 shards_[shard].index->read_search_(traversal, shard_ids, shard_distances);
                 for (std::size_t query = 0; query != queries_count; ++query) {
                     std::size_t live = 0;

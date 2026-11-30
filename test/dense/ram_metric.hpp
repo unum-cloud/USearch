@@ -199,8 +199,8 @@ static void check_tiles() noexcept {
 
     nk::matrix<scalar_> storage = make_matrix<scalar_>(queries_k + rows_k, dimensions_k);
     for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
-    nk::matrix_view<scalar_> const queries = storage(nk::range(std::size_t {0}, queries_k), nk::slice);
-    nk::matrix_view<scalar_> const rows = storage(nk::range(queries_k, queries_k + rows_k), nk::slice);
+    nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
+    nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
     std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
     nk::vector<typename scalar_::dot_result_t> query_sumsqs = make_vector<typename scalar_::dot_result_t>(queries_k);
     for (std::size_t query = 0; query != queries_k; ++query)

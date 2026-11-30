@@ -1589,7 +1589,7 @@ struct nvme_indexes {
         }
         std::size_t output_count() const noexcept { return found; }
         shard_node_t output_locator(std::size_t output) const noexcept { return locators[output]; }
-        void resolve_output_key(std::size_t output, key_t const& key) noexcept { inputs.keys(row, output) = key; }
+        void resolve_output_key(std::size_t output, key_t const& key) noexcept { inputs.keys[row, output] = key; }
 
         /** Writes the row's count, and counts its unconfirmed hints. */
         status_t finish_query() noexcept {
@@ -2241,7 +2241,7 @@ struct nvme_indexes {
             query_norms[query] = index_t::norms_(kernel_, queries.row(query).as_vector());
         for (std::size_t block = 0; block != blocks; ++block) {
             std::size_t const first = block * block_columns;
-            scan_scorer_t::pack(queries(nk::range(first, min_of(first + block_columns, queries_count)), nk::slice),
+            scan_scorer_t::pack(queries[nk::range(first, min_of(first + block_columns, queries_count)), nk::slice],
                                 packs + block * pack_stride);
         }
         for (std::size_t thread = 0; thread != threads; ++thread) {
@@ -2308,7 +2308,7 @@ struct nvme_indexes {
                         return share.thresholds[query];
                     };
                     scan_scorer_t const scorer {
-                        kernel_, queries(nk::range(first_column, first_column + width), nk::slice),
+                        kernel_, queries[nk::range(first_column, first_column + width), nk::slice],
                         query_norms.subspan(first_column, width), packs + block * pack_stride, share.dots};
                     scan_block(scorer, rows, 0, std::span<vector_norms_t const>(row_norms),
                                share.thresholds.subspan(first_column, width), share.step_distances, admits, keep);
@@ -2338,8 +2338,8 @@ struct nvme_indexes {
             for (std::size_t thread = 0; thread != threads; ++thread) {
                 scan_share_t const& share = shares[thread];
                 for (std::size_t slot = 0; slot != share.kept[query]; ++slot)
-                    merged = merge_ranked(keys_row, distances_row, merged, key_t {share.keys(query, slot)},
-                                          static_cast<score_type_>(share.distances(query, slot)));
+                    merged = merge_ranked(keys_row, distances_row, merged, key_t {share.keys[query, slot]},
+                                          static_cast<score_type_>(share.distances[query, slot]));
             }
             counts[query] = merged;
             result.count += merged;
@@ -2434,7 +2434,7 @@ struct nvme_indexes {
             std::size_t const begin = nominated;
             for (std::size_t row = query_offsets[query] - query_offsets.front();
                  row != query_offsets[query + 1] - query_offsets.front(); ++row)
-                for (std::size_t hit = 0; hit != walked[row]; ++hit) candidates[nominated++] = walk_keys(row, hit);
+                for (std::size_t hit = 0; hit != walked[row]; ++hit) candidates[nominated++] = walk_keys[row, hit];
             std::span<key_t> const gathered = to_writable_span(candidates).subspan(begin, nominated - begin);
             partial_sort(gathered, gathered.size(), by_bytes);
             nominated = begin;
@@ -2496,7 +2496,7 @@ struct nvme_indexes {
             vector_view_t const row {reinterpret_cast<scalar_t const*>(fetched[0]),
                                      parts_[extents[0].medium].dimensions};
             fold_quads<quads_kit_t>(
-                row, index_t::norms_(kernel_, row), query_rows(nk::range(first, first + rows), nk::slice),
+                row, index_t::norms_(kernel_, row), query_rows[nk::range(first, first + rows), nk::slice],
                 query_norms.subspan(first, rows),
                 maxima.subspan(maxima_starts[query] + (position - starts[query]) * rows, rows),
                 [](dot_result_t& maximum, dot_result_t dot) noexcept { maximum = max_of(maximum, dot); });
@@ -2665,7 +2665,7 @@ struct nvme_indexes {
                 std::size_t const rows = query_offsets[query + 1] - query_offsets[query];
                 scored[query] = admitted;
                 rank_candidates_(to_span(candidates).first(admitted),
-                                 maxima(nk::all, nk::range(first, first + rows), nk::slice),
+                                 maxima[nk::all, nk::range(first, first + rows), nk::slice],
                                  to_writable_span(ranked).subspan(thread * capacity, capacity), query, matches);
             });
         return {result, ranking};

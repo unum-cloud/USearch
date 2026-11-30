@@ -542,7 +542,7 @@ static bool same_key(usearch_key_t const& first, usearch_key_t const& second) {
 
 /** A cancel at the first barrier a call reports, so a plan stops with work still ahead. */
 struct cancel_at_first_t {
-    usearch_continuation_t operator()(std::size_t, std::size_t) noexcept { return usearch_cancel_k; }
+    static usearch_continuation_t operator()(std::size_t, std::size_t) noexcept { return usearch_cancel_k; }
 };
 
 /** A predicate counting the keys it is asked about, which only one thread could call safely, as a
