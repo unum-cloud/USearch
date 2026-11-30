@@ -87,12 +87,12 @@ __device__ __forceinline__ void cuda_sketch_window_ampere(
  *  them, as @ref spectrum_step_serial sums every column; every lane of a warp calls it, each
  *  summing its own consecutive columns of a pass, two phases a word, so no lane waits on another,
  *  and a sketch wider than a warp's pass takes several. */
-__device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const& tables, basic::vram_entry_t sequence,
+__device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const& tables, vram_bytes_view_u32_t sequence,
                                                           u32_t lane, byte_t* sketch, u32_t columns) noexcept {
     constexpr u32_t share_k = cuda_spectrum_lane_columns_k;
     spectrum_head_t const& head = *tables.head;
     u32_t const width = head.width;
-    u32_t const codes = static_cast<u32_t>(packed_codes_count(sequence.data, sequence.bytes));
+    u32_t const codes = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
     u32_t const windows = codes >= width ? codes - width + 1 : 0;
     // A step under half a turn times any reference stays under 2⁶³, so the product never wraps.
     u64_t const span = u64_t {head.reference} << 16;
@@ -109,7 +109,7 @@ __device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const&
         u8_t classes[spectrum_width_max_k] = {};
         for (u32_t index = 0; index != codes; ++index) {
             for (u32_t place = 0; place + 1 < width; ++place) classes[place] = classes[place + 1];
-            classes[width - 1] = static_cast<u8_t>(packed_code_at(sequence.data, index));
+            classes[width - 1] = static_cast<u8_t>(packed_code_at(sequence.start, index));
             if (index + 1 < width || !owned) continue;
             cuda_sketch_window_ampere(tables, classes, first, owned, sums, angles, deltas);
         }
@@ -158,13 +158,13 @@ __device__ __forceinline__ distance_t cuda_hash_distance_ampere(byte_t const* fi
 /** Writes at @p image the complement image of the @p sequence stored a class byte a symbol under
  *  @p costs, its symbols reversed and each complemented, with the warp, and synchronizes it. */
 __device__ __forceinline__ void cuda_complement_image_ampere(alignment_costs_t const& costs,
-                                                             basic::vram_entry_t sequence, byte_t* image,
+                                                             vram_bytes_view_u32_t sequence, byte_t* image,
                                                              u32_t lane) noexcept {
     // The span may still serve the previous query's readers until every lane gets here.
     cuda_warp_t::sync();
     for (u32_t symbol = lane; symbol < sequence.bytes; symbol += cuda_warp_t::width_k)
         image[symbol] = static_cast<byte_t>(
-            costs.complemented[static_cast<u8_t>(sequence.data[sequence.bytes - 1 - symbol])]);
+            costs.complemented[static_cast<u8_t>(sequence.start[sequence.bytes - 1 - symbol])]);
     cuda_warp_t::sync();
 }
 
@@ -178,20 +178,19 @@ constexpr std::size_t cuda_window_table_bytes(std::size_t bytes, window_paramete
 /** Files the distinct windows of @p sequence, at the widths of @p windows, into a table in @p span
  *  with the warp, every lane receiving the table's header. */
 __device__ __forceinline__ sz_ngrams_query_t cuda_window_table_ampere(window_parameters_t const& windows,
-                                                                      basic::vram_entry_t sequence, byte_t* span,
+                                                                      vram_bytes_view_u32_t sequence, byte_t* span,
                                                                       u32_t lane) noexcept {
     sz_ngrams_query_t table;
     table.distinct = ampere_scan_t::warp_sum(
-        sz_ngrams_query_prepare_simt(reinterpret_cast<sz_cptr_t>(sequence.data), sequence.bytes, windows.widths,
+        sz_ngrams_query_prepare_simt(reinterpret_cast<sz_cptr_t>(sequence.start), sequence.bytes, windows.widths,
                                      windows.widths_count, reinterpret_cast<sz_ptr_t>(span), &table, lane));
     return table;
 }
 
-/** A prepared containment query: the window table of the sequence and the hit words its lane
- *  groups count in, @c (windows+31)/32 words to a group. */
+/** A prepared containment query: the window table of the sequence, whose lane groups count hits
+ *  in their warp's own scratch, @c (windows+31)/32 words to a group. */
 struct cuda_containment_query_t {
     sz_ngrams_query_t table;
-    u32_t* hit_words;
 };
 
 /**
@@ -204,21 +203,21 @@ struct cuda_containment_query_t {
  */
 template <u32_t lanes_>
 __device__ __noinline__ u64_t cuda_containment_score_ampere(cuda_containment_query_t query,
-                                                            basic::vram_entry_t sequence, u32_t lane) noexcept {
-    // A block schedule shares warp zero's span with every warp, so groups count across its warps.
-    u32_t const group = (threadIdx.x / cuda_warp_t::width_k * (cuda_warp_t::width_k / lanes_) + lane / lanes_) %
-                        cuda_warp_t::width_k;
-    u32_t* const hit_words = query.hit_words + group * divide_round_up<std::size_t>(query.table.ngrams, 32);
+                                                            vram_bytes_view_u32_t sequence,
+                                                            vram_bytes_span_u32_t canonical_scratch,
+                                                            u32_t lane) noexcept {
+    u32_t* const hit_words = reinterpret_cast<u32_t*>(canonical_scratch.start) +
+                             lane / lanes_ * divide_round_up<std::size_t>(query.table.ngrams, 32);
     u64_t const windows = sz_ngrams_count(sequence.bytes, query.table.widths, query.table.widths_count);
     // Groups of a warp branch apart on their lower bounds, so collectives name this group alone.
     cuda_warp_t::mask_t const group_mask = static_cast<cuda_warp_t::mask_t>(((u64_t {1} << lanes_) - 1)
                                                                             << (lane / lanes_ * lanes_));
-    u32_t const held = __reduce_add_sync(
-        group_mask, sz_ngrams_candidate_matches_simt(&query.table, reinterpret_cast<sz_cptr_t>(sequence.data),
-                                                     sequence.bytes, hit_words, lane % lanes_, lanes_));
+    // The scratch outlives queries of other lengths, so a group zeroes its words before it counts.
     sz_ngrams_candidate_clear_simt(&query.table, hit_words, lane % lanes_, lanes_);
-    // No group starts its next candidate before every lane's words are zero.
     __syncwarp(group_mask);
+    u32_t const held = __reduce_add_sync(
+        group_mask, sz_ngrams_candidate_matches_simt(&query.table, reinterpret_cast<sz_cptr_t>(sequence.start),
+                                                     sequence.bytes, hit_words, lane % lanes_, lanes_));
     return containment_distance(query.table.distinct, held, windows);
 }
 
@@ -253,9 +252,6 @@ struct utf8_ampere_containment_kit_t {
      *  on memory and gains more from resident warps than it loses to spills. */
     inline static constexpr u32_t build_resident_blocks_k = 6;
 
-    /** The lane groups of the narrowest rung, each with its own hit words. */
-    inline static constexpr u32_t canonical_groups_k = warp_t::width_k / canonical_rungs_k[0];
-
     /** A rung is its lanes per sequence. */
     static constexpr u32_t canonical_lanes_per_entry(u32_t lanes) noexcept { return lanes; }
     static_assert(canonical_rungs_k[std::size(canonical_rungs_k) - 1] <= warp_t::width_k);
@@ -270,48 +266,47 @@ struct utf8_ampere_containment_kit_t {
         return rung;
     }
 
-    /** Bytes every lane group's hit words take for a @p bytes long sequence, a multiple of 16. */
-    static constexpr std::size_t canonical_hit_words_bytes(std::size_t bytes,
-                                                           canonical_parameters_t const& windows) noexcept {
-        std::size_t const counted = sz_ngrams_count(bytes, windows.widths, windows.widths_count);
-        return round_up_to_multiple<std::size_t>(
-            canonical_groups_k * divide_round_up<std::size_t>(counted, 32) * sizeof(u32_t), 16);
-    }
-
-    /** Bytes a sequence of @p bytes takes once prepared, from its length alone: its table and
-     *  every lane group's hit words. */
+    /** Bytes a sequence of @p bytes takes once prepared, from its length alone: its table. */
     static std::size_t canonical_span_bytes(byte_t const*, std::size_t bytes,
                                             canonical_parameters_t const& windows) noexcept {
-        return cuda_window_table_bytes(bytes, windows) + canonical_hit_words_bytes(bytes, windows);
+        return cuda_window_table_bytes(bytes, windows);
     }
 
-    /** Prepares @p sequence with the warp and zeroes every group's hit words, which each walk
-     *  leaves zero. */
+    /** Bytes each scoring warp keeps for queries of @p longest bytes at most: the hit words of
+     *  every lane group the rung serving them splits it into, a multiple of 16; none past every
+     *  rung, where no query scores. */
+    static std::size_t canonical_scratch_bytes(std::size_t longest, canonical_parameters_t const& windows) noexcept {
+        std::size_t const rung = canonical_rung_serving(longest, windows);
+        if (rung == std::size(canonical_rungs_k)) return 0;
+        std::size_t const counted = sz_ngrams_count(longest, windows.widths, windows.widths_count);
+        return round_up_to_multiple<std::size_t>(
+            warp_t::width_k / canonical_rungs_k[rung] * divide_round_up<std::size_t>(counted, 32) * sizeof(u32_t), 16);
+    }
+
+    /** Prepares @p sequence with the warp. */
     static __device__ __forceinline__ canonical_query_t canonical_prepare(byte_t const* parameters,
-                                                                          basic::vram_entry_t sequence, byte_t* span,
+                                                                          vram_bytes_view_u32_t sequence, byte_t* span,
                                                                           u32_t lane) noexcept {
         canonical_parameters_t const& windows = *reinterpret_cast<canonical_parameters_t const*>(parameters);
         canonical_query_t query;
         query.table = cuda_window_table_ampere(windows, sequence, span, lane);
-        query.hit_words = reinterpret_cast<u32_t*>(span + cuda_window_table_bytes(sequence.bytes, windows));
-        std::size_t const words_count = canonical_groups_k * divide_round_up<std::size_t>(query.table.ngrams, 32);
-        for (std::size_t word = lane; word < words_count; word += warp_t::width_k) query.hit_words[word] = 0;
         warp_t::sync();
         return query;
     }
 
     /** No candidate holds more of the query's distinct windows than it has windows. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       basic::vram_entry_t sequence) noexcept {
+                                                                       vram_bytes_view_u32_t sequence) noexcept {
         u64_t const candidate_windows = sz_ngrams_count(sequence.bytes, query.table.widths, query.table.widths_count);
         return static_cast<distance_t>(containment_distance(
             query.table.distinct, min_of<u64_t>(query.table.distinct, candidate_windows), candidate_windows));
     }
     template <u32_t lanes_>
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    basic::vram_entry_t sequence, distance_t,
+                                                                    vram_bytes_view_u32_t sequence, distance_t,
+                                                                    vram_bytes_span_u32_t canonical_scratch,
                                                                     u32_t lane) noexcept {
-        return static_cast<distance_t>(cuda_containment_score_ampere<lanes_>(query, sequence, lane));
+        return static_cast<distance_t>(cuda_containment_score_ampere<lanes_>(query, sequence, canonical_scratch, lane));
     }
 
     /** A hash sketch reads no tables, and takes a byte per slot in front of every stored
@@ -326,12 +321,12 @@ struct utf8_ampere_containment_kit_t {
     /** Writes the @p sketch_bytes -slot hash sketch of the stored @p sequence, folded UTF-8, at
      *  @p sketch, four-byte aligned, over the windows the score counts, ranking slots in the warp's
      *  @p scratch ; every lane of one warp calls it for one value. */
-    static __device__ __forceinline__ void sketch_write(byte_t const*, basic::vram_entry_t sequence, u32_t lane,
+    static __device__ __forceinline__ void sketch_write(byte_t const*, vram_bytes_view_u32_t sequence, u32_t lane,
                                                         byte_t* sketch, u32_t sketch_bytes, byte_t* scratch) noexcept {
         // Copied by constant index, as device code takes no address of a host constant.
         sz_size_t const widths[] = {containment_window_widths_k[0], containment_window_widths_k[1]};
         static_assert(std::size(widths) == std::size(containment_window_widths_k));
-        sz_ngrams_sketch_simt(reinterpret_cast<sz_cptr_t>(sequence.data), sequence.bytes, widths, std::size(widths),
+        sz_ngrams_sketch_simt(reinterpret_cast<sz_cptr_t>(sequence.start), sequence.bytes, widths, std::size(widths),
                               reinterpret_cast<sz_u32_t*>(scratch), sketch_bytes, reinterpret_cast<sz_u8_t*>(sketch),
                               lane);
     }
@@ -389,7 +384,7 @@ struct cuda_banded_overlap_query_t {
  *  its first shift up to its last, each width rolling its own residue over them.
  */
 __device__ __forceinline__ void cuda_banded_overlap_tile_ampere(sz_ngrams_query_t const& table,
-                                                                basic::vram_entry_t sequence, u32_t tile_first,
+                                                                vram_bytes_view_u32_t sequence, u32_t tile_first,
                                                                 u32_t tile, u32_t* votes) noexcept {
     u32_t const query_bytes = static_cast<u32_t>(table.length), bytes = sequence.bytes;
     u32_t const first_place = tile_first >= query_bytes ? tile_first - (query_bytes - 1) : 0;
@@ -403,8 +398,8 @@ __device__ __forceinline__ void cuda_banded_overlap_tile_ampere(sz_ngrams_query_
         u32_t residue = 0;
         for (u32_t ending = first_place + 1; ending <= last_ending; ++ending) {
             u32_t const rolled = ending - first_place;
-            u8_t const outgoing = rolled > width ? static_cast<u8_t>(sequence.data[ending - width - 1]) : 0;
-            residue = sz_ngrams_roll_simt(residue, static_cast<u8_t>(sequence.data[ending - 1]), outgoing, power);
+            u8_t const outgoing = rolled > width ? static_cast<u8_t>(sequence.start[ending - width - 1]) : 0;
+            residue = sz_ngrams_roll_simt(residue, static_cast<u8_t>(sequence.start[ending - 1]), outgoing, power);
             if (rolled < width) continue;
             sz_u64_t const slot = sz_ngrams_query_probe(&table, residue, index);
             // A window the image repeats names no single shift.
@@ -426,7 +421,7 @@ __device__ __forceinline__ void cuda_banded_overlap_tile_ampere(sz_ngrams_query_
  */
 __device__ __forceinline__ u64_t cuda_banded_overlap_image_ampere(alignment_costs_t const& costs,
                                                                   sz_ngrams_query_t const& table, byte_t const* symbols,
-                                                                  basic::vram_entry_t sequence, u32_t* votes,
+                                                                  vram_bytes_view_u32_t sequence, u32_t* votes,
                                                                   u32_t* cells) noexcept {
     u32_t const query_bytes = static_cast<u32_t>(table.length), bytes = sequence.bytes;
     if (!query_bytes || !bytes) return banded_overlap_ceiling_k;
@@ -444,7 +439,7 @@ __device__ __forceinline__ u64_t cuda_banded_overlap_image_ampere(alignment_cost
     u32_t const span = min_of(query_bytes - low, bytes - start);
     u32_t const shorter = min_of(query_bytes, bytes), longer = max_of(query_bytes, bytes);
     u32_t const gap = banded_overlap_gap(costs);
-    u32_t const cost = alignment_band(costs, symbols + low, sequence.data + start, span, banded_overlap_band(span),
+    u32_t const cost = alignment_band(costs, symbols + low, sequence.start + start, span, banded_overlap_band(span),
                                       cells) +
                        gap * (shorter - span);
     return banded_overlap_distance(cost, gap, span, shorter, longer);
@@ -453,7 +448,7 @@ __device__ __forceinline__ u64_t cuda_banded_overlap_image_ampere(alignment_cost
 /** The banded overlap distance from @p query to @p sequence, the lower of its images', scored by
  *  lane @p lane alone. Out of line, so the body compiles once per unit. */
 __device__ __noinline__ u64_t cuda_banded_overlap_score_ampere(cuda_banded_overlap_query_t query,
-                                                               basic::vram_entry_t sequence, u32_t lane) noexcept {
+                                                               vram_bytes_view_u32_t sequence, u32_t lane) noexcept {
     u32_t* const votes = query.votes + std::size_t {lane} * query.table.length;
     u32_t* const cells = query.cells + lane * cuda_banded_overlap_cells(query.table.length);
     u64_t distance = cuda_banded_overlap_image_ampere(*query.costs, query.table, query.symbols, sequence, votes, cells);
@@ -516,14 +511,14 @@ struct u8_ampere_banded_overlap_kit_t {
     /** Prepares @p sequence with the warp, and where the costs complement its complement image
      *  behind the table; the counters and cells past them are each lane's to overwrite. */
     static __device__ __forceinline__ canonical_query_t canonical_prepare(byte_t const* parameters,
-                                                                          basic::vram_entry_t sequence, byte_t* span,
+                                                                          vram_bytes_view_u32_t sequence, byte_t* span,
                                                                           u32_t lane) noexcept {
         canonical_parameters_t const& windows = *reinterpret_cast<canonical_parameters_t const*>(parameters);
         std::size_t const table_bytes = cuda_window_table_bytes(sequence.bytes, windows);
         canonical_query_t query;
         query.costs = &windows.costs, query.images = static_cast<u32_t>(complement_images(windows.costs));
         query.table = query.complement = cuda_window_table_ampere(windows, sequence, span, lane);
-        query.symbols = query.complement_symbols = sequence.data;
+        query.symbols = query.complement_symbols = sequence.start;
         byte_t* counters = span + table_bytes;
         if (windows.costs.complements) {
             byte_t* const image = counters;
@@ -539,14 +534,14 @@ struct u8_ampere_banded_overlap_kit_t {
 
     /** No overlap costs less than nothing, nor spans more than the shorter side. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       basic::vram_entry_t sequence) noexcept {
+                                                                       vram_bytes_view_u32_t sequence) noexcept {
         u64_t const query_bytes = query.table.length;
         return static_cast<distance_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
                                                                   max_of<u64_t>(query_bytes, sequence.bytes)));
     }
     template <u32_t lanes_>
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    basic::vram_entry_t sequence, distance_t,
+                                                                    vram_bytes_view_u32_t sequence, distance_t,
                                                                     u32_t lane) noexcept {
         return static_cast<distance_t>(cuda_banded_overlap_score_ampere(query, sequence, lane));
     }
@@ -593,10 +588,6 @@ struct cuda_alignment_query_t {
      *  codes. */
     byte_t* span;
 
-    /** Past the profile, for a query of more than one stripe, a boundary row per warp of a
-     *  block. */
-    byte_t* boundaries;
-
     /** Codes of the query. */
     u32_t codes;
 
@@ -610,7 +601,7 @@ struct cuda_alignment_query_t {
 /** Writes lane @p lane 's profile words of @p query, the packed @p sequence under @p costs: the
  *  cost of every class against each of the lane's codes, a stripe at a time. */
 __device__ __forceinline__ void cuda_alignment_profile_ampere(alignment_costs_t const& costs,
-                                                              basic::vram_entry_t sequence,
+                                                              vram_bytes_view_u32_t sequence,
                                                               cuda_alignment_query_t const& query,
                                                               u32_t lane) noexcept {
     u32_t const stripes = cuda_alignment_stripes(query.codes);
@@ -623,7 +614,7 @@ __device__ __forceinline__ void cuda_alignment_profile_ampere(alignment_costs_t 
         for (u32_t row_in_lane = 0; row_in_lane != query.rows_per_lane; ++row_in_lane) {
             u32_t const index = lane_first + row_in_lane;
             if (index >= query.codes) continue;
-            u32_t const query_code = packed_code_at(sequence.data, index);
+            u32_t const query_code = packed_code_at(sequence.start, index);
             costs_word |= u64_t {costs.substitutions[query_code][code]} << (8 * row_in_lane);
         }
         profile[word * cuda_warp_t::width_k + lane] = costs_word;
@@ -633,14 +624,13 @@ __device__ __forceinline__ void cuda_alignment_profile_ampere(alignment_costs_t 
 /** Lays the packed @p sequence out as a query in @p span under the costs at @p parameters, every
  *  lane of the warp writing its own profile words. */
 __device__ __forceinline__ cuda_alignment_query_t cuda_alignment_prepare_ampere(byte_t const* parameters,
-                                                                                basic::vram_entry_t sequence,
+                                                                                vram_bytes_view_u32_t sequence,
                                                                                 byte_t* span, u32_t lane) noexcept {
     alignment_costs_t const& costs = *reinterpret_cast<alignment_costs_t const*>(parameters);
     cuda_alignment_query_t query;
     query.span = span, query.gap = costs.gap;
-    query.codes = static_cast<u32_t>(packed_codes_count(sequence.data, sequence.bytes));
+    query.codes = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
     query.rows_per_lane = static_cast<u8_t>(cuda_alignment_rows_per_lane(query.codes));
-    query.boundaries = span + std::size_t {cuda_alignment_stripes(query.codes)} * cuda_alignment_stripe_bytes_k;
     cuda_alignment_profile_ampere(costs, sequence, query, lane);
     cuda_warp_t::sync();
     return query;
@@ -752,24 +742,23 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&ce
  *  Lane @c l holds a stripe's rows from its @c l -th share down and enters column @c j at step
  *  @c j+l, taking the cell above and the next column's code from lane @c l-1 in one shuffled word,
  *  the first lane from a word the warp loads per 32 columns. Each stripe hands its bottom row to
- *  the next through the warp's boundary row, which the last lane writes 31 columns behind the
- *  warp's reads. With each load the warp checks the cut its lanes last scored against the radius.
- *  Out of line, so the body compiles once per rung and unit.
+ *  the next through the boundary row in the warp's @p canonical_scratch , which the last lane
+ *  writes 31 columns behind the warp's reads. With each load the warp checks the cut its lanes
+ *  last scored against the radius. Out of line, so the body compiles once per rung and unit.
  */
 template <u32_t rows_>
 __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_query_t query,
-                                                               basic::vram_entry_t sequence, distance_t radius,
+                                                               vram_bytes_view_u32_t sequence, distance_t radius,
+                                                               vram_bytes_span_u32_t canonical_scratch,
                                                                u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     constexpr u32_t lanes_k = warp_t::width_k;
     u32_t const gap = query.gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
-    u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.data, sequence.bytes));
+    u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
     if (!rows || !columns) return static_cast<distance_t>((rows + columns) * gap);
     u32_t const stripe_rows = lanes_k * rows_per_lane, stripes = cuda_alignment_stripes(rows);
     u64_t const* const profile = reinterpret_cast<u64_t const*>(query.span);
-    // The block's warps may score one walker's entries at once, so each keeps a boundary row.
-    u32_t* const boundary = reinterpret_cast<u32_t*>(query.boundaries) +
-                            (threadIdx.x / lanes_k) * (cuda_alignment_widest_codes_k + 1);
+    u32_t* const boundary = reinterpret_cast<u32_t*>(canonical_scratch.start);
     u32_t result = 0;
     for (u32_t stripe = 0; stripe != stripes; ++stripe) {
         u32_t const first_row = stripe * stripe_rows, lane_first = first_row + lane * rows_per_lane;
@@ -786,13 +775,13 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
         auto const load_columns = [&](u32_t first_column) noexcept {
             u32_t const column = first_column + lane;
             u32_t const top = column > columns ? 0u : stripe ? boundary[column] : column * gap;
-            u32_t const next_code = column < columns ? packed_code_at(sequence.data, column) : 0u;
+            u32_t const next_code = column < columns ? packed_code_at(sequence.start, column) : 0u;
             return top << 5 | next_code;
         };
         // A cell rides one word with the code its receiver scores a step later, the cell in the
         // high bits, as far as 2^27 reaches; so each step loads the next step's costs before its
         // own cells.
-        u32_t const first_code = packed_code_at(sequence.data, 0);
+        u32_t const first_code = packed_code_at(sequence.start, 0);
         u32_t handed = lane == 0 ? first_code : 0u, loaded = load_columns(1);
         u64_t costs_word = stripe_profile[first_code * lanes_k];
         u32_t diagonal_above = lane_first * gap, bottom_minimum = (stripe + 1) * stripe_rows * gap;
@@ -856,15 +845,15 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
  */
 template <u32_t rows_>
 __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_ampere(
-    cuda_alignment_query_t query, basic::vram_entry_t first, basic::vram_entry_t second, distance_t first_radius,
-    distance_t second_radius, u32_t lane) noexcept {
+    cuda_alignment_query_t query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second, distance_t first_radius,
+    distance_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     constexpr u32_t lanes_k = warp_t::width_k, code_bits_k = packed_code_bits_k;
     constexpr u32_t codes_bits_k = 2 * code_bits_k;
     constexpr u32_t low_k = (std::numeric_limits<u16_t>::max)(), high_k = low_k << 16, code_k = (1u << code_bits_k) - 1;
     u32_t const gap = query.gap, gaps = gap << 16 | gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
-    u32_t const first_columns = static_cast<u32_t>(packed_codes_count(first.data, first.bytes));
-    u32_t const second_columns = static_cast<u32_t>(packed_codes_count(second.data, second.bytes));
+    u32_t const first_columns = static_cast<u32_t>(packed_codes_count(first.start, first.bytes));
+    u32_t const second_columns = static_cast<u32_t>(packed_codes_count(second.start, second.bytes));
     basic::vram_distance_pair_t distances {static_cast<distance_t>((rows + first_columns) * gap),
                                            static_cast<distance_t>((rows + second_columns) * gap)};
     // A candidate's last column while it scores, zero once it holds its distance.
@@ -872,9 +861,7 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
     if (!first_limit && !second_limit) return distances;
     u32_t const stripe_rows = lanes_k * rows_per_lane, stripes = cuda_alignment_stripes(rows);
     u64_t const* const profile = reinterpret_cast<u64_t const*>(query.span);
-    // The block's warps may score one walker's entries at once, so each keeps a boundary row.
-    u32_t* const boundary = reinterpret_cast<u32_t*>(query.boundaries) +
-                            (threadIdx.x / lanes_k) * (cuda_alignment_widest_codes_k + 1);
+    u32_t* const boundary = reinterpret_cast<u32_t*>(canonical_scratch.start);
     for (u32_t stripe = 0; stripe != stripes; ++stripe) {
         u32_t const first_row = stripe * stripe_rows, lane_first = first_row + lane * rows_per_lane;
         u32_t const active = min_of(lanes_k, divide_round_up(rows - first_row, rows_per_lane));
@@ -899,12 +886,12 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
         // Both candidates' codes of a column, a column to a lane.
         auto const load_codes = [&](u32_t first_column) noexcept {
             u32_t const column = first_column + lane;
-            u32_t const first_code = column < first_limit ? packed_code_at(first.data, column) : 0u;
-            u32_t const second_code = column < second_limit ? packed_code_at(second.data, column) : 0u;
+            u32_t const first_code = column < first_limit ? packed_code_at(first.start, column) : 0u;
+            u32_t const second_code = column < second_limit ? packed_code_at(second.start, column) : 0u;
             return first_code | second_code << code_bits_k;
         };
-        u32_t const opening_codes = (first_limit ? packed_code_at(first.data, 0) : 0u) |
-                                    (second_limit ? packed_code_at(second.data, 0) : 0u) << code_bits_k;
+        u32_t const opening_codes = (first_limit ? packed_code_at(first.start, 0) : 0u) |
+                                    (second_limit ? packed_code_at(second.start, 0) : 0u) << code_bits_k;
         // The previous load's codes in the low ten bits and the current one's above them; the first
         // column's codes stand as the last lane's of a load before the first.
         u32_t codes = (lane == lanes_k - 1 ? opening_codes : 0u) | load_codes(1) << codes_bits_k;
@@ -1021,40 +1008,50 @@ struct packed_ampere_alignment_kit_t {
     }
 
     /** Bytes the packed @p bytes long sequence at @p data takes once prepared: its profile
-     *  stripes, and past one stripe a boundary row per warp of a block. */
+     *  stripes. */
     static std::size_t canonical_span_bytes(byte_t const* data, std::size_t bytes,
                                             canonical_parameters_t const&) noexcept {
-        u32_t const stripes = cuda_alignment_stripes(packed_codes_count(data, bytes));
-        std::size_t const boundaries =
-            stripes > 1 ? vram_warps_per_block_k * (cuda_alignment_widest_codes_k + 1) * sizeof(u32_t) : 0;
         // A multiple of 16, so the pivot span past the query's starts on a profile word.
-        return round_up_to_multiple<std::size_t>(stripes * cuda_alignment_stripe_bytes_k + boundaries, 16);
+        return round_up_to_multiple<std::size_t>(
+            cuda_alignment_stripes(packed_codes_count(data, bytes)) * cuda_alignment_stripe_bytes_k, 16);
+    }
+
+    /** Bytes each scoring warp keeps for queries of @p longest bytes at most: past one stripe, the
+     *  boundary row a stripe hands the next across the widest candidate. */
+    static std::size_t canonical_scratch_bytes(std::size_t longest, canonical_parameters_t const&) noexcept {
+        // A pack of these bytes holds at most this many codes past its one-byte header.
+        std::size_t const codes = longest ? (longest - 1) * 8 / packed_code_bits_k : 0;
+        if (cuda_alignment_stripes(codes) == 1) return 0;
+        return round_up_to_multiple<std::size_t>((cuda_alignment_widest_codes_k + 1) * sizeof(u32_t), 16);
     }
 
     static __device__ __forceinline__ canonical_query_t canonical_prepare(byte_t const* parameters,
-                                                                          basic::vram_entry_t sequence, byte_t* span,
+                                                                          vram_bytes_view_u32_t sequence, byte_t* span,
                                                                           u32_t lane) noexcept {
         return cuda_alignment_prepare_ampere(parameters, sequence, span, lane);
     }
 
     /** Every code one side holds past the other's length faces a gap. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       basic::vram_entry_t sequence) noexcept {
-        u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.data, sequence.bytes));
+                                                                       vram_bytes_view_u32_t sequence) noexcept {
+        u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
         u32_t const difference = columns > query.codes ? columns - query.codes : query.codes - columns;
         return static_cast<distance_t>(difference * query.gap);
     }
     template <u32_t rows_>
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    basic::vram_entry_t sequence, distance_t radius,
+                                                                    vram_bytes_view_u32_t sequence, distance_t radius,
+                                                                    vram_bytes_span_u32_t canonical_scratch,
                                                                     u32_t lane) noexcept {
-        return cuda_alignment_score_ampere<rows_>(query, sequence, radius, lane);
+        return cuda_alignment_score_ampere<rows_>(query, sequence, radius, canonical_scratch, lane);
     }
     template <u32_t rows_>
     static __device__ __forceinline__ basic::vram_distance_pair_t canonical_distance_pair(
-        nk_kernel_kind_t, canonical_query_t const& query, basic::vram_entry_t first, basic::vram_entry_t second,
-        distance_t first_radius, distance_t second_radius, u32_t lane) noexcept {
-        return cuda_alignment_score_pair_ampere<rows_>(query, first, second, first_radius, second_radius, lane);
+        nk_kernel_kind_t, canonical_query_t const& query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second,
+        distance_t first_radius, distance_t second_radius, vram_bytes_span_u32_t canonical_scratch,
+        u32_t lane) noexcept {
+        return cuda_alignment_score_pair_ampere<rows_>(query, first, second, first_radius, second_radius,
+                                                       canonical_scratch, lane);
     }
 
     /** What the producer reads, uploaded once beside the kit's parameters as the buffer the view
@@ -1067,8 +1064,9 @@ struct packed_ampere_alignment_kit_t {
     /** Writes the @p sketch_bytes -column smooth sketch of the stored @p sequence, packed class
      *  codes, at @p sketch, four-byte aligned, from the tables laid out at @p tables; every lane of
      *  one warp calls it for one value. */
-    static __device__ __forceinline__ void sketch_write(byte_t const* tables, basic::vram_entry_t sequence, u32_t lane,
-                                                        byte_t* sketch, u32_t sketch_bytes, byte_t*) noexcept {
+    static __device__ __forceinline__ void sketch_write(byte_t const* tables, vram_bytes_view_u32_t sequence,
+                                                        u32_t lane, byte_t* sketch, u32_t sketch_bytes,
+                                                        byte_t*) noexcept {
         cuda_sketch_packed_ampere(spectrum_view_of(tables), sequence, lane, sketch, sketch_bytes);
     }
 
@@ -1170,6 +1168,16 @@ std::size_t vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::span_byte
 }
 
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
+std::size_t vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::canonical_scratch_bytes_(
+    score_role_t role, std::size_t longest) const noexcept {
+    if constexpr (basic::a_vram_sketching_kit<kit_type_>)
+        if (role == score_role_t::build_k) return 0;
+    if constexpr (basic::a_vram_scratch_kit<kit_type_>)
+        return kit_type_::canonical_scratch_bytes(longest, kept_canonical_parameters_);
+    else return 0;
+}
+
+template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 void vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::spell_kits_kernel_(
     vram_kernel_symbol_t& symbol, std::size_t rung, basic::cuda_rung_t instantiated) noexcept {
     vram_kernel_symbol(symbol, "sequence", "cuda_kernel", {"vram_arguments", 3, itanium_scope_t::basic_k},
@@ -1207,10 +1215,11 @@ status_t vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::upload_param
 
 /** Every NVIDIA sequence kernel: @p kernel_ picks the walk, @p kit_type_ scores at its @p rung_ of
  *  rows per lane or lanes per sequence, @p slots_ is the register rung, @p node_id_type_ is the
- *  type of the record IDs it walks, and @p walkers_ the walkers a block hosts. */
+ *  type of the record IDs it walks, and @p walkers_ the walkers a block hosts. Its bounds let one
+ *  block take every warp its resident blocks would, under the same cap on registers. */
 template <vram_kernel_t kernel_, typename kit_type_, u32_t rung_, typename node_id_type_, u32_t slots_, u32_t walkers_>
-__global__ void __launch_bounds__(vram_warps_per_block_k * 32, basic::cuda_resident_blocks<kit_type_>(kernel_, slots_))
-    cuda_kernel(basic::vram_arguments<node_id_type_> arguments) {
+__global__ void __launch_bounds__(basic::cuda_resident_blocks<kit_type_>(kernel_, slots_) * vram_warps_per_block_k * 32,
+                                  1) cuda_kernel(basic::vram_arguments<node_id_type_> arguments) {
     basic::cuda_kernel_body<kernel_, kit_type_, rung_, slots_, walkers_>(arguments);
 }
 

@@ -12,12 +12,14 @@ namespace unum::usearch::sequence {
 
 /** A simdgroup per task @c t: lays out sequence @c 3t of @p tape, sequence @c i spanning
  *  @c offsets[i] to @c offsets[i+1], as a query under @p costs in its own @p span_bytes of
- *  @p spans, then scores it against sequences @c 3t+1 and @c 3t+2 under @c radii[2t] and
+ *  @p spans, whose @p scratch_bytes past the query are none, as the span keeps each simdgroup's
+ *  boundary row, then scores it against sequences @c 3t+1 and @c 3t+2 under @c radii[2t] and
  *  @c radii[2t+1], into @c distances[4t] onwards: the single scorer's two, then the pair's. */
 [[host_name("alignment_pairs_kernel")]] kernel void alignment_pairs_kernel(
     device uchar const* costs [[buffer(0)]], device uchar const* tape [[buffer(1)]],
     device uint const* offsets [[buffer(2)]], device float const* radii [[buffer(3)]],
-    device uchar* spans [[buffer(4)]], constant uint& span_bytes [[buffer(5)]], device float* distances [[buffer(6)]],
+    device uchar* spans [[buffer(4)]], constant uint& span_bytes [[buffer(5)]],
+    constant uint& scratch_bytes [[buffer(6)]], device float* distances [[buffer(7)]],
     uint task [[threadgroup_position_in_grid]], uint simdgroup [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint rows_k = metal_alignment_rows(metal_alignment_canonical_rungs_count_k - 1);

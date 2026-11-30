@@ -18,9 +18,9 @@
  *  query or a node of its own and scores its own entries: a kit whose lane scores an entry alone
  *  scores a warp's width at once, and a kit splitting an entry over several lanes scores them in
  *  turns, so a long entry delays its own warp and never the block's others. With one walker per
- *  block, warp zero owns the frontier and the visited set and posts each hop's entries, and all
- *  four warps of the block score them together, so a hop over long entries takes a quarter of a
- *  lone warp's latency.
+ *  block, warp zero owns the frontier and the visited set and posts each hop's entries, and every
+ *  warp the host launches the block with scores them together, so a hop over long entries takes a
+ *  share of a lone warp's latency.
  */
 #pragma once
 
@@ -73,14 +73,16 @@ struct cuda_block_schedule {
 
     /** Entries one warp scores per round. */
     inline static constexpr u32_t entries_per_warp_k = cuda_warp_t::width_k / lanes_per_entry_k;
-    inline static constexpr u32_t entries_per_block_k = entries_per_warp_k * vram_warps_per_block_k;
-    static_assert(cuda_warp_t::width_k % entries_per_block_k == 0, "A block's warps split one warp's entries evenly");
 
     using shared_t = cuda_block_round<kit_, role_, node_id_type_>;
 
     shared_t& round;
 
-    __device__ __forceinline__ explicit cuda_block_schedule(shared_t& shared) noexcept : round(shared) {
+    /** The calling warp's own scratch, which a kit scoring with one scores its share in. */
+    vram_bytes_span_u32_t canonical_scratch;
+
+    __device__ __forceinline__ cuda_block_schedule(shared_t& shared, vram_bytes_span_u32_t scratch) noexcept
+        : round(shared), canonical_scratch(scratch) {
         if (threadIdx.x == 0) round.finished = 0;
     }
 
@@ -136,25 +138,29 @@ struct cuda_block_schedule {
                                                  u32_t lane) noexcept {
         if constexpr (a_vram_paired_kit<kit_, role_, rung_>) {
             // Each warp takes neighbours of the round's order, alike in length once split.
-            for (u32_t first = 2 * warp; first < round.entries; first += 2 * vram_warps_per_block_k) {
+            for (u32_t first = 2 * warp; first < round.entries; first += 2 * warps_()) {
                 vram_distance_pair_t const distances = vram_score_pair<kit_, role_, rung_>(
-                    storage, round.query, round.ids[first], round.ids[first + 1], round.radius, lane);
+                    storage, round.query, round.ids[first], round.ids[first + 1], round.radius, canonical_scratch,
+                    lane);
                 if (lane == 0) round.distances[first] = distances.first, round.distances[first + 1] = distances.second;
             }
             return;
         }
-        for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_block_k) {
+        for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_warp_k * warps_()) {
             u32_t const position = first + lane / lanes_per_entry_k;
             node_id_type_ const node_id = round.ids[position];
             distance_t const distance = vram_score_entry<kit_, role_, rung_>(storage, round.query, node_id,
-                                                                             round.radius, lane);
+                                                                             round.radius, canonical_scratch, lane);
             if (lane % lanes_per_entry_k == 0) round.distances[position] = distance;
         }
     }
 
+    /** Warps the block was launched with. */
+    static __device__ __forceinline__ u32_t warps_() noexcept { return blockDim.x / cuda_warp_t::width_k; }
+
     /** Barrier 1 counts every thread of the block, wherever each one reaches it from. */
     static __device__ __forceinline__ void barrier_() noexcept {
-        asm volatile("bar.sync 1, %0;" ::"n"(vram_warps_per_block_k * cuda_warp_t::width_k) : "memory");
+        asm volatile("bar.sync 1, %0;" ::"r"(blockDim.x) : "memory");
     }
 };
 
@@ -171,17 +177,21 @@ using cuda_gathered_ids = node_id_type_[walkers_][3 * cuda_warp_t::width_k];
 
 /** The layout of @p kit_ 's kernels for @p role_ with @p walkers walkers per block over
  *  @p node_id_type_ IDs, @p lanes_per_entry lanes to an entry of the kit's canonical score: the
- *  walkers' gathered IDs and the schedule's state, and empty for one walker where an entry takes
- *  fewer lanes than the block has warps, as every builder by sketches does. */
+ *  walkers' gathered IDs, the schedule's state and the widest block, a warp per walker or no more
+ *  warps than an entry's lanes; empty for one walker where an entry takes fewer lanes than a block
+ *  of a walker per warp has warps, as every builder by sketches does. */
 template <a_vram_basic_kit kit_, score_role_t role_, typename node_id_type_>
 constexpr cuda_block_layout_t cuda_block_layout(u32_t walkers, u32_t lanes_per_entry) noexcept {
     if (walkers != 1)
         return {vram_warps_per_block_k,
                 static_cast<u32_t>(sizeof(cuda_gathered_ids<vram_warps_per_block_k, node_id_type_>) +
-                                   sizeof(vram_lane_round))};
+                                   sizeof(vram_lane_round)),
+                vram_warps_per_block_k};
     if (vram_scores_by_sketch<kit_, role_>() || lanes_per_entry < vram_warps_per_block_k) return {};
-    return {1, static_cast<u32_t>(sizeof(cuda_gathered_ids<1, node_id_type_>) +
-                                  sizeof(cuda_block_round<kit_, role_, node_id_type_>))};
+    return {1,
+            static_cast<u32_t>(sizeof(cuda_gathered_ids<1, node_id_type_>) +
+                               sizeof(cuda_block_round<kit_, role_, node_id_type_>)),
+            lanes_per_entry};
 }
 
 /** A schedule whose other warps serve the walking warp's rounds until it finishes. */
@@ -236,7 +246,7 @@ __device__ __forceinline__ void cuda_insert(vram_build_view<node_id_type_> const
     using frontier_t =
         std::conditional_t<candidate_slots_ == 0, vram_arena_frontier<cuda_warp_t, ampere_scan_t, node_id_type_>,
                            vram_register_frontier<candidate_slots_, cuda_warp_t, node_id_type_>>;
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     cuda_for_each_assigned( //
         schedule, view.storage, view.assigned_nodes, 0u, static_cast<u32_t>(view.end_id - view.first_id), slice,
         [&](u32_t offset) {
@@ -278,7 +288,7 @@ __device__ __forceinline__ void cuda_back_link(vram_build_view<node_id_type_> co
     u32_t const lane = slice.lane;
     vram_selection_scratch<node_id_type_> const selection = vram_selection_scratch<node_id_type_>::carve(
         slice.scratch + 2 * view.span_bytes, view.selection_nodes);
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     cuda_for_each_assigned( //
         schedule, view.storage, view.assigned_nodes, 0u, *view.touched_count, slice, [&](u32_t offset) {
             node_id_type_ const node_id = view.touched_ids[offset];
@@ -299,7 +309,7 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_round_view<node_i
     __shared__ typename schedule_t::shared_t schedule_state;
 
     vram_warp_slice_t const slice = vram_carve_slice<cuda_warp_t, node_id_type_, walkers_>(view, dynamic_scratch);
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     vram_telemetry_t telemetry;
     cuda_for_each_assigned( //
         schedule, view.storage, view.assigned, 0u, view.run_entries[view.runs_count], slice,
@@ -321,7 +331,7 @@ __device__ __forceinline__ void cuda_restitch(vram_round_view<node_id_type_> con
     u32_t const lane = slice.lane;
     vram_selection_scratch<node_id_type_> const selection = vram_selection_scratch<node_id_type_>::carve(
         slice.scratch + 2 * view.span_bytes, view.selection_nodes);
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     vram_telemetry_t telemetry;
     u32_t added = 0, dropped = 0, changed = 0;
     cuda_for_each_assigned( //
@@ -359,7 +369,7 @@ __device__ __forceinline__ void cuda_walk(vram_search_view<node_id_type_> const&
         frontier.tail_.capacity_ = view.arena_shape.tail_entries;
         frontier.expansion_target_ = view.expansion;
     }
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     u32_t const items = kernel_ == vram_kernel_t::scan_k ? view.queries_count * view.ranges : view.queries_count;
     cuda_for_each_assigned( //
         schedule, view.storage, view.assigned_queries, 0u, items, slice, [&](u32_t item) {
@@ -452,6 +462,7 @@ __device__ __forceinline__ vram_build_view<node_id_type_> vram_view(vram_build<n
             build.end_id,
             build.sampling_bound,
             build.scratch_bytes_per_warp,
+            build.canonical_scratch_bytes,
             build.span_bytes,
             build.first_id,
             build.listed,
@@ -479,6 +490,7 @@ __device__ __forceinline__ vram_search_view<node_id_type_> vram_view(
             search.seeds_count,
             search.sampling_bound,
             search.scratch_bytes_per_warp,
+            search.canonical_scratch_bytes,
             search.expansion,
             search.arena,
             vram_view(search.arena_shape),
@@ -501,6 +513,7 @@ __device__ __forceinline__ vram_round_view<node_id_type_> vram_view(vram_round<n
     return {vram_view(round.storage),
             round.span_bytes,
             round.scratch_bytes_per_warp,
+            round.canonical_scratch_bytes,
             round.arena,
             vram_view(round.arena_shape),
             round.selection_nodes,

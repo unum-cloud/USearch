@@ -17,7 +17,7 @@
 #include <cstddef> // `std::size_t`, `offsetof` - where a round's counters follow the check's
 
 #include <array>            // `std::array` - a round's column offsets
-#include <bit>              // `std::bit_ceil`, `std::bit_width`, `std::has_single_bit`
+#include <bit>              // `std::bit_ceil`, `std::bit_floor`, `std::bit_width`, `std::has_single_bit`
 #include <concepts>         // `std::same_as` - the sharded index takes 32-bit shards
 #include <functional>       // `std::hash` - the key map's default hash
 #include <initializer_list> // the two walks of every wave
@@ -72,6 +72,7 @@ struct vram_build {
     node_id_type_ end_id = 0;
     node_id_type_ sampling_bound = 0;
     u32_t scratch_bytes_per_warp = 0;
+    u32_t canonical_scratch_bytes = 0;
     u32_t span_bytes = 0;
     node_id_type_ first_id = 0;
 
@@ -103,6 +104,7 @@ struct vram_search {
     u32_t seeds_count = 0;
     node_id_type_ sampling_bound = 0;
     u32_t scratch_bytes_per_warp = 0;
+    u32_t canonical_scratch_bytes = 0;
     u32_t expansion = 0;
     byte_t* arena = nullptr;
     gpu_arena_shape_t arena_shape {};
@@ -143,6 +145,7 @@ struct vram_round {
     vram_ragged_storage<node_id_type_> storage;
     u32_t span_bytes = 0;
     u32_t scratch_bytes_per_warp = 0;
+    u32_t canonical_scratch_bytes = 0;
     byte_t* arena = nullptr;
     gpu_arena_shape_t arena_shape {};
     u32_t selection_nodes = 0;
@@ -263,11 +266,12 @@ constexpr u32_t cuda_resident_blocks(vram_kernel_t kernel, u32_t slots) noexcept
 
 /** How a block of a kit's traversal kernels splits on one kit rung, as the kits' @c block_layout_
  *  reads it from the kernels' own types: the walkers it hosts, a warp each or one the whole block
- *  scores for, and the shared bytes its kernels declare beside their dynamic scratch; empty where
- *  the rung compiles no such kernels. */
+ *  scores for, the shared bytes its kernels declare beside their dynamic scratch, and the most
+ *  warps a block may launch with; empty where the rung compiles no such kernels. */
 struct cuda_block_layout_t {
     u32_t walkers = 0;
     u32_t static_shared_bytes = 0;
+    u32_t widest_warps = 0;
 };
 
 /** One instantiated kernel: the kernel, its register rung, zero where it keeps no ladder or walks
@@ -799,10 +803,13 @@ struct vram_ragged_graph {
         std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         // An insert past every rung or past a 32-bit slice refuses before carving anything.
-        if (rung == kits_type_::canonical_rungs_count_k || !build_fits_(config.expansion_factor, span_bytes)) return 0;
+        if (rung == kits_type_::canonical_rungs_count_k || !build_fits_(config.expansion_factor, span_bytes, longest))
+            return 0;
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) +
-               aligned_(build_arena_bytes_(build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung),
-                                           min_of(claimed_() + entries, entries * connectivity()))) +
+               aligned_(build_arena_bytes_(
+                   build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes),
+                                canonical_scratch_bytes_(score_role_t::build_k, longest), rung, entries),
+                   min_of(claimed_() + entries, entries * connectivity()))) +
                aligned_(build_staging_bytes_(entries, claimed_() + entries));
     }
 
@@ -1039,12 +1046,14 @@ struct vram_ragged_graph {
         std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return refuse(status_code_t::unsupported_k);
-        if (!build_fits_(config.expansion_factor, span_bytes)) return refuse(status_code_t::overflow_k);
+        if (!build_fits_(config.expansion_factor, span_bytes, longest)) return refuse(status_code_t::overflow_k);
         std::size_t const batch_bytes = tape.offsets[entries] - tape.offsets[0];
         std::size_t const total_nodes = first_id + entries;
 
         // Every carve and growth precedes the first launch, so a refusal publishes nothing.
-        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung);
+        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes),
+                                                 canonical_scratch_bytes_(score_role_t::build_k, longest), rung,
+                                                 entries);
         std::size_t const arena_bytes_before = context.arena_bytes_;
         byte_t* const arena = context.ensure_arena(
             build_arena_bytes_(shape, min_of(total_nodes, entries * connectivity())));
@@ -1173,20 +1182,22 @@ struct vram_ragged_graph {
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
         // A search past every rung or past a 32-bit slice refuses before carving anything.
-        if (rung == kits_type_::canonical_rungs_count_k || !search_fits_(config, span_bytes)) return 0;
-        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes),
-                                               scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k,
-                                               queries_count, config);
+        if (rung == kits_type_::canonical_rungs_count_k ||
+            !search_fits_(config, span_bytes, canonical_scratch_bytes_(score_role_t::search_k, longest)))
+            return 0;
+        walk_launch_t searching = walk_launch_(
+            rung, static_cast<u32_t>(span_bytes), canonical_scratch_bytes_(score_role_t::search_k, longest),
+            scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k, queries_count, config);
         // A scan reserves for the most ranges any watermark splits its nodes into.
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count,
                                                            (std::numeric_limits<std::size_t>::max)(), config.count)
                                             : 0;
-        if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.slots, searching.fit.walkers);
+        if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.fit);
         std::size_t arena_bytes = searching.arena_bytes();
         if constexpr (sketching_k)
             if (!scanning)
                 arena_bytes = max_of(arena_bytes,
-                                     walk_launch_(0, 0, vram_kernel_t::seed_k, queries_count, config).arena_bytes());
+                                     walk_launch_(0, 0, 0, vram_kernel_t::seed_k, queries_count, config).arena_bytes());
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) + aligned_(arena_bytes) +
                aligned_(search_staging_bytes_(queries_count, queries.offsets[queries_count] - queries.offsets[0],
                                               config, ranges));
@@ -1247,7 +1258,8 @@ struct vram_ragged_graph {
         // A scan keeps no candidates past its matches and seeds nothing.
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
-        if (!search_fits_(config, span_bytes)) return {{}, status_code_t::overflow_k};
+        if (!search_fits_(config, span_bytes, canonical_scratch_bytes_(score_role_t::search_k, longest)))
+            return {{}, status_code_t::overflow_k};
         vram_kernel_t const kernel = scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k;
 
         // The staging holds the queries' bytes from a word boundary, their offsets, the outputs,
@@ -1255,13 +1267,15 @@ struct vram_ragged_graph {
         // their finished counts follow.
         std::size_t const batch_bytes = queries.offsets[queries_count] - queries.offsets[0];
         std::size_t const results_count = queries_count * config.count;
-        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), kernel, queries_count, config);
+        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes),
+                                               canonical_scratch_bytes_(score_role_t::search_k, longest), kernel,
+                                               queries_count, config);
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count, visible, config.count) : 0;
-        if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.slots, searching.fit.walkers);
+        if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.fit);
         // Seeding walks score sketches and compile only on the first rung of kits building by them.
         walk_launch_t seeding;
         if constexpr (sketching_k)
-            if (!scanning) seeding = walk_launch_(0, 0, vram_kernel_t::seed_k, queries_count, config);
+            if (!scanning) seeding = walk_launch_(0, 0, 0, vram_kernel_t::seed_k, queries_count, config);
         std::size_t const arena_bytes_before = context.arena_bytes_;
         byte_t* const arena = context.ensure_arena(max_of(searching.arena_bytes(), seeding.arena_bytes()));
         byte_t* const staging = context.ensure_staging(
@@ -1319,13 +1333,14 @@ struct vram_ragged_graph {
         auto const launch_walk = [&](walk_launch_t const& launch, std::size_t launch_rung, vram_kernel_t kernel,
                                      u32_t launch_epoch_base) noexcept {
             search.scratch_bytes_per_warp = launch.fit.shared_scratch_bytes;
+            search.canonical_scratch_bytes = launch.fit.canonical_scratch_bytes;
             search.arena_shape = launch.arena_shape;
             search.epoch_base = launch_epoch_base;
-            search.concurrent_walks = device_.multiprocessor_count * cuda_resident_blocks(kernel, launch.slots) *
-                                      launch.fit.walkers;
+            search.concurrent_walks = device_.multiprocessor_count * launch.fit.resident_blocks() * launch.fit.walkers;
             return cuda_launch(api(), kits_function_at_(*kits, launch_rung, kernel, launch.slots, launch.fit.walkers),
-                               launch.blocks, block_threads_k, launch.fit.walkers * search.scratch_bytes_per_warp,
-                               stream, cuda_overlap_t::serialized_k, arguments);
+                               launch.blocks, launch.fit.warps * wave_lanes(),
+                               launch.fit.walkers * search.scratch_bytes_per_warp, stream, cuda_overlap_t::serialized_k,
+                               arguments);
         };
         if constexpr (sketching_k)
             if (!scanning) {
@@ -1406,14 +1421,34 @@ struct vram_ragged_graph {
     using round_scratch_t = vram_round_scratch<traversal_context_t>;
     using round_counters_t = vram_round_counters_t;
 
+    /** Where a launch's walkers keep their scratch and how wide its blocks run: the walkers a
+     *  block hosts, the warps it launches with, the warps its kernel keeps resident on a
+     *  multiprocessor under its launch bounds, the scratch bytes each walker keeps in shared
+     *  memory, zero where its arena slice keeps them, and the bytes of each warp's own scratch at
+     *  the end of its walker's. */
+    struct walkers_fit_t {
+        u32_t walkers = 0, warps = 0, resident_warps = 0, shared_scratch_bytes = 0, canonical_scratch_bytes = 0;
+
+        /** Blocks of the launch a multiprocessor keeps resident, as many as its resident warps
+         *  hold. */
+        u32_t resident_blocks() const noexcept { return resident_warps / warps; }
+
+        /** Bytes of one walker's scratch over @p walker_bytes of its own: those, then a canonical
+         *  scratch for every warp it walks with. */
+        u32_t walker_scratch_bytes(u32_t walker_bytes) const noexcept {
+            return walker_bytes + warps / walkers * canonical_scratch_bytes;
+        }
+    };
+
     /** Everything one building pass derives from its requested expansion, once, for its records:
-     *  the kit rung, the walkers its blocks host on it and the span its values prepare into, the
-     *  walk's breadth and register rung, the candidates its selection and a back-link round hold,
-     *  each launch's per-walker shared scratch, zero when the arena slice keeps both, and each
-     *  walker's arena slice. */
+     *  the kit rung, how its walkers fit its blocks on it and the span its values prepare into,
+     *  the walk's breadth and register rung, the candidates its selection and a back-link round
+     *  hold, each launch's per-walker shared scratch, zero when the arena slice keeps both, and
+     *  each walker's arena slice. */
     struct build_shape_t {
         std::size_t rung = 0;
-        u32_t walkers = 0, span_bytes = 0;
+        walkers_fit_t fit {};
+        u32_t span_bytes = 0;
         u32_t expansion = 0, candidate_slots = 0, walk_selection_nodes = 0, reselection_nodes = 0;
         u32_t walk_scratch_bytes = 0, back_link_scratch_bytes = 0;
         gpu_arena_shape_t arena_shape {};
@@ -1458,12 +1493,13 @@ struct vram_ragged_graph {
         u16_t* entry_neighborhoods = nullptr;
     };
 
-    /** How a round's gather and restitch launch on the kit rung its longest value needs: the
-     *  walkers its blocks host, the span one value prepares into, the selection's rows, its two
-     *  halves of candidates, and each walker's dynamic-shared scratch, zero in an arena slice. */
+    /** How a round's gather and restitch launch on the kit rung its longest value needs: how its
+     *  walkers fit its blocks, with each walker's dynamic-shared scratch, zero in an arena slice,
+     *  the span one value prepares into, and the selection's rows, its two halves of candidates. */
     struct round_launch_t {
         std::size_t rung = 0;
-        u32_t walkers = 0, span_bytes = 0, selection_nodes = 0, scratch_bytes_per_warp = 0;
+        walkers_fit_t fit {};
+        u32_t span_bytes = 0, selection_nodes = 0;
         gpu_arena_shape_t arena_shape {};
     };
 
@@ -2354,13 +2390,13 @@ struct vram_ragged_graph {
         if (status_t const closed = close_(); failed(closed)) return {std::move(plan), closed};
         plan.index_ = this, plan.claim_ = claim_t::plan_reopens_k;
         // A refused plan keeps the claim word to reopen it, and its status to refuse every phase.
-        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)) {
+        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_, longest_value_)) {
             plan.status_ = status_code_t::overflow_k;
             return {std::move(plan), status_code_t::overflow_k};
         }
         round_shape_t const shape = round_shape_(size(), mean_value_bytes_(), config.cache_bytes);
-        std::size_t const arena_bytes = round_arena_bytes_(round_launch_(longest_value_, span_bytes_));
-        build_shape_t const reach = reach_walks_(config, longest_value_, span_bytes_);
+        std::size_t const arena_bytes = round_arena_bytes_(round_launch_(longest_value_, span_bytes_, shape.entries));
+        build_shape_t const reach = reach_walks_(config, longest_value_, span_bytes_, shape.entries);
         if (status_t const carved = carve_round_(plan, context, shape, arena_bytes, reach, 0); failed(carved)) {
             plan.status_ = carved;
             return {std::move(plan), carved};
@@ -2489,10 +2525,10 @@ struct vram_ragged_graph {
      *  with the reach's chains over them. */
     std::size_t traversal_memory_usage(refine_config_t config, std::size_t nodes) const noexcept {
         if (!connectivity() || !device_.multiprocessor_count) return 0;
-        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)) return 0;
+        if (!build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_, longest_value_)) return 0;
         round_shape_t const shape = round_shape_(nodes, mean_value_bytes_(), config.cache_bytes);
         return aligned_(sizeof(vram_telemetry_block_t)) + 2 * aligned_(sizeof(u32_t)) +
-               aligned_(round_arena_bytes_(round_launch_(longest_value_, span_bytes_))) +
+               aligned_(round_arena_bytes_(round_launch_(longest_value_, span_bytes_, shape.entries))) +
                aligned_(lay_out_round_(shape, lay_out_reach_(nodes)).device_bytes);
     }
 
@@ -3115,7 +3151,8 @@ struct vram_ragged_graph {
             return {std::move(plan), status_code_t::unsupported_k};
         // The walks and rounds the loaded values feed address every slice in 32 bits.
         plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
-        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_))) return {std::move(plan), status_code_t::overflow_k};
+        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_), max_of(plan.longest_, longest_value_)))
+            return {std::move(plan), status_code_t::overflow_k};
         auto const [graph_kernels, graph_status] = graph_kernels_(context);
         if (failed(graph_status)) return {std::move(plan), graph_status};
         auto const [kits_kernels, kits_status] = kits_kernels_(context);
@@ -3280,37 +3317,56 @@ struct vram_ragged_graph {
         return sketching_k ? walk_expansion_(config) : 0;
     }
 
-    /** Blocks a walk over @p queries launches on the register rung @p slots, @p walkers to a block:
-     *  a walker per query up to the grid the device runs at once. */
-    u32_t walk_blocks_(std::size_t queries, u32_t slots, u32_t walkers) const noexcept {
-        return static_cast<u32_t>(min_of<std::size_t>(
-            divide_round_up<std::size_t>(queries, walkers),
-            std::size_t {device_.multiprocessor_count} * cuda_resident_blocks(vram_kernel_t::search_k, slots)));
+    /** Blocks a walk over @p queries launches under @p fit : a walker per query up to the grid the
+     *  device runs at once. */
+    u32_t walk_blocks_(std::size_t queries, walkers_fit_t fit) const noexcept {
+        return static_cast<u32_t>(
+            min_of<std::size_t>(divide_round_up<std::size_t>(queries, fit.walkers),
+                                std::size_t {device_.multiprocessor_count} * fit.resident_blocks()));
     }
 
-    /** Where a launch's walkers keep their scratch: the walkers a block hosts, and the scratch
-     *  bytes each keeps in shared memory, zero where its arena slice keeps them. */
-    struct walkers_fit_t {
-        u32_t walkers = 0, shared_scratch_bytes = 0;
-    };
+    /** How a launch of @p kernel over @p items items on kit rung @p rung and register rung @p slots
+     *  keeps @p scratch_bytes per walker and @p canonical_scratch_bytes per warp past them, in the
+     *  walker's scratch: a walker per warp while the items fill every warp the kernel keeps
+     *  resident, else one walker the whole block scores for where the rung compiles it, at the
+     *  widest power of two of warps its layout and resident warps allow while every item still
+     *  walks at once; each in shared memory where every resident block's scratch fits one
+     *  multiprocessor, the other where the first does not fit, else in the arena, one walker to a
+     *  block wherever the rung compiles it. */
+    walkers_fit_t walkers_fit_(std::size_t rung, u32_t scratch_bytes, u32_t canonical_scratch_bytes,
+                               vram_kernel_t kernel, u32_t slots, std::size_t items) const noexcept {
+        score_role_t const role = vram_kernel_role(kernel);
+        cuda_block_layout_t const lane_layout = kits_type_::block_layout_(role, rung, vram_warps_per_block_k);
+        cuda_block_layout_t const block_layout = kits_type_::block_layout_(role, rung, 1);
+        u32_t const resident_warps = cuda_resident_blocks<kits_type_>(kernel, slots) * vram_warps_per_block_k;
+        std::size_t const multiprocessors = device_.multiprocessor_count;
+        // Narrower one-walker blocks double the slowest walk's pairs a warp, which sets the launch.
+        u32_t const narrowest_warps = vram_warps_per_block_k;
+        u32_t block_warps = max_of(std::bit_floor(min_of(block_layout.widest_warps, resident_warps)), narrowest_warps);
+        while (block_warps > narrowest_warps && items > multiprocessors * (resident_warps / block_warps))
+            block_warps /= 2;
+        u32_t const canonical = canonical_scratch_bytes;
+        walkers_fit_t const lane_fit {vram_warps_per_block_k, vram_warps_per_block_k, resident_warps,
+                                      scratch_bytes + canonical, canonical};
+        walkers_fit_t const block_fit {1, block_warps, resident_warps, scratch_bytes + block_warps * canonical,
+                                       canonical};
+        bool const filled = items >= multiprocessors * resident_warps;
+        if ((filled || !block_layout.walkers) && shared_fits_(lane_layout, lane_fit)) return lane_fit;
+        if (shared_fits_(block_layout, block_fit)) return block_fit;
+        if (shared_fits_(lane_layout, lane_fit)) return lane_fit;
+        if (block_layout.walkers) return {1, block_warps, resident_warps, 0, canonical};
+        return {vram_warps_per_block_k, vram_warps_per_block_k, resident_warps, 0, canonical};
+    }
 
-    /** How a launch of @p kernel on kit rung @p rung and register rung @p slots keeps
-     *  @p scratch_bytes per walker: a walker per warp where every resident block's scratch fits one
-     *  multiprocessor, or the launch would keep fewer blocks resident than its grid and arena were
-     *  sized for; else one walker the whole block scores for, where the rung compiles it and its
-     *  scratch fits; else in the arena, one walker to a block wherever the rung compiles it. */
-    walkers_fit_t walkers_fit_(std::size_t rung, u32_t scratch_bytes, vram_kernel_t kernel,
-                               u32_t slots) const noexcept {
-        for (u32_t const walkers : cuda_kits_kernel_speller_t::walkers_k) {
-            cuda_block_layout_t const layout = kits_type_::block_layout_(vram_kernel_role(kernel), rung, walkers);
-            std::size_t const block_bytes = std::size_t {layout.walkers} * scratch_bytes + layout.static_shared_bytes;
-            if (layout.walkers && block_bytes <= device_.shared_memory_per_block_bytes &&
-                cuda_resident_blocks<kits_type_>(kernel, slots) *
-                        (block_bytes + device_.reserved_shared_memory_per_block_bytes) <=
-                    device_.shared_memory_per_multiprocessor_bytes)
-                return {walkers, scratch_bytes};
-        }
-        return {kits_type_::block_layout_(vram_kernel_role(kernel), rung, 1).walkers ? 1u : vram_warps_per_block_k, 0};
+    /** Whether @p fit keeps its walkers' scratch in shared memory on blocks of @p layout : the rung
+     *  compiles them, one block's scratch fits a block, and every block a multiprocessor keeps
+     *  resident fits it beside the others. */
+    bool shared_fits_(cuda_block_layout_t layout, walkers_fit_t fit) const noexcept {
+        std::size_t const block_bytes = std::size_t {fit.walkers} * fit.shared_scratch_bytes +
+                                        layout.static_shared_bytes;
+        return layout.walkers && block_bytes <= device_.shared_memory_per_block_bytes &&
+               fit.resident_blocks() * (block_bytes + device_.reserved_shared_memory_per_block_bytes) <=
+                   device_.shared_memory_per_multiprocessor_bytes;
     }
 
     /** One walk launch over a batch of queries: where its walkers keep their scratch, each one's
@@ -3327,14 +3383,18 @@ struct vram_ragged_graph {
     };
 
     /** How a walk of @p kernel over @p queries queries under @p config runs on kit rung @p rung,
-     *  each query preparing into @p span_bytes. */
-    walk_launch_t walk_launch_(std::size_t rung, u32_t span_bytes, vram_kernel_t kernel, std::size_t queries,
-                               search_config_t config) const noexcept {
+     *  each query preparing into @p span_bytes and each warp scoring in
+     *  @p canonical_scratch_bytes. */
+    walk_launch_t walk_launch_(std::size_t rung, u32_t span_bytes, u32_t canonical_scratch_bytes, vram_kernel_t kernel,
+                               std::size_t queries, search_config_t config) const noexcept {
         walk_launch_t launch;
-        launch.fit = walkers_fit_(rung, span_bytes, kernel, walk_slots_(config));
-        launch.arena_shape = walk_arena_shape_(config, span_bytes, launch.fit);
+        // A scan splits its nodes into ranges until every resident walker holds one.
+        std::size_t const items = kernel == vram_kernel_t::scan_k ? (std::numeric_limits<std::size_t>::max)() : queries;
+        launch.fit = walkers_fit_(rung, span_bytes, canonical_scratch_bytes, kernel, walk_slots_(config), items);
+        launch.arena_shape = walk_arena_shape_(
+            config, launch.fit.shared_scratch_bytes ? 0 : launch.fit.walker_scratch_bytes(span_bytes));
         launch.slots = launch.arena_shape.tail_entries ? 0u : walk_slots_(config);
-        launch.blocks = walk_blocks_(queries, launch.slots, launch.fit.walkers);
+        launch.blocks = walk_blocks_(queries, launch.fit);
         return launch;
     }
 
@@ -3343,8 +3403,8 @@ struct vram_ragged_graph {
      *  at least a round of two lane-widths and its own matches. */
     std::size_t scan_ranges_(walk_launch_t const& launch, std::size_t queries, std::size_t visible,
                              std::size_t count) const noexcept {
-        std::size_t const resident = std::size_t {device_.multiprocessor_count} *
-                                     cuda_resident_blocks(vram_kernel_t::scan_k, launch.slots) * launch.fit.walkers;
+        std::size_t const resident = std::size_t {device_.multiprocessor_count} * launch.fit.resident_blocks() *
+                                     launch.fit.walkers;
         std::size_t const widest = max_of<std::size_t>(visible / max_of<std::size_t>(2 * wave_lanes(), count), 1);
         return min_of(divide_round_up(resident, queries), widest);
     }
@@ -3382,8 +3442,10 @@ struct vram_ragged_graph {
     }
 
     /** The shape of a building pass requesting @p expansion_factor over nodes preparing into
-     *  @p span_bytes on the kit rung @p rung. */
-    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, std::size_t rung) const noexcept {
+     *  @p span_bytes, each warp scoring in @p canonical_scratch_bytes, on the kit rung @p rung, for
+     *  @p items walks at most. */
+    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, u32_t canonical_scratch_bytes,
+                               std::size_t rung, std::size_t items) const noexcept {
         build_shape_t shape;
         shape.rung = rung;
         shape.span_bytes = span_bytes;
@@ -3393,45 +3455,48 @@ struct vram_ragged_graph {
         shape.reselection_nodes = reselection_nodes_();
         u32_t const walk_bytes = build_scratch_bytes_(span_bytes, shape.walk_selection_nodes);
         u32_t const back_link_bytes = build_scratch_bytes_(span_bytes, shape.reselection_nodes);
-        walkers_fit_t const fit = walkers_fit_(rung, max_of(walk_bytes, back_link_bytes), vram_kernel_t::insert_k, 0);
-        bool const fits = fit.shared_scratch_bytes != 0;
-        shape.walkers = fit.walkers;
-        shape.walk_scratch_bytes = fits ? walk_bytes : 0;
-        shape.back_link_scratch_bytes = fits ? back_link_bytes : 0;
+        shape.fit = walkers_fit_(rung, max_of(walk_bytes, back_link_bytes), canonical_scratch_bytes,
+                                 vram_kernel_t::insert_k, 0, items);
+        bool const fits = shape.fit.shared_scratch_bytes != 0;
+        shape.walk_scratch_bytes = fits ? shape.fit.walker_scratch_bytes(walk_bytes) : 0;
+        shape.back_link_scratch_bytes = fits ? shape.fit.walker_scratch_bytes(back_link_bytes) : 0;
         shape.arena_shape = arena_shape_for_(
             shape.walk_selection_nodes,
             shape.candidate_slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
-            fits ? 0 : max_of(walk_bytes, back_link_bytes));
+            fits ? 0 : shape.fit.walker_scratch_bytes(max_of(walk_bytes, back_link_bytes)));
         return shape;
     }
 
     /** Whether every slice a building pass requesting @p expansion_factor carves over values
      *  prepared into @p span_bytes, and a round's over the same spans, stays within the 32 bits a
-     *  kernel addresses a slice in, with its scratch and both spans whole in the arena. */
-    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes) const noexcept {
-        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0);
+     *  kernel addresses a slice in, with its scratch, both spans and every warp's scratch for
+     *  values of @p longest bytes whole in the arena. */
+    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes, std::size_t longest) const noexcept {
+        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0, 0, 0);
         gpu_arena_shape_t widest = spanless.arena_shape;
         widest.scratch_bytes = build_scratch_bytes_(
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), 2 * reselection_nodes_()));
-        return widest.template slice_bytes<node_id_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+        std::size_t const widest_warps = cuda_resident_blocks<kits_type_>(vram_kernel_t::insert_k, 0) *
+                                         vram_warps_per_block_k;
+        return widest.template slice_bytes<node_id_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) +
+                   widest_warps * canonical_scratch_bytes_(score_role_t::build_k, longest) <=
                (std::numeric_limits<u32_t>::max)();
     }
 
-    /** Blocks a building launch of @p shape over @p items walks or back-links starts on the
-     *  register rung @p slots : a block per @c walkers of them, up to the grid the device keeps
-     *  resident, as @ref walk_blocks_ caps a search; one at least. */
-    u32_t build_blocks_(build_shape_t const& shape, u32_t slots, std::size_t items) const noexcept {
+    /** Blocks a building launch of @p shape over @p items walks or back-links starts: a block per
+     *  walker of its fit for them, up to the grid the device keeps resident at its width, as
+     *  @ref walk_blocks_ caps a search; one at least. */
+    u32_t build_blocks_(build_shape_t const& shape, std::size_t items) const noexcept {
         return static_cast<u32_t>(max_of<std::size_t>(
-            min_of<std::size_t>(divide_round_up<std::size_t>(items, shape.walkers),
-                                std::size_t {device_.multiprocessor_count} *
-                                    cuda_resident_blocks<kits_type_>(vram_kernel_t::insert_k, slots)),
+            min_of<std::size_t>(divide_round_up<std::size_t>(items, shape.fit.walkers),
+                                std::size_t {device_.multiprocessor_count} * shape.fit.resident_blocks()),
             1));
     }
 
     /** Bytes the arena of a building pass of @p shape over at most @p items walks or back-links a
      *  launch takes: one slice per walker of the widest grid it starts. */
     std::size_t build_arena_bytes_(build_shape_t const& shape, std::size_t items) const noexcept {
-        return std::size_t {build_blocks_(shape, 0, items)} * shape.walkers *
+        return std::size_t {build_blocks_(shape, items)} * shape.fit.walkers *
                shape.arena_shape.template slice_bytes<node_id_t>();
     }
 
@@ -3458,22 +3523,32 @@ struct vram_ragged_graph {
     u32_t walk_slots_(search_config_t config) const noexcept { return gpu_candidate_slots(walk_expansion_(config)); }
 
     /** One walker's slice: the register rung's visited set, or the arena frontier's with its tail
-     *  past the ladder, then the query span of @p span_bytes wherever @p fit keeps no scratch in
-     *  shared memory at all. */
-    gpu_arena_shape_t walk_arena_shape_(search_config_t config, u32_t span_bytes, walkers_fit_t fit) const noexcept {
+     *  past the ladder, then the @p scratch_bytes shared memory does not keep for it. */
+    gpu_arena_shape_t walk_arena_shape_(search_config_t config, u32_t scratch_bytes) const noexcept {
         u32_t const expansion = walk_expansion_(config);
         u32_t const slots = walk_slots_(config);
         return arena_shape_for_(walk_selection_nodes_(expansion, slots),
                                 slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
-                                fit.shared_scratch_bytes ? 0 : span_bytes);
+                                scratch_bytes);
     }
 
     /** Whether a search walker's slice under @p config, its query prepared into @p span_bytes in
-     *  the arena, stays within the 32 bits a kernel addresses a slice in. */
-    bool search_fits_(search_config_t config, std::size_t span_bytes) const noexcept {
-        return walk_arena_shape_(config, 0, walkers_fit_t {}).template slice_bytes<node_id_t>() +
-                   round_up_to_multiple<std::size_t>(span_bytes, 16) <=
+     *  the arena beside @p canonical_scratch_bytes for every warp of the widest block, stays within
+     *  the 32 bits a kernel addresses a slice in. */
+    bool search_fits_(search_config_t config, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
+        std::size_t const widest_warps =
+            cuda_resident_blocks<kits_type_>(vram_kernel_t::search_k, walk_slots_(config)) * vram_warps_per_block_k;
+        return walk_arena_shape_(config, 0).template slice_bytes<node_id_t>() +
+                   round_up_to_multiple<std::size_t>(span_bytes, 16) + widest_warps * canonical_scratch_bytes <=
                (std::numeric_limits<u32_t>::max)();
+    }
+
+    /** Bytes each warp scoring values of @p longest bytes at most for @p role keeps to itself: the
+     *  kits' own, or none where they score without such scratch. */
+    u32_t canonical_scratch_bytes_(score_role_t role, std::size_t longest) const noexcept {
+        constexpr bool scratching = requires(kits_type_ const& kits) { kits.canonical_scratch_bytes_(role, longest); };
+        if constexpr (scratching) return static_cast<u32_t>(kits_.canonical_scratch_bytes_(role, longest));
+        else return 0;
     }
 
     /** The widest span any node of @p tape prepares into for @p role, raising @p longest to the
@@ -3609,16 +3684,17 @@ struct vram_ragged_graph {
         bool const walks = kernel != vram_kernel_t::back_link_k;
         arguments.build.selection_nodes = walks ? shape.walk_selection_nodes : shape.reselection_nodes;
         arguments.build.scratch_bytes_per_warp = walks ? shape.walk_scratch_bytes : shape.back_link_scratch_bytes;
+        arguments.build.canonical_scratch_bytes = shape.fit.canonical_scratch_bytes;
         if (cuda_fill_async(api(), arguments.build.assigned_nodes, 0, sizeof(u32_t), stream) != cuda_success_k)
             return status_code_t::device_k;
         // A back-link merges at most a row per entry of its wave, into nodes below its bound.
         std::size_t const wave_entries = arguments.build.end_id - arguments.build.first_id;
         std::size_t const items =
             walks ? wave_entries : min_of<std::size_t>(arguments.build.sampling_bound, wave_entries * connectivity());
-        u32_t const blocks = build_blocks_(shape, shape.candidate_slots, items);
-        return cuda_launch(api(), kits_function_at_(kits, shape.rung, kernel, slots, shape.walkers), blocks,
-                           block_threads_k, shape.walkers * arguments.build.scratch_bytes_per_warp, stream,
-                           cuda_overlap_t::serialized_k, arguments);
+        u32_t const blocks = build_blocks_(shape, items);
+        return cuda_launch(api(), kits_function_at_(kits, shape.rung, kernel, slots, shape.fit.walkers), blocks,
+                           shape.fit.warps * wave_lanes(), shape.fit.walkers * arguments.build.scratch_bytes_per_warp,
+                           stream, cuda_overlap_t::serialized_k, arguments);
     }
     /** Bytes of stored values one half of a bounce holds: a half's share of @p total over @p nodes,
      *  and never less than the @p longest value, so every crossing moves at least one. */
@@ -3786,36 +3862,37 @@ struct vram_ragged_graph {
         return shape;
     }
 
-    /** How a round's gather and restitch launch over values of @p longest bytes at most, preparing
-     *  into @p span_bytes: on the kit rung serving them, each walker's spans and its selection over
-     *  a live row and a row of mates, twice over, in shared memory where a resident block's walkers
-     *  fit, in an arena slice otherwise. */
-    round_launch_t round_launch_(std::size_t longest, std::size_t span_bytes) const noexcept {
+    /** How a round's gather and restitch launch over @p entries entries of values of @p longest
+     *  bytes at most, preparing into @p span_bytes: on the kit rung serving them, each walker's
+     *  spans and its selection over a live row and a row of mates, twice over, in shared memory
+     *  where a resident block's walkers fit, in an arena slice otherwise. */
+    round_launch_t round_launch_(std::size_t longest, std::size_t span_bytes, std::size_t entries) const noexcept {
         round_launch_t launch;
         launch.rung = kits_.rung_serving_(score_role_t::build_k, longest);
         launch.span_bytes = static_cast<u32_t>(span_bytes);
         launch.selection_nodes = 2 * reselection_nodes_();
         u32_t const bytes = build_scratch_bytes_(launch.span_bytes, launch.selection_nodes);
-        walkers_fit_t const fit = walkers_fit_(launch.rung, bytes, vram_kernel_t::restitch_k, 0);
-        launch.walkers = fit.walkers;
-        launch.scratch_bytes_per_warp = fit.shared_scratch_bytes;
-        launch.arena_shape = gpu_arena_shape(0, 0, fit.shared_scratch_bytes ? 0 : bytes);
+        launch.fit = walkers_fit_(launch.rung, bytes, canonical_scratch_bytes_(score_role_t::build_k, longest),
+                                  vram_kernel_t::restitch_k, 0, entries);
+        launch.arena_shape = gpu_arena_shape(
+            0, 0, launch.fit.shared_scratch_bytes ? 0 : launch.fit.walker_scratch_bytes(bytes));
         return launch;
     }
 
     /** How a round's reach under @p config walks and back-links values of @p longest bytes at most,
-     *  preparing into @p span_bytes. */
-    build_shape_t reach_walks_(refine_config_t config, std::size_t longest, std::size_t span_bytes) const noexcept {
+     *  preparing into @p span_bytes, over a round of @p entries entries. */
+    build_shape_t reach_walks_(refine_config_t config, std::size_t longest, std::size_t span_bytes,
+                               std::size_t entries) const noexcept {
         return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes),
-                            kits_.rung_serving_(score_role_t::build_k, longest));
+                            canonical_scratch_bytes_(score_role_t::build_k, longest),
+                            kits_.rung_serving_(score_role_t::build_k, longest), entries);
     }
 
     /** Bytes the arena of a round's @p launch takes: every resident walker's scratch slice, where
      *  shared memory cannot fit it, and none otherwise. */
     std::size_t round_arena_bytes_(round_launch_t const& launch) const noexcept {
         if (!launch.arena_shape.scratch_bytes) return 0;
-        return std::size_t {device_.multiprocessor_count} *
-               cuda_resident_blocks<kits_type_>(vram_kernel_t::restitch_k, 0) * launch.walkers *
+        return std::size_t {device_.multiprocessor_count} * launch.fit.resident_blocks() * launch.fit.walkers *
                launch.arena_shape.template slice_bytes<node_id_t>();
     }
 
@@ -4195,7 +4272,8 @@ struct vram_ragged_graph {
         vram_round<node_id_t> round {};
         round.storage = storage();
         round.span_bytes = launch.span_bytes;
-        round.scratch_bytes_per_warp = launch.scratch_bytes_per_warp;
+        round.scratch_bytes_per_warp = launch.fit.shared_scratch_bytes;
+        round.canonical_scratch_bytes = launch.fit.canonical_scratch_bytes;
         round.arena = arena;
         round.arena_shape = launch.arena_shape;
         round.selection_nodes = launch.selection_nodes;
@@ -4216,9 +4294,9 @@ struct vram_ragged_graph {
             return status_code_t::device_k;
         vram_arguments<node_id_t> arguments {};
         arguments.round = round;
-        return cuda_launch(api(), kits_function_at_(*kits, launch.rung, kernel, 0, launch.walkers),
-                           device_.multiprocessor_count * cuda_resident_blocks<kits_type_>(kernel, 0), block_threads_k,
-                           launch.walkers * launch.scratch_bytes_per_warp, stream, cuda_overlap_t::serialized_k,
+        return cuda_launch(api(), kits_function_at_(*kits, launch.rung, kernel, 0, launch.fit.walkers),
+                           device_.multiprocessor_count * launch.fit.resident_blocks(), launch.fit.warps * wave_lanes(),
+                           launch.fit.walkers * launch.fit.shared_scratch_bytes, stream, cuda_overlap_t::serialized_k,
                            arguments);
     }
 
@@ -4246,7 +4324,7 @@ struct vram_ragged_graph {
             (nested && cuda_copy_async(api(), scratch.neighborhood_entries, mirrors.neighborhood_entries,
                                        visible * sizeof(u32_t), stream) != cuda_success_k))
             return status_code_t::device_k;
-        round_launch_t const launch = round_launch_(longest_value_, span_bytes_);
+        round_launch_t const launch = round_launch_(longest_value_, span_bytes_, plan.shape_.entries);
         byte_t* const arena = round_arena_(context, launch);
         if (launch.arena_shape.scratch_bytes && !arena) return status_code_t::out_of_memory_k;
         vram_round<node_id_t> round = round_record_(plan, launch, arena, context);
@@ -4276,7 +4354,7 @@ struct vram_ragged_graph {
             cuda_copy_async(api(), scratch.neighborhood_offsets, mirrors.neighborhood_offsets,
                             (plan.neighborhoods_ + 1) * sizeof(u32_t), stream) != cuda_success_k)
             return status_code_t::device_k;
-        round_launch_t const launch = round_launch_(longest_value_, span_bytes_);
+        round_launch_t const launch = round_launch_(longest_value_, span_bytes_, plan.shape_.entries);
         byte_t* const arena = round_arena_(context, launch);
         if (launch.arena_shape.scratch_bytes && !arena) return status_code_t::out_of_memory_k;
         vram_round<node_id_t> round = round_record_(plan, launch, arena, context);
@@ -4319,7 +4397,7 @@ struct vram_ragged_graph {
         plan.closed_targets_ = 1;
         std::size_t const base = size();
         if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes))
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes, longest))
             return status_code_t::overflow_k;
         // Sources close one by one, and every one closed reopens once the copies end.
         std::size_t closed_sources = 0;
@@ -4342,8 +4420,8 @@ struct vram_ragged_graph {
             entries, entries ? max_of<std::size_t>(divide_round_up(tape_bytes_ + moved_bytes, entries), 1) : 1,
             config.refine.cache_bytes);
         status_t packed = carve_round_(plan.rounds_, context, shape,
-                                       round_arena_bytes_(round_launch_(longest, span_bytes)),
-                                       reach_walks_(config.refine, longest, span_bytes), 0);
+                                       round_arena_bytes_(round_launch_(longest, span_bytes, shape.entries)),
+                                       reach_walks_(config.refine, longest, span_bytes, shape.entries), 0);
         if (succeeded(packed)) packed = grow_nodes_(entries, stream);
         if (succeeded(packed)) packed = values_tape_.commit(tape_bytes_ + moved_bytes + tape_margin_k);
         if (succeeded(packed) && failed(shifted_offsets.resize_uninitialized(moved_nodes + 1)))
@@ -4429,7 +4507,7 @@ struct vram_ragged_graph {
         split.entries = size();
         split.part_capacity = divide_round_up<std::size_t>(split.entries, parts);
         if (parts * split.part_capacity >= (std::numeric_limits<u32_t>::max)()) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_))
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_, longest_value_))
             return status_code_t::overflow_k;
         for (vram_ragged_graph* const part : plan.targets_) {
             if (status_t const closed = part->close_(); failed(closed)) return closed;
@@ -4452,10 +4530,11 @@ struct vram_ragged_graph {
         }
         // The rounds' mirrors take over the cut's pinned bytes once the parts publish.
         round_shape_t const shape = round_shape_(split.part_capacity, mean_value_bytes_(), config.refine.cache_bytes);
-        if (status_t const carved = carve_round_(plan.rounds_, context, shape,
-                                                 round_arena_bytes_(round_launch_(longest_value_, span_bytes_)),
-                                                 reach_walks_(config.refine, longest_value_, span_bytes_),
-                                                 split_layout_(split.entries, parts).host_bytes);
+        if (status_t const carved = carve_round_(
+                plan.rounds_, context, shape,
+                round_arena_bytes_(round_launch_(longest_value_, span_bytes_, shape.entries)),
+                reach_walks_(config.refine, longest_value_, span_bytes_, shape.entries),
+                split_layout_(split.entries, parts).host_bytes);
             failed(carved))
             return carved;
         // An empty source leaves every target empty, so no round binds.

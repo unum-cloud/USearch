@@ -595,7 +595,7 @@ struct vram_amd_kernels {
         std::size_t const scratch_bytes = vram_attend_scratch_bytes(head_count, core.dimensions(), wave_lanes());
         if (!walk_scratch_fits(core, scratch_bytes)) return {nullptr, status_code_t::config_mismatch_k};
         std::size_t const outputs_bytes = rows_count * core.dimensions() * sizeof(f32_t);
-        rows_view_t const first_heads {queries.data, rows_count / head_count, queries.columns,
+        rows_view_t const first_heads {queries.start, rows_count / head_count, queries.columns,
                                        queries.stride * head_count, queries.dtype};
         auto const [kernels, kernels_status] = kernel_table_of(context);
         if (failed(kernels_status)) return {nullptr, kernels_status};

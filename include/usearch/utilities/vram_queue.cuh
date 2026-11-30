@@ -31,6 +31,20 @@
 
 namespace unum::usearch::utilities {
 
+/** A read-only run of device bytes under 4 GB, the device twin of @c bytes_view_t: a stored value
+ *  or a query as a kit reads it. */
+struct vram_bytes_view_u32_t {
+    byte_t const* start; // device-boundary
+    u32_t bytes;
+};
+
+/** The writable twin of @ref vram_bytes_view_u32_t and of @c bytes_span_t: a scoring warp's own
+ *  scratch. */
+struct vram_bytes_span_u32_t {
+    byte_t* start; // device-boundary
+    u32_t bytes;
+};
+
 /** Row @p row of a @b [rows,stride] matrix at @p base - the one place a row offset widens past 32
  *  bits, since node IDs times row strides outgrow them. */
 template <typename value_type_>
@@ -1173,31 +1187,44 @@ constexpr vram_arena_shape_t vram_view(gpu_arena_shape_t shape) noexcept {
     return {shape.visited_slots, shape.visited_hash_shift, shape.tail_entries, shape.scratch_bytes};
 }
 
-/** One warp's slice of a launch: its coordinates, its scratch - dynamic shared memory, or its arena
- *  slice's cache span when shared memory cannot fit it - and its arena visited span, the shared
- *  prologue of every traversal kernel. */
+/** One warp's slice of a launch: its coordinates, its walker's scratch - dynamic shared memory, or
+ *  its arena slice's cache span when shared memory cannot fit it - its arena visited span, the
+ *  shared prologue of every traversal kernel, and the scratch it scores with alone. */
 struct vram_warp_slice_t {
     u32_t lane, warp, warp_index;
     byte_t* scratch;
     u64_t* visited_slots;
+    vram_bytes_span_u32_t canonical_scratch;
 };
 
 /** Carves the calling warp's slice out of @p view and the block's @p dynamic_scratch, one for each
- *  of the block's @p walkers_per_block_ walkers, which share its warps evenly; the arena base is
- *  allocation-aligned and every slice a multiple of 16 bytes, so each visited span takes paired
- *  16-byte probes of its words. */
+ *  of the block's @p walkers_per_block_ walkers, which share the warps it was launched with
+ *  evenly; the arena base is allocation-aligned and every slice a multiple of 16 bytes, so each
+ *  visited span takes paired 16-byte probes of its words. Each walker's scratch ends in a
+ *  @c canonical_scratch_bytes region per warp it walks with, the calling warp taking its own. */
 template <typename warp_type_, typename node_id_type_, u32_t walkers_per_block_ = vram_warps_per_block_k,
           typename view_>
 __device__ __forceinline__ vram_warp_slice_t vram_carve_slice(view_ const& view, byte_t* dynamic_scratch) noexcept {
     static_assert(vram_warps_per_block_k % walkers_per_block_ == 0, "A block's walkers share its warps evenly");
     u32_t const warp = threadIdx.x / warp_type_::width_k, lane = threadIdx.x % warp_type_::width_k;
-    u32_t const walker = warp / (vram_warps_per_block_k / walkers_per_block_);
+    u32_t const warps_per_walker = blockDim.x / warp_type_::width_k / walkers_per_block_;
+    u32_t const walker = warp / warps_per_walker;
     u32_t const warp_index = blockIdx.x * walkers_per_block_ + walker;
-    byte_t* const scratch = view.arena_shape.scratch_bytes
-                                ? view.arena_shape.template scratch_span<node_id_type_>(view.arena, warp_index)
-                                : dynamic_scratch + walker * view.scratch_bytes_per_warp;
-    return {lane, warp, warp_index, scratch,
-            view.arena_shape.template visited_span<node_id_type_>(view.arena, warp_index)};
+    bool const in_arena = view.arena_shape.scratch_bytes != 0;
+    byte_t* const scratch = in_arena ? view.arena_shape.template scratch_span<node_id_type_>(view.arena, warp_index)
+                                     : dynamic_scratch + walker * view.scratch_bytes_per_warp;
+    u32_t const scratch_bytes = in_arena ? view.arena_shape.scratch_bytes : view.scratch_bytes_per_warp;
+    // The dense views score with no scratch of a warp's own, so they declare none.
+    constexpr bool scratching = requires { view.canonical_scratch_bytes; };
+    u32_t canonical_bytes = 0;
+    if constexpr (scratching) canonical_bytes = view.canonical_scratch_bytes;
+    byte_t* const canonical = scratch + scratch_bytes - (warps_per_walker - warp % warps_per_walker) * canonical_bytes;
+    return {lane,
+            warp,
+            warp_index,
+            scratch,
+            view.arena_shape.template visited_span<node_id_type_>(view.arena, warp_index),
+            {canonical, canonical_bytes}};
 }
 
 #pragma region Round Steps

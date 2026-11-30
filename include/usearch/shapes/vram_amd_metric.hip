@@ -54,10 +54,10 @@ struct vram_pack_query_t {
 /** Lays the pack @p shape holds out in @p span, every lane of the @p warp_type_ wavefront copying
  *  16 bytes at a time; packs are whole alignment lines, so no tail remains. */
 template <typename warp_type_>
-__device__ __forceinline__ vram_pack_query_t hip_prepare_pack(basic::vram_entry_t shape, byte_t* span,
+__device__ __forceinline__ vram_pack_query_t hip_prepare_pack(vram_bytes_view_u32_t shape, byte_t* span,
                                                               u32_t lane) noexcept {
     using line_t = uint4;
-    line_t const* const source = reinterpret_cast<line_t const*>(shape.data);
+    line_t const* const source = reinterpret_cast<line_t const*>(shape.start);
     line_t* const target = reinterpret_cast<line_t*>(span);
     for (u32_t line = lane; line < shape.bytes / sizeof(line_t); line += warp_type_::width_k)
         target[line] = source[line];
@@ -109,7 +109,7 @@ struct f16_cdna3_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return hip_prepare_pack<warp_t>(shape, span, lane);
     }
@@ -118,20 +118,20 @@ struct f16_cdna3_shapes_kit_t {
      *  nothing bounds Chamfer. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
-        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.data)
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.start)
                                                        : 0;
     }
 
     /** Scores on the team holding @p lane, whose lanes split the outer cloud's points. */
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         u32_t const team_lane = lane % canonical_lanes_per_entry_k;
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? nk_hausdorff_warp_packed_f16_rocm_(query.pack, shape.data, radius, team_lane)
-                   : nk_chamfer_warp_packed_f16_rocm_(query.pack, shape.data, radius, team_lane);
+                   ? nk_hausdorff_warp_packed_f16_rocm_(query.pack, shape.start, radius, team_lane)
+                   : nk_chamfer_warp_packed_f16_rocm_(query.pack, shape.start, radius, team_lane);
     }
 };
 
@@ -163,7 +163,7 @@ struct f16_cdna5_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return hip_prepare_pack<warp_t>(shape, span, lane);
     }
@@ -172,20 +172,20 @@ struct f16_cdna5_shapes_kit_t {
      *  nothing bounds Chamfer. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
-        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.data)
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.start)
                                                        : 0;
     }
 
     /** Scores on the team holding @p lane, whose lanes split the outer cloud's points. */
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         u32_t const team_lane = lane % canonical_lanes_per_entry_k;
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? nk_hausdorff_warp_packed_f16_rocm_(query.pack, shape.data, radius, team_lane)
-                   : nk_chamfer_warp_packed_f16_rocm_(query.pack, shape.data, radius, team_lane);
+                   ? nk_hausdorff_warp_packed_f16_rocm_(query.pack, shape.start, radius, team_lane)
+                   : nk_chamfer_warp_packed_f16_rocm_(query.pack, shape.start, radius, team_lane);
     }
 };
 
@@ -217,7 +217,7 @@ struct f32_cdna3_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return hip_prepare_pack<warp_t>(shape, span, lane);
     }
@@ -226,22 +226,22 @@ struct f32_cdna3_shapes_kit_t {
      *  nothing bounds Chamfer. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
+                                                                       vram_bytes_view_u32_t shape) noexcept {
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.data))
+                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.start))
                    : 0;
     }
 
     /** Scores on the team holding @p lane, whose lanes split the outer cloud's points. */
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         u32_t const team_lane = lane % canonical_lanes_per_entry_k;
         return static_cast<distance_t>(
             kernel == nk_kernel_hausdorffs_packed_k
-                ? nk_hausdorff_warp_packed_f32_rocm_(query.pack, shape.data, radius, team_lane)
-                : nk_chamfer_warp_packed_f32_rocm_(query.pack, shape.data, radius, team_lane));
+                ? nk_hausdorff_warp_packed_f32_rocm_(query.pack, shape.start, radius, team_lane)
+                : nk_chamfer_warp_packed_f32_rocm_(query.pack, shape.start, radius, team_lane));
     }
 };
 
@@ -273,7 +273,7 @@ struct f32_cdna5_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return hip_prepare_pack<warp_t>(shape, span, lane);
     }
@@ -282,22 +282,22 @@ struct f32_cdna5_shapes_kit_t {
      *  nothing bounds Chamfer. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
+                                                                       vram_bytes_view_u32_t shape) noexcept {
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.data))
+                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.start))
                    : 0;
     }
 
     /** Scores on the team holding @p lane, whose lanes split the outer cloud's points. */
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         u32_t const team_lane = lane % canonical_lanes_per_entry_k;
         return static_cast<distance_t>(
             kernel == nk_kernel_hausdorffs_packed_k
-                ? nk_hausdorff_warp_packed_f32_rocm_(query.pack, shape.data, radius, team_lane)
-                : nk_chamfer_warp_packed_f32_rocm_(query.pack, shape.data, radius, team_lane));
+                ? nk_hausdorff_warp_packed_f32_rocm_(query.pack, shape.start, radius, team_lane)
+                : nk_chamfer_warp_packed_f32_rocm_(query.pack, shape.start, radius, team_lane));
     }
 };
 
@@ -384,11 +384,12 @@ void vram_amd_kits<kit_type_, node_id_type_, kernels_type_>::spell_kits_kernel_(
 }
 
 /** Every AMD shapes kernel: @p kernel_ picks the walk, @p kit_type_ scores, @p node_id_type_ names
- *  the IDs of the records, and @p slots_ the register rung. A block is @c vram_warps_per_block_k of
- *  the kit's wavefronts, and the waves each SIMD keeps resident follow from the blocks
- *  @c hip_resident_blocks keeps per compute unit. */
+ *  the IDs of the records, and @p slots_ the register rung. A block takes up to every wavefront
+ *  the blocks @c hip_resident_blocks keeps per compute unit hold, and the waves each SIMD keeps
+ *  resident follow from those blocks. */
 template <vram_kernel_t kernel_, typename kit_type_, typename node_id_type_, u32_t slots_>
-__global__ void __launch_bounds__(vram_warps_per_block_k* kit_type_::warp_t::width_k,
+__global__ void __launch_bounds__(basic::hip_resident_blocks(kernel_, slots_) * vram_warps_per_block_k *
+                                      kit_type_::warp_t::width_k,
                                   basic::hip_resident_blocks(kernel_, slots_) * vram_warps_per_block_k / 4)
     amd_kernel(basic::vram_arguments<node_id_type_> arguments) {
     basic::hip_kernel_body<kernel_, kit_type_, 0, slots_>(arguments);

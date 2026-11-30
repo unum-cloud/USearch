@@ -526,24 +526,24 @@ constexpr nk_dtype_t dtype_of() noexcept {
  *  Sub-byte rows fill whole bytes, as NumKong casts them and sub-byte indexes store them.
  */
 struct rows_view_t {
-    byte_t const* data = nullptr;
+    byte_t const* start = nullptr;
     std::size_t rows = 0;
     std::size_t columns = 0;
     std::size_t stride = 0;
     nk_dtype_t dtype = nk_dtype_unknown_k;
 
     rows_view_t() = default;
-    rows_view_t(byte_t const* data, std::size_t rows, std::size_t columns, std::size_t stride,
+    rows_view_t(byte_t const* start, std::size_t rows, std::size_t columns, std::size_t stride,
                 nk_dtype_t dtype) noexcept
-        : data(data), rows(rows), columns(columns), stride(stride), dtype(dtype) {}
+        : start(start), rows(rows), columns(columns), stride(stride), dtype(dtype) {}
     template <a_row_scalar scalar_type_>
     rows_view_t(nk::matrix_view<scalar_type_> typed) noexcept
-        : data(reinterpret_cast<byte_t const*>(typed.byte_data())), rows(typed.extent(0)), columns(typed.extent(1)),
+        : start(reinterpret_cast<byte_t const*>(typed.byte_data())), rows(typed.extent(0)), columns(typed.extent(1)),
           stride(static_cast<std::size_t>(typed.stride_bytes(0))), dtype(dtype_of<scalar_type_>()) {}
     template <a_row_scalar scalar_type_>
     rows_view_t(nk::matrix_span<scalar_type_> typed) noexcept : rows_view_t(nk::matrix_view<scalar_type_>(typed)) {}
 
-    byte_t const* row(std::size_t row) const noexcept { return data + row * stride; }
+    byte_t const* row(std::size_t row) const noexcept { return start + row * stride; }
 
     /** Rows @b [first,first+count). */
     rows_view_t slice(std::size_t first, std::size_t count) const noexcept {
@@ -559,28 +559,28 @@ struct rows_view_t {
     /** The rows as @p scalar_type_, which they must @ref holds. */
     template <a_row_scalar scalar_type_>
     nk::matrix_view<scalar_type_> as() const noexcept {
-        return {reinterpret_cast<char const*>(data), rows_shape_of<scalar_type_>(rows, stride, columns)};
+        return {reinterpret_cast<char const*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
     }
 };
 
 /** Rows a verb writes out in the caller's scalar, the writable twin of @c rows_view_t: packed
  *  within a row, filling whole bytes, @c stride bytes apart. */
 struct rows_span_t {
-    byte_t* data = nullptr;
+    byte_t* start = nullptr;
     std::size_t rows = 0;
     std::size_t columns = 0;
     std::size_t stride = 0;
     nk_dtype_t dtype = nk_dtype_unknown_k;
 
     rows_span_t() = default;
-    rows_span_t(byte_t* data, std::size_t rows, std::size_t columns, std::size_t stride, nk_dtype_t dtype) noexcept
-        : data(data), rows(rows), columns(columns), stride(stride), dtype(dtype) {}
+    rows_span_t(byte_t* start, std::size_t rows, std::size_t columns, std::size_t stride, nk_dtype_t dtype) noexcept
+        : start(start), rows(rows), columns(columns), stride(stride), dtype(dtype) {}
     template <a_row_scalar scalar_type_>
     rows_span_t(nk::matrix_span<scalar_type_> typed) noexcept
-        : data(reinterpret_cast<byte_t*>(typed.byte_data())), rows(typed.extent(0)), columns(typed.extent(1)),
+        : start(reinterpret_cast<byte_t*>(typed.byte_data())), rows(typed.extent(0)), columns(typed.extent(1)),
           stride(static_cast<std::size_t>(typed.stride_bytes(0))), dtype(dtype_of<scalar_type_>()) {}
 
-    byte_t* row(std::size_t row) const noexcept { return data + row * stride; }
+    byte_t* row(std::size_t row) const noexcept { return start + row * stride; }
 
     /** Rows @b [first,first+count). */
     rows_span_t slice(std::size_t first, std::size_t count) const noexcept {
@@ -596,7 +596,7 @@ struct rows_span_t {
     /** The rows as @p scalar_type_, which they must @ref holds. */
     template <a_row_scalar scalar_type_>
     nk::matrix_span<scalar_type_> as() const noexcept {
-        return {reinterpret_cast<char*>(data), rows_shape_of<scalar_type_>(rows, stride, columns)};
+        return {reinterpret_cast<char*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
     }
 };
 

@@ -2164,8 +2164,8 @@ struct alignas(sizeof(u64_t)) shard_node {
     friend constexpr std::strong_ordering operator<=>(shard_node const&, shard_node const&) noexcept = default;
 };
 
-/** Warps per thread block across every kernel of the VRAM design - four schedulers per
- *  multiprocessor on every modern GPU, one lane group each. */
+/** Warps per thread block of every kernel of the VRAM design but a block of one walker, whose width
+ *  the host picks - four schedulers per multiprocessor on every modern GPU, one lane group each. */
 inline constexpr u32_t vram_warps_per_block_k = 4;
 
 /** Ceiling on concurrently in-flight candidate gathers per lane - the memory-parallelism window

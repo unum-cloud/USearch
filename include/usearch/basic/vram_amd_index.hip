@@ -14,8 +14,8 @@
  *
  *  A kit whose lane scores an entry alone walks a query or a node per warp. A kit splitting an
  *  entry over several lanes walks one per block: warp zero owns the frontier and the visited set
- *  and posts each hop's entries, and the block's four warps score them together, so long entries
- *  cost a hop a quarter of a warp's latency.
+ *  and posts each hop's entries, and every warp the host launches the block with scores them
+ *  together, so long entries cost a hop a share of a warp's latency.
  */
 #pragma once
 
@@ -51,8 +51,6 @@ struct hip_block_schedule {
 
     /** Entries one warp scores per round. */
     inline static constexpr u32_t entries_per_warp_k = warp_t::width_k / lanes_per_entry_k;
-    inline static constexpr u32_t entries_per_block_k = entries_per_warp_k * vram_warps_per_block_k;
-    static_assert(warp_t::width_k % entries_per_block_k == 0, "A block's warps split one warp's entries evenly");
 
     /** The round warp zero posts, a warp's width of entries or two, and the distances the block
      *  writes for it. */
@@ -67,7 +65,11 @@ struct hip_block_schedule {
 
     shared_t& round;
 
-    __device__ __forceinline__ explicit hip_block_schedule(shared_t& shared) noexcept : round(shared) {
+    /** The calling wavefront's own scratch, which a kit scoring with one scores its share in. */
+    vram_bytes_span_u32_t canonical_scratch;
+
+    __device__ __forceinline__ hip_block_schedule(shared_t& shared, vram_bytes_span_u32_t scratch) noexcept
+        : round(shared), canonical_scratch(scratch) {
         if (threadIdx.x == 0) round.finished = 0;
     }
 
@@ -123,21 +125,25 @@ struct hip_block_schedule {
                                                  u32_t lane) noexcept {
         if constexpr (a_vram_paired_kit<kit_, role_, rung_>) {
             // Each warp takes neighbours of the round's order, alike in length once split.
-            for (u32_t first = 2 * warp; first < round.entries; first += 2 * vram_warps_per_block_k) {
+            for (u32_t first = 2 * warp; first < round.entries; first += 2 * warps_()) {
                 vram_distance_pair_t const distances = vram_score_pair<kit_, role_, rung_>(
-                    storage, round.query, round.ids[first], round.ids[first + 1], round.radius, lane);
+                    storage, round.query, round.ids[first], round.ids[first + 1], round.radius, canonical_scratch,
+                    lane);
                 if (lane == 0) round.distances[first] = distances.first, round.distances[first + 1] = distances.second;
             }
             return;
         }
-        for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_block_k) {
+        for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_warp_k * warps_()) {
             u32_t const position = first + lane / lanes_per_entry_k;
             node_id_type_ const node_id = round.ids[position];
             distance_t const distance = vram_score_entry<kit_, role_, rung_>(storage, round.query, node_id,
-                                                                             round.radius, lane);
+                                                                             round.radius, canonical_scratch, lane);
             if (lane % lanes_per_entry_k == 0) round.distances[position] = distance;
         }
     }
+
+    /** Wavefronts the block was launched with. */
+    static __device__ __forceinline__ u32_t warps_() noexcept { return blockDim.x / warp_t::width_k; }
 
     /** Every wavefront of the block reaches both barriers of every round, warp zero from its walk
      *  and the others from @ref serve, so the block barrier counts them all. */
@@ -150,6 +156,11 @@ template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_
 using hip_schedule = std::conditional_t<vram_lanes_per_entry<kit_, role_, rung_>() == 1,
                                         vram_lane_schedule<kit_, role_, rung_, node_id_type_>,
                                         hip_block_schedule<kit_, role_, rung_, node_id_type_>>;
+
+/** Walkers a block under @p schedule_ hosts: a warp each under a lane schedule, one under a block
+ *  one, whose other warps serve its rounds, as the host's fit counts them. */
+template <typename schedule_>
+inline constexpr u32_t hip_walkers = schedule_::lanes_per_entry_k == 1 ? vram_warps_per_block_k : 1u;
 
 /** Hands @p walk every ID in @b [first,end) the calling warp assigns itself from @p assigned, a
  *  wave's offset, a touched offset or a query index: every warp walks under a lane schedule, warp
@@ -193,13 +204,14 @@ __device__ __forceinline__ void hip_insert(vram_build_view<node_id_type_> const&
     __shared__ node_id_type_ gathered_ids[vram_warps_per_block_k][3 * warp_t::width_k];
     __shared__ typename schedule_t::shared_t schedule_state;
 
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_>(view, dynamic_scratch);
+    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_, hip_walkers<schedule_t>>(view,
+                                                                                                     dynamic_scratch);
     u32_t const warp = slice.warp, lane = slice.lane;
     vram_selection_scratch<node_id_type_> const selection = vram_selection_scratch<node_id_type_>::carve(
         slice.scratch + 2 * view.span_bytes, view.selection_nodes);
     using frontier_t = std::conditional_t<candidate_slots_ == 0, vram_arena_frontier<warp_t, scan_t, node_id_type_>,
                                           vram_register_frontier<candidate_slots_, warp_t, node_id_type_>>;
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     hip_for_each_assigned<warp_t>( //
         schedule, view.storage, view.assigned_nodes, 0u, static_cast<u32_t>(view.end_id - view.first_id), slice,
         [&](u32_t offset) {
@@ -238,11 +250,12 @@ __device__ __forceinline__ void hip_back_link(vram_build_view<node_id_type_> con
     extern __shared__ byte_t dynamic_scratch[];
     __shared__ typename schedule_t::shared_t schedule_state;
 
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_>(view, dynamic_scratch);
+    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_, hip_walkers<schedule_t>>(view,
+                                                                                                     dynamic_scratch);
     u32_t const lane = slice.lane;
     vram_selection_scratch<node_id_type_> const selection = vram_selection_scratch<node_id_type_>::carve(
         slice.scratch + 2 * view.span_bytes, view.selection_nodes);
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     hip_for_each_assigned<warp_t>( //
         schedule, view.storage, view.assigned_nodes, 0u, *view.touched_count, slice, [&](u32_t offset) {
             node_id_type_ const node_id = view.touched_ids[offset];
@@ -263,8 +276,9 @@ __device__ __forceinline__ void hip_gather_neighborhoods(vram_round_view<node_id
     extern __shared__ byte_t dynamic_scratch[];
     __shared__ typename schedule_t::shared_t schedule_state;
 
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_>(view, dynamic_scratch);
-    schedule_t schedule {schedule_state};
+    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_, hip_walkers<schedule_t>>(view,
+                                                                                                     dynamic_scratch);
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     vram_telemetry_t telemetry;
     hip_for_each_assigned<warp_t>( //
         schedule, view.storage, view.assigned, 0u, view.run_entries[view.runs_count], slice,
@@ -283,11 +297,12 @@ __device__ __forceinline__ void hip_restitch(vram_round_view<node_id_type_> cons
     extern __shared__ byte_t dynamic_scratch[];
     __shared__ typename schedule_t::shared_t schedule_state;
 
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_>(view, dynamic_scratch);
+    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_, hip_walkers<schedule_t>>(view,
+                                                                                                     dynamic_scratch);
     u32_t const lane = slice.lane;
     vram_selection_scratch<node_id_type_> const selection = vram_selection_scratch<node_id_type_>::carve(
         slice.scratch + 2 * view.span_bytes, view.selection_nodes);
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     vram_telemetry_t telemetry;
     u32_t added = 0, dropped = 0, changed = 0;
     hip_for_each_assigned<warp_t>( //
@@ -317,7 +332,8 @@ __device__ __forceinline__ void hip_walk(vram_search_view<node_id_type_> const& 
     __shared__ node_id_type_ gathered_ids[vram_warps_per_block_k][3 * warp_t::width_k];
     __shared__ typename schedule_t::shared_t schedule_state;
 
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_>(view, dynamic_scratch);
+    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_type_, hip_walkers<schedule_t>>(view,
+                                                                                                     dynamic_scratch);
     std::conditional_t<slots_ == 0, vram_arena_frontier<warp_t, scan_t, node_id_type_>,
                        vram_register_frontier<slots_, warp_t, node_id_type_>>
         frontier;
@@ -326,7 +342,7 @@ __device__ __forceinline__ void hip_walk(vram_search_view<node_id_type_> const& 
         frontier.tail_.capacity_ = view.arena_shape.tail_entries;
         frontier.expansion_target_ = view.expansion;
     }
-    schedule_t schedule {schedule_state};
+    schedule_t schedule {schedule_state, slice.canonical_scratch};
     u32_t const items = kernel_ == vram_kernel_t::scan_k ? view.queries_count * view.ranges : view.queries_count;
     hip_for_each_assigned<warp_t>( //
         schedule, view.storage, view.assigned_queries, 0u, items, slice, [&](u32_t item) {
@@ -419,6 +435,7 @@ __device__ __forceinline__ vram_build_view<node_id_type_> vram_view(vram_build<n
             build.end_id,
             build.sampling_bound,
             build.scratch_bytes_per_warp,
+            build.canonical_scratch_bytes,
             build.span_bytes,
             build.first_id,
             build.listed,
@@ -446,6 +463,7 @@ __device__ __forceinline__ vram_search_view<node_id_type_> vram_view(
             search.seeds_count,
             search.sampling_bound,
             search.scratch_bytes_per_warp,
+            search.canonical_scratch_bytes,
             search.expansion,
             search.arena,
             vram_view(search.arena_shape),
@@ -468,6 +486,7 @@ __device__ __forceinline__ vram_round_view<node_id_type_> vram_view(vram_round<n
     return {vram_view(round.storage),
             round.span_bytes,
             round.scratch_bytes_per_warp,
+            round.canonical_scratch_bytes,
             round.arena,
             vram_view(round.arena_shape),
             round.selection_nodes,

@@ -90,6 +90,10 @@ struct vram_nvidia_kits {
      *  none for a sketch builder, which reads the stored sketches in place. */
     std::size_t span_bytes_(score_role_t role, byte_t const* data, std::size_t bytes) const noexcept;
 
+    /** Bytes each warp scoring values of @p longest bytes at most for @p role keeps to itself, a
+     *  multiple of 16: the kit's own, none for a sketch builder or a kit scoring without them. */
+    std::size_t canonical_scratch_bytes_(score_role_t role, std::size_t longest) const noexcept;
+
     /** Bytes the @p stored value saves into: its sequence's, as a RAM index saves it. */
     expected<std::size_t> saved_bytes_(bytes_view_t stored) const noexcept {
         return {vram_stored_sequence(stored, sketch_bytes_).size(), status_code_t::success_k};

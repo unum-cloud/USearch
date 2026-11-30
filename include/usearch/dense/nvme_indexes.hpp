@@ -1139,7 +1139,7 @@ struct nvme_indexes {
             shard_node_t const locator = kept[read];
             return {extent_of_(locator, &nvme_part_t::values_begin, parts_[locator.shard].value_row_bytes)};
         };
-        rows_span_t const target {vectors.data, rows_count, dimensions(), vectors.stride, vectors.dtype};
+        rows_span_t const target {vectors.start, rows_count, dimensions(), vectors.stride, vectors.dtype};
         auto consume = [&](std::size_t, std::size_t read, u64_t, auto const&, auto const& fetched) noexcept {
             export_row<elementwise_kit_t>(fetched[0], vector_dtype_k, target, read);
         };
@@ -1169,7 +1169,7 @@ struct nvme_indexes {
         if (!count) return {{}, status_code_t::success_k};
         std::size_t const key_runs = runs_count_(first, count, key_column_k, staging_bytes_());
         std::size_t const value_runs = vectors.rows ? runs_count_(first, count, value_column_k, staging_bytes_()) : 0;
-        rows_span_t const target {vectors.data, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
+        rows_span_t const target {vectors.start, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
         auto [call, call_status] = begin_scans_(executor, 1);
         if (failed(call_status)) return {{}, call_status};
         // Tasks below `key_runs` read keys, the rest read values.

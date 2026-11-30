@@ -604,6 +604,7 @@ Spell the type, or export it as a member alias where it is defined and read it f
 A `decltype` makes every reader evaluate an expression to learn a type its author already knew.
 Templates take no `_t` or `_k` suffix, whether class, alias or variable templates or concepts, while concrete types end in `_t` and constants in `_k`.
 A concept is a singular noun phrase naming what satisfies it, with `an_` before a vowel sound and `a_` otherwise, like `an_io_queue` or `a_vram_quads_kit`.
+A view or span holds `std::size_t` extents unless its name spells a narrower width after the noun, as `vram_bytes_view_u32_t` does.
 
 ### Vocabulary
 

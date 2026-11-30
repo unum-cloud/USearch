@@ -161,20 +161,20 @@ struct i32_ampere_geospatial_kit_t {
     static constexpr std::size_t canonical_span_bytes(byte_t const*, std::size_t) noexcept { return 0; }
 
     /** The position at the front of the entry, in one 16-byte load. */
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t entry, byte_t*,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t entry, byte_t*,
                                                                           u32_t) noexcept {
-        int4 const words = *reinterpret_cast<int4 const*>(entry.data);
+        int4 const words = *reinterpret_cast<int4 const*>(entry.start);
         return {words.x, words.y, words.z};
     }
 
     /** No header bounds a chord. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       basic::vram_entry_t) noexcept {
+                                                                       vram_bytes_view_u32_t) noexcept {
         return 0;
     }
 
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    basic::vram_entry_t entry, distance_t,
+                                                                    vram_bytes_view_u32_t entry, distance_t,
                                                                     u32_t lane) noexcept {
         return static_cast<distance_t>(chord_squared(query, canonical_prepare(entry, nullptr, lane)));
     }
@@ -477,9 +477,10 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32)
 
 /** Every NVIDIA geospatial kernel: @p kernel_ picks the walk, @p kit_type_ scores, @p node_id_type_
  *  names the IDs of the records, @p slots_ the register rung, and @p walkers_ the walkers each of
- *  its blocks hosts. */
+ *  its blocks hosts. Its bounds let one block take every warp its resident blocks would, under the
+ *  same cap on registers. */
 template <vram_kernel_t kernel_, typename kit_type_, typename node_id_type_, u32_t slots_, u32_t walkers_>
-__global__ void __launch_bounds__(vram_warps_per_block_k * 32, basic::cuda_resident_blocks(kernel_, slots_))
+__global__ void __launch_bounds__(basic::cuda_resident_blocks(kernel_, slots_) * vram_warps_per_block_k * 32, 1)
     cuda_kernel(basic::vram_arguments<node_id_type_> arguments) {
     basic::cuda_kernel_body<kernel_, kit_type_, 0, slots_, walkers_>(arguments);
 }

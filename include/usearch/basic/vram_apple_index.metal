@@ -17,8 +17,8 @@
  *  does, and scores whole entries through the kit the host's prelude names as @c metal_kit_t. A kit
  *  whose lane scores an entry alone walks a query per simdgroup; a kit splitting an entry over
  *  several lanes walks one per threadgroup, simdgroup zero owning the frontier and the visited set
- *  and posting each round's entries in threadgroup memory for all four simdgroups to score
- *  together. Every scratch span lives in the walker's device slice.
+ *  and posting each round's entries in threadgroup memory for every simdgroup the host launches the
+ *  threadgroup with to score together. Every scratch span lives in the walker's device slice.
  *
  *  Insertion publishes forward rows alone and threads its picks onto per-node chains, which the
  *  back-link launch behind each wave merges, re-selecting a full row over the union; a wave's nodes
@@ -96,9 +96,10 @@ enum metal_basic_buffer_index_t : unsigned int {
  *  search's breadth and outputs, a load's run or the values a sketch phase fills, from @c first_id
  *  and @c count of them, a round's runs, neighborhoods and gather pass, the bytes of the sketch in
  *  front of every stored value, zero for a kit storing none, the seeds a search scores first per
- *  query, zero for a search without seeds, and whether a re-selection walks the IDs the listed
- *  buffer holds by offset, zero walking @b [first_id,end_id). A sketch phase naming
- *  @c queries_count sketches a search's bare queries into rows, a sketch apart. */
+ *  query, zero for a search without seeds, whether a re-selection walks the IDs the listed buffer
+ *  holds by offset, zero walking @b [first_id,end_id), and the simdgroups each threadgroup of the
+ *  launch runs. A sketch phase naming @c queries_count sketches a search's bare queries into rows,
+ *  a sketch apart. */
 struct metal_basic_arguments_t {
     unsigned int connectivity, metric, first_id, end_id;
     unsigned int sampling_bound, span_bytes, scratch_bytes_per_warp, selection_nodes;
@@ -106,7 +107,7 @@ struct metal_basic_arguments_t {
     unsigned int tail_entries, slice_bytes, concurrent_walks, filling_nodes;
     unsigned int queries_count, count, runs_count, neighborhoods;
     unsigned int pass, sketch_bytes, seeds_count, ranges;
-    unsigned int listed;
+    unsigned int listed, simdgroups;
 };
 
 /** Every scalar a graph kernel reads, bound at @c metal_graph_arguments_buffer_k: the neighbors
@@ -1366,8 +1367,6 @@ struct metal_schedule {
     static constexpr constant metal_score_role_t role_k = role_;
     using query_t = metal_query<role_>;
     static constexpr constant uint entries_per_simdgroup_k = metal_warp_t::width_k / lanes_per_entry_;
-    static constexpr constant uint entries_per_group_k = entries_per_simdgroup_k * metal_simdgroups_k;
-    static_assert(metal_warp_t::width_k % entries_per_group_k == 0, "Four simdgroups split 32 entries evenly");
 
     /** The round simdgroup zero posts and the distances the threadgroup writes for it. */
     struct shared_t {
@@ -1380,7 +1379,7 @@ struct metal_schedule {
 
     threadgroup shared_t* posted;
     metal_ragged_t storage;
-    uint simdgroup, lane;
+    uint simdgroup, simdgroups, lane;
 
     void open() {
         if (simdgroup == 0 && lane == 0) posted->finished = 0;
@@ -1417,14 +1416,15 @@ struct metal_schedule {
         float const radius = posted->radius;
         uint const entries = posted->entries;
         if constexpr (metal_paired_kit<metal_kit_t, role_>::value && lanes_per_entry_ == metal_warp_t::width_k) {
-            for (uint first = 2 * simdgroup; first < entries; first += 2 * metal_simdgroups_k) {
+            for (uint first = 2 * simdgroup; first < entries; first += 2 * simdgroups) {
                 float2 const distances = metal_score_pair<metal_kit_t, role_, rung_>(
                     storage, query, posted->ids[first], posted->ids[first + 1], radius, lane, simdgroup);
                 if (lane == 0) posted->distances[first] = distances.x, posted->distances[first + 1] = distances.y;
             }
             return;
         }
-        for (uint first = simdgroup * entries_per_simdgroup_k; first < entries; first += entries_per_group_k) {
+        for (uint first = simdgroup * entries_per_simdgroup_k; first < entries;
+             first += entries_per_simdgroup_k * simdgroups) {
             uint const position = first + lane / lanes_per_entry_;
             float const distance = metal_score_entry<metal_kit_t, role_, rung_>(storage, query, posted->ids[position],
                                                                                 radius, lane, simdgroup);
@@ -2008,9 +2008,9 @@ inline void metal_scan_one(thread metal_basic_walk_t& walk, thread schedule_& sc
 inline uint metal_span_of(device uint const* starts, uint count, uint position) {
     uint found = 0;
     for (uint remaining = count; remaining;) {
-        uint const half = remaining / 2;
-        if (starts[found + half + 1] <= position) found += half + 1, remaining -= half + 1;
-        else remaining = half;
+        uint const lower_half = remaining / 2;
+        if (starts[found + lower_half + 1] <= position) found += lower_half + 1, remaining -= lower_half + 1;
+        else remaining = lower_half;
     }
     return found;
 }
@@ -2113,7 +2113,7 @@ template <typename schedule_>
 inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_& schedule,
                                thread metal_health_t& health, device uint* changed, metal_round_t round, uint position,
                                thread metal_restitch_tally_t& tally) {
-    uint const connectivity = walk.connectivity, half = walk.selection_nodes / 2;
+    uint const connectivity = walk.connectivity, sorted_at = walk.selection_nodes / 2;
     uint const neighborhood = metal_span_of(round.neighborhood_offsets, round.neighborhoods, position);
     uint const first = round.neighborhood_offsets[neighborhood];
     uint const count = round.neighborhood_offsets[neighborhood + 1] - first;
@@ -2148,8 +2148,8 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
         ascending.insert_batch(metal_sort_lanes(scored, walk.lane), min(candidates_count - base, metal_warp_t::width_k),
                                walk.lane);
     }
-    device uint* const sorted_ids = candidate_ids + half;
-    device float* const sorted_distances = candidate_distances + half;
+    device uint* const sorted_ids = candidate_ids + sorted_at;
+    device float* const sorted_distances = candidate_distances + sorted_at;
     for (uint rank = walk.lane; rank < candidates_count; rank += metal_warp_t::width_k) {
         sorted_ids[rank] = candidate_ids[metal_id_of(ascending.at(rank))];
         sorted_distances[rank] = metal_distance_of(ascending.at(rank));
@@ -2264,10 +2264,11 @@ struct metal_walkers {
         return alone_k ? group * metal_simdgroups_k + simdgroup : group;
     }
     static schedule_t schedule(threadgroup typename schedule_t::shared_t* posted, metal_ragged_t storage,
-                               uint simdgroup, uint lane) {
+                               uint simdgroup, uint simdgroups, uint lane) {
         schedule_t schedule;
         schedule.posted = alone_k ? nullptr : posted;
         schedule.storage = storage, schedule.simdgroup = simdgroup, schedule.lane = lane;
+        if constexpr (!alone_k) schedule.simdgroups = simdgroups;
         schedule.open();
         // The posted round's first word reaches every simdgroup before any serves.
         if (!alone_k) threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2289,7 +2290,7 @@ inline void metal_build(constant metal_basic_arguments_t& arguments, metal_ragge
     using frontier_t = typename metal_frontier_of<slots_>::type;
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(posted, storage, simdgroup, arguments.simdgroups, lane);
     auto build = [&](uint offset) {
         uint const node_id = links.walked(arguments.first_id, offset);
         // A wave's offsets fit the epoch's word, as a wave never outgrows the epoch's range.
@@ -2387,7 +2388,7 @@ kernel void metal_back_link_kernel(constant metal_basic_arguments_t& arguments
                                     arguments.listed ? listed : nullptr};
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, arguments.simdgroups, lane);
     uint const touched = atomic_load_explicit(touched_count, memory_order_relaxed);
     auto back_link = [&](uint offset) {
         uint const node_id = touched_ids[offset];
@@ -2411,7 +2412,7 @@ inline void metal_walk(constant metal_basic_arguments_t& arguments, metal_ragged
     using walkers_t = metal_walkers<role_, rung_index_>;
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(posted, storage, simdgroup, arguments.simdgroups, lane);
     auto search = [&](uint query_index) {
         walk.epoch = arguments.epoch_base + query_index + 1;
         walk.random = metal_lane_generator(query_index, lane);
@@ -2500,7 +2501,7 @@ kernel void metal_scan_kernel(constant metal_basic_arguments_t& arguments [[buff
     metal_ragged_t const storage {values, offsets, parameters, arguments.metric, arguments.sketch_bytes};
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, arguments.simdgroups, lane);
     auto scan = [&](uint item) {
         metal_scan_one<typename metal_frontier_of<slots_>::type>(walk, schedule, arguments, queries, query_offsets,
                                                                  {ids, distances, nullptr, nullptr},
@@ -2539,7 +2540,7 @@ kernel void metal_gather_kernel(constant metal_basic_arguments_t& arguments [[bu
                                run_entries,         arguments.runs_count, 0,       arguments.pass};
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, arguments.simdgroups, lane);
     auto gather = [&](uint position) { metal_gather_one(walk, schedule, round, position); };
     metal_for_each_assigned(schedule, round_counters + metal_round_claimed_k, 0, run_entries[arguments.runs_count],
                             gather);
@@ -2586,7 +2587,7 @@ kernel void metal_restitch_kernel(
     health.rows_count = arguments.end_id, health.connectivity = arguments.connectivity;
     metal_basic_walk_t walk = metal_open(arguments, storage, neighbors, arena, counters,
                                          walkers_t::slice_of(group, simdgroup), simdgroup, lane);
-    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, lane);
+    auto schedule = walkers_t::schedule(&posted, storage, simdgroup, arguments.simdgroups, lane);
     metal_restitch_tally_t tally {0, 0, 0};
     auto restitch = [&](uint position) { metal_restitch_one(walk, schedule, health, changed, round, position, tally); };
     metal_for_each_assigned(schedule, round_counters + metal_round_claimed_k, 0,

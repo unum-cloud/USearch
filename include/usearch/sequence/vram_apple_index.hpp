@@ -107,6 +107,10 @@ struct apple_packed_alignment_kit_t {
         return metal_alignment_span_bytes(static_cast<u32_t>(packed_codes_count(data, bytes)));
     }
 
+    /** Bytes each simdgroup keeps beyond its query's span: none, as the span already holds every
+     *  simdgroup's share while Apple blocks stay at four simdgroups. */
+    static std::size_t canonical_scratch_bytes(std::size_t, canonical_parameters_t const&) noexcept { return 0; }
+
     /** Lays the costs out as the kit reads them. */
     static std::size_t canonical_parameters_bytes(canonical_parameters_t const&) noexcept {
         return sizeof(canonical_parameters_t);
@@ -296,6 +300,10 @@ struct vram_apple_kits {
      *  under a sketching kit, as no length sizes a sketch, and every one otherwise. */
     inline static constexpr std::size_t canonical_rungs_count_k = kit_type_::canonical_rungs_count_k;
     inline static constexpr std::size_t build_rungs_count_k = kit_type_::sketching_k ? 1 : canonical_rungs_count_k;
+
+    /** Simdgroups a threadgroup of one walker runs at most: the boundary rows and hit-word groups
+     *  an MSL span holds, one per simdgroup of a threadgroup of a walker per simdgroup. */
+    inline static constexpr u32_t block_warps_k = metal_simdgroups_k;
     inline static constexpr auto const& metal_sources_k = kit_type_::metal_sources_k;
     inline static constexpr auto const& metal_kit_name_k = kit_type_::metal_kit_name_k;
 

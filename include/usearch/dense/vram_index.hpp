@@ -3094,7 +3094,7 @@ struct vram_shard_core {
         std::size_t const source_row_bytes = packed_bytes(rows.dtype, rows.columns);
         std::size_t const source_pitch = rows.stride ? rows.stride : source_row_bytes;
         if (rows.dtype == vector_dtype_) {
-            if (failed(vendor_t::copy_2d(api(), staging, row_bytes(), rows.data, source_pitch, source_row_bytes,
+            if (failed(vendor_t::copy_2d(api(), staging, row_bytes(), rows.start, source_pitch, source_row_bytes,
                                          distinct, stream)))
                 return status_code_t::device_k;
         }
@@ -3166,7 +3166,7 @@ struct vram_shard_core {
                 failed(cast))
                 return cast;
         }
-        if (failed(vendor_t::copy_2d(api(), outputs.data, outputs.stride, exported, exported_row_bytes,
+        if (failed(vendor_t::copy_2d(api(), outputs.start, outputs.stride, exported, exported_row_bytes,
                                      exported_row_bytes, outputs.rows, stream)) ||
             (!carry.empty() &&
              failed(vendor_t::copy(api(), carry.data(), attended + values, carry.size_bytes(), stream))))
@@ -4265,7 +4265,7 @@ struct vram_shard_core {
         vram_arguments_t arguments {};
         vram_gather_t& gather = arguments.gather;
         gather.source = vectors_rows_();
-        gather.outputs = outputs.data;
+        gather.outputs = outputs.start;
         gather.rows = rows.data();
         gather.source_stride = row_bytes();
         gather.output_stride = outputs.stride;
@@ -4403,7 +4403,7 @@ struct vram_shard_core {
         vram_arguments_t arguments {};
         vram_maxsim_t& maxsim = arguments.maxsim;
         maxsim.storage = storage();
-        maxsim.queries = queries.data;
+        maxsim.queries = queries.start;
         maxsim.query_offsets = query_offsets.data();
         maxsim.queries_count = static_cast<u32_t>(query_offsets.size() - 1);
         maxsim.nominee_offsets = nominee_offsets.data();

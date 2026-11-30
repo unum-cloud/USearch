@@ -1250,7 +1250,7 @@ struct ram_index {
      *  truncated; zero means absent. Rows at least as wide as the index take its columns and keep
      *  their tails. */
     std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted) const noexcept {
-        rows_span_t const target {vectors.data, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
+        rows_span_t const target {vectors.start, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
         std::size_t total = 0;
         find_each(key, [&](node_id_t node) noexcept {
             if (total < wanted && total < target.rows)

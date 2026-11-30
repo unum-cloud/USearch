@@ -44,12 +44,6 @@
 namespace unum::usearch::basic {
 using namespace unum::usearch::utilities;
 
-/** One stored value as a kit reads it: its first byte and its length. */
-struct vram_entry_t {
-    byte_t const* data;
-    u32_t bytes;
-};
-
 /** The distances a paired scorer returns, one per entry. */
 struct vram_distance_pair_t {
     distance_t first;
@@ -69,8 +63,8 @@ struct vram_distance_pair_t {
  *  @ref unum::usearch::basic::vram_lanes_per_entry and @ref unum::usearch::basic::vram_score tell
  *  apart. A round's entries have no order: results go by slot, and ties break by node ID. */
 template <typename kit_>
-concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& query, vram_entry_t entry, byte_t* span,
-                                    byte_t const* parameters, nk_kernel_kind_t kernel, u32_t lane) {
+concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& query, vram_bytes_view_u32_t entry,
+                                    byte_t* span, byte_t const* parameters, nk_kernel_kind_t kernel, u32_t lane) {
     typename kit_::warp_t;
     typename kit_::scan_t;
     typename kit_::canonical_query_t;
@@ -85,9 +79,8 @@ concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& quer
 
 /** A kit whose @c canonical_prepare reads its runtime parameters beside the entry it lays out. */
 template <typename kit_>
-concept a_parameter_preparing_kit = requires(byte_t const* parameters, vram_entry_t entry, byte_t* span, u32_t lane) {
-    kit_::canonical_prepare(parameters, entry, span, lane);
-};
+concept a_parameter_preparing_kit = requires(byte_t const* parameters, vram_bytes_view_u32_t entry, byte_t* span,
+                                             u32_t lane) { kit_::canonical_prepare(parameters, entry, span, lane); };
 
 /** A kit whose builders score a sketch stored in front of every sequence, as many bytes as the view
  *  names: its @c sketch_distance scores two of them, symmetric and exact, one lane to a pair. A kit
@@ -124,8 +117,8 @@ using vram_query =
  *  sequence otherwise, which for a kit closing its values ends before the closing padding, whose
  *  length its closing byte counts. */
 template <typename kit_, score_role_t role_>
-__device__ __forceinline__ vram_entry_t vram_part(byte_t const* values, u64_t first, u64_t end,
-                                                  u32_t sketch_bytes) noexcept {
+__device__ __forceinline__ vram_bytes_view_u32_t vram_part(byte_t const* values, u64_t first, u64_t end,
+                                                           u32_t sketch_bytes) noexcept {
     if constexpr (!a_vram_kit_closing_values<kit_>) return {values + first, static_cast<u32_t>(end - first)};
     else if constexpr (role_ == score_role_t::build_k && a_vram_sketching_kit<kit_>)
         return {values + first, sketch_bytes};
@@ -139,9 +132,9 @@ __device__ __forceinline__ vram_entry_t vram_part(byte_t const* values, u64_t fi
  *  as it is, or the kit's canonical query in @p span, handing a kit with runtime parameters the
  *  ones at @p parameters; every lane of the warp calls it. */
 template <a_vram_basic_kit kit_, score_role_t role_>
-__device__ __forceinline__ vram_query<kit_, role_> vram_prepare(byte_t const* parameters, vram_entry_t entry,
+__device__ __forceinline__ vram_query<kit_, role_> vram_prepare(byte_t const* parameters, vram_bytes_view_u32_t entry,
                                                                 byte_t* span, u32_t lane) noexcept {
-    if constexpr (vram_scores_by_sketch<kit_, role_>()) return {entry.data};
+    if constexpr (vram_scores_by_sketch<kit_, role_>()) return {entry.start};
     else if constexpr (a_parameter_preparing_kit<kit_>) return kit_::canonical_prepare(parameters, entry, span, lane);
     else return kit_::canonical_prepare(entry, span, lane);
 }
@@ -160,31 +153,43 @@ constexpr u32_t vram_lanes_per_entry() noexcept {
  *  for a sketch, which always scores. */
 template <a_vram_basic_kit kit_, score_role_t role_>
 __device__ __forceinline__ distance_t vram_lower_bound(nk_kernel_kind_t kernel, vram_query<kit_, role_> const& query,
-                                                       vram_entry_t entry) noexcept {
+                                                       vram_bytes_view_u32_t entry) noexcept {
     if constexpr (vram_scores_by_sketch<kit_, role_>()) return 0;
     else return kit_::canonical_lower_bound(kernel, query, entry);
 }
 
+/** A kit whose every scoring warp keeps state of its own while it scores, as many bytes as its
+ *  @c canonical_scratch_bytes answers for the longest entry it prepares under its parameters: its
+ *  @c canonical_distance takes the warp's scratch before the lane. */
+template <typename kit_>
+concept a_vram_scratch_kit = requires(std::size_t bytes, typename kit_::canonical_parameters_t const& parameters) {
+    { kit_::canonical_scratch_bytes(bytes, parameters) } -> std::same_as<std::size_t>;
+};
+
 /** The distance @p kit_ scores for @p role_ on @p rung_ under @p kernel from @p query to @p entry,
- *  exact within @p radius, and at any radius for a sketch; every lane of the group scoring the
- *  entry calls it. */
+ *  exact within @p radius, and at any radius for a sketch, in @p canonical_scratch for a kit
+ *  scoring with one; every lane of the group scoring the entry calls it. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_>
 __device__ __forceinline__ distance_t vram_score(nk_kernel_kind_t kernel, vram_query<kit_, role_> const& query,
-                                                 vram_entry_t entry, distance_t radius, u32_t lane) noexcept {
+                                                 vram_bytes_view_u32_t entry, distance_t radius,
+                                                 vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     if constexpr (vram_scores_by_sketch<kit_, role_>())
-        return kit_::sketch_distance(query.sketch, entry.data, entry.bytes, lane);
+        return kit_::sketch_distance(query.sketch, entry.start, entry.bytes, lane);
+    else if constexpr (a_vram_scratch_kit<kit_>)
+        return kit_::template canonical_distance<rung_>(kernel, query, entry, radius, canonical_scratch, lane);
     else if constexpr (rung_ == 0) return kit_::canonical_distance(kernel, query, entry, radius, lane);
     else return kit_::template canonical_distance<rung_>(kernel, query, entry, radius, lane);
 }
 
-/** A kit that scores two entries on @p rung_ in one pass of its whole warp, each as its
- *  @c canonical_distance would under its own radius, for a @p role_ scoring canonically. */
+/** A kit that scores two entries on @p rung_ in one pass of its whole warp and its scratch, each as
+ *  its @c canonical_distance would under its own radius, for a @p role_ scoring canonically. */
 template <typename kit_, score_role_t role_, u32_t rung_>
 concept a_vram_paired_kit =
-    requires(nk_kernel_kind_t kernel, typename kit_::canonical_query_t const& query, vram_entry_t entry,
-             distance_t radius, u32_t lane) {
+    requires(nk_kernel_kind_t kernel, typename kit_::canonical_query_t const& query, vram_bytes_view_u32_t entry,
+             distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) {
         {
-            kit_::template canonical_distance_pair<rung_>(kernel, query, entry, entry, radius, radius, lane)
+            kit_::template canonical_distance_pair<rung_>(kernel, query, entry, entry, radius, radius,
+                                                          canonical_scratch, lane)
         } -> std::same_as<vram_distance_pair_t>;
     } &&
     vram_lanes_per_entry<kit_, role_, rung_>() == kit_::warp_t::width_k && !vram_scores_by_sketch<kit_, role_>();
@@ -225,13 +230,13 @@ struct vram_ragged_view {
 
     /** The sequence of @p node_id as @p kit_ stores it. */
     template <typename kit_>
-    __device__ __forceinline__ vram_entry_t canonical_entry(node_id_type_ node_id) const noexcept {
+    __device__ __forceinline__ vram_bytes_view_u32_t canonical_entry(node_id_type_ node_id) const noexcept {
         return vram_part<kit_, score_role_t::search_k>(values, offsets[node_id], offsets[node_id + 1], sketch_bytes);
     }
 
     /** The part of @p node_id 's stored value that @p role_ reads under @p kit_. */
     template <typename kit_, score_role_t role_>
-    __device__ __forceinline__ vram_entry_t scored(node_id_type_ node_id) const noexcept {
+    __device__ __forceinline__ vram_bytes_view_u32_t scored(node_id_type_ node_id) const noexcept {
         return vram_part<kit_, role_>(values, offsets[node_id], offsets[node_id + 1], sketch_bytes);
     }
 
@@ -263,6 +268,10 @@ struct vram_build_view {
     /** Bytes of the walking warp's dynamic-shared slice: the query span and the pivot span; zero
      *  when the arena shape holds them instead. */
     u32_t scratch_bytes_per_warp;
+
+    /** Bytes of each scoring warp's own scratch at the end of its walker's, a multiple of 16; zero
+     *  for a kit scoring without one. */
+    u32_t canonical_scratch_bytes;
 
     /** Bytes of one span, a multiple of 16. */
     u32_t span_bytes;
@@ -332,6 +341,10 @@ struct vram_search_view {
     /** Bytes of the walking warp's dynamic-shared slice, the query span. */
     u32_t scratch_bytes_per_warp;
 
+    /** Bytes of each scoring warp's own scratch at the end of its walker's, a multiple of 16; zero
+     *  for a kit scoring without one. */
+    u32_t canonical_scratch_bytes;
+
     /** Requested expansion; past the register ladder it is the wide walk's budget. */
     u32_t expansion;
 
@@ -399,34 +412,36 @@ __device__ __forceinline__ void vram_split_by_bytes(vram_ragged_view<node_id_typ
 }
 
 /** The distance from @p query to the entry @p node_id names on @p rung_ of @p kit_ for @p role_,
- *  exact within @p radius: infinite for the sentinel, the lower bound past @p radius; an entry's
- *  lanes share its ID, so every group takes one side of each branch whole. */
+ *  exact within @p radius, scored in the warp's @p canonical_scratch : infinite for the sentinel,
+ *  the lower bound past @p radius; an entry's lanes share its ID, so every group takes one side of
+ *  each branch whole. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
 __device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_type_> const& storage,
                                                        vram_query<kit_, role_> const& query, node_id_type_ node_id,
-                                                       distance_t radius, u32_t lane) noexcept {
+                                                       distance_t radius, vram_bytes_span_u32_t canonical_scratch,
+                                                       u32_t lane) noexcept {
     if (node_id == (std::numeric_limits<node_id_type_>::max)()) return std::numeric_limits<distance_t>::infinity();
-    vram_entry_t const entry = storage.template scored<kit_, role_>(node_id);
+    vram_bytes_view_u32_t const entry = storage.template scored<kit_, role_>(node_id);
     distance_t const lower_bound = vram_lower_bound<kit_, role_>(storage.kernel, query, entry);
-    return lower_bound > radius ? lower_bound
-                                : vram_score<kit_, role_, rung_>(storage.kernel, query, entry, radius, lane);
+    return lower_bound > radius
+               ? lower_bound
+               : vram_score<kit_, role_, rung_>(storage.kernel, query, entry, radius, canonical_scratch, lane);
 }
 
 /** The distances from @p query to the entries @p first_id and @p second_id name on @p rung_ of
- *  @p kit_ for @p role_, exact within @p radius as @ref vram_score scores them: infinite for the
- *  sentinel, the lower bound past @p radius, and in one paired pass when both entries need scoring;
- *  every lane of the warp calls it with the same IDs. */
+ *  @p kit_ for @p role_, exact within @p radius as @ref vram_score scores them in the warp's
+ *  @p canonical_scratch : infinite for the sentinel, the lower bound past @p radius, and in one
+ *  paired pass when both entries need scoring; every lane of the warp passes the same IDs. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
     requires a_vram_paired_kit<kit_, role_, rung_>
-__device__ __forceinline__ vram_distance_pair_t vram_score_pair(vram_ragged_view<node_id_type_> const& storage,
-                                                                vram_query<kit_, role_> const& query,
-                                                                node_id_type_ first_id, node_id_type_ second_id,
-                                                                distance_t radius, u32_t lane) noexcept {
+__device__ __forceinline__ vram_distance_pair_t vram_score_pair(
+    vram_ragged_view<node_id_type_> const& storage, vram_query<kit_, role_> const& query, node_id_type_ first_id,
+    node_id_type_ second_id, distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     constexpr node_id_type_ sentinel_k = (std::numeric_limits<node_id_type_>::max)();
-    vram_entry_t const first = first_id == sentinel_k ? vram_entry_t {}
-                                                      : storage.template canonical_entry<kit_>(first_id);
-    vram_entry_t const second = second_id == sentinel_k ? vram_entry_t {}
-                                                        : storage.template canonical_entry<kit_>(second_id);
+    vram_bytes_view_u32_t const first = first_id == sentinel_k ? vram_bytes_view_u32_t {}
+                                                               : storage.template canonical_entry<kit_>(first_id);
+    vram_bytes_view_u32_t const second = second_id == sentinel_k ? vram_bytes_view_u32_t {}
+                                                                 : storage.template canonical_entry<kit_>(second_id);
     vram_distance_pair_t distances {
         first_id == sentinel_k ? std::numeric_limits<distance_t>::infinity()
                                : vram_lower_bound<kit_, role_>(storage.kernel, query, first),
@@ -437,9 +452,12 @@ __device__ __forceinline__ vram_distance_pair_t vram_score_pair(vram_ragged_view
     bool const second_scored = second_id != sentinel_k && !(distances.second > radius);
     if (first_scored && second_scored)
         return kit_::template canonical_distance_pair<rung_>(storage.kernel, query, first, second, radius, radius,
-                                                             lane);
-    if (first_scored) distances.first = vram_score<kit_, role_, rung_>(storage.kernel, query, first, radius, lane);
-    if (second_scored) distances.second = vram_score<kit_, role_, rung_>(storage.kernel, query, second, radius, lane);
+                                                             canonical_scratch, lane);
+    if (first_scored)
+        distances.first = vram_score<kit_, role_, rung_>(storage.kernel, query, first, radius, canonical_scratch, lane);
+    if (second_scored)
+        distances.second = vram_score<kit_, role_, rung_>(storage.kernel, query, second, radius, canonical_scratch,
+                                                          lane);
     return distances;
 }
 
@@ -464,21 +482,26 @@ struct vram_lane_schedule {
 
     using shared_t = vram_lane_round;
 
-    __device__ __forceinline__ explicit vram_lane_schedule(shared_t&) noexcept {}
+    /** The walking warp's own scratch, which a kit scoring with one scores in. */
+    vram_bytes_span_u32_t canonical_scratch;
+
+    __device__ __forceinline__ vram_lane_schedule(shared_t&, vram_bytes_span_u32_t scratch) noexcept
+        : canonical_scratch(scratch) {}
 
     /** The distance from @p query to the entry this lane names, exact within @p radius; infinite
      *  for the sentinel. Every lane of the warp calls it, so its turns run with them all. */
     __device__ __forceinline__ distance_t score(vram_ragged_view<node_id_type_> const& storage, query_t const& query,
                                                 node_id_type_ node_id, distance_t radius, u32_t lane) const noexcept {
         if constexpr (lanes_per_entry_k == 1)
-            return vram_score_entry<kit_, role_, rung_>(storage, query, node_id, radius, lane);
+            return vram_score_entry<kit_, role_, rung_>(storage, query, node_id, radius, canonical_scratch, lane);
         else if constexpr (a_vram_paired_kit<kit_, role_, rung_>) {
             // Neighbouring lanes hold entries alike in length once a round splits them by bytes.
             distance_t distance = std::numeric_limits<distance_t>::infinity();
 #pragma unroll 1
             for (u32_t first = 0; first != warp_t::width_k; first += 2) {
                 vram_distance_pair_t const turn = vram_score_pair<kit_, role_, rung_>(
-                    storage, query, warp_t::shuffle(node_id, first), warp_t::shuffle(node_id, first + 1), radius, lane);
+                    storage, query, warp_t::shuffle(node_id, first), warp_t::shuffle(node_id, first + 1), radius,
+                    canonical_scratch, lane);
                 if (lane == first) distance = turn.first;
                 if (lane == first + 1) distance = turn.second;
             }
@@ -491,7 +514,7 @@ struct vram_lane_schedule {
                 node_id_type_ const turn_id = warp_t::shuffle(node_id, first + lane / lanes_per_entry_k);
                 // Lanes outside the turn read any group's first lane and drop it.
                 distance_t const turn_distance = warp_t::shuffle(
-                    vram_score_entry<kit_, role_, rung_>(storage, query, turn_id, radius, lane),
+                    vram_score_entry<kit_, role_, rung_>(storage, query, turn_id, radius, canonical_scratch, lane),
                     (lane - first) % entries_per_turn_k * lanes_per_entry_k);
                 if (lane - first < entries_per_turn_k) distance = turn_distance;
             }
@@ -1063,8 +1086,8 @@ __device__ __forceinline__ void vram_walk_one( //
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     u64_t const origin = view.query_offsets[0];
     u64_t const first = view.query_offsets[query_index] - origin;
-    vram_entry_t query_entry {view.queries + first,
-                              static_cast<u32_t>(view.query_offsets[query_index + 1] - origin - first)};
+    vram_bytes_view_u32_t query_entry {view.queries + first,
+                                       static_cast<u32_t>(view.query_offsets[query_index + 1] - origin - first)};
     if constexpr (vram_scores_by_sketch<kit_, role_>())
         query_entry = {view.query_sketches + std::size_t {query_index} * view.storage.sketch_bytes,
                        view.storage.sketch_bytes};
@@ -1134,8 +1157,8 @@ __device__ __forceinline__ void vram_scan_one( //
     u32_t const query_index = item % view.queries_count, range = item / view.queries_count;
     u64_t const origin = view.query_offsets[0];
     u64_t const first = view.query_offsets[query_index] - origin;
-    vram_entry_t const query_entry {view.queries + first,
-                                    static_cast<u32_t>(view.query_offsets[query_index + 1] - origin - first)};
+    vram_bytes_view_u32_t const query_entry {view.queries + first,
+                                             static_cast<u32_t>(view.query_offsets[query_index + 1] - origin - first)};
     vram_query<kit_, score_role_t::search_k> const query = vram_prepare<kit_, score_role_t::search_k>(
         view.storage.parameters, query_entry, query_span, lane);
 
@@ -1210,6 +1233,10 @@ struct vram_round_view {
      *  arena shape holds it instead. */
     u32_t span_bytes;
     u32_t scratch_bytes_per_warp;
+
+    /** Bytes of each scoring warp's own scratch at the end of its walker's, a multiple of 16; zero
+     *  for a kit scoring without one. */
+    u32_t canonical_scratch_bytes;
     byte_t* arena;
     vram_arena_shape_t arena_shape;
 

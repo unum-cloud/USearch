@@ -1267,10 +1267,14 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
         expect_true(device && cell_vendor_t::upload(executor, device, data, bytes));
         return device;
     };
-    // Every query's span is as wide as a pack of the longest query's codes prepares into.
+    // Every query's span is as wide as a pack of the longest query's codes prepares into, then the
+    // scratch its warp scores in.
     std::string const longest_pack(packed_codes_bytes(longest_k), '\0');
+    u32_t const scratch_bytes = static_cast<u32_t>(
+        cell_vendor_t::paired_kit_t::canonical_scratch_bytes(longest_pack.size(), costs));
     u32_t const span_bytes = static_cast<u32_t>(cell_vendor_t::paired_kit_t::canonical_span_bytes(
-        reinterpret_cast<byte_t const*>(longest_pack.data()), longest_pack.size(), costs));
+                                 reinterpret_cast<byte_t const*>(longest_pack.data()), longest_pack.size(), costs)) +
+                             scratch_bytes;
     device_bytes_t const device_tape = uploaded(tape.data(), tape.size());
     device_bytes_t const device_offsets = uploaded(offsets.data(), offsets.size() * sizeof(u32_t));
     device_bytes_t const spans = cell_vendor_t::allocate(executor, tasks_k * span_bytes);
@@ -1300,9 +1304,10 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
         device_bytes_t const device_costs = uploaded(&costs, sizeof(costs));
         device_bytes_t const device_radii = uploaded(radii.data(), radii.size() * sizeof(distance_t));
         std::vector<distance_t> distances(4 * tasks_k);
-        expect_equal(cell_vendor_t::launch(executor, kernel, static_cast<u32_t>(tasks_k), device_costs, device_tape,
-                                           device_offsets, device_radii, spans, span_bytes, device_distances),
-                     status_code_t::success_k);
+        expect_equal(
+            cell_vendor_t::launch(executor, kernel, static_cast<u32_t>(tasks_k), device_costs, device_tape,
+                                  device_offsets, device_radii, spans, span_bytes, scratch_bytes, device_distances),
+            status_code_t::success_k);
         expect_true(cell_vendor_t::download(executor, distances.data(), device_distances,
                                             distances.size() * sizeof(distance_t)));
         if (!held()) return;

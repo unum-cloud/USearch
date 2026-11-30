@@ -454,7 +454,7 @@ struct vram_apple_index {
      *  casts the stored one into, read in place from unified memory, and answers the key's true
      *  total; the storage lock keeps a growth from freeing the rows mid-copy. */
     std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted) noexcept {
-        rows_span_t const target {vectors.data, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
+        rows_span_t const target {vectors.start, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
         shared_lock_t storage {storage_};
         std::size_t total = 0;
         find_each(key, [&](node_id_t node) noexcept {

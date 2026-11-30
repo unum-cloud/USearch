@@ -19,7 +19,7 @@
 #include <cstring> // `std::memcpy`, `std::memset`
 
 #include <array>      // `std::array` - a health check's entries per depth
-#include <bit>        // `std::bit_ceil`, `std::has_single_bit`, `std::popcount`
+#include <bit>        // `std::bit_ceil`, `std::bit_floor`, `std::has_single_bit`, `std::popcount`
 #include <concepts>   // `std::same_as` - the sharded index takes 32-bit shards
 #include <functional> // `std::hash` - the key map's default hash
 #include <limits>     // `std::numeric_limits` - the node-ID type's sentinel
@@ -384,6 +384,11 @@ struct metal_sketch_step {
 /** Kits whose selector needs a breadth of at least @c build_breadth_k candidates per build walk. */
 template <typename kits_type_>
 concept a_kit_set_with_build_breadth = requires { kits_type_::build_breadth_k; };
+
+/** Kits keeping state per simdgroup of a threadgroup of one walker, which caps such threadgroups
+ *  at @c block_warps_k simdgroups. */
+template <typename kits_type_>
+concept a_kit_set_with_block_warps = requires { kits_type_::block_warps_k; };
 
 #pragma endregion Kernel Records
 
@@ -891,7 +896,8 @@ struct vram_apple_graph {
         std::size_t const total_nodes = first_id + entries;
 
         // Every carve and growth precedes the first commit, so a refusal publishes nothing.
-        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung);
+        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung,
+                                                 entries);
         std::size_t const waves = insert_waves_(first_id, total_nodes);
         std::size_t const links_bytes = (total_nodes + 2 * entries * connectivity()) * sizeof(node_id_t);
         std::size_t const touched_at = round_up_to_multiple<std::size_t>(links_bytes, sizeof(u64_t));
@@ -1076,10 +1082,8 @@ struct vram_apple_graph {
             sketches_at + queries_count * search_arguments.sketch_bytes, sizeof(u64_t));
         walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), ranking_kernel, queries_count,
                                                config);
-        std::size_t const ranges = scanning ? scan_ranges_(searching, rung, queries_count, visible, config.count) : 0;
-        if (scanning)
-            searching.blocks = walk_blocks_(queries_count * ranges, rung, ranking_kernel, searching.slots,
-                                            searching.walkers);
+        std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count, visible, config.count) : 0;
+        if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.fit);
         std::size_t const range_matches_at = round_up_to_multiple<std::size_t>(
             seed_counters_at + (seeds_count ? metal_counters_bytes_k : 0), sizeof(u64_t));
         std::size_t const finished_ranges_at = range_matches_at + queries_count * ranges * config.count * sizeof(u64_t);
@@ -1131,8 +1135,8 @@ struct vram_apple_graph {
             launched.span_bytes = walk_span_bytes;
             launched.expansion = walk_expansion_(config);
             launched.selection_nodes = walk_selection_nodes_(launched.expansion, walk.slots);
-            launched.concurrent_walks = device_.multiprocessor_count * resident_blocks_(walk_rung, kernel, walk.slots) *
-                                        walk.walkers;
+            launched.concurrent_walks = device_.multiprocessor_count * walk.fit.resident_blocks() * walk.fit.walkers;
+            launched.simdgroups = walk.fit.warps;
             launched.filling_nodes = filling_nodes<u32_t>(launched.expansion, static_cast<u32_t>(connectivity()));
             launched.count = config.count;
             launched.seeds_count = static_cast<u32_t>(seeds_count);
@@ -1155,7 +1159,7 @@ struct vram_apple_graph {
                 launch.bind(context.staging_, metal_basic_range_matches_buffer_k, range_matches_at);
                 launch.bind(context.staging_, metal_basic_finished_ranges_buffer_k, finished_ranges_at);
             }
-            return context.submit_(launch, walk.blocks, metal_threadgroup_threads_k);
+            return context.submit_(launch, walk.blocks, walk.fit.warps * metal_simdgroup_width_k);
         };
         if constexpr (sketching_k)
             if (visible && !scanning) {
@@ -1249,6 +1253,17 @@ struct vram_apple_graph {
         plan_reopens_k,
     };
 
+    /** How a launch's walkers fit its threadgroups: the walkers a threadgroup hosts, the simdgroups
+     *  it launches with, and the simdgroups its pipeline holds in one threadgroup, which stand in
+     *  for those a GPU core keeps resident. */
+    struct walkers_fit_t {
+        u32_t walkers = 0, warps = 0, resident_warps = 0;
+
+        /** Threadgroups of the launch a GPU core keeps resident, as many as its resident simdgroups
+         *  hold. */
+        u32_t resident_blocks() const noexcept { return resident_warps / warps; }
+    };
+
     /** How a round over @c entries entries sizes its columns: the hubs one gather draws at most and
      *  the most entries a neighborhood holds, as RAM names them, then the room for the hubs of
      *  every gather's runs, the runs, and the threadgroups a restitch runs. */
@@ -1257,11 +1272,13 @@ struct vram_apple_graph {
         std::size_t hubs = 0, runs = 0, groups = 0;
     };
 
-    /** Everything one building pass derives from its requested expansion, once: the kit rung, the
-     *  span its values prepare into, the walk's breadth and register rung, the candidates its
-     *  selection and a back-link round hold, and the arena slice keeping the scratch of both. */
+    /** Everything one building pass derives from its requested expansion, once: the kit rung, how
+     *  its walkers fit its threadgroups, the span its values prepare into, the walk's breadth and
+     *  register rung, the candidates its selection and a back-link round hold, and the arena slice
+     *  keeping the scratch of both. */
     struct build_shape_t {
         std::size_t rung = 0;
+        walkers_fit_t fit {};
         u32_t span_bytes = 0;
         u32_t expansion = 0, candidate_slots = 0, walk_selection_nodes = 0, reselection_nodes = 0;
         u32_t scratch_bytes = 0;
@@ -2265,7 +2282,7 @@ struct vram_apple_graph {
                               ? carve_round_(context, layout.bytes)
                               : status_t {status_code_t::overflow_k};
         if (succeeded(carved))
-            carved = carve_reach_(plan, context, reach_walks_(config, longest_value_, span_bytes_), entries);
+            carved = carve_reach_(plan, context, reach_walks_(config, longest_value_, span_bytes_, entries), entries);
         if (failed(carved)) {
             plan.status_ = carved;
             return {std::move(plan), carved};
@@ -2895,6 +2912,7 @@ struct vram_apple_graph {
         metal_basic_arguments_t arguments {};
         arguments.connectivity = static_cast<u32_t>(connectivity());
         arguments.metric = static_cast<u32_t>(kernel_);
+        arguments.simdgroups = metal_simdgroups_k;
         if constexpr (sized_sketches_k) arguments.sketch_bytes = static_cast<u32_t>(kits_.sketch_bytes());
         return arguments;
     }
@@ -2932,22 +2950,40 @@ struct vram_apple_graph {
         return max_of<u32_t>(kits_pipeline_(rung, kernel, slots).max_threads / metal_threadgroup_threads_k, 1u);
     }
 
-    /** Threadgroups a walk of @p kernel over @p queries launches on the kit rung @p rung and the
-     *  register rung @p slots, @p walkers to a threadgroup: a walker per query up to the grid the
-     *  device runs at once. */
-    u32_t walk_blocks_(std::size_t queries, std::size_t rung, vram_kernel_t kernel, u32_t slots,
-                       u32_t walkers) const noexcept {
-        return static_cast<u32_t>(max_of<std::size_t>(
-            min_of<std::size_t>(divide_round_up<std::size_t>(queries, walkers),
-                                std::size_t {device_.multiprocessor_count} * resident_blocks_(rung, kernel, slots)),
-            1));
+    /** How a launch of @p kernel over @p items items on the kit rung @p rung and register rung
+     *  @p slots fits its threadgroups: a walker per simdgroup where a lane scores an entry alone,
+     *  else one walker per threadgroup at the widest power of two of simdgroups an entry's lanes,
+     *  the kits' @c block_warps_k and its pipeline allow while every item still walks at once. */
+    walkers_fit_t walkers_fit_(std::size_t rung, vram_kernel_t kernel, u32_t slots, std::size_t items) const noexcept {
+        score_role_t const role = vram_kernel_role(kernel);
+        u32_t const walkers = walkers_per_block_(role, rung);
+        u32_t const resident_warps = resident_blocks_(rung, kernel, slots) * metal_simdgroups_k;
+        if (walkers != 1) return {walkers, metal_simdgroups_k, resident_warps};
+        u32_t widest = kits_type_::lanes_per_entry_(role, rung);
+        if constexpr (a_kit_set_with_block_warps<kits_type_>) widest = min_of(widest, kits_type_::block_warps_k);
+        // Narrower one-walker threadgroups double the slowest walk's pairs a simdgroup.
+        u32_t const narrowest_warps = u32_t {metal_simdgroups_k};
+        u32_t warps = max_of(std::bit_floor(min_of(widest, resident_warps)), narrowest_warps);
+        while (warps > narrowest_warps && items > std::size_t {device_.multiprocessor_count} * (resident_warps / warps))
+            warps /= 2;
+        return {1, warps, resident_warps};
     }
 
-    /** One walk launch over a batch of queries: each walker's arena slice, its register rung, the
-     *  walkers a threadgroup hosts and its grid. */
+    /** Threadgroups a walk over @p queries launches under @p fit : a walker per query up to the
+     *  grid the device runs at once. */
+    u32_t walk_blocks_(std::size_t queries, walkers_fit_t fit) const noexcept {
+        return static_cast<u32_t>(
+            max_of<std::size_t>(min_of<std::size_t>(divide_round_up<std::size_t>(queries, fit.walkers),
+                                                    std::size_t {device_.multiprocessor_count} * fit.resident_blocks()),
+                                1));
+    }
+
+    /** One walk launch over a batch of queries: each walker's arena slice, its register rung, how
+     *  its walkers fit its threadgroups and its grid. */
     struct walk_launch_t {
         gpu_arena_shape_t arena_shape {};
-        u32_t slots = 0, walkers = 0, blocks = 0;
+        walkers_fit_t fit {};
+        u32_t slots = 0, blocks = 0;
 
         /** Bytes of the arena its grid carves, a slice per simdgroup, as @ref shape_arena_ carves
          *  it. */
@@ -2963,18 +2999,20 @@ struct vram_apple_graph {
         walk_launch_t launch;
         launch.arena_shape = walk_arena_shape_(config, span_bytes);
         launch.slots = walk_slots_(config);
-        launch.walkers = walkers_per_block_(vram_kernel_role(kernel), rung);
-        launch.blocks = walk_blocks_(queries, rung, kernel, launch.slots, launch.walkers);
+        // A scan splits its nodes into ranges until every resident walker holds one.
+        std::size_t const items = kernel == vram_kernel_t::scan_k ? (std::numeric_limits<std::size_t>::max)() : queries;
+        launch.fit = walkers_fit_(rung, kernel, launch.slots, items);
+        launch.blocks = walk_blocks_(queries, launch.fit);
         return launch;
     }
 
-    /** Ranges a scan of @p queries queries keeping @p count matches on kit rung @p rung splits
-     *  @p visible nodes into under @p launch: as many as fill every walker the device keeps
-     *  resident, each range holding at least a round of two simdgroup-widths and its matches. */
-    std::size_t scan_ranges_(walk_launch_t const& launch, std::size_t rung, std::size_t queries, std::size_t visible,
+    /** Ranges a scan of @p queries queries keeping @p count matches splits @p visible nodes into
+     *  under @p launch: as many as fill every walker the device keeps resident, each range holding
+     *  at least a round of two simdgroup-widths and its matches. */
+    std::size_t scan_ranges_(walk_launch_t const& launch, std::size_t queries, std::size_t visible,
                              std::size_t count) const noexcept {
-        std::size_t const resident = std::size_t {device_.multiprocessor_count} *
-                                     resident_blocks_(rung, vram_kernel_t::scan_k, launch.slots) * launch.walkers;
+        std::size_t const resident = std::size_t {device_.multiprocessor_count} * launch.fit.resident_blocks() *
+                                     launch.fit.walkers;
         std::size_t const widest = max_of<std::size_t>(
             visible / max_of<std::size_t>(2 * metal_simdgroup_width_k, count), 1);
         return min_of(divide_round_up(resident, queries), widest);
@@ -3021,11 +3059,13 @@ struct vram_apple_graph {
     }
 
     /** The shape of a building pass requesting @p expansion_factor over nodes preparing into
-     *  @p span_bytes on the kit rung @p rung; the scratch always rides the arena, since threadgroup
-     *  memory would bound how wide a value may grow. */
-    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, std::size_t rung) const noexcept {
+     *  @p span_bytes on the kit rung @p rung for @p items walks at most; the scratch always rides
+     *  the arena, since threadgroup memory would bound how wide a value may grow. */
+    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, std::size_t rung,
+                               std::size_t items) const noexcept {
         build_shape_t shape;
         shape.rung = rung;
+        shape.fit = walkers_fit_(rung, vram_kernel_t::insert_k, 0, items);
         shape.span_bytes = span_bytes;
         shape.expansion = build_expansion_(expansion_factor);
         shape.candidate_slots = gpu_candidate_slots(shape.expansion, wave_lanes());
@@ -3077,7 +3117,7 @@ struct vram_apple_graph {
      *  prepared into @p span_bytes, and a round's over the same spans, stays within the 32 bits a
      *  kernel addresses a slice in, with its scratch and both spans whole in the arena. */
     bool build_fits_(u32_t expansion_factor, std::size_t span_bytes) const noexcept {
-        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0);
+        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0, 0);
         gpu_arena_shape_t widest = spanless.arena_shape;
         widest.scratch_bytes = build_scratch_bytes_(
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()));
@@ -3219,10 +3259,12 @@ struct vram_apple_graph {
                            u32_t blocks, metal_buffer_t const& chains, build_offsets_t offsets,
                            traversal_context_t& context) noexcept {
         bool const walks = kernel != vram_kernel_t::back_link_k;
+        metal_pipeline_state_t const state = kits_pipeline_(shape.rung, kernel, walks ? shape.candidate_slots : 0);
         metal_basic_arguments_t launched = wave;
         launched.selection_nodes = walks ? shape.walk_selection_nodes : shape.reselection_nodes;
-        metal_launch_t launch {context.api(), context.stream(),
-                               kits_pipeline_(shape.rung, kernel, walks ? shape.candidate_slots : 0).pipeline};
+        // The fit read the insert's pipeline without a ladder, and this one may hold fewer threads.
+        launched.simdgroups = min_of(shape.fit.warps, std::bit_floor(state.max_threads / metal_simdgroup_width_k));
+        metal_launch_t launch {context.api(), context.stream(), state.pipeline};
         if (!launch) return status_code_t::device_k;
         bind_kit_storage_(launch, launched, context);
         launch.bind(chains, metal_basic_counters_buffer_k, offsets.counters_at);
@@ -3232,7 +3274,7 @@ struct vram_apple_graph {
         launch.bind(chains, metal_basic_touched_ids_buffer_k, offsets.touched_ids_at);
         launch.bind(chains, metal_basic_touched_count_buffer_k, offsets.touched_word_at);
         launch.bind(chains, metal_basic_listed_buffer_k, offsets.listed_at);
-        return context.submit_(launch, blocks, metal_threadgroup_threads_k);
+        return context.submit_(launch, blocks, launched.simdgroups * metal_simdgroup_width_k);
     }
 
     /** Folds the telemetry of @p launches counter blocks at @p blocks into @p context 's counters,
@@ -3275,8 +3317,13 @@ struct vram_apple_graph {
      *      parameters, builds every pipeline so no launch waits on the device's registry, queries
      *      the device, and allocates the three columns at the ceiling, which Metal commits lazily.
      *
-     *  No column outgrows the device's longest buffer, and none the working set Metal recommends,
-     *  whatever the first capacity asks.
+     *  No column outgrows the device's longest buffer, and each grows past what the first capacity
+     *  asks by at most a quarter of the working set Metal recommends, out of what the other leaves:
+     *  Metal skips a command whose bound buffers pass the working set without an error.
+     *
+     *  @par Statuses:
+     *  - @c overflow_k The first capacity or its bytes pass what one buffer holds.
+     *  - @c out_of_memory_k Both columns together pass the working set, or one fails to allocate.
      */
     status_t bind_(reserve_capacity_t const& config) noexcept {
         if constexpr (!std::is_same_v<node_id_t, u32_t>) return status_code_t::unsupported_k;
@@ -3326,16 +3373,24 @@ struct vram_apple_graph {
         if constexpr (warp_scratch_k)
             if (metal_simdgroups_k * kits_.warp_scratch_bytes_() > device_.shared_memory_per_block_bytes)
                 return status_code_t::config_mismatch_k;
-        std::size_t const row_bytes = config.connectivity * sizeof(node_id_t);
-        std::size_t const budget_bytes = min_of(device_.working_set_bytes, device_.max_buffer_bytes);
-        std::size_t const ceiling_nodes = min_of(
-            min_of(min_of(config.ceiling, max_node_count_k),
-                   max_of<std::size_t>(config.capacity, budget_bytes / row_bytes)),
-            min_of(device_.max_buffer_bytes / row_bytes, device_.max_buffer_bytes / sizeof(u64_t) - 1));
-        std::size_t const tape_bytes = min_of(max_of(config.bytes + tape_margin_k, budget_bytes),
-                                              device_.max_buffer_bytes);
-        if (config.capacity > ceiling_nodes || config.bytes + tape_margin_k > tape_bytes)
+        std::size_t const row_bytes = config.connectivity * sizeof(node_id_t), node_bytes = row_bytes + sizeof(u64_t);
+        std::size_t const buffer_bytes = device_.max_buffer_bytes, working_set_bytes = device_.working_set_bytes;
+        std::size_t const most_nodes = min_of(min_of(config.ceiling, max_node_count_k),
+                                              min_of(buffer_bytes / row_bytes, buffer_bytes / sizeof(u64_t) - 1));
+        if (config.capacity > most_nodes || buffer_bytes < tape_margin_k || config.bytes > buffer_bytes - tape_margin_k)
             return status_code_t::overflow_k;
+        std::size_t const wanted_tape_bytes = config.bytes + tape_margin_k;
+        std::size_t const wanted_nodes_bytes = config.capacity * node_bytes + sizeof(u64_t);
+        if (wanted_nodes_bytes > working_set_bytes || wanted_tape_bytes > working_set_bytes - wanted_nodes_bytes)
+            return status_code_t::out_of_memory_k;
+        std::size_t const growth_bytes = working_set_bytes / 4;
+        std::size_t const nodes_budget_bytes =
+            wanted_nodes_bytes + min_of(growth_bytes, working_set_bytes - wanted_tape_bytes - wanted_nodes_bytes);
+        std::size_t const ceiling_nodes = min_of(most_nodes, (nodes_budget_bytes - sizeof(u64_t)) / node_bytes);
+        std::size_t const nodes_bytes = ceiling_nodes * node_bytes + sizeof(u64_t);
+        std::size_t const tape_bytes =
+            wanted_tape_bytes + min_of(growth_bytes, min_of(buffer_bytes - wanted_tape_bytes,
+                                                            working_set_bytes - nodes_bytes - wanted_tape_bytes));
         // The offsets column holds one start past the last node.
         offsets_column_ = allocator_.allocate((ceiling_nodes + 1) * sizeof(u64_t));
         neighbors_matrix_ = allocator_.allocate(ceiling_nodes * row_bytes);
@@ -3471,7 +3526,7 @@ struct vram_apple_graph {
         shape.hubs = max_of(round_first_hubs(entries, shape.hubs_per_draw, shape.capacity), 3 * wide + 1);
         shape.runs = max_of<std::size_t>(wide, 1);
         shape.groups = std::size_t {device_.multiprocessor_count} *
-                       resident_blocks_(round_rung_(), vram_kernel_t::restitch_k, 0);
+                       walkers_fit_(round_rung_(), vram_kernel_t::restitch_k, 0, entries).resident_blocks();
         return shape;
     }
 
@@ -3558,12 +3613,13 @@ struct vram_apple_graph {
         return status_code_t::success_k;
     }
 
-    /** How a round's reach under @p config walks and back-links values of @p longest bytes at most,
-     *  preparing into @p span_bytes, on the kit rung serving them. */
-    build_shape_t reach_walks_(refine_config_t config, std::size_t longest, std::size_t span_bytes) const noexcept {
+    /** How a round of @p entries entries walks and back-links its reach under @p config over values
+     *  of @p longest bytes at most, preparing into @p span_bytes, on the kit rung serving them. */
+    build_shape_t reach_walks_(refine_config_t config, std::size_t longest, std::size_t span_bytes,
+                               std::size_t entries) const noexcept {
         std::size_t const rung = min_of(kits_.rung_serving_(score_role_t::build_k, longest),
                                         kits_type_::canonical_rungs_count_k - 1);
-        return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes), rung);
+        return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes), rung, entries);
     }
 
     /** Threadgroups a building pass of @p shape over at most @p items walks or back-links a launch
@@ -3571,9 +3627,8 @@ struct vram_apple_graph {
      *  as a search's walk caps them; one at least. */
     u32_t build_blocks_(build_shape_t const& shape, std::size_t items) const noexcept {
         return static_cast<u32_t>(max_of<std::size_t>(
-            min_of<std::size_t>(
-                divide_round_up<std::size_t>(items, walkers_per_block_(score_role_t::build_k, shape.rung)),
-                std::size_t {device_.multiprocessor_count} * resident_blocks_(shape.rung, vram_kernel_t::insert_k, 0)),
+            min_of<std::size_t>(divide_round_up<std::size_t>(items, shape.fit.walkers),
+                                std::size_t {device_.multiprocessor_count} * shape.fit.resident_blocks()),
             1));
     }
 
@@ -3662,9 +3717,13 @@ struct vram_apple_graph {
         round_layout_t const& layout = plan.health.layout;
         u32_t* const words = plan.health.counters();
         words[metal_round_claimed_k] = 0;
-        metal_launch_t launch {context.api(), context.stream(), kits_pipeline_(round_rung_(), kernel, 0).pipeline};
+        metal_pipeline_state_t const state = kits_pipeline_(round_rung_(), kernel, 0);
+        metal_basic_arguments_t launched = arguments;
+        // The fit read the restitch's pipeline, and a gather's may hold fewer threads.
+        launched.simdgroups = min_of(arguments.simdgroups, std::bit_floor(state.max_threads / metal_simdgroup_width_k));
+        metal_launch_t launch {context.api(), context.stream(), state.pipeline};
         if (!launch) return status_code_t::device_k;
-        bind_kit_storage_(launch, arguments, context);
+        bind_kit_storage_(launch, launched, context);
         bind_health_(launch, layout, context);
         round_column_t const columns[] = {
             {metal_basic_entry_neighborhoods_buffer_k, layout.entry_neighborhoods},
@@ -3676,7 +3735,8 @@ struct vram_apple_graph {
             {metal_basic_arena_buffer_k, layout.stitch},
         };
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
-        return context.submit_(launch, max_of<std::size_t>(plan.shape_.groups, 1), metal_threadgroup_threads_k);
+        return context.submit_(launch, max_of<std::size_t>(plan.shape_.groups, 1),
+                               launched.simdgroups * metal_simdgroup_width_k);
     }
 
     /** The scalars a gather or a restitch of @p plan reads. */
@@ -3687,6 +3747,7 @@ struct vram_apple_graph {
         arguments.selection_nodes = round_selection_nodes_();
         arguments.scratch_bytes_per_warp = build_scratch_bytes_(arguments.span_bytes, arguments.selection_nodes);
         arguments.slice_bytes = static_cast<u32_t>(round_slice_bytes_());
+        arguments.simdgroups = walkers_fit_(round_rung_(), vram_kernel_t::restitch_k, 0, plan.shape_.entries).warps;
         return arguments;
     }
 
@@ -3828,7 +3889,8 @@ struct vram_apple_graph {
         round_layout_t const layout = round_layout_(entries, shape, lay_out_reach_(entries).bytes);
         status_t packed = carve_round_(context, layout.bytes);
         if (succeeded(packed))
-            packed = carve_reach_(plan.rounds_, context, reach_walks_(config.refine, longest, span_bytes), entries);
+            packed = carve_reach_(plan.rounds_, context, reach_walks_(config.refine, longest, span_bytes, entries),
+                                  entries);
         if (succeeded(packed)) packed = grow_nodes_(entries);
         if (succeeded(packed)) packed = map_bytes_(tape_bytes_ + moved_bytes + tape_margin_k);
         if (failed(packed)) {
@@ -3926,7 +3988,8 @@ struct vram_apple_graph {
                                                     lay_out_reach_(split.part_capacity).bytes);
         if (status_t const carved = carve_round_(context, layout.bytes); failed(carved)) return carved;
         if (status_t const carved = carve_reach_(
-                plan.rounds_, context, reach_walks_(config.refine, longest_value_, span_bytes_), split.part_capacity);
+                plan.rounds_, context, reach_walks_(config.refine, longest_value_, span_bytes_, split.part_capacity),
+                split.part_capacity);
             failed(carved))
             return carved;
         plan.rounds_.shape_ = shape;

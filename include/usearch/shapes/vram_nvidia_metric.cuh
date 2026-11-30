@@ -53,10 +53,10 @@ struct vram_pack_query_t {
 
 /** Lays the pack @p shape holds out in @p span, every lane of the warp copying 16 bytes at a time;
  *  packs are whole alignment lines, so no tail remains. */
-__device__ __forceinline__ vram_pack_query_t vram_prepare_pack(basic::vram_entry_t shape, byte_t* span,
+__device__ __forceinline__ vram_pack_query_t vram_prepare_pack(vram_bytes_view_u32_t shape, byte_t* span,
                                                                u32_t lane) noexcept {
     using line_t = uint4;
-    line_t const* const source = reinterpret_cast<line_t const*>(shape.data);
+    line_t const* const source = reinterpret_cast<line_t const*>(shape.start);
     line_t* const target = reinterpret_cast<line_t*>(span);
     for (u32_t line = lane; line < shape.bytes / sizeof(line_t); line += cuda_warp_t::width_k)
         target[line] = source[line];
@@ -107,7 +107,7 @@ struct f16_ampere_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return vram_prepare_pack(shape, span, lane);
     }
@@ -116,18 +116,18 @@ struct f16_ampere_shapes_kit_t {
      *  nothing bounds Chamfer. */
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
-        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.data)
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.start)
                                                        : 0;
     }
 
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? nk_hausdorff_warp_packed_f16_cuda_(query.pack, shape.data, radius, lane)
-                   : nk_chamfer_warp_packed_f16_cuda_(query.pack, shape.data, radius, lane);
+                   ? nk_hausdorff_warp_packed_f16_cuda_(query.pack, shape.start, radius, lane)
+                   : nk_chamfer_warp_packed_f16_cuda_(query.pack, shape.start, radius, lane);
     }
 };
 
@@ -159,23 +159,23 @@ struct f16_blackwell_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return vram_prepare_pack(shape, span, lane);
     }
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
-        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.data)
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f16_simt_(query.pack, shape.start)
                                                        : 0;
     }
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? nk_hausdorff_warp_packed_f16_blackwell_(query.pack, shape.data, radius, lane)
-                   : nk_chamfer_warp_packed_f16_blackwell_(query.pack, shape.data, radius, lane);
+                   ? nk_hausdorff_warp_packed_f16_blackwell_(query.pack, shape.start, radius, lane)
+                   : nk_chamfer_warp_packed_f16_blackwell_(query.pack, shape.start, radius, lane);
     }
 };
 
@@ -205,24 +205,24 @@ struct f32_ampere_shapes_kit_t {
         return round_up_to_multiple<std::size_t>(bytes, 16);
     }
 
-    static __device__ __forceinline__ canonical_query_t canonical_prepare(basic::vram_entry_t shape, byte_t* span,
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
                                                                           u32_t lane) noexcept {
         return vram_prepare_pack(shape, span, lane);
     }
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
-                                                                       basic::vram_entry_t shape) noexcept {
+                                                                       vram_bytes_view_u32_t shape) noexcept {
         return kernel == nk_kernel_hausdorffs_packed_k
-                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.data))
+                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.start))
                    : 0;
     }
     static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t kernel,
                                                                     canonical_query_t const& query,
-                                                                    basic::vram_entry_t shape, distance_t radius,
+                                                                    vram_bytes_view_u32_t shape, distance_t radius,
                                                                     u32_t lane) noexcept {
         return static_cast<distance_t>(kernel == nk_kernel_hausdorffs_packed_k
-                                           ? nk_hausdorff_warp_packed_f32_cuda_(query.pack, shape.data, radius, lane)
-                                           : nk_chamfer_warp_packed_f32_cuda_(query.pack, shape.data, radius, lane));
+                                           ? nk_hausdorff_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane)
+                                           : nk_chamfer_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane));
     }
 };
 
@@ -312,9 +312,10 @@ void vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::spell_kits_kerne
 
 /** Every NVIDIA shapes kernel: @p kernel_ picks the walk, @p kit_type_ scores, @p node_id_type_
  *  names the IDs of the records, @p slots_ the register rung, and @p walkers_ the walkers each of
- *  its blocks hosts. */
+ *  its blocks hosts. Its bounds let one block take every warp its resident blocks would, under
+ *  the same cap on registers. */
 template <vram_kernel_t kernel_, typename kit_type_, typename node_id_type_, u32_t slots_, u32_t walkers_>
-__global__ void __launch_bounds__(vram_warps_per_block_k * 32, basic::cuda_resident_blocks(kernel_, slots_))
+__global__ void __launch_bounds__(basic::cuda_resident_blocks(kernel_, slots_) * vram_warps_per_block_k * 32, 1)
     cuda_kernel(basic::vram_arguments<node_id_type_> arguments) {
     basic::cuda_kernel_body<kernel_, kit_type_, 0, slots_, walkers_>(arguments);
 }
