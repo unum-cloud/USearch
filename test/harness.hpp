@@ -1615,6 +1615,11 @@ usearch_outcome_t walk_recall(handle<verbs_type_>& index, typename verbs_type_::
 template <typename verbs_type_>
 void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::queries_t queries, std::size_t count,
                         std::string_view stem, double score_band) {
+    copied_matches_t on_device;
+    usearch_traversal_stats_t device_stats {};
+    if (!expect_success(search_queries(index, queries, count, cell_batch_k, cell_wanted_k, 0, usearch_traversal_scan_k,
+                                       device_stats, on_device)))
+        return;
     session_t& session = *index.session;
     sz::string_t const path = formatted("{}.safegraphs", stem);
     usearch_outcome_t outcome {};
@@ -1627,12 +1632,18 @@ void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::querie
     for (sz::string_t const& file : files_starting_with(stem)) std::remove(file.c_str());
     if (!expect_success(outcome)) return;
     handle<verbs_type_> reloaded {copy, session, usearch_residency_ram_k, index.geometry};
-    copied_matches_t on_device, on_host;
-    usearch_traversal_stats_t device_stats {}, host_stats {};
-    if (!expect_success(search_queries(index, queries, count, cell_batch_k, cell_wanted_k, 0, usearch_traversal_scan_k,
-                                       device_stats, on_device)) ||
-        !expect_success(search_queries(reloaded, queries, count, cell_batch_k, cell_wanted_k, 0,
+    copied_matches_t on_host;
+    usearch_traversal_stats_t host_stats {};
+    if (!expect_success(search_queries(reloaded, queries, count, cell_batch_k, cell_wanted_k, 0,
                                        usearch_traversal_scan_k, host_stats, on_host)))
+        return;
+    // An exact scan fills every query, else two empty answers would compare as equal.
+    std::size_t const filled = util::min_of<std::size_t>(cell_wanted_k, describe(index).size);
+    if (!expect_true(on_host.counts.size() == count &&
+                     std::ranges::all_of(on_host.counts, [filled](std::size_t found) { return found == filled; })))
+        return;
+    // Matching infinities would compare as equal ranks, so the RAM scan must score finite first.
+    if (!expect_true(std::ranges::all_of(on_host.scores, [](usearch_distance_t score) { return std::isfinite(score); })))
         return;
     expect_true(equivalent_matches(on_device, on_host, score_band));
     expect_true(device_stats.computed_distances >= count * describe(index).size);

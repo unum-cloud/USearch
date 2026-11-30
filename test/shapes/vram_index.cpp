@@ -15,6 +15,7 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
+#include <cmath>   // `std::fmax`, `std::isfinite`
 #include <cstring> // `std::memcpy` - coincident points, prototypes and each query's exact row
 
 #include <algorithm> // `std::nth_element`
@@ -223,6 +224,13 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             serial_kit_t::pack(reinterpret_cast<typename scalar_type_::raw_t const*>(stored_cloud(entry).data()),
                                points[entry], tape.data() + offsets[entry], nullptr) == nk_success_k);
 
+    nk_size_t workspace_bytes = 0;
+    if (kernel == nk_kernel_chamfers_packed_k &&
+        !expect_true(serial_kit_t::chamfers_workspace_size(shapes_max_points_k, shapes_max_points_k,
+                                                           &workspace_bytes) == nk_success_k))
+        return;
+    std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace(workspace_bytes);
+
     // The serial distances of every query to every stored cloud, over the packs the GPU stores, and
     // the `wanted_k`-th of each query's, which bounds a match.
     nk::matrix<distance_t> exact = make_matrix<distance_t>(recall_samples_k, count);
@@ -233,12 +241,13 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             void const* const query_pack = tape.data() + offsets[count + query];
             void const* const entry_pack = tape.data() + offsets[entry];
             distance_t const infinity = std::numeric_limits<distance_t>::infinity();
-            expect_true((kernel == nk_kernel_hausdorffs_packed_k
-                             ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, &exact[query, entry],
-                                                        sizeof(distance_t), nullptr, &infinity, nullptr)
-                             : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, &exact[query, entry],
-                                                      sizeof(distance_t), nullptr, &infinity, nullptr, 0, nullptr)) ==
-                        nk_success_k);
+            nk_status_t const status =
+                kernel == nk_kernel_hausdorffs_packed_k
+                    ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, &exact[query, entry], sizeof(distance_t),
+                                               nullptr, &infinity, nullptr)
+                    : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, &exact[query, entry], sizeof(distance_t),
+                                             nullptr, &infinity, workspace.data(), workspace_bytes, nullptr);
+            if (!expect_true(status == nk_success_k && std::isfinite(exact[query, entry]))) return;
         }
         std::span<distance_t> const nearest = to_writable_span(ranked);
         std::memcpy(nearest.data(), exact.view().row(query).data(), count * sizeof(distance_t));

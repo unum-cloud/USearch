@@ -289,8 +289,17 @@ static void test_dense_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
     expect_buffer_round_trip(index, rows, recall_samples_k, dense_expansion_k, 0.9, usearch_status_success_k);
     scratch_directory_t const scratch;
     std::string const stem = scratch.path("checkpoint");
-    if (cell.residency == usearch_residency_vram_k)
-        expect_device_scan(index, rows, recall_samples_k, stem + "-scan", 0);
+    if (cell.residency == usearch_residency_vram_k) {
+        st::vector<usearch_gpu_device_t> const listed = listed_devices();
+        // AMD and Apple dense indexes refuse an exact scan, as `usearch_dense_search` declares.
+        if (listed[session.devices[0]].vendor == usearch_gpu_vendor_nvidia_k)
+            expect_device_scan(index, rows, recall_samples_k, stem + "-scan", 0);
+        else {
+            copied_matches_t refused;
+            expect_status(scan_reference(index, rows, recall_samples_k, cell_wanted_k, cell_batch_k, refused),
+                          usearch_status_unsupported_k);
+        }
+    }
     expect_widened(index, stem + "-widened");
     expect_persistence(cell, index, rows, rows, recall_samples_k, dense_expansion_k, 0.9, stem,
                        saved_bytes_t::identical_k, 0.0);
