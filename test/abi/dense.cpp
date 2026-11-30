@@ -47,10 +47,22 @@ static usearch_rows_view_t rows_of(nk::matrix<nk::f32_t> const& vectors) noexcep
             usearch_scalar_f32_k};
 }
 
-/** @p count rows from @p seed: sign sketches for bits, small integers for every other scalar. */
+/** @p count rows from @p seed: sign sketches for bits, any of the 64 codes for the fp6 floats, so
+ *  their signs and subnormals reach every decode, and small integers for every other scalar. */
 static nk::matrix<nk::f32_t> dense_rows(usearch_scalar_t scalar, std::size_t count, util::u64_t seed) {
-    return scalar == usearch_scalar_u1x8_k ? make_sketched_vectors<nk::f32_t>(count, dense_dimensions_k, seed)
-                                           : make_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
+    if (scalar == usearch_scalar_u1x8_k) return make_sketched_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
+    nk::matrix<nk::f32_t> vectors = make_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
+    if (scalar != usearch_scalar_e3m2_k && scalar != usearch_scalar_e2m3_k) return vectors;
+    split_mix_generator_t random_generator {seed};
+    for (auto row : vectors.rows()) {
+        auto values = row.as_vector();
+        for (std::size_t dimension = 0; dimension != dense_dimensions_k; ++dimension) {
+            auto const code = static_cast<std::uint8_t>(random_generator() & 0x3F);
+            values[dimension] = scalar == usearch_scalar_e3m2_k ? narrow_to_f32(nk::e3m2_t::from_bits(code))
+                                                                : narrow_to_f32(nk::e2m3_t::from_bits(code));
+        }
+    }
+    return vectors;
 }
 
 /** Every row searches for itself: nine in ten must land first, every written key was minted, and
@@ -251,6 +263,8 @@ static void test_dense_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
     expect_buffer_round_trip(index, rows, recall_samples_k, dense_expansion_k, 0.9, usearch_status_success_k);
     scratch_directory_t const scratch;
     std::string const stem = scratch.path("checkpoint");
+    if (cell.residency == usearch_residency_vram_k)
+        expect_device_scan(index, rows, recall_samples_k, stem + "-scan", 0);
     expect_widened(index, stem + "-widened");
     expect_persistence(cell, index, rows, rows, recall_samples_k, dense_expansion_k, 0.9, stem,
                        saved_bytes_t::identical_k, 0.0);

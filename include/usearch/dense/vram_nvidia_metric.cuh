@@ -581,27 +581,45 @@ __device__ __forceinline__ float2 cuda_e5m2x2_to_f32x2_ampere(u32_t packed_pair)
     return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
 }
 
+/** Two halves from a word's bits, the low half first. */
+__device__ __forceinline__ __half2 cuda_bits_to_f16x2(u32_t bits) noexcept {
+    return __halves2half2(__ushort_as_half(static_cast<unsigned short>(bits)),
+                          __ushort_as_half(static_cast<unsigned short>(bits >> 16)));
+}
+
+/** The word holding two halves' bits, the low half first. */
+__device__ __forceinline__ u32_t cuda_f16x2_to_bits(__half2 halves) noexcept {
+    return static_cast<u32_t>(__half_as_ushort(__low2half(halves))) |
+           (static_cast<u32_t>(__half_as_ushort(__high2half(halves))) << 16);
+}
+
 /** A packed @c e3m2 pair widened by hand at the Ampere floor. The OCP fp6 formats sit low in a
  *  byte, with the sign at bit 5 and no infinities or NaN, so the five magnitude bits drop into a
  *  half's exponent and mantissa fields as they stand, the sign moves to bit 15, and one exact
  *  power-of-two product rebiases, subnormals too: two mantissa bits, bias 3 against the half's
  *  15. */
-__device__ __forceinline__ float2 cuda_e3m2x2_to_f32x2_ampere(u32_t packed_pair) noexcept {
+__device__ __forceinline__ u32_t cuda_e3m2x2_to_f16x2_ampere(u32_t packed_pair) noexcept {
     u32_t const magnitudes = ((packed_pair & 0x001Fu) | ((packed_pair & 0x1F00u) << 8)) << (10 - 2);
     u32_t const signs = ((packed_pair & 0x0020u) | ((packed_pair & 0x2000u) << 8)) << 10;
-    u32_t const unscaled = magnitudes | signs;
     __half2 const scale = __half2half2(__ushort_as_half(static_cast<unsigned short>((15u + 12u) << 10)));
-    return __half22float2(__hmul2(*reinterpret_cast<__half2 const*>(&unscaled), scale));
+    return cuda_f16x2_to_bits(__hmul2(cuda_bits_to_f16x2(magnitudes | signs), scale));
 }
 
-/** The @c e2m3 twin of @c cuda_e3m2x2_to_f32x2_ampere: three mantissa bits, bias 1 against the
+__device__ __forceinline__ float2 cuda_e3m2x2_to_f32x2_ampere(u32_t packed_pair) noexcept {
+    return __half22float2(cuda_bits_to_f16x2(cuda_e3m2x2_to_f16x2_ampere(packed_pair)));
+}
+
+/** The @c e2m3 twin of @ref cuda_e3m2x2_to_f16x2_ampere: three mantissa bits, bias 1 against the
  *  half's 15. */
-__device__ __forceinline__ float2 cuda_e2m3x2_to_f32x2_ampere(u32_t packed_pair) noexcept {
+__device__ __forceinline__ u32_t cuda_e2m3x2_to_f16x2_ampere(u32_t packed_pair) noexcept {
     u32_t const magnitudes = ((packed_pair & 0x001Fu) | ((packed_pair & 0x1F00u) << 8)) << (10 - 3);
     u32_t const signs = ((packed_pair & 0x0020u) | ((packed_pair & 0x2000u) << 8)) << 10;
-    u32_t const unscaled = magnitudes | signs;
     __half2 const scale = __half2half2(__ushort_as_half(static_cast<unsigned short>((15u + 14u) << 10)));
-    return __half22float2(__hmul2(*reinterpret_cast<__half2 const*>(&unscaled), scale));
+    return cuda_f16x2_to_bits(__hmul2(cuda_bits_to_f16x2(magnitudes | signs), scale));
+}
+
+__device__ __forceinline__ float2 cuda_e2m3x2_to_f32x2_ampere(u32_t packed_pair) noexcept {
+    return __half22float2(cuda_bits_to_f16x2(cuda_e2m3x2_to_f16x2_ampere(packed_pair)));
 }
 
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair widened into f32 by shifts. */
@@ -1118,18 +1136,15 @@ struct e4m3_ada_quads_kit_t {
     }
 };
 
+#if (defined(__CUDA_ARCH_FAMILY_SPECIFIC__) && __CUDA_ARCH_FAMILY_SPECIFIC__ >= 1000) || \
+    (defined(__CUDA_ARCH_SPECIFIC__) && __CUDA_ARCH_SPECIFIC__ >= 1000)
+
 /** A packed @c e3m2 pair widened to two halves in one @c cvt.rn.f16x2.e3m2x2, which only
- *  Blackwell's family-specific code encodes. */
+ *  Blackwell's family- and arch-specific code encodes. */
 __device__ __forceinline__ u32_t cuda_e3m2x2_to_f16x2_blackwell(u32_t packed_pair) noexcept {
     u32_t half_pair;
     asm("{cvt.rn.f16x2.e3m2x2 %0, %1;}" : "=r"(half_pair) : "h"(static_cast<unsigned short>(packed_pair)));
     return half_pair;
-}
-
-/** A packed @c e3m2 pair widened to two floats through @ref cuda_e3m2x2_to_f16x2_blackwell. */
-__device__ __forceinline__ float2 cuda_e3m2x2_to_f32x2_blackwell(u32_t packed_pair) noexcept {
-    u32_t const half_pair = cuda_e3m2x2_to_f16x2_blackwell(packed_pair);
-    return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
 }
 
 /** The @c e2m3 twin of @ref cuda_e3m2x2_to_f16x2_blackwell, through @c cvt.rn.f16x2.e2m3x2. */
@@ -1138,11 +1153,28 @@ __device__ __forceinline__ u32_t cuda_e2m3x2_to_f16x2_blackwell(u32_t packed_pai
     asm("{cvt.rn.f16x2.e2m3x2 %0, %1;}" : "=r"(half_pair) : "h"(static_cast<unsigned short>(packed_pair)));
     return half_pair;
 }
+#else
+
+/** Plain Blackwell targets and their PTX lack the packed cvt, so they widen by hand, to the same
+ *  halves. */
+__device__ __forceinline__ u32_t cuda_e3m2x2_to_f16x2_blackwell(u32_t packed_pair) noexcept {
+    return cuda_e3m2x2_to_f16x2_ampere(packed_pair);
+}
+
+/** The @c e2m3 twin of @ref cuda_e3m2x2_to_f16x2_blackwell on plain targets. */
+__device__ __forceinline__ u32_t cuda_e2m3x2_to_f16x2_blackwell(u32_t packed_pair) noexcept {
+    return cuda_e2m3x2_to_f16x2_ampere(packed_pair);
+}
+#endif
+
+/** A packed @c e3m2 pair widened to two floats through @ref cuda_e3m2x2_to_f16x2_blackwell. */
+__device__ __forceinline__ float2 cuda_e3m2x2_to_f32x2_blackwell(u32_t packed_pair) noexcept {
+    return __half22float2(cuda_bits_to_f16x2(cuda_e3m2x2_to_f16x2_blackwell(packed_pair)));
+}
 
 /** A packed @c e2m3 pair widened to two floats through @ref cuda_e2m3x2_to_f16x2_blackwell. */
 __device__ __forceinline__ float2 cuda_e2m3x2_to_f32x2_blackwell(u32_t packed_pair) noexcept {
-    u32_t const half_pair = cuda_e2m3x2_to_f16x2_blackwell(packed_pair);
-    return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
+    return __half22float2(cuda_bits_to_f16x2(cuda_e2m3x2_to_f16x2_blackwell(packed_pair)));
 }
 
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair converted into halves and multiplied
