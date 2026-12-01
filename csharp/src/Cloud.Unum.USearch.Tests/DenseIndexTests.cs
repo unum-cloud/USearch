@@ -908,11 +908,27 @@ public sealed class DenseIndexTests : IDisposable
     public void ProductsAdmitOnlyWhatThePredicateApproves()
     {
         using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
-        index.On(this._pool).Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
+        index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
 
+        bool firstRow = true;
         DenseProducts products = index.On(this._pool).Multiply(
-            Rows(RowOf(1f)), this._arena, predicate: key => key == Key.FromUInt64(2));
-        Assert.Equal([Key.FromUInt64(2)], products.Keys(0).ToArray());
+            Rows([.. RowOf(1f), .. RowOf(2f)]), this._arena, wanted: 1,
+            predicate: key => firstRow ? key != Key.FromUInt64(1) : key == Key.FromUInt64(1),
+            progress: (_, _) =>
+            {
+                firstRow = false;
+                return true;
+            });
+        Key first = Assert.Single(products.Keys(0).ToArray());
+        Assert.Contains(first, KeysOf(2, 3));
+        Assert.Equal(Key.FromUInt64(1), Assert.Single(products.Keys(1).ToArray()));
+        Assert.Equal(3UL, products.Required);
+        Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, products.Scores(0)[0], 6);
+        Assert.Equal(40d, products.Scores(1)[0], 6);
+
+        DenseProducts none = index.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, predicate: _ => false);
+        Assert.Empty(none.Keys(0).ToArray());
+        Assert.Equal(0UL, none.Required);
     }
 
     #endregion Filtered Search

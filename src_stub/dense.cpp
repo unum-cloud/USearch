@@ -50,7 +50,7 @@
  */
 #include <cmath> // `std::sqrt`, `std::exp`
 
-#include <algorithm>     // `std::stable_sort`, `std::find`
+#include <algorithm>     // `std::stable_sort`, `std::find`, `std::copy`
 #include <bit>           // `std::has_single_bit` - the connectivity init accepts
 #include <limits>        // `std::numeric_limits`
 #include <optional>      // `std::optional`
@@ -911,34 +911,56 @@ void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     std::size_t const indexed = index.entries.size();
     std::size_t const dimensions = index.options.dimensions;
     std::size_t const row_bytes = row_extent(left.scalar, dimensions);
-    // A kept row holds the first pairs its walk scored - here, the first in storage order.
-    std::size_t const kept = arguments->wanted ? util::min_of(arguments->wanted, indexed) : indexed;
+    // Each row asks the predicate again, as the engine's walk does; a rejected pair is not counted.
+    usearch_predicate_t const predicate = arguments->predicate;
+    std::vector<usearch_key_t> entry_keys;
+    if (predicate.callback && rows_count)
+        for (dense_entry_t const& entry : index.entries) entry_keys.push_back(entry.key);
+    std::vector<usearch_admission_t> admissions;
+    std::size_t const entries_checked = predicate.callback || !arguments->wanted
+                                            ? indexed
+                                            : util::min_of(arguments->wanted, indexed);
 
     // Every row is scored before anything is written, so a cancelled call leaves its outputs null.
     std::vector<double> left_row(dimensions);
-    std::vector<usearch_distance_t> products(rows_count * kept);
-    std::size_t multiplied = 0;
+    std::vector<match_t> kept_matches;
+    std::vector<std::size_t> kept_offsets {0};
+    std::size_t required = 0, multiplied = 0;
     for (std::size_t row = 0; row != rows_count; ++row) {
         read_row(row_at<std::byte>(left.data, row, left.stride, row_bytes), left.scalar, left_row);
-        for (std::size_t column = 0; column != kept; ++column)
-            products[row * kept + column] = dot_product(left_row, index.entries[column].payload);
-        if (arguments->stats) arguments->stats->computed_distances += indexed;
+        if (predicate.callback) ask_predicate(predicate, entry_keys, admissions);
+        // Without a predicate every entry is admitted, so a bounded row reads its first `wanted`.
+        std::size_t admitted = indexed - entries_checked;
+        for (std::size_t entry = 0; entry != entries_checked; ++entry) {
+            if (predicate.callback && admissions[entry] != usearch_admit_k) continue;
+            ++admitted;
+            if (arguments->wanted && kept_matches.size() - kept_offsets.back() == arguments->wanted) continue;
+            kept_matches.push_back({dot_product(left_row, index.entries[entry].payload), index.entries[entry].key});
+        }
+        if (arguments->required) {
+            if (reject_if(admitted > (std::numeric_limits<std::size_t>::max)() - required, usearch_status_overflow_k,
+                          "The admitted pair count would wrap", outcome))
+                return;
+            required += admitted;
+        }
+        if (arguments->stats) arguments->stats->computed_distances += kept_matches.size() - kept_offsets.back();
+        kept_offsets.push_back(kept_matches.size());
         ++multiplied;
         if (!keep_going(arguments->progress, multiplied, rows_count)) break;
     }
     if (reject_cancelled(multiplied, rows_count, outcome)) return;
 
-    std::size_t const pairs = rows_count * kept;
+    std::size_t const pairs = kept_matches.size();
     std::size_t* const offsets = carve<std::size_t>(*arena, rows_count + 1, outcome);
     usearch_key_t* const keys = offsets ? carve<usearch_key_t>(*arena, pairs, outcome) : nullptr;
     usearch_distance_t* const scores = keys ? carve<usearch_distance_t>(*arena, pairs, outcome) : nullptr;
     if (!scores) return;
-    for (std::size_t row = 0; row <= rows_count; ++row) offsets[row] = row * kept;
+    std::copy(kept_offsets.begin(), kept_offsets.end(), offsets);
     for (std::size_t pair = 0; pair != pairs; ++pair)
-        keys[pair] = index.entries[pair % kept].key, scores[pair] = products[pair];
+        keys[pair] = kept_matches[pair].key, scores[pair] = kept_matches[pair].distance;
     *arguments->products = {keys, scores, offsets};
     if (arguments->written) *arguments->written = pairs;
-    if (arguments->required) *arguments->required = rows_count * indexed;
+    if (arguments->required) *arguments->required = required;
 }
 
 void usearch_dense_attend(usearch_dense_attend_t* arguments) {
