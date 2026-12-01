@@ -335,26 +335,28 @@ public sealed class DenseIndexTests : IDisposable
     }
 
     [Fact]
-    public void ABusyArenaRefusesOtherCallsUntilItsDeferredCallIsFinal()
+    public async Task ABusyArenaRefusesOtherCallsUntilItsDeferredCallIsFinalAsync()
     {
         using DenseIndex index = SmallIndex();
         index.Insert(KeysOf(1), Rows(RowOf(1f)));
         using Arena arena = new();
 
-        // The progress handler holds the deferred call on the pool's second thread until the refusals
-        // are checked, since a pool of one thread runs a deferred call on the caller's.
+        // Hold the call until refusals are checked; the stand-in runs it on its submitter.
         using Executor pool = Executor.ForRam(threads: 2);
         using SemaphoreSlim entered = new(0), released = new(0);
-        Deferred<Matches> pending = index.Deferred(pool).Search(
+        Task<Deferred<Matches>> submission = Task.Run(() => index.Deferred(pool).Search(
             Rows(RowOf(1f)), wanted: 1, arena, progress: (_, _) =>
             {
                 entered.Release();
                 released.Wait();
                 return true;
-            });
+            }));
+        Matches found;
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(WaitLimitSeconds)), "A deferred call reaches its progress handler");
+            Assert.True(
+                await entered.WaitAsync(TimeSpan.FromSeconds(WaitLimitSeconds)).ConfigureAwait(true),
+                "A deferred call reaches its progress handler");
             Assert.Equal(Status.Contended, Assert.Throws<USearchException>(() => index.Get<F32>(1UL, arena)).Status);
             using Deferred<DenseVectors> refused = index.Deferred(this._pool).Get<F32>(1UL, arena);
             Assert.Equal(Status.Contended, refused.Status);
@@ -362,11 +364,13 @@ public sealed class DenseIndexTests : IDisposable
         finally
         {
             released.Release(int.MaxValue / 2);
+            // Await the call itself, so the handler finishes before the semaphores dispose.
+            using Deferred<Matches> pending = await submission.ConfigureAwait(true);
+            found = await pending;
         }
 
         // A refused call never rewound the arena, so the busy call's matches stay readable.
-        Assert.Equal(Key.FromUInt64(1), pending.Wait()[0].Keys[0]);
-        pending.Dispose();
+        Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
         Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
 
         SubmitAndDrop(index, this._pool, arena);
