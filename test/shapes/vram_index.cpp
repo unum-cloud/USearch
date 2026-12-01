@@ -256,18 +256,17 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
         radii[entry] = radius;
     }
 
-    nk_size_t workspace_bytes = 0;
-    nk_status_t const sized = kernel == nk_kernel_chamfers_packed_k
-                                  ? serial_kit_t::chamfers_workspace_size(shapes_max_points_k, shapes_max_points_k,
-                                                                          &workspace_bytes)
-                              : kernel == nk_kernel_wassersteinprocrustes_packed_k
-                                  ? serial_kit_t::wassersteinprocrustes_workspace_size(
-                                        shapes_max_points_k, shapes_max_points_k, &workspace_bytes)
-                              : kernel == nk_kernel_gromovwassersteins_packed_k
-                                  ? serial_kit_t::gromovwassersteins_workspace_size(
-                                        shapes_max_points_k, shapes_max_points_k, &workspace_bytes)
-                                  : nk_success_k;
+    nk_workspace_t needs {};
+    nk_status_t const sized =
+        kernel == nk_kernel_chamfers_packed_k
+            ? serial_kit_t::chamfers_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
+        : kernel == nk_kernel_wassersteinprocrustes_packed_k
+            ? serial_kit_t::wassersteinprocrustes_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
+        : kernel == nk_kernel_gromovwassersteins_packed_k
+            ? serial_kit_t::gromovwassersteins_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
+            : nk_success_k;
     if (!expect_true(sized == nk_success_k)) return;
+    nk_size_t const workspace_bytes = needs.fastest_bytes;
     std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace(workspace_bytes);
 
     // The serial distances of every query to every stored cloud, over the packs the GPU stores, and
@@ -283,16 +282,19 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             distance_t* const result = &exact[query, entry];
             nk_status_t const status =
                 kernel == nk_kernel_hausdorffs_packed_k
-                    ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, result, sizeof(distance_t), nullptr,
-                                               &infinity, nullptr)
+                    ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, shapes_max_points_k, shapes_max_points_k,
+                                               result, sizeof(distance_t), nullptr, &infinity, nullptr)
                 : kernel == nk_kernel_wassersteinprocrustes_packed_k
-                    ? serial_kit_t::wassersteinprocrustes(&query_pack, 1, &entry_pack, 1, result, sizeof(distance_t),
-                                                          nullptr, workspace.data(), workspace_bytes, nullptr)
+                    ? serial_kit_t::wassersteinprocrustes(&query_pack, 1, &entry_pack, 1, shapes_max_points_k,
+                                                          shapes_max_points_k, result, sizeof(distance_t), nullptr,
+                                                          workspace.data(), workspace_bytes, nullptr)
                 : kernel == nk_kernel_gromovwassersteins_packed_k
-                    ? serial_kit_t::gromovwassersteins(&query_pack, 1, &entry_pack, 1, result, sizeof(distance_t),
-                                                       nullptr, workspace.data(), workspace_bytes, nullptr)
-                    : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, result, sizeof(distance_t), nullptr,
-                                             &infinity, workspace.data(), workspace_bytes, nullptr);
+                    ? serial_kit_t::gromovwassersteins(&query_pack, 1, &entry_pack, 1, shapes_max_points_k,
+                                                       shapes_max_points_k, result, sizeof(distance_t), nullptr,
+                                                       workspace.data(), workspace_bytes, nullptr)
+                    : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, shapes_max_points_k, shapes_max_points_k,
+                                             result, sizeof(distance_t), nullptr, &infinity, workspace.data(),
+                                             workspace_bytes, nullptr);
             if (!expect_true(status == nk_success_k && std::isfinite(exact[query, entry]))) return;
         }
         std::span<distance_t> const nearest = to_writable_span(ranked);
@@ -539,24 +541,27 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
                     found_count, query, poisoned ? "not NaN" : "not finite", first_unexpected);
         if (poisoned) continue;
         // The box's f64 distance passes the largest finite f32 and stays finite.
-        nk_size_t workspace_bytes = 0;
+        nk_workspace_t needs {};
         nk_status_t const sized = kernel == nk_kernel_wassersteinprocrustes_packed_k
-                                      ? serial_kit_t::wassersteinprocrustes_workspace_size(
-                                            shapes_max_points_k, shapes_max_points_k, &workspace_bytes)
-                                      : serial_kit_t::gromovwassersteins_workspace_size(
-                                            shapes_max_points_k, shapes_max_points_k, &workspace_bytes);
+                                      ? serial_kit_t::wassersteinprocrustes_workspace(
+                                            shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
+                                      : serial_kit_t::gromovwassersteins_workspace(
+                                            shapes_max_points_k, shapes_max_points_k, &needs, nullptr);
         if (!expect_true(sized == nk_success_k)) return;
+        nk_size_t const workspace_bytes = needs.fastest_bytes;
         std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace(workspace_bytes);
         void const* const box_pack = tape.data() + offsets[drawn_k];
         void const* const center_pack = tape.data() + offsets[clouds_count - 1];
         distance_t serial = 0;
         nk_status_t const scored = kernel == nk_kernel_wassersteinprocrustes_packed_k
-                                       ? serial_kit_t::wassersteinprocrustes(&center_pack, 1, &box_pack, 1, &serial,
-                                                                             sizeof(distance_t), nullptr,
+                                       ? serial_kit_t::wassersteinprocrustes(&center_pack, 1, &box_pack, 1,
+                                                                             shapes_max_points_k, shapes_max_points_k,
+                                                                             &serial, sizeof(distance_t), nullptr,
                                                                              workspace.data(), workspace_bytes, nullptr)
-                                       : serial_kit_t::gromovwassersteins(&center_pack, 1, &box_pack, 1, &serial,
-                                                                          sizeof(distance_t), nullptr, workspace.data(),
-                                                                          workspace_bytes, nullptr);
+                                       : serial_kit_t::gromovwassersteins(&center_pack, 1, &box_pack, 1,
+                                                                          shapes_max_points_k, shapes_max_points_k,
+                                                                          &serial, sizeof(distance_t), nullptr,
+                                                                          workspace.data(), workspace_bytes, nullptr);
         expect_true(scored == nk_success_k && std::isfinite(serial) && serial > largest_k,
                     "the box lies {} from its center serially", serial);
         expect_true(box_distance != 0, "the walk reports no distance to the box");

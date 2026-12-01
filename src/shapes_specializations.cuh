@@ -43,10 +43,11 @@ namespace util = unum::usearch::utilities;
 /** The NumKong kernel one shapes kind scores with. */
 constexpr nk_kernel_kind_t kernel_of(usearch_shapes_metric_t metric) noexcept {
     switch (metric) {
+    case usearch_shapes_metric_chamfer_k: return nk_kernel_chamfers_packed_k;
     case usearch_shapes_metric_hausdorff_k: return nk_kernel_hausdorffs_packed_k;
     case usearch_shapes_metric_gromov_wasserstein_k: return nk_kernel_gromovwassersteins_packed_k;
     case usearch_shapes_metric_wasserstein_procrustes_k: return nk_kernel_wassersteinprocrustes_packed_k;
-    default: return nk_kernel_chamfers_packed_k;
+    default: return nk_kernel_unknown_k; // refused by `admits`
     }
 }
 
