@@ -23,10 +23,10 @@ nk::status_t numkong_distance_of(nk_kernel_kind_t kernel, bytes_view_t first_byt
                                  std::size_t dimensions) noexcept {
     nk::vector_view<scalar_type_> const first {reinterpret_cast<scalar_type_ const*>(first_bytes.data()), dimensions};
     nk::vector_view<scalar_type_> const second {reinterpret_cast<scalar_type_ const*>(second_bytes.data()), dimensions};
-    if constexpr (requires { nk::hamming<scalar_type_>(first, second); }) {
+    if constexpr (requires { nk::hamming<scalar_type_>(first, second); })
         if (kernel == nk_kernel_hamming_k) return nk::hamming<scalar_type_>(first, second).status;
+    if constexpr (requires { nk::jaccard<scalar_type_>(first, second); })
         if (kernel == nk_kernel_jaccard_k) return nk::jaccard<scalar_type_>(first, second).status;
-    }
     if constexpr (requires { nk::angular<scalar_type_>(first, second); }) {
         if (kernel == nk_kernel_angular_k) return nk::angular<scalar_type_>(first, second).status;
         if (kernel == nk_kernel_euclidean_k) return nk::euclidean<scalar_type_>(first, second).status;
