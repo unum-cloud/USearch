@@ -423,6 +423,9 @@ export interface ExecutorForNvmeConfig {
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
   cpuClassCeiling?: string;
+  /** The I/O engine every ring submits through, by canonical name such as "linux-uring", opened
+   *  exactly or refused; absent tries io_uring, then AIO, then blocking reads. */
+  nvmeClass?: string;
 }
 
 /** The workers a fanned-out verb runs on, shared across indexes.
@@ -466,7 +469,7 @@ export interface ExecutorConstructor {
   /**
    *  Opens one submission ring per worker for an NVMe-resident index.
    *
-   *  @param config - The device or directory paths and the thread count.
+   *  @param config - The device or directory paths, the thread count and the I/O engine.
    *  @returns The pool, which must outlive every call it runs.
    */
   forNvme(config?: ExecutorForNvmeConfig): Executor;

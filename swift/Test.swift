@@ -200,6 +200,8 @@ struct VocabularyTests {
     @Test func executorFactoriesTakeOnlyTheirOwnPlacement() throws {
         let executor = try Executor.forRam(memoryDomains: [], threads: 2)
         try executor.drain(mood: .spinning)
+        // Blocking reads open everywhere, so an executor pinned to them always opens.
+        try Executor.forNvme(threads: 1, nvmeClass: .posix).drain()
         // The streams cross behind a pointer that holds no count, so the binding counts them.
         #expect(failureStatus(of: try Executor.forVram(devices: [0, 1], streams: [nil])) == .shapeMismatch)
         // An arena lives where its executor computes, and without one in host pages.
@@ -260,6 +262,7 @@ struct MarshallingTests {
             try index.on(executor).insert(keys: [1, 2, 3], vectors: vectors)
         }
         #expect(try index.describe().size == 3)
+        #expect(try index.describe().loadPath == .none)
 
         // A pitch too narrow to hold its own row is a layout the library refuses.
         #expect(
@@ -351,11 +354,21 @@ struct ResultTests {
 
         let arena = try Arena()
 
-        let admitted = DenseSearchConfig(predicate: { $0 == Key(2) })
+        let admitted = DenseSearchConfig(predicate: .each { $0 == Key(2) })
         #expect(try index.search(query, wanted: 3, arena: arena, config: admitted)[0].map(\.key) == [2])
 
-        let rejected = DenseSearchConfig(predicate: { _ in false })
+        let rejected = DenseSearchConfig(predicate: .each { _ in false })
         #expect(try index.search(query, wanted: 3, arena: arena, config: rejected)[0].isEmpty)
+
+        // A batch handler admits the same key whether asked once per round or as candidates arrive.
+        for cost in [PredicateCost.expensive, .cheap] {
+            let batch = DenseSearchConfig(
+                predicate: .batch(cost: cost) { keys, admissions in
+                    for position in keys.indices where keys[position] == Key(2) { admissions[position] = .admit }
+                }
+            )
+            #expect(try index.search(query, wanted: 3, arena: arena, config: batch)[0].map(\.key) == [2])
+        }
     }
 
     /// A scan scores every entry exactly, so each vector queried against its own index finds itself first.

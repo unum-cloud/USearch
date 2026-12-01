@@ -4296,7 +4296,7 @@ mod tests {
         assert_eq!(restored.size, 32);
 
         // An NVMe view resolves keys only through the key table it was opened with.
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1).unwrap();
+        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None).unwrap();
         let keyed = DenseIndex::view_nvme(DenseViewNvmeConfig {
             executor: Some(&storage),
             key_table_domains: Some(&[]),
@@ -4428,7 +4428,7 @@ mod tests {
         assert_eq!(index.describe().unwrap().size, 32);
 
         index.on(&executor).save(&path).unwrap();
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1).unwrap();
+        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None).unwrap();
         let loaded =
             DenseIndex::load_nvme(DenseViewNvmeConfig { executor: Some(&storage), ..DenseViewNvmeConfig::from(&path) });
         assert!(matches!(loaded, Err(Error { status: Status::Unsupported, .. })));

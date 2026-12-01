@@ -139,6 +139,8 @@ public struct DenseIndexDescription: Sendable {
     }
     /// The live shards, each a graph of its own.
     public var shardsCount: Int { raw.shards_count }
+    /// How the last load from a path read the parts onto the devices.
+    public var loadPath: LoadPath { LoadPath(raw: raw.load_path) }
 }
 
 /// One reachability audit: the population it judged, and how much of it a search reaches.
@@ -361,7 +363,7 @@ public struct DenseSearchConfig {
     /// traversal, so recall does not collapse at low selectivity. It runs on the executor's
     /// threads together, so it must be safe for concurrent use. A VRAM handle refuses one, since
     /// host code cannot narrow a device walk.
-    public var predicate: (@Sendable (Key) -> Bool)?
+    public var predicate: Predicate?
     /// Called with queries resolved.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -372,7 +374,7 @@ public struct DenseSearchConfig {
     public init(
         expansionFactor: Int = 0,
         traversal: Traversal = .walk,
-        predicate: (@Sendable (Key) -> Bool)? = nil,
+        predicate: Predicate? = nil,
         progress: Progress? = nil,
         progressSteps: Int = 0,
         stats: DenseTraversalStats? = nil
@@ -2409,20 +2411,33 @@ struct DenseCall {
 
 /// The admission trampoline the engine calls from the executor's threads with a batch of keys.
 private let admissionTrampoline: usearch_predicate_callback_t = { keys, admissions, count, state in
-    let admits = Unmanaged<Handler<@Sendable (Key) -> Bool>>.fromOpaque(state!).takeUnretainedValue().body
-    for index in 0 ..< count {
-        admissions![index] = admits(Key(raw: keys![index])) ? usearch_admit_k : usearch_reject_k
+    let predicate = Unmanaged<Handler<Predicate.Body>>.fromOpaque(state!).takeUnretainedValue().body
+    switch predicate {
+    case .each(let admits):
+        for index in 0 ..< count {
+            admissions![index] = admits(Key(raw: keys![index])) ? usearch_admit_k : usearch_reject_k
+        }
+    case .batch(let admits):
+        // A key is the engine's sixteen bytes and an admission its enumerator, so both rebind.
+        keys!.withMemoryRebound(to: Key.self, capacity: count) { keys in
+            admissions!.withMemoryRebound(to: Admission.self, capacity: count) { admissions in
+                admits(
+                    UnsafeBufferPointer(start: keys, count: count),
+                    UnsafeMutableBufferPointer(start: admissions, count: count)
+                )
+            }
+        }
     }
 }
 
 extension CallState {
     /// Passes an optional predicate as the struct a search takes; nil passes nulls.
-    func pass(_ predicate: (@Sendable (Key) -> Bool)?) -> usearch_predicate_t {
+    func pass(_ predicate: Predicate?) -> usearch_predicate_t {
         guard let predicate else { return usearch_predicate_t() }
         return usearch_predicate_t(
             callback: admissionTrampoline,
-            state: place(Handler(predicate)),
-            cost: usearch_predicate_cost_cheap_k
+            state: place(Handler(predicate.body)),
+            cost: predicate.cost.raw
         )
     }
 }

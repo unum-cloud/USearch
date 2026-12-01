@@ -109,8 +109,11 @@ There is a constructor per C one, each taking every argument its own hardware ha
 var threads = Executor.for_ram(library, RamOptions.on(domains), threads=8)  # zero takes 7/8 of the cores
 var streams = Executor.for_vram(library, VramOptions.on(devices))             # one host thread, a stream per device
 var rings = Executor.for_nvme(library, threads=4)                             # one submission ring per thread
+var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMeClass.LINUX_URING)  # io_uring or refused
 threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
 ```
+
+`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `NvmeOptions` carry the `cpu_class_ceiling` its threads dispatch under.
 
 One call holds an executor at a time, while index handles stay freely concurrent, so threads that genuinely overlap take one executor apiece.
 A second call finding the executor held finishes at once with `Status.CONTENDED`, and nothing queues.

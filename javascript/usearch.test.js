@@ -123,6 +123,11 @@ test("Residency factories", async (t) => {
     });
   });
 
+  await t.test("an NVMe executor opens the engine it names", () => {
+    Executor.forNvme({ threads: 1, nvmeClass: "posix" }).free();
+    assert.throws(() => Executor.forNvme({ nvmeClass: "unrecognized" }), { code: Status.InvalidArgument });
+  });
+
   await t.test("every executor and index is an instance of its class", () => {
     assert(EXECUTOR instanceof Executor);
     assert(DenseIndex.initRam({ dimensions: 2 }) instanceof DenseIndex);

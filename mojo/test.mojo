@@ -55,6 +55,8 @@ from usearch import (
     Key,
     Library,
     Mood,
+    NVMeClass,
+    NvmeOptions,
     Phase,
     PhaseProgress,
     PredicateArguments,
@@ -693,6 +695,21 @@ def test_nvme_views_resolve_keys_through_their_key_table() raises:
     assert_true(status == Status.UNSUPPORTED, "a keyless view refuses to count")
     remove(path)
     rmdir(directory)
+
+
+def test_nvme_executors_open_the_named_engine() raises:
+    """An NVMe executor opens the engine it names, and its options carry the ceiling across."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    _ = Executor.for_nvme(library, threads=1, nvme_class=NVMeClass.POSIX)
+    var status = Status.SUCCESS
+    try:
+        _ = Executor.for_nvme(library, NvmeOptions(cpu_class_ceiling=CPUClass(11)))
+    except error:
+        status = error.status
+    assert_true(status == Status.INVALID_ARGUMENT, "a ceiling no class takes is refused")
 
 
 def test_reshards_in_place_and_loads_only_manifests() raises:
@@ -1952,6 +1969,7 @@ def main() raises:
     suite.test[test_reshard_cuts_and_sample_draws]()
     suite.test[test_mutating_a_view_is_refused_as_read_only]()
     suite.test[test_nvme_views_resolve_keys_through_their_key_table]()
+    suite.test[test_nvme_executors_open_the_named_engine]()
     suite.test[test_reshards_in_place_and_loads_only_manifests]()
     suite.test[test_scans_find_every_query_itself]()
     suite.test[test_progress_cancels_a_search]()

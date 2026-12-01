@@ -100,6 +100,7 @@ const diskPool = usearch.Executor.forNvme({ threads: 4, paths: ['/mnt/nvme0', '/
 `forVram` opens one stream on each named ordinal, absent taking every listed device of the first vendor with a known class, created and destroyed with the executor; `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device, are adopted instead, a stream destroyed with the executor and a queue retained.
 It takes no thread count because one host thread drives one stream per device, so the device list is what sizes the work rather than a number of workers.
 `forNvme` opens one submission ring per worker over the named device or directory paths, absent deriving them.
+Its `nvmeClass`, a name such as `'linux-uring'`, pins the I/O engine every ring submits through, opened exactly or refused, while absent tries io_uring, then AIO, then blocking reads.
 Each factory's config holds only what its own C structure takes: `memoryDomains` for RAM, `devices` for VRAM, and `paths` for NVMe.
 
 `drain(mood)` waits until no call holds the executor, then idles the workers in a `usearch.Mood`: `Parked` threads sleep, and `Spinning` ones stay hot for the next call's latency.

@@ -137,8 +137,11 @@ There is one factory per C constructor, and each takes every argument its C twin
 Executor.forRam(new int[] {0, 1}, null, 16);                        // two NUMA nodes, sixteen workers
 Executor.forRam(new int[0], CPUClass.INTEL_HASWELL, 0);             // ceiling at Haswell
 Executor.forVram(new int[] {0, 1, 2, 3}, null, new MemorySegment[0], 0); // four devices, one stream each
-Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8);       // two drives, eight submission rings
+Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8, null); // two drives, eight submission rings
+Executor.forNvme(new String[0], null, 8, NVMeClass.LINUX_URING);    // io_uring or refused
 ```
+
+`forNvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
 
 `forVram` takes no thread count: one host thread keeps every device fed, so the width of that pool is the device list itself.
 It opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and caps scratch bytes per device at a non-zero `scratchLimit`.
@@ -598,9 +601,12 @@ A `java.util.function.Predicate<Key>` on the search, multiply, attention and Max
 An insertion is all-or-nothing, so its progress handler cannot cancel it.
 Each runs as an upcall straight into your object, the predicate on the executor's threads together and the progress handler never concurrently.
 Neither may throw: an exception escaping a callback terminates the process.
+A `Predicate<Key>` answers one key at a time, asked as candidates are scored, while a `BatchPredicate` answers an array of keys into an array of admissions, each starting as `false`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
+`predicate(batch, PredicateCost.CHEAP)` asks it as candidates arrive instead.
 
 ```java
 DenseSearchConfig filtered = new DenseSearchConfig(10).predicate(key -> allowed.contains(key));
+DenseSearchConfig looked = new DenseSearchConfig(10).predicate((keys, admissions) -> database.admit(keys, admissions));
 DenseSearchConfig watched = new DenseSearchConfig(10).progress((completed, total) -> !cancelRequested());
 index.save("index.safegraphs", (completed, total) -> { bar.set(completed, total); return true; });
 ```

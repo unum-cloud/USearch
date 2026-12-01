@@ -1147,7 +1147,8 @@ EXTERN_C DLLEXPORT int ExecutorForVram(WolframLibraryData library_data, mint arg
     return executor_adopt(library_data, slot, executor, &outcome, result);
 }
 
-/** Calls @c usearch_executor_for_nvme: @c executor → @c paths → @c threads. */
+/** Calls @c usearch_executor_for_nvme: @c executor → @c paths → @c threads → @c cpu_class_ceiling →
+ *  @c nvme_class, each class a name or empty for none. */
 EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                        MArgument result) {
     void** const slot = handles_fresh(&executors, MArgument_getInteger(arguments[0]));
@@ -1155,6 +1156,18 @@ EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arg
         return answer_failure(library_data, usearch_status_invalid_argument_k, "the Executor is not fresh", result);
     usearch_bytes_view_t* paths = NULL;
     size_t paths_count = 0;
+    char* cpu_class_text = MArgument_getUTF8String(arguments[3]);
+    char* nvme_class_text = MArgument_getUTF8String(arguments[4]);
+    usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
+    usearch_nvme_class_t nvme_class = usearch_nvme_class_unknown_k;
+    usearch_status_t named = usearch_status_success_k;
+    if (*cpu_class_text) named = usearch_cpu_class_from_name(bytes_from_text(cpu_class_text), &cpu_class_ceiling);
+    if (named == usearch_status_success_k && *nvme_class_text)
+        named = usearch_nvme_class_from_name(bytes_from_text(nvme_class_text), &nvme_class);
+    library_data->UTF8String_disown(cpu_class_text);
+    library_data->UTF8String_disown(nvme_class_text);
+    if (named != usearch_status_success_k)
+        return answer_failure(library_data, named, "a class names nothing the library spells", result);
     usearch_status_t const read = paths_from_store(library_data, arguments[1], &paths, &paths_count);
     if (read != usearch_status_success_k)
         return answer_failure(library_data, read, "paths are a list of strings", result);
@@ -1163,8 +1176,9 @@ EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arg
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {
         .executor = &executor,
         .outcome = &outcome,
-        .nvme = {paths_count ? paths : NULL, paths_count},
+        .nvme = {paths_count ? paths : NULL, paths_count, cpu_class_ceiling},
         .threads = (size_t)MArgument_getInteger(arguments[2]),
+        .nvme_class = nvme_class,
     });
     free(paths);
     return executor_adopt(library_data, slot, executor, &outcome, result);

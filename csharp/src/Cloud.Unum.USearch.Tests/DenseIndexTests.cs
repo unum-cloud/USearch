@@ -194,6 +194,15 @@ public sealed class DenseIndexTests : IDisposable
             Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_cpu_class_name((int)cpuClass)));
         foreach (GPUClass gpuClass in Enum.GetValues<GPUClass>())
             Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_gpu_class_name((int)gpuClass)));
+        foreach (NVMeClass nvmeClass in Enum.GetValues<NVMeClass>())
+            Assert.NotEqual("unknown", Marshal.PtrToStringUTF8(NativeMethods.usearch_nvme_class_name((int)nvmeClass)));
+    }
+
+    [Fact]
+    public void NvmeExecutorsOpenTheNamedEngine()
+    {
+        using Executor drives = Executor.ForNvme(threads: 1, nvmeClass: NVMeClass.Posix);
+        Assert.NotNull(drives);
     }
 
     #endregion Names
@@ -798,7 +807,7 @@ public sealed class DenseIndexTests : IDisposable
         // A rejected key folds into no head and resolves no value row, so its out-of-range row is never read.
         DenseVectors filtered = index.On(this._pool).Attend<F32>(
             Rows(new float[Dimensions]), values, key => key == Key.FromUInt64(1) ? 7 : 1, this._arena,
-            carry: carry, predicate: key => key == Key.FromUInt64(2));
+            carry: carry, predicate: KeyPredicate.Each(key => key == Key.FromUInt64(2)));
         float[] admitted = filtered.Row<float>(0).ToArray();
         float[] expected = [0f, 1f, 0f, 0f];
         for (int position = 0; position < Dimensions; position++)
@@ -811,7 +820,8 @@ public sealed class DenseIndexTests : IDisposable
         // A token admitting no key carries the empty state, finite, rather than a negative infinity.
         int lookups = 0;
         DenseVectors none = index.On(this._pool).Attend<F32>(
-            Rows(new float[Dimensions]), values, _ => lookups++, this._arena, carry: carry, predicate: _ => false);
+            Rows(new float[Dimensions]), values, _ => lookups++, this._arena, carry: carry,
+            predicate: KeyPredicate.Each(_ => false));
         Assert.Equal(0, lookups);
         Assert.Equal(new float[Dimensions], none.Row<float>(0).ToArray());
         Assert.True(float.IsFinite(carry[0].MaximumScore));
@@ -826,7 +836,7 @@ public sealed class DenseIndexTests : IDisposable
                 resolved++;
                 return 1;
             },
-            this._arena, headCount: 2, predicate: key => key == Key.FromUInt64(2));
+            this._arena, headCount: 2, predicate: KeyPredicate.Each(key => key == Key.FromUInt64(2)));
         Assert.Equal(1, resolved);
 
         DenseVectors widened = index.Attend<F64>(Rows(new float[Dimensions]), values, _ => 0, this._arena);
@@ -936,7 +946,7 @@ public sealed class DenseIndexTests : IDisposable
 
         Matches found = index.On(this._pool).Search(
             Rows(RowOf(1f)), wanted: 4, this._arena,
-            predicate: key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0);
+            predicate: KeyPredicate.Each(key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0));
 
         Assert.Equal(2, found[0].Count);
         foreach (Key key in found[0].Keys)
@@ -944,6 +954,30 @@ public sealed class DenseIndexTests : IDisposable
             Assert.True(key.TryGetUInt64(out ulong identity));
             Assert.Equal(0UL, identity % 2);
         }
+    }
+
+    [Theory]
+    [InlineData(PredicateCost.Expensive)]
+    [InlineData(PredicateCost.Cheap)]
+    public void BatchPredicatesAdmitOnlyWhatTheyApprove(PredicateCost cost)
+    {
+        using DenseIndex index = SmallIndex();
+        index.On(this._pool).Insert(KeysOf(1, 2, 3, 4), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f), .. RowOf(4f)]));
+
+        KeyPredicate even = KeyPredicate.Batch(
+            (keys, admissions) =>
+            {
+                for (int position = 0; position != keys.Length; ++position)
+                {
+                    bool admitted = keys[position].TryGetUInt64(out ulong identity) && identity % 2 == 0;
+                    admissions[position] = admitted ? Admission.Admit : Admission.Reject;
+                }
+            },
+            cost);
+        Matches found = index.On(this._pool).Search(Rows(RowOf(1f)), wanted: 4, this._arena, predicate: even);
+
+        Assert.Equal(cost, even.Cost);
+        Assert.True(new HashSet<Key>(KeysOf(2, 4)).SetEquals(found[0].Keys.ToArray()));
     }
 
     [Fact]
@@ -955,7 +989,7 @@ public sealed class DenseIndexTests : IDisposable
         bool firstRow = true;
         DenseProducts products = index.On(this._pool).Multiply(
             Rows([.. RowOf(1f), .. RowOf(2f)]), this._arena, wanted: 1,
-            predicate: key => firstRow ? key != Key.FromUInt64(1) : key == Key.FromUInt64(1),
+            predicate: KeyPredicate.Each(key => firstRow ? key != Key.FromUInt64(1) : key == Key.FromUInt64(1)),
             progress: (_, _) =>
             {
                 firstRow = false;
@@ -968,7 +1002,8 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(first == Key.FromUInt64(2) ? 40d : 50d, products.Scores(0)[0], 6);
         Assert.Equal(40d, products.Scores(1)[0], 6);
 
-        DenseProducts none = index.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, predicate: _ => false);
+        DenseProducts none = index.On(this._pool).Multiply(
+            Rows(RowOf(1f)), this._arena, predicate: KeyPredicate.Each(_ => false));
         Assert.Empty(none.Keys(0).ToArray());
         Assert.Equal(0UL, none.Required);
     }

@@ -30,7 +30,9 @@ import cloud.unum.usearch.DenseIndex.DenseSearchConfig;
 import cloud.unum.usearch.DenseIndex.DenseTraversalStats;
 import cloud.unum.usearch.DenseIndex.RefineReport;
 import cloud.unum.usearch.DenseIndex.Sample;
+import cloud.unum.usearch.Types.Admitter;
 import cloud.unum.usearch.Types.Arena;
+import cloud.unum.usearch.Types.BatchPredicate;
 import cloud.unum.usearch.Types.CPUClass;
 import cloud.unum.usearch.Types.Call;
 import cloud.unum.usearch.Types.Deferred;
@@ -41,6 +43,7 @@ import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.PhaseProgress;
+import cloud.unum.usearch.Types.PredicateCost;
 import cloud.unum.usearch.Types.Progress;
 import cloud.unum.usearch.Types.Status;
 import cloud.unum.usearch.Types.Traversal;
@@ -409,7 +412,7 @@ public final class GeospatialIndex implements AutoCloseable {
     public static final class GeospatialWithinConfig {
 
         private Traversal traversal = Traversal.WALK;
-        private @Nullable Predicate<Key> predicate;
+        private @Nullable Admitter predicate;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -424,7 +427,18 @@ public final class GeospatialIndex implements AutoCloseable {
 
         /** Which candidate keys the walk may report; it must not throw. */
         public GeospatialWithinConfig predicate(Predicate<Key> predicate) {
-            this.predicate = predicate;
+            this.predicate = Admitter.of(predicate);
+            return this;
+        }
+
+        /** Which candidate keys the walk may report, asked a batch at a time once per round. */
+        public GeospatialWithinConfig predicate(BatchPredicate predicate) {
+            return predicate(predicate, PredicateCost.EXPENSIVE);
+        }
+
+        /** Which candidate keys the walk may report, asked a batch at a time as {@code cost} decides. */
+        public GeospatialWithinConfig predicate(BatchPredicate predicate, PredicateCost cost) {
+            this.predicate = Admitter.of(predicate, cost);
             return this;
         }
 

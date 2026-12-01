@@ -102,9 +102,11 @@ There is a constructor per C one, each taking a config of exactly what its C str
 var sockets = try usearch.Executor.forRam(.{ .memory_domains = &.{ 0, 1 }, .threads = 0 });
 var gpus = try usearch.Executor.forVram(.{ .devices = &.{ 0, 1 }, .streams = null, .scratch_limit = 0 });
 var drives = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
+var uring = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .nvme_class = .linux_uring });
 ```
 
 Zero threads takes 7/8 of the cores, since full occupancy starves the ordered publication path; `forVram` takes no thread count at all, driving from the calling thread one stream per device, which the executor opens and destroys with itself, or adopts from your `.streams`, one CUDA or HIP stream or Metal command queue per device.
+`forNvme` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch as.
 `drain(mood)` waits until no call holds the executor, then lets the threads go `.parked` or stay `.spinning` once idle.
 
 ## Arenas

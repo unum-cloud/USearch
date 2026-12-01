@@ -269,6 +269,7 @@ final class Library {
     static final VarHandle NVME_COUNT = field(NVME_OPTIONS, "count");
     static final VarHandle NVME_CPU_CLASS_CEILING = field(NVME_OPTIONS, "cpu_class_ceiling");
     static final VarHandle PREDICATE_CALLBACK = field(PREDICATE, "callback");
+    static final VarHandle PREDICATE_COST = field(PREDICATE, "cost");
     static final VarHandle PROGRESS_CALLBACK = field(PROGRESS, "callback");
     static final VarHandle PHASE_PHASE = field(PHASE_PROGRESS, "phase");
     static final VarHandle PHASE_ORDINAL = field(PHASE_PROGRESS, "ordinal");

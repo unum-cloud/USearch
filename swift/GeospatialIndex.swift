@@ -252,6 +252,8 @@ public struct GeospatialIndexDescription: Sendable {
     }
     /// The live shards, each a graph of its own.
     public var shardsCount: Int { raw.shards_count }
+    /// How the last load from a path read the parts onto the devices.
+    public var loadPath: LoadPath { LoadPath(raw: raw.load_path) }
 }
 
 /// The knobs of `within`. Every zeroed field derives.
@@ -260,7 +262,7 @@ public struct GeospatialWithinConfig {
     public var traversal: Traversal
     /// Narrows the entries to the keys it approves. It runs on the executor's threads together, so
     /// it must be safe for concurrent use.
-    public var predicate: (@Sendable (Key) -> Bool)?
+    public var predicate: Predicate?
     /// Called with queries resolved.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -270,7 +272,7 @@ public struct GeospatialWithinConfig {
 
     public init(
         traversal: Traversal = .walk,
-        predicate: (@Sendable (Key) -> Bool)? = nil,
+        predicate: Predicate? = nil,
         progress: Progress? = nil,
         progressSteps: Int = 0,
         stats: DenseTraversalStats? = nil

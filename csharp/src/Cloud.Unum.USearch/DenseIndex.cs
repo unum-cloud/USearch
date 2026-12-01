@@ -945,7 +945,7 @@ public sealed unsafe class DenseIndex : IDisposable
 
     /// <inheritdoc cref="DenseIndexOn.Search"/>
     public Matches Search(
-        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk, Progress? progress = null) =>
         new DenseIndexOn(this, null).Search(
             queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress);
@@ -953,13 +953,13 @@ public sealed unsafe class DenseIndex : IDisposable
     /// <inheritdoc cref="DenseIndexOn.Maxsim"/>
     public DenseProducts Maxsim(
         RowsView queries, int rowsPerQuery, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
         new DenseIndexOn(this, null).Maxsim(
             queries, rowsPerQuery, wanted, arena, expansionFactor, predicate, stats, progress);
 
     /// <inheritdoc cref="DenseIndexOn.Multiply"/>
     public DenseProducts Multiply(
-        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Progress? progress = null) =>
         new DenseIndexOn(this, null).Multiply(left, arena, wanted, expansionFactor, predicate, stats, progress);
 
@@ -967,7 +967,7 @@ public sealed unsafe class DenseIndex : IDisposable
     public DenseVectors Attend<TScalar>(
         RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
         Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
         where TScalar : IScalar =>
         new DenseIndexOn(this, null).Attend<TScalar>(
             queries, values, rowOf, arena, headCount, carry, expansionFactor, scoreScale, predicate, stats, progress);
@@ -1162,16 +1162,15 @@ public readonly unsafe struct DenseIndexOn
     /// <param name="arena">Where the run lands, rewound by the call.</param>
     /// <param name="expansionFactor">The breadth of the candidates the walk explores; zero derives it
     /// from the geometry.</param>
-    /// <param name="predicate">The per-key admission predicate; null admits every key. A host
-    /// predicate cannot narrow a device walk, so a VRAM handle refuses one as
-    /// <see cref="Status.Device"/>.</param>
+    /// <param name="predicate">The admission predicate; null admits every key. A host predicate cannot
+    /// narrow a device walk, so a VRAM handle refuses one as <see cref="Status.Device"/>.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="traversal">A walk, the default, or an exact scan of every entry on RAM and NVMe
     /// handles; a VRAM handle refuses a scan as <see cref="Status.Unsupported"/>.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
     /// <returns>The run, one list per query, readable until the arena's next call.</returns>
     public Matches Search(
-        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk, Progress? progress = null) =>
         Calls.Block(new DenseSearchCall(
             this.Handles, queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress)).Result;
@@ -1195,14 +1194,14 @@ public readonly unsafe struct DenseIndexOn
     /// <param name="arena">Where the scored keys and their offsets land, rewound by the call.</param>
     /// <param name="expansionFactor">The breadth of the candidates the walk explores; zero derives it
     /// from the geometry.</param>
-    /// <param name="predicate">The per-key admission predicate, run as <see cref="Search"/> runs it;
+    /// <param name="predicate">The admission predicate, run as <see cref="Search"/> runs it;
     /// null admits every key.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
     /// <returns>The keys of every query, ragged, each key's summed maxima largest first.</returns>
     public DenseProducts Maxsim(
         RowsView queries, int rowsPerQuery, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
         Calls.Block(new DenseMaxsimCall(
             this.Handles, queries, rowsPerQuery, wanted, arena, expansionFactor, predicate, stats, progress)).Result;
 
@@ -1222,13 +1221,13 @@ public readonly unsafe struct DenseIndexOn
     /// keeps every pair.</param>
     /// <param name="expansionFactor">The breadth of the candidates, which widens the emitted pattern;
     /// zero derives it from the geometry.</param>
-    /// <param name="predicate">The per-key admission predicate, run as <see cref="Search"/> runs it;
+    /// <param name="predicate">The admission predicate, run as <see cref="Search"/> runs it;
     /// null admits every key.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
     /// <returns>The pairs of every left row, readable until the arena's next call.</returns>
     public DenseProducts Multiply(
-        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Progress? progress = null) =>
         Calls.Block(new DenseMultiplyCall(
             this.Handles, left, arena, wanted, expansionFactor, predicate, stats, progress)).Result;
@@ -1260,7 +1259,7 @@ public readonly unsafe struct DenseIndexOn
     /// <param name="expansionFactor">The breadth of the candidates; zero derives it from the geometry.</param>
     /// <param name="scoreScale">The logit scale; zero derives the inverse square root of the
     /// dimensionality.</param>
-    /// <param name="predicate">The per-key admission predicate, run as <see cref="Search"/> runs it;
+    /// <param name="predicate">The admission predicate, run as <see cref="Search"/> runs it;
     /// null admits every key.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
@@ -1268,7 +1267,7 @@ public readonly unsafe struct DenseIndexOn
     public DenseVectors Attend<TScalar>(
         RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
         Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
         where TScalar : IScalar =>
         Calls.Block(new DenseAttendCall(
             this.Handles, queries, values, rowOf, arena, headCount, carry, TScalar.Kind, expansionFactor,
@@ -1425,7 +1424,7 @@ public readonly struct DenseIndexDeferredOn
 
     /// <inheritdoc cref="DenseIndex.Search"/>
     public Deferred<Matches> Search(
-        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView queries, int wanted, Arena arena, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk, Progress? progress = null) =>
         Calls.Defer(new DenseSearchCall(
             this.Handles, queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress));
@@ -1433,13 +1432,13 @@ public readonly struct DenseIndexDeferredOn
     /// <inheritdoc cref="DenseIndex.Maxsim"/>
     public Deferred<DenseProducts> Maxsim(
         RowsView queries, int rowsPerQuery, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null) =>
         Calls.Defer(new DenseMaxsimCall(
             this.Handles, queries, rowsPerQuery, wanted, arena, expansionFactor, predicate, stats, progress));
 
     /// <inheritdoc cref="DenseIndex.Multiply"/>
     public Deferred<DenseProducts> Multiply(
-        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, Func<Key, bool>? predicate = null,
+        RowsView left, Arena arena, ulong wanted = 0, ulong expansionFactor = 0, KeyPredicate? predicate = null,
         DenseTraversalStats? stats = null, Progress? progress = null) =>
         Calls.Defer(new DenseMultiplyCall(
             this.Handles, left, arena, wanted, expansionFactor, predicate, stats, progress));
@@ -1448,7 +1447,7 @@ public readonly struct DenseIndexDeferredOn
     public Deferred<DenseVectors> Attend<TScalar>(
         RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
         Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
         where TScalar : IScalar =>
         Calls.Defer(new DenseAttendCall(
             this.Handles, queries, values, rowOf, arena, headCount, carry, TScalar.Kind, expansionFactor, scoreScale,
@@ -1761,7 +1760,7 @@ internal unsafe struct DenseHealthCall(CallHandles handles) : ICall<DenseReachab
 
 /// <summary>A search; see <see cref="DenseIndex.Search"/>.</summary>
 internal unsafe struct DenseSearchCall(
-    CallHandles handles, RowsView queries, int wanted, Arena arena, ulong expansionFactor, Func<Key, bool>? predicate,
+    CallHandles handles, RowsView queries, int wanted, Arena arena, ulong expansionFactor, KeyPredicate? predicate,
     DenseTraversalStats? stats, Traversal traversal, Progress? progress) : ICall<Matches>
 {
     private MemoryHandle _queries;
@@ -1807,7 +1806,7 @@ internal unsafe struct DenseSearchCall(
 /// <summary>A late-interaction scoring; see <see cref="DenseIndex.Maxsim"/>.</summary>
 internal unsafe struct DenseMaxsimCall(
     CallHandles handles, RowsView queries, int rowsPerQuery, int wanted, Arena arena, ulong expansionFactor,
-    Func<Key, bool>? predicate, DenseTraversalStats? stats, Progress? progress) : ICall<DenseProducts>
+    KeyPredicate? predicate, DenseTraversalStats? stats, Progress? progress) : ICall<DenseProducts>
 {
     private MemoryHandle _queries;
     private Registration _predicate;
@@ -1859,7 +1858,7 @@ internal unsafe struct DenseMaxsimCall(
 
 /// <summary>A sparse product; see <see cref="DenseIndex.Multiply"/>.</summary>
 internal unsafe struct DenseMultiplyCall(
-    CallHandles handles, RowsView left, Arena arena, ulong wanted, ulong expansionFactor, Func<Key, bool>? predicate,
+    CallHandles handles, RowsView left, Arena arena, ulong wanted, ulong expansionFactor, KeyPredicate? predicate,
     DenseTraversalStats? stats, Progress? progress) : ICall<DenseProducts>
 {
     private MemoryHandle _left;
@@ -1906,7 +1905,7 @@ internal unsafe struct DenseMultiplyCall(
 internal unsafe struct DenseAttendCall(
     CallHandles handles, RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount,
     Memory<DenseSoftmaxState> carry, Scalar outputsScalar, ulong expansionFactor, float scoreScale,
-    Func<Key, bool>? predicate, DenseTraversalStats? stats, Progress? progress) : ICall<DenseVectors>
+    KeyPredicate? predicate, DenseTraversalStats? stats, Progress? progress) : ICall<DenseVectors>
 {
     private MemoryHandle _queries;
     private MemoryHandle _values;

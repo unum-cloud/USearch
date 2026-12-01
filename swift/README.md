@@ -90,6 +90,7 @@ Its kind is fixed by the factory that spawned it and must match every handle it 
 ```swift
 let hostThreads = try Executor.forRam(memoryDomains: [0, 1], threads: 0)
 let submissionRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8)
+let uringRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8, nvmeClass: .linuxUring)
 let deviceStreams = try Executor.forVram(devices: [0, 1], streams: nil, scratchLimit: 1 << 30)
 ```
 
@@ -97,6 +98,7 @@ Each factory takes every argument its C constructor has, and only those.
 `forVram` opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and can cap per-device scratch.
 A thread count of zero derives from the hardware: 7/8 of the cores those memory domains hold, since full occupancy starves the ordered publication path, and for NVMe the devices' queue capabilities.
 `forVram` takes no thread count at all: one host thread drives one stream per device, so there is no count to name.
+`forNvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
 
 One call holds an executor at a time, and index handles stay freely shareable.
 `drain(mood:)` waits until no call holds the executor and picks whether its threads park or spin once idle.
@@ -258,14 +260,17 @@ Insertions and searches overlap freely on one handle: searches read only entries
 
 ### Filtered Search
 
-The predicate runs on the executor's threads, so it must be `@Sendable` and safe for concurrent use.
+A predicate runs on the executor's threads, so its handler must be `@Sendable` and safe for concurrent use.
 Non-matching entries still route the traversal, so recall does not collapse at low selectivity.
 `DenseSearchConfig(traversal: .scan)` skips the walk and scores every entry exactly, on RAM and NVMe handles, the fallback for a filter too selective for a walk to cross.
 
 ```swift
 let even = try index.on(executor).search(queries, wanted: 10, arena: arena, config: DenseSearchConfig(
-    predicate: { key in key.integerIdentity.map { $0 % 2 == 0 } ?? false }))
+    predicate: .each { key in key.integerIdentity.map { $0 % 2 == 0 } ?? false }))
 ```
+
+`.each` answers one key at a time, asked as candidates are scored, while `.batch` answers a buffer of keys into a buffer of `Admission`s, each starting as `.reject`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
+`.batch(cost: .cheap)` asks it as candidates arrive instead.
 
 Every long verb's config, and every lifecycle config that reports, takes a `progress` handler, called with the units finished so far and the units the call finishes if it runs to the end; returning `.cancel` stops it with `cancelled` wherever the verb can stop, which an `insert` cannot.
 A handler never runs on two threads at once, so it may hold a counter or a deadline without a lock, but it may run on whichever thread advanced the work, hence `@Sendable`.
@@ -433,6 +438,7 @@ Describe an index's geometry, size and dispatched class, count and test a key, a
 let description = try index.describe()
 print(description.metadata.dimensions, description.metadata.connectivity)
 print(description.size, description.capacity, description.memoryUsage, description.cpuClass, description.shardsCount)
+print(description.loadPath) // how the last load from a path reached the devices
 print(try index.count(key: 42), try index.contains(key: 42))
 
 let reachability = try index.on(executor).health()

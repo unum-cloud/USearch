@@ -100,10 +100,11 @@ There is a constructor per C one, each taking every argument its own hardware ha
 ```wolfram
 ExecutorForRam["MemoryDomains"->{0, 1}, "Threads"->0]
 ExecutorForVram["Devices"->{0}, "Streams"->{}, "ScratchLimit"->0]
-ExecutorForNvme["Paths"->{"/dev/nvme0n1"}, "Threads"->0]
+ExecutorForNvme["Paths"->{"/dev/nvme0n1"}, "Threads"->0, "NVMeClass"->"linux-uring"]
 ExecutorDrain[executor, "parked"]                                    (* or "spinning" *)
 ```
 
+`ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
 `ExecutorDrain` picks whether the workers sleep or spin once idle, `parked` when the mood is left out.
 `"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
 

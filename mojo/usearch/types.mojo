@@ -1332,16 +1332,22 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The newest class dispatch may pick, intersected with what the machine runs, so a class the machine
     lacks narrows rather than refuses; `UNKNOWN` means no ceiling."""
 
-    def __init__(out self):
-        """Leaves every shard where its own manifest points."""
+    def __init__(out self, cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN):
+        """Leaves every shard where its own manifest points.
+
+        Args:
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+        """
         self.paths = None
         self.paths_count = c_size_t(0)
-        self.cpu_class_ceiling = CPUClass.UNKNOWN
+        self.cpu_class_ceiling = cpu_class_ceiling
 
     @staticmethod
     def on[
         paths_origin: ImmOrigin, //
-    ](paths: Span[BytesView[ImmUntrackedOrigin], paths_origin]) -> NvmeOptions[paths_origin]:
+    ](
+        paths: Span[BytesView[ImmUntrackedOrigin], paths_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+    ) -> NvmeOptions[paths_origin]:
         """Names the devices or directories explicitly, viewing the caller's array for the call.
 
         Parameters:
@@ -1349,11 +1355,12 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 
         Args:
             paths: The device or directory names, one shard apiece.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             Options naming exactly those paths, one shard apiece.
         """
-        return NvmeOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)), CPUClass.UNKNOWN)
+        return NvmeOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)), cpu_class_ceiling)
 
     def arguments(self) -> NvmeOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
@@ -1512,7 +1519,11 @@ struct Executor:
     def for_nvme[
         nvme_origin: ImmOrigin, //
     ](
-        library: Library, nvme: NvmeOptions[nvme_origin] = NvmeOptions(), threads: Int = 0, scratch_limit: Int = 0
+        library: Library,
+        nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
+        threads: Int = 0,
+        nvme_class: NVMeClass = NVMeClass.UNKNOWN,
+        scratch_limit: Int = 0,
     ) raises Error -> Self:
         """Spawns host workers for NVMe-resident indexes, one submission ring apiece.
         Calls `usearch_executor_for_nvme`.
@@ -1527,6 +1538,8 @@ struct Executor:
             library: The loaded engine, kept so the shared object stays mapped.
             nvme: The same options the indexes were initialized with; copied, not viewed.
             threads: Worker threads; zero derives from the devices' queue capabilities.
+            nvme_class: The I/O engine every ring submits through, opened exactly or refused;
+                `UNKNOWN` tries io_uring, then AIO, then blocking reads.
             scratch_limit: The ceiling on each thread's scratch bytes; zero takes 1 GiB.
 
         Returns:
@@ -1546,7 +1559,7 @@ struct Executor:
             nvme.arguments(),
             RamOptions(),
             c_size_t(threads),
-            NVMeClass.UNKNOWN,
+            nvme_class,
             c_size_t(scratch_limit),
         )
         library.symbols().executor_for_nvme(arguments.unsafe_origin_cast[MutAnyOrigin]())

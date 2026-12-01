@@ -138,7 +138,8 @@ There is a constructor per residency, each taking only what its own hardware has
 let threads = Executor::for_ram(&[], None, 8)?;                        // eight workers, where zero takes 7/8 of the cores
 let domains = Executor::for_ram(&[0, 1], None, 0)?;                    // threads interleaved across two NUMA nodes
 let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0)?; // waiters and atomics no newer than Haswell
-let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4)?;             // one submission ring apiece
+let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None)?;       // one submission ring apiece
+let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring))?; // io_uring or refused
 let streams = Executor::for_vram(&[0, 1], None, 0)?;                   // one stream per device, scratch grown as asked
 let local = Executor::default();                                       // owns nothing, runs on the calling thread
 
@@ -146,6 +147,7 @@ threads.drain(Mood::Spinning)?;                                        // waits 
 ```
 
 `for_ram` and `for_nvme` take a thread count, where zero derives one.
+`for_nvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
 `for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
 `for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, instead: a stream becomes the executor's, which destroys it when dropped, and a queue is retained.
 It stays `unsafe`, since every stream must be live on its device.

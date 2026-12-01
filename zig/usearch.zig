@@ -72,6 +72,7 @@ pub const Continuation = types.Continuation;
 pub const ProgressCallback = types.ProgressCallback;
 pub const Predicate = types.Predicate;
 pub const Mood = types.Mood;
+pub const NVMeClass = types.NVMeClass;
 pub const Phase = types.Phase;
 pub const PhaseProgress = types.PhaseProgress;
 pub const ExecutorForRamConfig = types.ExecutorForRamConfig;

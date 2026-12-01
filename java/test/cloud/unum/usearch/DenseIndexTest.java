@@ -48,6 +48,7 @@ import cloud.unum.usearch.DenseIndex.Sample;
 import cloud.unum.usearch.DenseIndex.ValueLookup;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.ArenaDescription;
+import cloud.unum.usearch.Types.BatchPredicate;
 import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.Extents;
@@ -57,7 +58,9 @@ import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.Mood;
+import cloud.unum.usearch.Types.NVMeClass;
 import cloud.unum.usearch.Types.Phase;
+import cloud.unum.usearch.Types.PredicateCost;
 import cloud.unum.usearch.Types.Residency;
 import cloud.unum.usearch.Types.RowsView;
 import cloud.unum.usearch.Types.Scalar;
@@ -432,7 +435,7 @@ public class DenseIndexTest {
             assertEquals(2, index.describe().size());
             index.on(POOL).save(monolith.getAbsolutePath());
         }
-        try (Executor drives = Executor.forNvme(new String[0], null, 1)) {
+        try (Executor drives = Executor.forNvme(new String[0], null, 1, null)) {
             Status refused = assertThrows(
                             USearchException.class,
                             () -> DenseIndex.loadNvme(monolith.getAbsolutePath(), drives, new String[0], null, null))
@@ -655,6 +658,34 @@ public class DenseIndexTest {
     }
 
     @Test
+    public void aBatchPredicateNarrowsWhatASearchReportsAtEitherCost() {
+        try (DenseIndex index = populated();
+                Arena arena = new Arena()) {
+            BatchPredicate onlyTwenty = (keys, admissions) -> {
+                for (int entry = 0; entry != keys.length; ++entry) {
+                    admissions[entry] = keys[entry].equals(Key.of(20));
+                }
+            };
+            for (DenseSearchConfig config : new DenseSearchConfig[] {
+                new DenseSearchConfig(2).predicate(onlyTwenty),
+                new DenseSearchConfig(2).predicate(onlyTwenty, PredicateCost.CHEAP)
+            }) {
+                Matches matches = index.on(POOL).search(RowsView.of(new float[] {0, 1}, 2), config, arena);
+                assertEquals(1, matches.count(0));
+                assertEquals(Key.of(20), matches.key(0, 0));
+            }
+        }
+    }
+
+    @Test
+    public void nvmeExecutorsOpenTheNamedEngine() {
+        try (Executor drives = Executor.forNvme(new String[0], null, 1, NVMeClass.POSIX);
+                Arena arena = new Arena(drives)) {
+            assertEquals(Residency.RAM, arena.describe().residency());
+        }
+    }
+
+    @Test
     public void aProgressHandlerCancelsASearch() {
         try (DenseIndex index = populated();
                 Arena arena = new Arena()) {
@@ -759,7 +790,7 @@ public class DenseIndexTest {
 
         // An NVMe view resolves keys only through the key table it was opened with.
         String path = checkpoint.getAbsolutePath();
-        try (Executor drives = Executor.forNvme(new String[0], null, 1);
+        try (Executor drives = Executor.forNvme(new String[0], null, 1, null);
                 DenseIndex keyed = DenseIndex.viewNvme(path, drives, new String[0], null, new int[0]);
                 DenseIndex keyless = DenseIndex.viewNvme(path, drives, new String[0], null, null)) {
             assertEquals(1, keyed.on(drives).count(Key.of(10)));

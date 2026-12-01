@@ -33,7 +33,7 @@ Arena::usage = "Arena[id] holds the outputs a verb writes, rewound by every call
 
 ExecutorForRam::usage = "ExecutorForRam[] spawns host worker threads for RAM-resident indexes. \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on, and \"Threads\" is how many threads to spawn, 0 taking 7/8 of the cores those nodes carry."
 ExecutorForVram::usage = "ExecutorForVram[] orders work on one stream per device for VRAM-resident indexes. \"Devices\" lists the device ordinals to place shards on, {} picking device zero; \"Streams\" adopts your streams, one per device, a CUDA or HIP stream becoming the executor's and a Metal queue retained beside your own reference, {} opening one stream per device; and \"ScratchLimit\" caps the memory each stream carves scratch and outputs from, past which a call fails with \"out-of-memory\", 0 letting it grow as needed."
-ExecutorForNvme::usage = "ExecutorForNvme[] opens one submission ring per worker for NVMe-resident indexes. \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points, and \"Threads\" is how many workers to spawn, 0 deriving it from the devices' queues."
+ExecutorForNvme::usage = "ExecutorForNvme[] opens one submission ring per worker for NVMe-resident indexes. \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points, \"Threads\" is how many workers to spawn, 0 deriving it from the devices' queues; \"CPUClassCeiling\" names the newest class the workers dispatch as, None setting no ceiling; and \"NVMeClass\" names the I/O engine every ring submits through, such as \"linux-uring\", opened exactly or refused, None trying io_uring, then AIO, then blocking reads."
 ExecutorDrain::usage = "ExecutorDrain[executor, mood] waits until no call holds the executor, then sets what idle workers do: \"parked\", the default, or \"spinning\"."
 ArenaInit::usage = "ArenaInit[] makes an arena for verb outputs, placed where its \"Executor\" computes; None, the default, holds host memory for calls on the calling thread."
 ArenaDescribe::usage = "ArenaDescribe[arena] reports where the arena's outputs live: its \"Residency\", \"ram\" for host pages or \"vram\" for one device's memory, the position of that \"Device\" among the library's GPUs, its \"Vendor\" and the \"VendorOrdinal\" its vendor numbers it by, each None for host pages, and \"HostAccess\", \"readable\" when host code may read the outputs or \"refused\" when only the device may."
@@ -178,7 +178,7 @@ reshardLists = Sequence["DataStore", "DataStore", Integer, Integer, Integer, Int
 
 executorForRam = verb["ExecutorForRam", {Integer, "DataStore", Integer}];
 executorForVram = verb["ExecutorForVram", {Integer, "DataStore", "DataStore", Integer}];
-executorForNvme = verb["ExecutorForNvme", {Integer, "DataStore", Integer}];
+executorForNvme = verb["ExecutorForNvme", {Integer, "DataStore", Integer, "UTF8String", "UTF8String"}];
 executorDrain = verb["ExecutorDrain", {Integer, "UTF8String"}];
 arenaInit = verb["ArenaInit", {Integer, Integer}];
 arenaDescribe = verb["ArenaDescribe", {Integer}];
@@ -416,9 +416,10 @@ ExecutorForRam[OptionsPattern[]] := construct[Executor, executorForRam,
 Options[ExecutorForVram] = {"Devices" -> {}, "Streams" -> {}, "ScratchLimit" -> 0};
 ExecutorForVram[OptionsPattern[]] := construct[Executor, executorForVram,
     {store[OptionValue["Devices"]], store[OptionValue["Streams"]], OptionValue["ScratchLimit"]}]
-Options[ExecutorForNvme] = {"Paths" -> {}, "Threads" -> 0};
+Options[ExecutorForNvme] = {"Paths" -> {}, "Threads" -> 0, "CPUClassCeiling" -> None, "NVMeClass" -> None};
 ExecutorForNvme[OptionsPattern[]] := construct[Executor, executorForNvme,
-    {store[OptionValue["Paths"]], OptionValue["Threads"]}]
+    {store[OptionValue["Paths"]], OptionValue["Threads"],
+        Replace[OptionValue["CPUClassCeiling"], None -> ""], Replace[OptionValue["NVMeClass"], None -> ""]}]
 ExecutorDrain[executor_Executor, mood_String : "parked"] := call[executorDrain, {executor, mood}]
 Options[ArenaInit] = {"Executor" -> None};
 ArenaInit[OptionsPattern[]] := construct[Arena, arenaInit, {OptionValue["Executor"]}]

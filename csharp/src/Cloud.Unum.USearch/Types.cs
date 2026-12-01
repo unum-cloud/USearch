@@ -955,9 +955,8 @@ public readonly unsafe struct QueryMatches
 
 #region Callbacks
 
-/// <summary>Whether a filtered search admits one candidate key or passes over it, as the C
-/// predicate answers.</summary>
-internal enum Admission : int
+/// <summary>Whether a filtered search admits one candidate key or passes over it.</summary>
+public enum Admission : int
 {
     /// <summary>Skip the key; the walk still routes through it.</summary>
     Reject = 0,
@@ -966,12 +965,56 @@ internal enum Admission : int
 }
 
 /// <summary>How costly one predicate call is, which decides how many keys each call holds.</summary>
-internal enum PredicateCost : int
+public enum PredicateCost : int
 {
     /// <summary>Asked as candidates arrive, at most four keys a call, with nothing buffered.</summary>
     Cheap = 0,
     /// <summary>Asked once per traversal round or scan run about every candidate it gathered.</summary>
     Expensive = 1,
+}
+
+/// <summary>
+/// Writes an <see cref="Admission"/> for every key into <paramref name="admissions"/>, which start as
+/// <see cref="Admission.Reject"/>; both spans live only until it returns.
+/// </summary>
+/// <remarks>
+/// It runs on the executor's threads together, so it must be safe for concurrent use, and it must
+/// not throw: an exception escaping it terminates the process.
+/// </remarks>
+/// <param name="keys">The candidate keys of this call.</param>
+/// <param name="admissions">One admission per key, written by the handler.</param>
+public delegate void BatchPredicate(ReadOnlySpan<Key> keys, Span<Admission> admissions);
+
+/// <summary>
+/// Which candidate keys a filtered verb may report: a per-key handler, asked as candidates are
+/// scored, or a <see cref="BatchPredicate"/>, asked once per round about every candidate a thread
+/// gathered unless told it is cheap.
+/// </summary>
+public sealed class KeyPredicate
+{
+    /// <summary>The handler: a per-key <see cref="Func{T, TResult}"/> or a <see cref="BatchPredicate"/>.</summary>
+    internal Delegate Handler { get; }
+
+    /// <summary>What one handler call costs, which decides when the library asks it.</summary>
+    public PredicateCost Cost { get; }
+
+    private KeyPredicate(Delegate handler, PredicateCost cost)
+    {
+        this.Handler = handler;
+        this.Cost = cost;
+    }
+
+    /// <summary>Answers one key at a time, asked as candidates are scored.</summary>
+    /// <param name="admits">True for every key to report.</param>
+    /// <returns>The predicate a filtered verb takes.</returns>
+    public static KeyPredicate Each(Func<Key, bool> admits) => new(admits, PredicateCost.Cheap);
+
+    /// <summary>Answers a batch of keys at a time, at the cost the handler pays per call.</summary>
+    /// <param name="admits">Writes one admission per key.</param>
+    /// <param name="cost">Expensive asks once per round; cheap asks as candidates are scored.</param>
+    /// <returns>The predicate a filtered verb takes.</returns>
+    public static KeyPredicate Batch(BatchPredicate admits, PredicateCost cost = PredicateCost.Expensive) =>
+        new(admits, cost);
 }
 
 /// <summary>Whether a watched call continues or unwinds, as a progress handler answers.</summary>
@@ -1024,9 +1067,14 @@ internal unsafe struct Registration
     /// <summary>Lowers an admission predicate; null admits every key.</summary>
     /// <param name="predicate">The handler, if any.</param>
     /// <returns>The C struct the call names.</returns>
-    internal NativePredicate Predicate(Func<Key, bool>? predicate) => predicate is null
+    internal NativePredicate Predicate(KeyPredicate? predicate) => predicate is null
         ? default
-        : new NativePredicate { Callback = &Admit, State = this.Reference(predicate) };
+        : new NativePredicate
+        {
+            Callback = predicate.Handler is BatchPredicate ? &AdmitBatch : &Admit,
+            State = this.Reference(predicate.Handler),
+            Cost = predicate.Cost,
+        };
 
     /// <summary>Lets the handler go once the call is final; a second free does nothing.</summary>
     internal void Free()
@@ -1050,6 +1098,11 @@ internal unsafe struct Registration
             admissions[position] = admits(keys[position]) ? Admission.Admit : Admission.Reject;
         }
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void AdmitBatch(Key* keys, Admission* admissions, nuint count, IntPtr state) =>
+        ((BatchPredicate)GCHandle.FromIntPtr(state).Target!)(
+            new ReadOnlySpan<Key>(keys, (int)count), new Span<Admission>(admissions, (int)count));
 }
 
 #endregion Callbacks
@@ -1182,6 +1235,24 @@ public enum GPUClass : int
     AppleMetal10 = 12,
 }
 
+/// <summary>An I/O engine an NVMe executor submits through, newest first; one pinned there tries it
+/// and degrades down the ladder the media admit.</summary>
+public enum NVMeClass : int
+{
+    /// <summary><c>pread</c> or <c>ReadFile</c> on the calling thread.</summary>
+    Posix = 1,
+    /// <summary>Linux AIO over <c>io_submit</c> and <c>io_getevents</c>, with <c>O_DIRECT</c>.</summary>
+    LinuxAIO = 2,
+    /// <summary>io_uring reads on files and block devices.</summary>
+    LinuxUring = 3,
+    /// <summary>io_uring NVMe passthrough on namespace character devices.</summary>
+    LinuxUringPassthrough = 4,
+    /// <summary>The SPDK user-space driver, over namespaces named by transport identifiers.</summary>
+    LinuxSPDK = 5,
+    /// <summary>I/O Rings, on Windows 11 22H2 and newer.</summary>
+    WindowsIORing = 6,
+}
+
 /// <summary>
 /// The workers every fanned-out verb runs on, shared across indexes.
 /// </summary>
@@ -1277,10 +1348,12 @@ public sealed unsafe class Executor : IDisposable
     /// ceiling.</param>
     /// <param name="scratchLimit">The ceiling on each thread's scratch bytes, past which a call reports
     /// out of memory; zero takes 1 GiB.</param>
+    /// <param name="nvmeClass">The engine every ring submits through, opened exactly or refused; null
+    /// tries io_uring, then AIO, then blocking reads.</param>
     /// <returns>The spawned executor.</returns>
     public static Executor ForNvme(
         ulong threads = 0, ReadOnlySpan<string> paths = default, CPUClass? cpuClassCeiling = null,
-        ulong scratchLimit = 0)
+        ulong scratchLimit = 0, NVMeClass? nvmeClass = null)
     {
         IntPtr spawned = IntPtr.Zero;
         NativeOutcome outcome = default;
@@ -1296,6 +1369,7 @@ public sealed unsafe class Executor : IDisposable
                     Paths = (IntPtr)views, PathsCount = (nuint)paths.Length, CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 },
                 Threads = (nuint)threads,
+                NvmeClass = (int)(nvmeClass ?? 0),
                 ScratchLimit = (nuint)scratchLimit,
             };
             usearch_executor_for_nvme(&arguments);

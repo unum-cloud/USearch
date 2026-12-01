@@ -113,7 +113,10 @@ Each factory also names where its shards go, which is how a dual-socket or multi
 using Executor domains = Executor.ForRam(16, memoryDomains: [0, 1]);  // One shard per NUMA node
 using Executor devices = Executor.ForVram([0, 1], cudaStreams);        // Your streams, one per device
 using Executor striped = Executor.ForNvme(paths: ["/mnt/nvme0", "/mnt/nvme1"]);
+using Executor uring = Executor.ForNvme(threads: 4, nvmeClass: NVMeClass.LinuxUring); // io_uring or refused
 ```
+
+`ForNvme` submits through the `NVMeClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
 
 One call holds an executor at a time, while handles stay freely concurrent, so a caller wanting genuine concurrency gives each thread its own executor.
 
@@ -267,11 +270,13 @@ A predicate admits or rejects each candidate by its key, here keeping the even o
 ```csharp
 Matches admitted = index.On(pool).Search(
     RowsView.RowsOf<float>(vector, dimensions: 3), wanted: 10, arena,
-    predicate: key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0);
+    predicate: KeyPredicate.Each(key => key.TryGetUInt64(out ulong identity) && identity % 2 == 0));
 ```
 
 Rejected entries still route the traversal, so recall does not collapse at low selectivity.
-The predicate runs on the executor's worker threads, so it must be safe for concurrent use, and it is called once per scored candidate rather than once per reported match.
+The predicate runs on the executor's worker threads, so it must be safe for concurrent use.
+`KeyPredicate.Each` answers one key at a time, asked as candidates are scored, while `KeyPredicate.Batch` writes an `Admission` for every key of a span, each starting as `Admission.Reject`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
+`KeyPredicate.Batch(handler, PredicateCost.Cheap)` asks it as candidates arrive instead.
 It must not throw: an exception escaping it terminates the process.
 `Maxsim`, `Multiply` and `Attend` take the same `predicate` argument.
 A host predicate cannot narrow a device walk, so a VRAM handle refuses one with `Status.Unsupported`.

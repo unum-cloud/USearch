@@ -132,6 +132,8 @@ public struct ShapesIndexDescription: Sendable {
     }
     /// The live shards, each a graph of its own.
     public var shardsCount: Int { raw.shards_count }
+    /// How the last load from a path read the parts onto the devices.
+    public var loadPath: LoadPath { LoadPath(raw: raw.load_path) }
 }
 
 /// The entries one key holds, and the extent of their points.

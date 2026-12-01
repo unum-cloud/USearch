@@ -615,6 +615,43 @@ public final class Types {
     }
 
     /**
+     * An I/O engine an NVMe executor submits through, newest first; one pinned there tries it and
+     * degrades down the ladder the media admit.
+     */
+    public enum NVMeClass {
+
+        /** {@code pread} or {@code ReadFile} on the calling thread. */
+        POSIX(1),
+        /** Linux AIO over {@code io_submit} and {@code io_getevents}, with {@code O_DIRECT}. */
+        LINUX_AIO(2),
+        /** io_uring reads on files and block devices. */
+        LINUX_URING(3),
+        /** io_uring NVMe passthrough on namespace character devices, such as {@code /dev/ng0n1}. */
+        LINUX_URING_PASSTHROUGH(4),
+        /** The SPDK user-space driver, over namespaces named by transport identifiers. */
+        LINUX_SPDK(5),
+        /** I/O Rings, on Windows 11 22H2 and newer. */
+        WINDOWS_IORING(6);
+
+        private final int code;
+
+        NVMeClass(int code) {
+            this.code = code;
+        }
+
+        /** The C enumerator's numeric value. */
+        public int code() {
+            return code;
+        }
+
+        /** Renders the class as the library spells it. Calls {@code usearch_nvme_class_name}. */
+        @Override
+        public String toString() {
+            return Library.text(NVME_CLASS_NAME, code);
+        }
+    }
+
+    /**
      * Where an executor computes, and so where the arenas it makes keep their memory: host pages for
      * RAM and NVMe, device memory for VRAM.
      */
@@ -861,12 +898,18 @@ public final class Types {
          *     machine runs, so a class the machine lacks narrows rather than refuses; {@code null}
          *     means no ceiling.
          * @param threads Workers to spawn; zero derives from those devices' queue capabilities.
+         * @param nvmeClass the engine every ring submits through, opened exactly or refused;
+         *     {@code null} tries io_uring, then AIO, then blocking reads.
          * @throws USearchException OUT_OF_MEMORY when the scratch cannot be claimed.
          */
-        public static Executor forNvme(String[] paths, @Nullable CPUClass cpuClassCeiling, long threads) {
+        public static Executor forNvme(
+                String[] paths, @Nullable CPUClass cpuClassCeiling, long threads, @Nullable NVMeClass nvmeClass) {
             return spawn(FOR_NVME, call -> {
                 call.nvme(call.arguments, FOR_NVME_NVME, paths, cpuClassCeiling);
                 call.size(FOR_NVME_THREADS, threads);
+                if (nvmeClass != null) {
+                    call.enumeration(FOR_NVME_NVME_CLASS, nvmeClass.code());
+                }
             });
         }
 
@@ -2036,12 +2079,16 @@ public final class Types {
             }
         }
 
-        /** Fills the {@code usearch_predicate_t} embedded at {@code at} with an upcall reaching {@code predicate}. */
+        /** Fills the {@code usearch_predicate_t} embedded at {@code at} with an upcall reaching {@code admitter}. */
         @SuppressWarnings("restricted")
-        void predicate(long at, @Nullable Predicate<Key> predicate) {
-            if (predicate != null) {
-                MemorySegment stub = Linker.nativeLinker().upcallStub(ADMISSION.bindTo(predicate), ADMITTING, memory);
+        void predicate(long at, @Nullable Admitter admitter) {
+            if (admitter != null) {
+                MethodHandle upcall = admitter.each() != null
+                        ? ADMISSION.bindTo(admitter.each())
+                        : BATCH_ADMISSION.bindTo(admitter.batch());
+                MemorySegment stub = Linker.nativeLinker().upcallStub(upcall, ADMITTING, memory);
                 Library.PREDICATE_CALLBACK.set(arguments, at, stub);
+                Library.PREDICATE_COST.set(arguments, at, admitter.cost().code());
             }
         }
 
@@ -2053,6 +2100,54 @@ public final class Types {
                         Linker.nativeLinker().upcallStub(CONTINUATION.bindTo(progress), CONTINUING, memory);
                 Library.PROGRESS_CALLBACK.set(arguments, at, stub);
             }
+        }
+    }
+
+    /**
+     * Admits or rejects a batch of candidate keys at once, writing {@code true} into
+     * {@code admissions} for every key it admits; every admission starts as {@code false}. Asked from
+     * the executor's threads together, and it must not throw, as an exception escaping it terminates
+     * the process.
+     */
+    @FunctionalInterface
+    public interface BatchPredicate {
+
+        /** Answers one admission per key, at the same index. */
+        void admit(Key[] keys, boolean[] admissions);
+    }
+
+    /** How costly one predicate call is, which decides how many keys each call carries. */
+    public enum PredicateCost {
+
+        /** Asked as candidates arrive, a few keys a call, with nothing buffered. */
+        CHEAP(0),
+        /**
+         * Asked once per traversal round or scan run about every candidate it gathered, for handlers
+         * that pay per call, such as a lookup in an external database.
+         */
+        EXPENSIVE(1);
+
+        private final int code;
+
+        PredicateCost(int code) {
+            this.code = code;
+        }
+
+        /** The C enumerator's numeric value. */
+        public int code() {
+            return code;
+        }
+    }
+
+    /** A predicate as a filtering verb passes it: a per-key or a batch handler, and its cost. */
+    record Admitter(@Nullable Predicate<Key> each, @Nullable BatchPredicate batch, PredicateCost cost) {
+
+        static Admitter of(Predicate<Key> each) {
+            return new Admitter(Objects.requireNonNull(each), null, PredicateCost.CHEAP);
+        }
+
+        static Admitter of(BatchPredicate batch, PredicateCost cost) {
+            return new Admitter(null, Objects.requireNonNull(batch), Objects.requireNonNull(cost));
         }
     }
 
@@ -2147,6 +2242,23 @@ public final class Types {
         }
     }
 
+    /** Asks {@code predicate} about all {@code count} keys at once, as an upcall from a walk. */
+    @SuppressWarnings("restricted")
+    private static void batchAdmission(
+            BatchPredicate predicate, MemorySegment keys, MemorySegment admissions, long count, MemorySegment state) {
+        MemorySegment named = keys.reinterpret(count * Key.BYTES);
+        MemorySegment admitted = admissions.reinterpret(count * Library.ENUM.byteSize());
+        Key[] asked = new Key[(int) count];
+        for (int entry = 0; entry != asked.length; ++entry) {
+            asked[entry] = Key.read(named, (long) entry * Key.BYTES);
+        }
+        boolean[] verdicts = new boolean[asked.length];
+        predicate.admit(asked, verdicts);
+        for (int entry = 0; entry != verdicts.length; ++entry) {
+            admitted.setAtIndex(Library.ENUM, entry, verdicts[entry] ? 1 : 0);
+        }
+    }
+
     /** Answers whether a long call goes on, as an upcall from its engine. */
     private static int continuation(Progress progress, long completed, long total, MemorySegment state) {
         return progress.proceed(completed, total) ? 0 : 1;
@@ -2164,6 +2276,7 @@ public final class Types {
             FunctionDescriptor.of(Library.ENUM, Library.SIZE, Library.SIZE, Library.POINTER);
 
     private static final MethodHandle ADMISSION;
+    private static final MethodHandle BATCH_ADMISSION;
     private static final MethodHandle CONTINUATION;
 
     static {
@@ -2171,6 +2284,10 @@ public final class Types {
         try {
             ADMISSION = lookup.findStatic(
                     Types.class, "admission", ADMITTING.toMethodType().insertParameterTypes(0, Predicate.class));
+            BATCH_ADMISSION = lookup.findStatic(
+                    Types.class,
+                    "batchAdmission",
+                    ADMITTING.toMethodType().insertParameterTypes(0, BatchPredicate.class));
             CONTINUATION = lookup.findStatic(
                     Types.class, "continuation", CONTINUING.toMethodType().insertParameterTypes(0, Progress.class));
         } catch (ReflectiveOperationException missing) {
@@ -2207,6 +2324,7 @@ public final class Types {
     private static final MethodHandle MOOD_NAME = Library.namer("usearch_mood_name");
     private static final MethodHandle CPU_CLASS_NAME = Library.namer("usearch_cpu_class_name");
     private static final MethodHandle GPU_CLASS_NAME = Library.namer("usearch_gpu_class_name");
+    private static final MethodHandle NVME_CLASS_NAME = Library.namer("usearch_nvme_class_name");
     private static final MethodHandle RESIDENCY_NAME = Library.namer("usearch_residency_name");
     private static final MethodHandle HOST_ACCESS_NAME = Library.namer("usearch_host_access_name");
     private static final MethodHandle TRAVERSAL_NAME = Library.namer("usearch_traversal_name");
@@ -2268,6 +2386,7 @@ public final class Types {
 
     private static final long FOR_NVME_NVME = FOR_NVME.at("nvme");
     private static final VarHandle FOR_NVME_THREADS = FOR_NVME.field("threads");
+    private static final VarHandle FOR_NVME_NVME_CLASS = FOR_NVME.field("nvme_class");
 
     /** {@code usearch_executor_drain_t}. */
     private static final Verb DRAIN = new Verb(

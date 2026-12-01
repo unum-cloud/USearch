@@ -69,6 +69,13 @@ static int usearch_js_gpu_class_parse(char const* name) {
                : -1;
 }
 
+static int usearch_js_nvme_class_parse(char const* name) {
+    usearch_nvme_class_t nvme_class = usearch_nvme_class_unknown_k;
+    return usearch_nvme_class_from_name(usearch_js_name_view(name), &nvme_class) == usearch_status_success_k
+               ? (int)nvme_class
+               : -1;
+}
+
 static int usearch_js_sequence_metric_parse(char const* name) {
     usearch_sequence_metric_t metric = usearch_sequence_metric_unknown_k;
     return usearch_sequence_metric_from_name(usearch_js_name_view(name), &metric) == usearch_status_success_k
@@ -794,7 +801,16 @@ static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info 
     return usearch_js_executor_adopt(env, &outcome, handle);
 }
 
-/** <tt>forNvme({paths, threads, cpuClassCeiling})</tt> → one submission ring per worker. */
+static bool usearch_js_nvme_class_from_value(napi_env env, napi_value value, usearch_nvme_class_t* result) {
+    int nvme_class = usearch_nvme_class_unknown_k;
+    if (!usearch_js_value_absent(env, value) &&
+        !usearch_js_name_from_value(env, value, "nvmeClass", usearch_js_nvme_class_parse, &nvme_class))
+        return false;
+    *result = (usearch_nvme_class_t)nvme_class;
+    return true;
+}
+
+/** <tt>forNvme({paths, threads, cpuClassCeiling, nvmeClass})</tt> → one submission ring per worker. */
 static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info info) {
     napi_value config = NULL;
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
@@ -805,6 +821,7 @@ static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info 
         !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_nvme.threads) ||
         !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
                                          &for_nvme.nvme.cpu_class_ceiling) ||
+        !usearch_js_nvme_class_from_value(env, usearch_js_property(env, config, "nvmeClass"), &for_nvme.nvme_class) ||
         !usearch_js_paths_from_value(env, usearch_js_property(env, config, "paths"), "paths", &paths))
         return NULL;
     for_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count, for_nvme.nvme.cpu_class_ceiling};

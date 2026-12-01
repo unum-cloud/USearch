@@ -2422,6 +2422,9 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     defer std.Io.Dir.cwd().deleteFile(std.testing.io, checkpoint) catch {};
     var drives = try Executor.forNvme(.{ .threads = 1 });
     defer drives.deinit();
+    var blocking = try Executor.forNvme(.{ .threads = 1, .nvme_class = .posix });
+    blocking.deinit();
+    try std.testing.expectError(Error.InvalidArgument, Executor.forNvme(.{ .cpu_class_ceiling = 11 }));
     var keyed = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives, .key_table_domains = &.{} });
     defer keyed.deinit();
     try std.testing.expectEqual(@as(usize, 1), try keyed.on(drives).count(keys[0]));

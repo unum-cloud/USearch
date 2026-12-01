@@ -80,7 +80,7 @@ pub use shapes_index::{
 pub use types::{
     Admission, Arena, ArenaDescription, ArrowArray, ArrowColumn, ArrowDeviceArray, ArrowExport, ArrowRows, ArrowSchema,
     Blocking, CPUClass, Deferred, Deferring, Distance, Element, Error, Executor, GPUClass, GPUVendor, HostAccess, Key,
-    Matches, Mood, On, Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency, Result,
+    Matches, Mood, NVMeClass, On, Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency, Result,
     Scalar, Status, Tape, TapeEntries, TapeOffset, Traversal, capabilities_available, capabilities_compiled,
     dense_dtypes_compiled, geospatial_relations_compiled, keys_from_arrow, rows, sequence_metrics_compiled,
     shapes_dtypes_compiled, shapes_metrics_compiled, version,

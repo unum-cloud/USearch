@@ -594,7 +594,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <inheritdoc cref="SequenceIndexOn.Search"/>
     public Matches Search(
         TapeView<byte> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null) =>
         new SequenceIndexOn(this, null).Search(
             queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress);
@@ -736,14 +736,14 @@ public readonly unsafe struct SequenceIndexOn
     /// <param name="wanted">The upper bound on matches per query.</param>
     /// <param name="arena">Where the run lands, rewound by the call.</param>
     /// <param name="expansionFactor">The breadth of the walk; zero derives it.</param>
-    /// <param name="predicate">The per-key admission predicate; null admits every key.</param>
+    /// <param name="predicate">The admission predicate; null admits every key.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="traversal">A walk, the default, or an exact scan of every entry.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
     /// <returns>The run, one list per query, readable until the arena's next call.</returns>
     public Matches Search(
         TapeView<byte> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null) =>
         Calls.Block(new SequenceSearchCall(
             this.Handles, queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress)).Result;
@@ -857,7 +857,7 @@ public readonly struct SequenceIndexDeferredOn
     /// <inheritdoc cref="SequenceIndexOn.Search"/>
     public Deferred<Matches> Search(
         TapeView<byte> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null) =>
         Calls.Defer(new SequenceSearchCall(
             this.Handles, queries, wanted, arena, expansionFactor, predicate, stats, traversal, progress));
@@ -1280,7 +1280,7 @@ internal unsafe struct SequenceHealthCall(CallHandles handles) : ICall<DenseReac
 /// <summary>A search; see <see cref="SequenceIndexOn.Search"/>.</summary>
 internal unsafe struct SequenceSearchCall(
     CallHandles handles, TapeView<byte> queries, int wanted, Arena arena, ulong expansionFactor,
-    Func<Key, bool>? predicate, DenseTraversalStats? stats, Traversal traversal, Progress? progress) : ICall<Matches>
+    KeyPredicate? predicate, DenseTraversalStats? stats, Traversal traversal, Progress? progress) : ICall<Matches>
 {
     private MemoryHandle _elements;
     private MemoryHandle _offsets;

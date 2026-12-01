@@ -542,7 +542,7 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <inheritdoc cref="ShapesIndexOn.Search{TScalar}"/>
     public Matches Search<TScalar>(
         TapeView<TScalar> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null)
         where TScalar : unmanaged =>
         new ShapesIndexOn(this, null).Search<TScalar>(
@@ -691,14 +691,14 @@ public readonly unsafe struct ShapesIndexOn
     /// <param name="wanted">The upper bound on matches per query.</param>
     /// <param name="arena">Where the run lands, rewound by the call.</param>
     /// <param name="expansionFactor">The breadth of the walk; zero derives it.</param>
-    /// <param name="predicate">The per-key admission predicate; null admits every key.</param>
+    /// <param name="predicate">The admission predicate; null admits every key.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
     /// <param name="traversal">A walk, the default, or an exact scan of every entry.</param>
     /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
     /// <returns>The run, one list per query, readable until the arena's next call.</returns>
     public Matches Search<TScalar>(
         TapeView<TScalar> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null)
         where TScalar : unmanaged =>
         Calls.Block(new ShapesSearchCall<TScalar>(
@@ -814,7 +814,7 @@ public readonly struct ShapesIndexDeferredOn
     /// <inheritdoc cref="ShapesIndexOn.Search{TScalar}"/>
     public Deferred<Matches> Search<TScalar>(
         TapeView<TScalar> queries, int wanted, Arena arena, ulong expansionFactor = 0,
-        Func<Key, bool>? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
+        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Traversal traversal = Traversal.Walk,
         Progress? progress = null)
         where TScalar : unmanaged =>
         Calls.Defer(new ShapesSearchCall<TScalar>(
@@ -1241,7 +1241,7 @@ internal unsafe struct ShapesHealthCall(CallHandles handles) : ICall<DenseReacha
 /// <summary>A search; see <see cref="ShapesIndexOn.Search{TScalar}"/>.</summary>
 internal unsafe struct ShapesSearchCall<TScalar>(
     CallHandles handles, TapeView<TScalar> queries, int wanted, Arena arena, ulong expansionFactor,
-    Func<Key, bool>? predicate, DenseTraversalStats? stats, Traversal traversal, Progress? progress) : ICall<Matches>
+    KeyPredicate? predicate, DenseTraversalStats? stats, Traversal traversal, Progress? progress) : ICall<Matches>
     where TScalar : unmanaged
 {
     private MemoryHandle _elements;

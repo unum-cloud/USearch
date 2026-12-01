@@ -146,6 +146,10 @@ Expect["a checkpoint round trip", DenseDescribe[$loaded]["Size"], 2]
 $nvme = DenseViewNvme[$checkpoint];
 Expect["an NVMe view without a key table refuses key lookups", DenseCount[$nvme, $uuid][[1]], "unsupported"]
 $drives = ExecutorForNvme["Threads" -> 1]
+Expect["an NVMe executor opens the engine it names",
+    Head[ExecutorForNvme["Threads" -> 1, "NVMeClass" -> "posix"]], Executor]
+Expect["an unknown NVMe class", ExecutorForNvme["NVMeClass" -> "unrecognized"][[1]], "invalid-argument"]
+Expect["an unknown CPU class ceiling", ExecutorForNvme["CPUClassCeiling" -> "unrecognized"][[1]], "invalid-argument"]
 Expect["a lone monolith has no manifest to load writable",
     DenseLoadNvme[$checkpoint, "Executor" -> $drives][[1]], "unsupported"]
 Expect["an NVMe view counts through its key table", DenseCount[DenseIndexOn[

@@ -471,7 +471,6 @@ unsafe extern "C" {
         name: usearch_bytes_view_t,
         gpu_class: *mut usearch_gpu_class_t,
     ) -> usearch_status_t;
-    #[cfg(test)]
     pub fn usearch_nvme_class_name(nvme_class: usearch_nvme_class_t) -> *const c_char;
     #[cfg(test)]
     pub fn usearch_nvme_class_from_name(
@@ -1651,6 +1650,33 @@ impl fmt::Display for GPUClass {
     }
 }
 
+/// The I/O engines an NVMe executor submits through, newest first; one pinned there tries it and
+/// degrades down the ladder the media admit.
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
+pub enum NVMeClass {
+    /// `pread` or `ReadFile` on the calling thread.
+    Posix = 1,
+    /// Linux AIO over `io_submit` and `io_getevents`, with `O_DIRECT`.
+    LinuxAIO = 2,
+    /// io_uring reads on files and block devices.
+    LinuxUring = 3,
+    /// io_uring NVMe passthrough on namespace character devices, such as `/dev/ng0n1`.
+    LinuxUringPassthrough = 4,
+    /// The SPDK user-space driver, over namespaces named by transport identifiers.
+    LinuxSPDK = 5,
+    /// I/O Rings, on Windows 11 22H2 and newer.
+    WindowsIORing = 6,
+}
+
+impl fmt::Display for NVMeClass {
+    /// Writes the class's name, as the library spells it.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(spelling(usearch_nvme_class_name, *self as c_int))
+    }
+}
+
 // endregion: Classes
 
 // region: Placements
@@ -2148,7 +2174,15 @@ impl Executor {
     ///
     /// A `cpu_class_ceiling` caps the class the threads' waiters and atomics dispatch as,
     /// narrowing to what the machine runs.
-    pub fn for_nvme(paths: &[impl AsRef<Path>], cpu_class_ceiling: Option<CPUClass>, threads: usize) -> Result<Self> {
+    ///
+    /// Every ring submits through `nvme_class`, opened exactly or refused, while `None` tries
+    /// io_uring, then AIO, then blocking reads.
+    pub fn for_nvme(
+        paths: &[impl AsRef<Path>],
+        cpu_class_ceiling: Option<CPUClass>,
+        threads: usize,
+        nvme_class: Option<NVMeClass>,
+    ) -> Result<Self> {
         let views = path_views(paths)?;
         let mut handle = ptr::null_mut();
         let mut outcome = usearch_outcome_t::default();
@@ -2159,7 +2193,7 @@ impl Executor {
                 nvme: nvme_options(&views, cpu_class_ceiling),
                 ram: ram_options(&[], None),
                 threads,
-                nvme_class: 0,
+                nvme_class: nvme_class.map_or(0, |nvme_class| nvme_class as usearch_nvme_class_t),
                 scratch_limit: 0,
             })
         };
@@ -2743,6 +2777,7 @@ mod tests {
         assert_eq!(CPUClass::Monoversioned.to_string(), "monoversioned");
         assert_eq!(CPUClass::IBMPower10.to_string(), "ibm-power10");
         assert_eq!(GPUClass::AppleMetal10.to_string(), "apple-metal10");
+        assert_eq!(NVMeClass::LinuxUringPassthrough.to_string(), "linux-uring-passthrough");
     }
 
     #[test]
@@ -2880,6 +2915,12 @@ mod tests {
         };
         let described = Arena::new_in(&gpu).unwrap().describe().unwrap();
         assert_eq!((described.residency, described.device), (Residency::Vram, Some(0)));
+    }
+
+    /// An NVMe executor opens the engine it names, and blocking reads open everywhere.
+    #[test]
+    fn nvme_executors_open_the_named_engine() {
+        Executor::for_nvme(&[] as &[&Path], None, 1, Some(NVMeClass::Posix)).unwrap();
     }
 
     /// Host reads refuse memory the host may not read, and pass shared or managed device memory.
