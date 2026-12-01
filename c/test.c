@@ -6788,8 +6788,8 @@ int main(int argc, char* argv[]) {
     if (!needs_bf16) test_cursor_steps();
     finish_test_case(needs_bf16);
     start_test_case("test_sequence_saves_and_loads_a_file");
-    if (!needs_alignment) test_sequence_saves_and_loads_a_file();
-    finish_test_case(needs_alignment);
+    if (!needs_texts) test_sequence_saves_and_loads_a_file();
+    finish_test_case(needs_texts);
     start_test_case("test_sequence_overlaps_the_other_strand");
     if (!needs_overlap) test_sequence_overlaps_the_other_strand();
     finish_test_case(needs_overlap);

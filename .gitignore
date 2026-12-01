@@ -28,6 +28,7 @@ cmake_install.cmake
 # Profilers
 gmon.out
 perf.data
+cufile.log
 
 # Python
 __pycache__

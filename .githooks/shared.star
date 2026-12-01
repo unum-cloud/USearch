@@ -7368,7 +7368,8 @@ example(accepts = "library_gpu_targets_unset", path = "CMakeLists.txt", text = "
 def _sibling_pins_agree(c):
     prefix = c.setting("project_include_prefix")
     pins = "cmake/%s_siblings.cmake" % prefix
-    if not c.changed([pins, "Cargo.toml", "numkong", "stringzilla", "forkunion", "smashtable"]):
+    siblings = c.setting("sibling_projects")
+    if not c.changed([pins, "Cargo.toml"] + siblings):
         return []
     pinned = []
     inside = False
@@ -7380,7 +7381,7 @@ def _sibling_pins_agree(c):
             record = ""
             line = re.sub(r".*_sibling\(", "", line, 1)
         if inside:
-            record += " " + line
+            record += " " + re.sub(r"#.*", "", line)
         if inside and ")" in line:
             fields = [field for field in re.split(r"[ \t]+", re.sub(r"\).*", "", record, 1)) if field != ""]
             pin = ""
@@ -7390,8 +7391,6 @@ def _sibling_pins_agree(c):
             if fields and pin != "":
                 pinned.append([fields[0], pin])
             inside = False
-    if not pinned:
-        return []
     drifts = []
     for sibling, pin in pinned:
         recorded = c.gitlink("index", sibling) or ""
@@ -7400,40 +7399,102 @@ def _sibling_pins_agree(c):
     pin_of = {}
     for sibling, pin in pinned:
         pin_of[sibling] = pin
+    # Every dependency table Cargo reads, keyed by table, then by crate, then by field: inline tables, a crate's own
+    # table, and dotted keys; comments are cut and every other table, package metadata included, is skipped.
+    key = r"""(?:[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*')"""
+    scope = r"(?:(?:workspace|target\s*\.\s*%s)\s*\.\s*)?(?:(?:dev|build)[_-])?dependencies" % key
+    scope += r"|patch\s*\.\s*%s|replace" % key
+    tables = {}
+    dependencies = None
+    expanded = None
     for line in (c.read("index", "Cargo.toml") or "").split("\n"):
-        source = re.search(r"git\s*=\s*\"[^\"]*\"", line)
-        if not source:
+        line = re.match(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^#"'])*""", line).group(0)
+        header = re.fullmatch(r"\s*\[(.*)\]\s*", line)
+        if header:
+            dependencies = None
+            expanded = None
+            table = re.fullmatch(r"\s*(%s)(?:\s*\.\s*(%s))?\s*" % (scope, key), header.group(1))
+            if table:
+                dependencies = tables.setdefault(table.group(1), {})
+                if table.group(2):
+                    expanded = dependencies.setdefault(table.group(2).strip("\"'"), {})
             continue
-        name = re.sub(r".*/", "", re.sub(r"\.git$", "", source.group(0)[:-1], 1), 1).lower()
-        if not name in pin_of:
+        if dependencies == None:
             continue
-        rev = re.search(r"rev\s*=\s*\"[0-9a-f]+\"", line)
-        if not rev:
-            drifts.append("%s: Cargo.toml takes it from git without a rev, %s says %s" % (name, pins, pin_of[name][:12]))
+        record = expanded
+        fields = line
+        if record == None:
+            entry = re.fullmatch(r"(%s)(?:\s*\.\s*(%s))?\s*=\s*(.*)" % (key, key), line.strip())
+            if not entry:
+                continue
+            record = dependencies.setdefault(entry.group(1).strip("\"'"), {})
+            field, value = entry.group(2), entry.group(3)
+            if field:
+                record[field.strip("\"'")] = value.strip().strip("\"'")
+                continue
+            if not (value.startswith("{") and value.endswith("}")):
+                continue
+            fields = value[1:-1]
+        for field, value in re.findall(r"""(?:^|,)\s*["']?([A-Za-z0-9_-]+)["']?\s*=\s*("(?:\\.|[^"\\])*"|'[^']*'|[^,\s]*)""", fields):
+            record[field] = value.strip("\"'")
+    for record in [record for dependencies in tables.values() for record in dependencies.values()]:
+        if not "git" in record:
             continue
-        rev = rev.group(0).split("\"")[1]
-        if rev != pin_of[name]:
-            drifts.append("%s: %s says %s, Cargo.toml says %s" % (name, pins, pin_of[name][:12], rev[:12]))
+        name = re.sub(r".*/", "", re.sub(r"\.git$", "", record["git"], 1), 1).lower()
+        if name in pin_of:
+            if not "rev" in record:
+                drifts.append("%s: Cargo.toml takes it from git without a rev, %s says %s" % (name, pins, pin_of[name][:12]))
+            elif record["rev"] != pin_of[name]:
+                drifts.append("%s: %s says %s, Cargo.toml says %s" % (name, pins, pin_of[name][:12], record["rev"][:12]))
+        elif name in siblings and ("branch" in record or "tag" in record or
+                                   not re.fullmatch(r"[0-9a-f]{40}", record.get("rev", ""))):
+            drifts.append("%s: Cargo.toml takes a sibling no CMake pin holds by other than a full-SHA rev" % name)
     if not drifts:
         return []
-    return [c.deny(drifts, "the sibling pins disagree; give the CMake pin, the submodule and the Cargo `rev` the same commit:")]
+    return [c.deny(drifts, "the sibling pins disagree; give the CMake pin, the submodule and the Cargo `rev` one commit,\n" +
+                           "            and pin a sibling without a CMake pin by a full-SHA rev, as Cargo keys a source by its rev:")]
 
 check("sibling_pins_agree", _sibling_pins_agree, trigger = "tree")
 PROBE_PIN = """@project_include_prefix@_sibling(
     probe FETCHCONTENT_SOURCE_DIR_PROBE https://github.com/ashvardanian/Probe
-    1111111111111111111111111111111111111111
+    1111111111111111111111111111111111111111 # 1.0.0
 )
 """
+PROBE_SIBLINGS = {"sibling_projects": ["probe"]}
 example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
-        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"3333333333333333333333333333333333333333\" }\n"})
+        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"3333333333333333333333333333333333333333\" }\n"},
+        settings = PROBE_SIBLINGS)
 example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
-        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\" }\n"})
+        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\" }\n"}, settings = PROBE_SIBLINGS)
 example(accepts = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
-        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"1111111111111111111111111111111111111111\" }\n"})
+        files = {"Cargo.toml": "[dependencies]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"1111111111111111111111111111111111111111\" } # was rev = \"3333\"\n# probe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"3333\" }\n"},
+        settings = PROBE_SIBLINGS)
 example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
-        files = {"probe": gitlink("2222222222222222222222222222222222222222")})
+        files = {"Cargo.toml": "[dependencies]\nprobe.git = \"https://github.com/ashvardanian/Probe\"\nprobe.rev = \"3333333333333333333333333333333333333333\"\n"},
+        settings = PROBE_SIBLINGS)
 example(accepts = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
-        files = {"probe": gitlink("1111111111111111111111111111111111111111")})
+        files = {"Cargo.toml": "[dependencies.probe]\ngit = \"https://github.com/ashvardanian/Probe\"\nrev = \"1111111111111111111111111111111111111111\"\n\n[package.metadata.probe]\nrev = \"3333333333333333333333333333333333333333\"\n"},
+        settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[dependencies]\nprobe = { version = \"1.0.0\", git = 'https://github.com/ashvardanian/Probe', branch = 'main' }\n",
+        settings = PROBE_SIBLINGS)
+example(accepts = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[dependencies.probe]\nrev = \"4444444444444444444444444444444444444444\"\nversion = \"1.0.0\" # example, rev = \"abc\"\ngit = \"https://github.com/ashvardanian/Probe\"\n\n[package.metadata.example]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", rev = \"abc\" }\n",
+        settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[patch.crates-io]\nprobe = { git = \"https://github.com/ashvardanian/Probe\", tag = \"v1.0.0\" }\n", settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[dependencies]\nprobe = { version = \"1.0.0\", git = \"https://github.com/ashvardanian/Probe\" }\n", settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[dependencies]\nprobe = { version = \"1.0.0\", git = \"https://github.com/ashvardanian/Probe\", rev = \"4444444\" }\n",
+        settings = PROBE_SIBLINGS)
+example(accepts = "sibling_pins_agree", path = "Cargo.toml",
+        text = "[dependencies]\nprobe = { version = \"1.0.0\", git = \"https://github.com/ashvardanian/Probe\", " +
+               "rev = \"4444444444444444444444444444444444444444\" }\n", settings = PROBE_SIBLINGS)
+example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
+        files = {"probe": gitlink("2222222222222222222222222222222222222222")}, settings = PROBE_SIBLINGS)
+example(accepts = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
+        files = {"probe": gitlink("1111111111111111111111111111111111111111")}, settings = PROBE_SIBLINGS)
 
 # endregion Shared Builds
 

@@ -105,10 +105,11 @@
 #include <utility>     // `std::exchange`, `std::swap`, `std::move`
 #include <variant>     // `std::variant`, `std::visit`, `std::get_if`, `std::in_place_index`
 
-#include <forkunion/forkunion.h> // `fu_pool_new`, `fu_pool_spawn`, `fu_pool_delete`
-#include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the SPDK claim word
-#include <forkunion/locks.hpp>   // `fu::spin_mutex_t`
-#include <forkunion/types.hpp>   // `fu::wait_capped_t`
+#include <forkunion/forkunion.h>  // `fu_pool_new`, `fu_pool_spawn`, `fu_pool_delete`
+#include <forkunion/atomics.hpp>  // `fu::standard_atomic_ref` - the SPDK claim word
+#include <forkunion/locks.hpp>    // `fu::spin_mutex_t`
+#include <forkunion/topology.hpp> // `fu::capture_thread_cores`, `fu::restore_thread_cores` - undoing the EAL's pinning
+#include <forkunion/types.hpp>    // `fu::wait_capped_t`
 
 #include "usearch/utilities/blocking_files.hpp" // `native_file_t`, `open_native_file`, `read_native_file`
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_buffer`
@@ -148,7 +149,6 @@
 #endif
 
 #if USEARCH_WITH_LINUX_SPDK
-#include <sched.h>         // `sched_getaffinity`, `sched_setaffinity`, undoing the EAL's pinning
 #include <spdk/env.h>      // `spdk_env_init`, `spdk_env_fini`, `spdk_dma_malloc_socket`, `spdk_pci_device_get_addr`
 #include <spdk/env_dpdk.h> // `spdk_env_dpdk_external_init`
 #include <spdk/nvme.h>     // `spdk_nvme_connect`, `spdk_nvme_ns_cmd_read`, `spdk_nvme_qpair_process_completions`
@@ -995,10 +995,10 @@ class linux_spdk_process_t {
         }
         // The EAL pins the calling thread to its main core, and every thread spawned after would
         // inherit it.
-        cpu_set_t inherited;
-        int const kept_affinity = ::sched_getaffinity(0, sizeof(inherited), &inherited);
+        fu::core_mask_t saved;
+        bool const captured = fu::succeeded(fu::capture_thread_cores(saved));
         int const initialized = spdk_env_init(&options);
-        if (kept_affinity == 0) ::sched_setaffinity(0, sizeof(inherited), &inherited);
+        if (captured) static_cast<void>(fu::restore_thread_cores(saved));
         if (initialized != 0) return status_code_t::io_k;
         fu::standard_atomic_ref<u32_t>(running_).store(1, std::memory_order_release);
         return status_code_t::success_k;

@@ -6,8 +6,7 @@ set(YYJSON_INSTALL OFF)
 FetchContent_Declare(
     yyjson
     GIT_REPOSITORY https://github.com/ibireme/yyjson.git
-    GIT_TAG 0.13.0
-    GIT_SHALLOW TRUE
+    GIT_TAG 6447536015f3d600f3d65323b10976103b337ca7 # 0.13.0
     EXCLUDE_FROM_ALL SYSTEM
 )
 FetchContent_MakeAvailable(yyjson)

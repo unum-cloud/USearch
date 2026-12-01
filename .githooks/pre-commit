@@ -31,6 +31,7 @@ import ast
 import bisect
 import builtins
 import concurrent.futures
+import contextlib
 import copy
 import difflib
 import fnmatch
@@ -48,6 +49,7 @@ import shutil
 import subprocess
 import symtable
 import sys
+import tempfile
 import threading
 import tokenize
 
@@ -1164,20 +1166,22 @@ def judge_example(registry, example):
 def selftest(registry):
     """Judges every `example()` in memory and reports each whose denials or warnings differ from the expected ones."""
     passed = failed = 0
-    for example in registry.examples:
-        expected = {example["name"]} | example["also"] if example["kind"] == "rejects" else set()
-        try:
-            verdicts = judge_example(registry, example)
-            denied = {verdict.check for verdict in verdicts if not verdict.warn}
-            warned = [verdict.check for verdict in verdicts if verdict.warn]
-        except Exception as error:
-            denied, warned = {"%s: %s" % (type(error).__name__, error)}, []
-        if denied == expected and (example["kind"] != "warns" or warned == [example["name"]]):
-            passed += 1
-            continue
-        failed += 1
-        print("FAIL  %s %s %s, denied: %s, warned: %s" % (example["origin"], example["kind"], example["name"],
-                                                         ", ".join(sorted(denied)) or "nothing", ", ".join(warned) or "nothing"))
+    # Tools run from an empty directory, so no repository's own configuration, like its `ruff` rules, judges an example
+    with tempfile.TemporaryDirectory() as empty, contextlib.chdir(empty):
+        for example in registry.examples:
+            expected = {example["name"]} | example["also"] if example["kind"] == "rejects" else set()
+            try:
+                verdicts = judge_example(registry, example)
+                denied = {verdict.check for verdict in verdicts if not verdict.warn}
+                warned = [verdict.check for verdict in verdicts if verdict.warn]
+            except Exception as error:
+                denied, warned = {"%s: %s" % (type(error).__name__, error)}, []
+            if denied == expected and (example["kind"] != "warns" or warned == [example["name"]]):
+                passed += 1
+                continue
+            failed += 1
+            print("FAIL  %s %s %s, denied: %s, warned: %s" % (example["origin"], example["kind"], example["name"],
+                                                             ", ".join(sorted(denied)) or "nothing", ", ".join(warned) or "nothing"))
     print("selftest: %d passed, %d failed under python3" % (passed, failed))
     return 1 if failed else 0
 
