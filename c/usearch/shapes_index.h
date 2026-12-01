@@ -155,6 +155,8 @@ typedef struct usearch_shapes_reshard_plan_handle_t* usearch_shapes_reshard_plan
  *  @ref shapes_index_scoring
  */
 typedef enum usearch_shapes_metric_t {
+
+    /** No kind named - an unset field, refused by every constructor. */
     usearch_shapes_metric_unknown_k = 0,
 
     /**
@@ -228,6 +230,15 @@ typedef enum usearch_shapes_metric_t {
      *  @endcode
      */
     usearch_shapes_metric_wasserstein_procrustes_k = 4,
+
+    /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+    usearch_shapes_metric_warping_procrustes_k = 5,
+
+    /** Residual after the best rigid superposition of two protein chains. */
+    usearch_shapes_metric_protein_superposition_k = 6,
+
+    /** Residual after the best rigid superposition of two RNA chains. */
+    usearch_shapes_metric_rna_superposition_k = 7,
 } usearch_shapes_metric_t;
 
 /** The spelling a checkpoint records for a kind, as @c usearch_shapes_metric_chamfer_k spells

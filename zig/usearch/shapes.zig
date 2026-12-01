@@ -77,6 +77,12 @@ pub const ShapesMetric = enum(c_int) {
     /// The transport between the points under the best rotation or reflection - for conformers
     /// and pockets.
     wasserstein_procrustes = 4,
+    /// Residual after the best rigid motion along the best monotone alignment of two chains.
+    warping_procrustes = 5,
+    /// Residual after the best rigid superposition of two protein chains.
+    protein_superposition = 6,
+    /// Residual after the best rigid superposition of two RNA chains.
+    rna_superposition = 7,
     _,
 
     /// The canonical spelling, as `.chamfer` spells "chamfer". Calls `usearch_shapes_metric_name`.

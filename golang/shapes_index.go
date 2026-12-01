@@ -84,6 +84,15 @@ const (
 	// ShapesMetricWassersteinProcrustes pairs the points by an exact transport plan and superposes
 	// the shapes by the rotation or reflection that plan implies.
 	ShapesMetricWassersteinProcrustes ShapesMetric = C.usearch_shapes_metric_wasserstein_procrustes_k
+	// ShapesMetricWarpingProcrustes is the residual after the best rigid motion along the best
+	// monotone alignment of two chains.
+	ShapesMetricWarpingProcrustes ShapesMetric = C.usearch_shapes_metric_warping_procrustes_k
+	// ShapesMetricProteinSuperposition is the residual after the best rigid superposition of two
+	// protein chains.
+	ShapesMetricProteinSuperposition ShapesMetric = C.usearch_shapes_metric_protein_superposition_k
+	// ShapesMetricRNASuperposition is the residual after the best rigid superposition of two RNA
+	// chains.
+	ShapesMetricRNASuperposition ShapesMetric = C.usearch_shapes_metric_rna_superposition_k
 )
 
 // String renders the metric as the library spells it.

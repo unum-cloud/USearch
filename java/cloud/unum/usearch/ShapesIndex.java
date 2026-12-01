@@ -82,7 +82,13 @@ public final class ShapesIndex implements AutoCloseable {
         /** How each side's internal distances compare, needing no superposition at all. */
         GROMOV_WASSERSTEIN(3),
         /** Points paired by an exact transport plan, alternated with the best rotation or reflection. */
-        WASSERSTEIN_PROCRUSTES(4);
+        WASSERSTEIN_PROCRUSTES(4),
+        /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+        WARPING_PROCRUSTES(5),
+        /** Residual after the best rigid superposition of two protein chains. */
+        PROTEIN_SUPERPOSITION(6),
+        /** Residual after the best rigid superposition of two RNA chains. */
+        RNA_SUPERPOSITION(7);
 
         private final int code;
 

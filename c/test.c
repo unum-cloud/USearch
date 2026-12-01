@@ -5467,6 +5467,9 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
         {usearch_shapes_metric_hausdorff_k, "hausdorff"},
         {usearch_shapes_metric_gromov_wasserstein_k, "gromov-wasserstein"},
         {usearch_shapes_metric_wasserstein_procrustes_k, "wasserstein-procrustes"},
+        {usearch_shapes_metric_warping_procrustes_k, "warping-procrustes"},
+        {usearch_shapes_metric_protein_superposition_k, "protein-superposition"},
+        {usearch_shapes_metric_rna_superposition_k, "rna-superposition"},
     };
     size_t const row_bytes = sizeof(named_value_t);
     // Parsers answering a status read a refused spelling as -1, which no enumerator holds.
@@ -6646,8 +6649,7 @@ char const* test_left_out_members_are_unsupported(void) {
                   "A sequence metric the build left out is unsupported");
         checked = true;
     }
-    for (int metric = usearch_shapes_metric_chamfer_k; metric <= usearch_shapes_metric_wasserstein_procrustes_k;
-         ++metric) {
+    for (int metric = usearch_shapes_metric_chamfer_k; metric <= usearch_shapes_metric_rna_superposition_k; ++metric) {
         if (!left_out(usearch_shapes_metrics_compiled(), (unsigned)metric, "")) continue;
         usearch_shapes_index_t index = NULL;
         usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {.index = &index,

@@ -224,7 +224,9 @@ static case_result_t test_shapes_metrics_left_out() {
     bool left_out = false;
     for (usearch_shapes_metric_t const metric :
          {usearch_shapes_metric_chamfer_k, usearch_shapes_metric_hausdorff_k,
-          usearch_shapes_metric_gromov_wasserstein_k, usearch_shapes_metric_wasserstein_procrustes_k}) {
+          usearch_shapes_metric_gromov_wasserstein_k, usearch_shapes_metric_wasserstein_procrustes_k,
+          usearch_shapes_metric_warping_procrustes_k, usearch_shapes_metric_protein_superposition_k,
+          usearch_shapes_metric_rna_superposition_k}) {
         if (kept_in(compiled, metric)) continue;
         left_out = true;
         usearch_shapes_metadata_t const geometry {metric, usearch_scalar_f16_k, 0, 0};

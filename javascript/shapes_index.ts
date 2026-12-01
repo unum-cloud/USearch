@@ -67,6 +67,12 @@ export enum ShapesMetric {
   GromovWasserstein = "gromov-wasserstein",
   /** Transport after the best rotation or reflection superposes the clouds. */
   WassersteinProcrustes = "wasserstein-procrustes",
+  /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+  WarpingProcrustes = "warping-procrustes",
+  /** Residual after the best rigid superposition of two protein chains. */
+  ProteinSuperposition = "protein-superposition",
+  /** Residual after the best rigid superposition of two RNA chains. */
+  RnaSuperposition = "rna-superposition",
 }
 
 /** The geometry every shapes index freezes at initialization, whatever its residency. */

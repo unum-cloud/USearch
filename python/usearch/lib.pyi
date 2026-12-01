@@ -3594,6 +3594,12 @@ class ShapesMetric(IntEnum):
     """Transport over each side's internal geometry, the best ranker and the costliest."""
     WASSERSTEIN_PROCRUSTES = 4
     """Residual after the best rigid motion and the best matching."""
+    WARPING_PROCRUSTES = 5
+    """Residual after the best rigid motion along the best monotone alignment of two chains."""
+    PROTEIN_SUPERPOSITION = 6
+    """Residual after the best rigid superposition of two protein chains."""
+    RNA_SUPERPOSITION = 7
+    """Residual after the best rigid superposition of two RNA chains."""
 
 @final
 class ShapesMetadata(structseq[Any], tuple[ShapesMetric, Scalar, int, int]):

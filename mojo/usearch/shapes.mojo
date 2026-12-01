@@ -103,6 +103,12 @@ struct ShapesMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """Transport over each side's internal geometry: the best ranker, and the costliest."""
     comptime WASSERSTEIN_PROCRUSTES = Self(4)
     """The residual after the best rigid motion and the best matching of the points."""
+    comptime WARPING_PROCRUSTES = Self(5)
+    """Residual after the best rigid motion along the best monotone alignment of two chains."""
+    comptime PROTEIN_SUPERPOSITION = Self(6)
+    """Residual after the best rigid superposition of two protein chains."""
+    comptime RNA_SUPERPOSITION = Self(7)
+    """Residual after the best rigid superposition of two RNA chains."""
 
 
 @fieldwise_init

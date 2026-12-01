@@ -437,6 +437,12 @@ pub enum ShapesMetric {
     GromovWasserstein = 3,
     /// An exact transport plan between the points, alternated with the best rotation or reflection.
     WassersteinProcrustes = 4,
+    /// Residual after the best rigid motion along the best monotone alignment of two chains.
+    WarpingProcrustes = 5,
+    /// Residual after the best rigid superposition of two protein chains.
+    ProteinSuperposition = 6,
+    /// Residual after the best rigid superposition of two RNA chains.
+    RnaSuperposition = 7,
 }
 
 impl ShapesMetric {
@@ -446,6 +452,9 @@ impl ShapesMetric {
             2 => ShapesMetric::Hausdorff,
             3 => ShapesMetric::GromovWasserstein,
             4 => ShapesMetric::WassersteinProcrustes,
+            5 => ShapesMetric::WarpingProcrustes,
+            6 => ShapesMetric::ProteinSuperposition,
+            7 => ShapesMetric::RnaSuperposition,
             _ => return None,
         };
         Some(metric)
@@ -2148,6 +2157,9 @@ mod tests {
             ShapesMetric::Hausdorff,
             ShapesMetric::GromovWasserstein,
             ShapesMetric::WassersteinProcrustes,
+            ShapesMetric::WarpingProcrustes,
+            ShapesMetric::ProteinSuperposition,
+            ShapesMetric::RnaSuperposition,
         ] {
             assert_eq!(metric.to_string().parse(), Ok(metric), "the library spells it back");
         }

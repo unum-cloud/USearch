@@ -220,8 +220,7 @@ usearch_py_enum_t usearch_py_sequence_metric = {"SequenceMetric", usearch_sequen
                                                 usearch_sequence_metric_utf8_containment_k, spell_sequence_metric,
                                                 NULL};
 usearch_py_enum_t usearch_py_shapes_metric = {"ShapesMetric", usearch_shapes_metric_chamfer_k,
-                                              usearch_shapes_metric_wasserstein_procrustes_k, spell_shapes_metric,
-                                              NULL};
+                                              usearch_shapes_metric_rna_superposition_k, spell_shapes_metric, NULL};
 usearch_py_enum_t usearch_py_geospatial_relation = {"GeospatialRelation", usearch_geospatial_relation_near_k,
                                                     usearch_geospatial_relation_seen_k, spell_geospatial_relation,
                                                     NULL};

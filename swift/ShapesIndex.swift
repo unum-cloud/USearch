@@ -32,6 +32,12 @@ public struct ShapesMetric: Hashable, Sendable, CustomStringConvertible {
     public static let gromovWasserstein = ShapesMetric(raw: usearch_shapes_metric_gromov_wasserstein_k)
     /// An exact transport plan alternated with the best rotation or reflection.
     public static let wassersteinProcrustes = ShapesMetric(raw: usearch_shapes_metric_wasserstein_procrustes_k)
+    /// Residual after the best rigid motion along the best monotone alignment of two chains.
+    public static let warpingProcrustes = ShapesMetric(raw: usearch_shapes_metric_warping_procrustes_k)
+    /// Residual after the best rigid superposition of two protein chains.
+    public static let proteinSuperposition = ShapesMetric(raw: usearch_shapes_metric_protein_superposition_k)
+    /// Residual after the best rigid superposition of two RNA chains.
+    public static let rnaSuperposition = ShapesMetric(raw: usearch_shapes_metric_rna_superposition_k)
 
     /// The metric rendered as the library spells it.
     public var description: String { String(cString: usearch_shapes_metric_name(raw)) }

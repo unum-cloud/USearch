@@ -149,7 +149,7 @@ static double distance(shapes_index_t const& index, std::span<double const> quer
 
 /** Whether the kind is one the engine spells at all. */
 static bool known_metric(usearch_shapes_metric_t metric) {
-    return metric >= usearch_shapes_metric_chamfer_k && metric <= usearch_shapes_metric_wasserstein_procrustes_k;
+    return metric >= usearch_shapes_metric_chamfer_k && metric <= usearch_shapes_metric_rna_superposition_k;
 }
 
 /** Refuses a kind no build spells with @c unknown_kind_k, and with @c unsupported_k one this
@@ -419,6 +419,9 @@ char const* usearch_shapes_metric_name(usearch_shapes_metric_t metric) {
     case usearch_shapes_metric_hausdorff_k: return "hausdorff";
     case usearch_shapes_metric_gromov_wasserstein_k: return "gromov-wasserstein";
     case usearch_shapes_metric_wasserstein_procrustes_k: return "wasserstein-procrustes";
+    case usearch_shapes_metric_warping_procrustes_k: return "warping-procrustes";
+    case usearch_shapes_metric_protein_superposition_k: return "protein-superposition";
+    case usearch_shapes_metric_rna_superposition_k: return "rna-superposition";
     case usearch_shapes_metric_unknown_k: return "unknown";
     default: return "unrecognized";
     }
@@ -426,7 +429,7 @@ char const* usearch_shapes_metric_name(usearch_shapes_metric_t metric) {
 
 usearch_status_t usearch_shapes_metric_from_name(usearch_bytes_view_t name, usearch_shapes_metric_t* metric) {
     if (named(name, "unknown")) return *metric = usearch_shapes_metric_unknown_k, usearch_status_success_k;
-    for (int code = usearch_shapes_metric_chamfer_k; code <= usearch_shapes_metric_wasserstein_procrustes_k; ++code)
+    for (int code = usearch_shapes_metric_chamfer_k; code <= usearch_shapes_metric_rna_superposition_k; ++code)
         if (named(name, usearch_shapes_metric_name(static_cast<usearch_shapes_metric_t>(code))))
             return *metric = static_cast<usearch_shapes_metric_t>(code), usearch_status_success_k;
     return usearch_status_invalid_argument_k;

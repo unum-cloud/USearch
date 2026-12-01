@@ -4,7 +4,7 @@
 # `src/CMakeLists.txt` read.
 
 # Declares @p name_ a member of @p selection_, at bit `VALUE` of its mask, compiled by the units of its `FAMILY`. A
-# member declared before its C enum value omits `VALUE`: a list may name it, and it sets no bit.
+# member declared before its walks omits `VALUE`: a list may name it, and it sets no bit.
 function (usearch_member selection_ name_)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "VALUE;FAMILY" "")
     set(usearch_${selection_}_members_
@@ -148,7 +148,7 @@ usearch_family(DENSE_DTYPES e3m2 BUNDLE e3m2)
 usearch_family(DENSE_DTYPES e2m3 BUNDLE e2m3)
 
 # Shapes metrics, at their `usearch_shapes_metric_t` values, by walk family; only `nearest` has device units yet, and
-# the last three have no enum value yet.
+# the last three have C values but no walks yet, so they set no bit.
 usearch_member(SHAPES_METRICS chamfer VALUE 1 FAMILY nearest)
 usearch_member(SHAPES_METRICS hausdorff VALUE 2 FAMILY nearest)
 usearch_member(SHAPES_METRICS gromov-wasserstein VALUE 3 FAMILY gromov_wasserstein)

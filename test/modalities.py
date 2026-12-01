@@ -166,7 +166,10 @@ def test_modality_enums_carry_the_library_spellings():
     """Every member is named by the library's dash-separated spelling of its value, in value order."""
     spellings = {
         SequenceMetric: "protein-alignment dna-overlap utf8-containment",
-        ShapesMetric: "chamfer hausdorff gromov-wasserstein wasserstein-procrustes",
+        ShapesMetric: (
+            "chamfer hausdorff gromov-wasserstein wasserstein-procrustes "
+            "warping-procrustes protein-superposition rna-superposition"
+        ),
     }
     for enum, spelled in spellings.items():
         assert sorted(enum, key=int) == list(enum)

@@ -1604,6 +1604,9 @@ test("ShapesIndex: shapes of different point counts share a batch, and each find
     "hausdorff",
     "gromov-wasserstein",
     "wasserstein-procrustes",
+    "warping-procrustes",
+    "protein-superposition",
+    "rna-superposition",
   ]);
   index.insert([1n, 2n, 3n], shapes);
   assert.equal(index.describe().totalPoints, 27);
