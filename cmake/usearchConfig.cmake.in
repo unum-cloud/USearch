@@ -8,5 +8,25 @@ find_package_handle_standard_args(@PROJECT_NAME@ CONFIG_MODE)
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
-# Only the project's own targets: the siblings sit inside the archives, so nothing else is found.
 include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
+
+# The siblings and yyjson sit inside the archives; the header-only engine includes them, so asking for it finds them.
+if ("header" IN_LIST usearch_FIND_COMPONENTS AND TARGET usearch::header)
+    find_dependency(numkong COMPONENTS header)
+    find_dependency(stringzilla COMPONENTS header)
+    find_dependency(forkunion COMPONENTS header cpp)
+    find_dependency(smashtable)
+    find_dependency(yyjson)
+    set_property(TARGET usearch::header APPEND PROPERTY INTERFACE_LINK_LIBRARIES @usearch_header_dependencies_@)
+endif ()
+
+# The export defines `usearch::abi`, with the libraries `usearch::static`, `usearch::shared` and `usearch::cpp`, and on
+# request `usearch::header`. Flavors are components, so `COMPONENTS header` fails at configure time where it is absent.
+foreach (usearch_flavor_ abi cpp header static shared)
+    if (TARGET usearch::${usearch_flavor_})
+        set(usearch_${usearch_flavor_}_FOUND TRUE)
+    endif ()
+endforeach ()
+unset(usearch_flavor_)
+
+check_required_components(usearch)

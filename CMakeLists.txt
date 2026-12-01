@@ -20,9 +20,10 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # subdirectories, and the install and export rules.
 
 # Options
-option(USEARCH_INSTALL "Install the C ABI, the C++ SDK, both libraries and the dependency-free RAM tier"
+option(USEARCH_INSTALL "Install the C ABI, the C++ SDK and, with USEARCH_BUILD_LIBRARIES, both libraries"
        ${PROJECT_IS_TOP_LEVEL}
 )
+option(USEARCH_INSTALL_HEADER "Install include/usearch/ and export usearch::header" OFF)
 
 option(USEARCH_WITH_JEMALLOC "Use JeMalloc for faster memory allocations" OFF)
 
@@ -124,43 +125,36 @@ endforeach ()
 # The compiled siblings land as archives inside our shared objects, so every one is position-independent.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# The header-only engine of `include/` over the C types of `usearch::abi`; the C++ SDK in `cpp/` reaches only its own
-# interface target, `usearch::cpp`. It links no sibling: the file set names the dependency-free RAM tier, the basic
-# graph index, its sharded index and the utilities they stand on, ten headers on the standard library alone, and it is
-# what installs. The rest of `include/` reaches the siblings, which `usearch_setup_target` hands every compiled unit.
+# The engine of `include/` over the C types of `usearch::abi`, define-free, which every unit compiled here links
+# privately, taking the siblings' include directories from `usearch_setup_target`. It carries no compile feature, so the
+# pure-C targets keep their standard. `usearch::header` is the same tree as the header-only deployment, with
+# `USEARCH_HEADER_ONLY=1`, which the C++ SDK in `cpp/` refuses, and it links the siblings the tree includes.
+include(GNUInstallDirs)
+add_library(usearch_engine_ INTERFACE)
+target_include_directories(usearch_engine_ INTERFACE "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include/>")
+target_link_libraries(usearch_engine_ INTERFACE usearch_abi)
+
 add_library(usearch_header INTERFACE)
 add_library(${PROJECT_NAME}::header ALIAS usearch_header)
 set_target_properties(usearch_header PROPERTIES EXPORT_NAME header)
+# A media list draws its identity from `BCryptGenRandom` on Windows.
+target_link_libraries(
+    usearch_header INTERFACE $<BUILD_INTERFACE:usearch_engine_> usearch_abi $<$<PLATFORM_ID:Windows>:bcrypt>
+)
+target_include_directories(usearch_header INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_compile_definitions(usearch_header INTERFACE USEARCH_HEADER_ONLY=1)
+target_compile_features(usearch_header INTERFACE cxx_std_23)
+# What the tree includes, linked here for the build tree and by the package for the installed one, which cannot name the
+# siblings' targets in its export; ForkUnion's archive serves `forkunion.h`.
+set(usearch_header_dependencies_ numkong::header stringzilla::header forkunion::header forkunion::cpp
+                                 smashtable::header yyjson::yyjson
+)
+foreach (dependency_ IN LISTS usearch_header_dependencies_)
+    target_link_libraries(usearch_header INTERFACE $<BUILD_INTERFACE:${dependency_}>)
+endforeach ()
 # MSVC reads BOM-less UTF-8 in the system code page, so consumers of these Unicode-commented headers need `/utf-8`.
 target_compile_options(
     usearch_header INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
-)
-target_sources(
-    usearch_header
-    INTERFACE FILE_SET
-              HEADERS
-              BASE_DIRS
-              "${PROJECT_SOURCE_DIR}/include/"
-              FILES
-              include/usearch/utilities/types.hpp
-              include/usearch/utilities/sanitizers.hpp
-              include/usearch/utilities/ram_buffers.hpp
-              include/usearch/utilities/ram_sorts.hpp
-              include/usearch/utilities/ram_tables.hpp
-              include/usearch/utilities/ram_shards.hpp
-              include/usearch/utilities/ram_walks.hpp
-              include/usearch/utilities/sample.hpp
-              include/usearch/basic/ram_index.hpp
-              include/usearch/basic/ram_indexes.hpp
-)
-target_compile_features(usearch_header INTERFACE cxx_std_23)
-# A media list draws its identity from `BCryptGenRandom` on Windows.
-target_link_libraries(usearch_header INTERFACE usearch_abi $<$<PLATFORM_ID:Windows>:bcrypt>)
-include(GNUInstallDirs)
-
-target_include_directories(
-    usearch_header INTERFACE "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include/>"
-                             "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
 )
 
 # Dependencies: the siblings through `usearch_sibling`, the rest each acquired by its own `cmake/<dependency>.cmake`,
@@ -193,8 +187,7 @@ set(usearch_native_probe_library_ numkong)
 set(usearch_native_probe_capabilities_ diamond skylake haswell neonbfdot neonsdot neonhalf)
 set(usearch_arch_per_target_ ON)
 include(cmake/usearch_platform.cmake)
-# Only `safegraphs_format.hpp` reaches for yyjson, and only a compiled target ever includes it, so the header-only target
-# stays consumable without it.
+# Only `safegraphs_format.hpp` reaches for yyjson, which the compiled targets link and `usearch::header` names.
 include(cmake/yyjson.cmake)
 if (USEARCH_BUILD_TEST
     OR USEARCH_BUILD_BENCH
@@ -234,13 +227,10 @@ function (usearch_setup_target target_)
     target_link_libraries(${target_} PRIVATE $<BUILD_INTERFACE:usearch_warnings> $<BUILD_INTERFACE:usearch_sanitizers>)
     target_link_libraries(${target_} PRIVATE $<$<PLATFORM_ID:Windows>:bcrypt>)
 
-    # One source of truth for header paths: whatever the interface targets advertise, and the siblings the engine
-    # reaches beyond the dependency-free tier, without inheriting their compile features onto pure-C targets.
-    target_include_directories(
-        ${target_} PRIVATE $<TARGET_PROPERTY:usearch_abi,INTERFACE_INCLUDE_DIRECTORIES>
-                           $<TARGET_PROPERTY:usearch_header,INTERFACE_INCLUDE_DIRECTORIES>
-                           ${PROJECT_BINARY_DIR}/generated
-    )
+    # The define-free engine, and the siblings it reaches as include directories, without inheriting their compile
+    # features onto pure-C targets.
+    target_link_libraries(${target_} PRIVATE $<BUILD_INTERFACE:usearch_engine_>)
+    target_include_directories(${target_} PRIVATE ${PROJECT_BINARY_DIR}/generated)
     target_include_directories(${target_} SYSTEM PRIVATE ${usearch_sibling_includes_})
     # Host-tuned units read the compiler; every other unit takes each sibling's compiled capabilities and instantiates
     # its kits per CPU class, never by a template's default capability, so the class units and the dispatch unit name
@@ -348,15 +338,14 @@ if (USEARCH_BUILD_NODE)
     add_subdirectory(javascript)
 endif ()
 
-# `find_package(usearch)` names the C headers `usearch::abi`, the C++ SDK carrying them and the archive `usearch::cpp`,
-# the libraries `usearch::static`, which the Rust crate links from, and `usearch::shared`, the preview SDK's, and the
-# dependency-free RAM tier `usearch::header`. Only USearch's own targets export: the siblings are inside the archives,
-# and the engine headers needing them are vendored through `FetchContent`. The SDK links the archive, so it installs
-# only beside the libraries.
+# `find_package(usearch)` names the C headers `usearch::abi`; with the libraries, `usearch::static`, which the Rust crate
+# links from, `usearch::shared`, the preview SDK's, and the C++ SDK over the archive, `usearch::cpp`; and on request the
+# header-only engine `usearch::header`. Only USearch's own targets export: the siblings are inside the archives, and the
+# package finds the installed ones only for `usearch::header`.
 if (USEARCH_BUILD_LIBRARIES)
-    set(usearch_install_sdk_targets_ usearch_abi usearch_cpp usearch_header ${usearch_libraries_})
+    set(usearch_install_sdk_targets_ usearch_abi usearch_cpp ${usearch_libraries_})
 else ()
-    set(usearch_install_sdk_targets_ usearch_abi usearch_header)
+    set(usearch_install_sdk_targets_ usearch_abi)
 endif ()
 include(cmake/usearch_install.cmake)
 

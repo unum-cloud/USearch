@@ -9,6 +9,9 @@
  *  once, for a caller using several.
  */
 #pragma once
+#if defined(USEARCH_HEADER_ONLY) && USEARCH_HEADER_ONLY
+#error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
+#endif
 
 #include "usearch/types.hpp" // `status_t`, `expected`, `deferred`, `awaiter`, `executor_t`, `arena_t`
 

@@ -66,6 +66,7 @@ class USearchConan(ConanFile):
         # Off by default in the tree, so the headers and the CMake package files would be absent.
         toolchain.cache_variables["USEARCH_INSTALL"] = True
         toolchain.cache_variables["USEARCH_BUILD_LIBRARIES"] = True
+        toolchain.cache_variables["USEARCH_INSTALL_HEADER"] = True
         toolchain.cache_variables["USEARCH_CUDA_ARCH"] = "all" if self.options.with_cuda else ""
         toolchain.generate()
         CMakeDeps(self).generate()
@@ -88,6 +89,7 @@ class USearchConan(ConanFile):
         self.cpp_info.components["header"].bindirs = []
         self.cpp_info.components["header"].libdirs = []
         self.cpp_info.components["header"].requires = ["abi"]
+        self.cpp_info.components["header"].defines = ["USEARCH_HEADER_ONLY=1"]
         # A media list draws its identity from `BCryptGenRandom` on Windows.
         if self.settings.os == "Windows":
             self.cpp_info.components["header"].system_libs = ["bcrypt"]

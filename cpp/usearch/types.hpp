@@ -12,6 +12,9 @@
  *  during one call, so no fault ever unwinds through the library.
  */
 #pragma once
+#if defined(USEARCH_HEADER_ONLY) && USEARCH_HEADER_ONLY
+#error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
+#endif
 #if !(__cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG > 202002L))
 #error "USearch requires C++23 or later"
 #endif

@@ -17,6 +17,7 @@ That build compiles the four most common dense storage types, `bf16`, `u1x8`, `i
 `-D USEARCH_DENSE_DTYPES` lists the dense types to compile, and `-D USEARCH_SHAPES_METRICS`, `-D USEARCH_SEQUENCE_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` list the members of the modalities the default leaves out.
 `cmake --install build_release --component sdk` places `usearch/*.hpp` beside the C headers and both libraries, and `find_package(usearch)` or a `FetchContent` or `add_subdirectory` of this repository names the SDK `usearch::cpp`.
 `usearch::cpp` carries the `cpp/` include path, the C headers of `usearch::abi` and the archive `usearch::static`, and nothing of the engine's headers.
+Every SDK header refuses `USEARCH_HEADER_ONLY`, so a unit linking `usearch::header` instead fails to compile.
 
 `-D USEARCH_BUILD_STUB=1` builds `usearch::static_stub`, a brute-force stand-in that answers the same verbs over the standard library alone, with exact search, seconds to build and no submodules, for testing a caller and never for shipping.
 `cpp/test.cpp` runs against both, as `usearch_test_cpp` and `usearch_test_cpp_stub`.

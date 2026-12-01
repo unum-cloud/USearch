@@ -22,6 +22,9 @@
  *  @endcode
  */
 #pragma once
+#if defined(USEARCH_HEADER_ONLY) && USEARCH_HEADER_ONLY
+#error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
+#endif
 
 #include <cstddef> // `std::size_t`
 

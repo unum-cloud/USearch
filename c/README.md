@@ -18,8 +18,8 @@ One header, `usearch/usearch.h`, pulls in every modality: `dense_index.h`, `sequ
 `ctest --test-dir build_release -R usearch_test_c` runs the smoke test in `c/test.c`.
 
 `-D USEARCH_INSTALL=1` adds the CMake package and a `.pc` file, and `cpack` then archives the preview SDK.
-It holds both stripped libraries, the C headers, the C++ wrappers in `cpp/usearch/`, the dependency-free RAM tier of `include/usearch/basic/`, the package, the `.pc` and the license.
-A top-level build installs by default; the engine headers needing NumKong, ForkUnion, StringZilla or SmashTable never install, so their users vendor USearch through `FetchContent`.
+It holds both stripped libraries, the C headers, the C++ wrappers in `cpp/usearch/`, the package, the `.pc` and the license.
+A top-level build installs by default; `-D USEARCH_INSTALL_HEADER=1` adds the engine headers of `include/usearch/`.
 
 ```sh
 cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_INSTALL=1
@@ -28,7 +28,7 @@ cpack --config build_release/CPackConfig.cmake # usearch-<version>-<platform>-sd
 ```
 
 Consumers link `usearch::shared` or `usearch::static` after `find_package(usearch)`, `usearch::abi` for the C headers alone, and `usearch::cpp` for the C++ wrappers, or go through `pkg-config --cflags --libs usearch`.
-`usearch::header` is that RAM tier alone, `basic::ram_index` and `basic::ram_indexes` over the standard library, with no sibling behind it.
+`find_package(usearch REQUIRED COMPONENTS header)` asks for the header-only engine, `usearch::header`, finding the installed NumKong, StringZilla, ForkUnion and SmashTable it includes, and fails where it was not installed.
 
 `-D USEARCH_BUILD_STUB=1` adds a brute-force stand-in under the same library names in `build_release/stub/`.
 It answers every verb of every modality by exhaustive scan with the C++ standard library alone, so a binding links and runs its suite in seconds without building the engine.

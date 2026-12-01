@@ -1,4 +1,4 @@
-# The pin for yyjson, which builds only for the targets that link it, so header-only consumers never need it.
+# The pin for yyjson, which builds only for the targets that link it.
 # Its objects land inside the project's own libraries and modules, so they compile position-independent, and a packager
 # installing this tree must not publish yyjson's header, archive and CMake config beside the project's.
 include(FetchContent)

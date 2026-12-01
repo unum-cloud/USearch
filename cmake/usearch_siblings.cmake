@@ -72,11 +72,11 @@ usearch_sibling(
     dd4dfa9147a1957fb302c1f0e4ca89d028094d94 # 1.0.0-rc.1
 )
 
-# The siblings are what `dense/`, the NVMe and VRAM tiers and the modalities are written against, while `usearch::header`
-# stays the dependency-free RAM tier of `basic/` and links none of them. `usearch_setup_target` puts their include
-# directories on every compiled target, rather than linking the targets, to keep the C++23 feature requirement off the
-# pure-C ones; each `header` carries the C ABI it links. ForkUnion's `cpp/` holds `fu::pool_t`, which the executors own,
-# and its archive comes with the engine that links `forkunion::cpp`.
+# The siblings are what `dense/`, the NVMe and VRAM tiers and the modalities are written against, while the RAM tier of
+# `basic/` needs none of them. `usearch_setup_target` puts their include directories on every compiled target, rather
+# than linking the targets, to keep the C++23 feature requirement off the pure-C ones; each `header` carries the C ABI it
+# links. ForkUnion's `cpp/` holds `fu::pool_t`, which the executors own, and its archive comes with the engine that links
+# `forkunion::cpp`.
 set(usearch_sibling_includes_
     $<TARGET_PROPERTY:numkong::types,INTERFACE_INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:forkunion::header,INTERFACE_INCLUDE_DIRECTORIES>
