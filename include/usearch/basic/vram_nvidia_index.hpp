@@ -3433,12 +3433,14 @@ struct vram_ragged_graph {
 
     /** Bytes of one building warp's scratch over @p selection_nodes candidates: the query span and
      *  the pivot span of @p span_bytes each, then per candidate its score, its two node-ID slots,
-     *  its kept position and its distance, in whole 16-byte words. */
+     *  its kept position and its distance, in whole 16-byte words. A count past what @c u32_t
+     *  holds saturates at its largest value. */
     static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes) noexcept {
         std::size_t const candidate_bytes = gpu_scored_node_bytes<node_id_t> + 2 * sizeof(node_id_t) + sizeof(u32_t) +
                                             sizeof(f32_t);
-        return static_cast<u32_t>(
-            round_up_to_multiple<std::size_t>(2 * span_bytes + selection_nodes * candidate_bytes, 16));
+        return static_cast<u32_t>(min_of<std::size_t>(
+            round_up_to_multiple<std::size_t>(std::size_t {2} * span_bytes + selection_nodes * candidate_bytes, 16),
+            (std::numeric_limits<u32_t>::max)()));
     }
 
     /** The shape of a building pass requesting @p expansion_factor over nodes preparing into
@@ -3478,9 +3480,11 @@ struct vram_ragged_graph {
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), 2 * reselection_nodes_()));
         std::size_t const widest_warps = cuda_resident_blocks<kits_type_>(vram_kernel_t::insert_k, 0) *
                                          vram_warps_per_block_k;
-        return widest.template slice_bytes<node_id_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) +
-                   widest_warps * canonical_scratch_bytes_(score_role_t::build_k, longest) <=
-               (std::numeric_limits<u32_t>::max)();
+        u32_t const slice_bytes = widest.template slice_bytes<node_id_t>();
+        return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
+               slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) +
+                       widest_warps * canonical_scratch_bytes_(score_role_t::build_k, longest) <=
+                   (std::numeric_limits<u32_t>::max)() - 15;
     }
 
     /** Blocks a building launch of @p shape over @p items walks or back-links starts: a block per
@@ -3538,9 +3542,11 @@ struct vram_ragged_graph {
     bool search_fits_(search_config_t config, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
         std::size_t const widest_warps =
             cuda_resident_blocks<kits_type_>(vram_kernel_t::search_k, walk_slots_(config)) * vram_warps_per_block_k;
-        return walk_arena_shape_(config, 0).template slice_bytes<node_id_t>() +
-                   round_up_to_multiple<std::size_t>(span_bytes, 16) + widest_warps * canonical_scratch_bytes <=
-               (std::numeric_limits<u32_t>::max)();
+        u32_t const slice_bytes = walk_arena_shape_(config, 0).template slice_bytes<node_id_t>();
+        return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
+               slice_bytes + round_up_to_multiple<std::size_t>(span_bytes, 16) +
+                       widest_warps * canonical_scratch_bytes <=
+                   (std::numeric_limits<u32_t>::max)() - 15;
     }
 
     /** Bytes each warp scoring values of @p longest bytes at most for @p role keeps to itself: the

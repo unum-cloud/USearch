@@ -80,7 +80,8 @@ void test_dense_vram_wide_build(make_index_type_ const& make_index, u64_t seed) 
 /** Builds and refines the growth set at an expansion past the widest register candidates of 32
  *  lanes, so both walk the arena frontier's rung: no tail entry drops, the walks still find the
  *  entries, and the ledger must balance. Nothing reserves, so two batches grow the index on demand,
- *  the first binding the device, and every key counts exactly once, its first node its own. */
+ *  the first binding the device, and every key counts exactly once, its first node its own. An
+ *  insert or a search at a breadth of 2²⁷, whose slice passes what 32 bits address, is refused. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -118,6 +119,19 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
         expect_true(!index.contains(dense_key<key_t>(0)));
         expect_equal(index.key_of(static_cast<node_id_t>(dense_growth_nodes_k)).status,
                      status_code_t::config_mismatch_k);
+        typename index_type_::insert_config_t vast_insert;
+        vast_insert.expansion_factor = 1u << 27;
+        key_t const vast_key = dense_key<key_t>(0);
+        expect_equal(
+            index.insert({&vast_key, 1u}, vectors[nk::range(0, 1), nk::slice], {}, context, vast_insert).status,
+            status_code_t::overflow_k);
+        expect_equal(index.size(), dense_growth_nodes_k);
+        expect_true(!index.contains(vast_key));
+        expect_equal(index.traversal_memory_usage(1, vast_insert), std::size_t {0});
+        typename index_type_::search_config_t vast_search;
+        vast_search.expansion_factor = 1u << 27;
+        expect_equal(index.search(vectors.row(0).as_vector(), vast_search, context).status, status_code_t::overflow_k);
+        expect_equal(index.traversal_memory_usage(1, vast_search), std::size_t {0});
         if constexpr (kernel_ != nk_kernel_dot_k)
             dense_expect_self_recall(index, make_index, vectors.view(), dense_growth_nodes_k);
         expect_true(index.refine({}, context).status == status_code_t::success_k);

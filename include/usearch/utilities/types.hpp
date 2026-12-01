@@ -939,6 +939,19 @@ constexpr value_type_ max_of(value_type_ first, value_type_ second) noexcept {
     return first < second ? second : first;
 }
 
+/** Adds two 32-bit sizes, clamping at the largest @c u32_t rather than wrapping. */
+constexpr u32_t saturating_add(u32_t first, u32_t second) noexcept {
+    u32_t const sum = first + second;
+    return sum < first ? (std::numeric_limits<u32_t>::max)() : sum;
+}
+
+/** Multiplies two 32-bit sizes, clamping at the largest @c u32_t rather than wrapping. */
+constexpr u32_t saturating_multiply(u32_t first, u32_t second) noexcept {
+    u64_t const product = u64_t {first} * second;
+    return product > (std::numeric_limits<u32_t>::max)() ? (std::numeric_limits<u32_t>::max)()
+                                                         : static_cast<u32_t>(product);
+}
+
 /** Nodes whose neighbors fill a walk's @p expansion candidates at @p connectivity neighbors per
  *  node, none while an index holds no geometry yet. */
 template <typename count_type_>

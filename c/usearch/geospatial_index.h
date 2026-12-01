@@ -795,6 +795,7 @@ typedef struct usearch_geospatial_insert_t {
  *  - @c usearch_status_read_only_k The handle is a view.
  *  - @c usearch_status_invalid_argument_k An observation lacks a latitude or a longitude, or
  *    ends before it begins.
+ *  - @c usearch_status_overflow_k The @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_geospatial_insert(usearch_geospatial_insert_t* arguments);
 
@@ -870,6 +871,7 @@ typedef struct usearch_geospatial_refine_t {
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
  *  - @c usearch_status_unsupported_k An Apple GPU handle, which no basic tower serves.
  *  - @c usearch_status_contended_k An insertion or another refinement holds the handle.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_geospatial_refine(usearch_geospatial_refine_t* arguments);
 
@@ -1022,6 +1024,7 @@ typedef struct usearch_geospatial_search_t {
  *  - @c usearch_status_unknown_kind_k A @c relation or @c traversal this build does not know.
  *  - @c usearch_status_unsupported_k A @c visible relation on a handle without terrain, or a
  *    @c predicate on a VRAM handle.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_geospatial_search(usearch_geospatial_search_t* arguments);
 
@@ -1290,6 +1293,7 @@ typedef struct usearch_geospatial_reshard_t {
  *  - @c usearch_status_contended_k An insertion or refinement in flight on a handle named; nothing
  *    moves.
  *  - @c usearch_status_overflow_k A part passes a target shard's ceiling.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_geospatial_reshard(usearch_geospatial_reshard_t* arguments);
 

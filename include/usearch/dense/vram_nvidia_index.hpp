@@ -452,7 +452,7 @@ struct vram_nvidia_kernels {
 
     /** The bytes an executor's run must hold before a context carved over it can search or multiply
      *  @p rows rows under @p config, writing @c config.count columns per row, one aligned term per
-     *  carve the verb makes. */
+     *  carve the verb makes; zero for a walker's slice past 32 bits, which the walk refuses. */
     std::size_t traversal_memory_usage(core_t const& core, std::size_t rows, search_config_t config) const noexcept {
         static_assert(sizeof(dot_t) == sizeof(distance_t));
         if (!core.dimensions() || !core.device_.multiprocessor_count) return 0;
@@ -471,6 +471,7 @@ struct vram_nvidia_kernels {
         // A scan walks no arena, and keeps its matches past the outputs on a fragment boundary; the
         // walks keep as many blocks resident as a search on the same rung, an attend no more.
         bool const scans = config.traversal == traversal_t::scan_k;
+        if (!scans && arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)()) return 0;
         u32_t const resident_blocks = resident_blocks_(vram_kernel_t::search_k, wide ? 0 : candidate_slots);
         std::size_t const arena_warps =
             scans ? 0 : std::size_t {core.walk_blocks_(rows, resident_blocks)} * vram_warps_per_block_k;
@@ -573,6 +574,8 @@ struct vram_nvidia_kernels {
         // A scan walks nothing, so it neither sizes nor zeroes an arena; a search, an indexed
         // search and a multiply keep as many blocks resident on one rung.
         bool const walks = traversal == traversal_t::walk_k;
+        if (walks && arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
+            return {{}, status_code_t::overflow_k};
         u32_t const rung_slots = frontier == frontier_kind_t::wide_arena_k ? 0 : candidate_slots;
         u32_t const resident_blocks = attend_k ? resident_blocks_(vram_dense_kernel_t::attend_k, rung_slots)
                                                : resident_blocks_(vram_kernel_t::search_k, rung_slots);
@@ -948,6 +951,8 @@ struct vram_nvidia_kernels {
         bool const shared = build_scratch_fits(core, scratch_bytes);
         u32_t const blocks = core.device_.multiprocessor_count * resident_blocks_(vram_dense_kernel_t::fold_k, 0);
         fold.arena_shape = gpu_arena_shape(0, 0, shared ? 0u : scratch_bytes);
+        if (fold.arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
+            return status_code_t::overflow_k;
         fold.scratch_bytes_per_warp = shared ? scratch_bytes : 0u;
         fold.arena = context.ensure_arena(std::size_t {blocks} * vram_warps_per_block_k *
                                           fold.arena_shape.slice_bytes<node_id_t>());
@@ -1319,12 +1324,13 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Inserts @p new_rows under @p keys and contiguous IDs claimed from the watermark, growing
-     *  the storage on demand, as the core's @c insert does.
+     *  @brief Inserts @p new_rows under @p keys and contiguous IDs claimed from the watermark,
+     *      growing the storage on demand, as the core's @c insert does.
      *
      *  @par Statuses:
      *  - @c cancelled_k The index keeps it, as @c status says.
-     *  - @c overflow_k The rows pass the ceiling or the reserved range, or @c status keeps it.
+     *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
+     *    bits address, or @c status keeps it.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c uninitialized_k The @c status keeps it.
      *  - @c config_mismatch_k The @p keys are not one per row, the rows are not as wide as the
@@ -1340,7 +1346,7 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Finds the nearest published neighbors of every query row, as the core's @c search does.
+     *  @brief Finds every query row's nearest published neighbors, as the core's @c search does.
      *
      *  @par Statuses:
      *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
@@ -1350,6 +1356,7 @@ struct vram_nvidia_index {
      *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query
      *    rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
                                      nk::matrix_span<distance_t> result_distances, search_config_t config,
@@ -1359,8 +1366,7 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  The batched @c search ranked by a lightning indexer over @p heads, as the core's does. A
-     *  dot verb.
+     *  @brief The core's batched @c search ranked by a lightning indexer over @p heads; a dot verb.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
@@ -1372,6 +1378,7 @@ struct vram_nvidia_index {
      *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query or
      *    head rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
                                      nk::matrix_span<node_id_t> result_ids,
@@ -1384,13 +1391,14 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  One query in, the nearest matches ascending in @c context.results, as the core's @c search
-     *  does.
+     *  @brief One query in, its nearest matches ascending in @c context.results, as the core's
+     *      @c search leaves them.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
      *    device or cannot walk.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
                                      traversal_context_t& context) noexcept {
@@ -1410,7 +1418,7 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Graph products of every left-hand row, as the core's @c multiply keeps them. A dot verb.
+     *  @brief The core's @c multiply: every left-hand row's graph products; a dot verb.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
@@ -1421,6 +1429,7 @@ struct vram_nvidia_index {
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
@@ -1442,6 +1451,7 @@ struct vram_nvidia_index {
      *  - @c shape_mismatch_k The @p head_count is zero or does not divide the rows, or a walk
      *    visited a node with no value row.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     template <typename value_lookup_type_>
     expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
@@ -1459,6 +1469,7 @@ struct vram_nvidia_index {
      *  @par Statuses:
      *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
+     *  - @c overflow_k A restitch warp's slice passes what 32 bits address.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
      */
     expected<refine_plan_t> plan_refine(refine_config_t config, traversal_context_t& context) noexcept {

@@ -983,7 +983,9 @@ USEARCH_EXPORT void usearch_dense_insert(usearch_dense_insert_t* arguments) {
     if (keys.stride && keys.stride < sizeof(usearch_key_t))
         return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key"),
                void();
-    if (rejects_columns(*arguments->index, count, vectors.columns, outcome)) return;
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome) ||
+        rejects_columns(*arguments->index, count, vectors.columns, outcome))
+        return;
     visit_punned(*arguments->index, [&]<vendored_residency_t residency_>(
                                         punned_dense_index<residency_> punned) noexcept {
         nk_dtype_t const source_dtype = rows_dtype_of(vectors.scalar, vectors.columns, outcome);
@@ -1010,7 +1012,8 @@ USEARCH_EXPORT void usearch_dense_refine(usearch_dense_refine_t* arguments) {
     if (submitted<usearch_dense_refine>(arguments)) return;
     call_outcome_t outcome(*arguments);
     reset_refined(*arguments);
-    if (!accepts_plan(*arguments, outcome)) return;
+    if (!accepts_plan(*arguments, outcome) || rejects_expansion_factor(arguments->refine.expansion_factor, outcome))
+        return;
     visit_punned(
         *arguments->index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
             typename punned_dense_index<residency_>::executor_t call_executor;
@@ -1062,7 +1065,9 @@ USEARCH_EXPORT void usearch_dense_search(usearch_dense_search_t* arguments) {
     std::size_t const count = arguments->count, wanted = arguments->wanted;
     if (arguments->stats) *arguments->stats = {};
     *arguments->matches = {};
-    if (rejects_columns(*arguments->index, count, arguments->queries.columns, outcome)) return;
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome, arguments->traversal) ||
+        rejects_columns(*arguments->index, count, arguments->queries.columns, outcome))
+        return;
     predicate_t const predicate = predicate_of(arguments->predicate);
     ranked_hints_view_t hints;
     if (!hints_of_view(arguments->hints, count, hints, outcome)) return;
@@ -1263,7 +1268,9 @@ USEARCH_EXPORT void usearch_dense_reshard(usearch_dense_reshard_t* arguments) {
     if (submitted<usearch_dense_reshard>(arguments)) return;
     call_outcome_t outcome(*arguments);
     reset_refined(*arguments);
-    if (!accepts_plan(*arguments, outcome) || !accepts_reshard_lists(*arguments, outcome)) return;
+    if (!accepts_plan(*arguments, outcome) || !accepts_reshard_lists(*arguments, outcome) ||
+        rejects_expansion_factor(arguments->refine.expansion_factor, outcome))
+        return;
     // A live plan reads its own lists and keeps the table it was opened with.
     usearch_dense_reshard_plan_t const live = arguments->plan ? *arguments->plan : nullptr;
     usearch_dense_index_t const first = live ? nullptr : arguments->sources[0];
@@ -1343,7 +1350,9 @@ USEARCH_EXPORT void usearch_dense_multiply(usearch_dense_multiply_t* arguments) 
     if (arguments->written) *arguments->written = 0;
     if (arguments->required) *arguments->required = 0;
     if (arguments->stats) *arguments->stats = {};
-    if (rejects_columns(*arguments->index, count, arguments->left.columns, outcome)) return;
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome, arguments->traversal) ||
+        rejects_columns(*arguments->index, count, arguments->left.columns, outcome))
+        return;
     predicate_t const predicate = predicate_of(arguments->predicate);
     visit_punned(
         *arguments->index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
@@ -1415,7 +1424,9 @@ USEARCH_EXPORT void usearch_dense_attend(usearch_dense_attend_t* arguments) {
     if (outputs_dtype == nk_dtype_unknown_k) return;
     if (count % head_count)
         return propagate_error(usearch_status_shape_mismatch_k, outcome, "The heads must divide the rows"), void();
-    if (rejects_columns(*arguments->index, count, columns, outcome)) return;
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome, arguments->traversal) ||
+        rejects_columns(*arguments->index, count, columns, outcome))
+        return;
     std::size_t const row_bytes = us::dense::packed_bytes(outputs_dtype, columns);
     util::f32_t const requested_scale = arguments->score_scale;
     predicate_t const predicate = predicate_of(arguments->predicate);
@@ -1476,6 +1487,7 @@ USEARCH_EXPORT void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
     if (arguments->required) *arguments->required = 0;
     if (!arguments->query_offsets && !rows_per_query)
         return propagate_error(usearch_status_shape_mismatch_k, outcome, "Every query needs at least one row"), void();
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome, arguments->traversal)) return;
     predicate_t const predicate = predicate_of(arguments->predicate);
     ranked_hints_view_t hints;
     if (!hints_of_view(arguments->hints, count, hints, outcome)) return;

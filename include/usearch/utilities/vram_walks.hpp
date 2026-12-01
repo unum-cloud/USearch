@@ -10,9 +10,10 @@
 #include <cassert> // `assert` on the candidate slots' contract
 #include <cstddef> // `std::size_t`
 
-#include <bit> // `std::bit_ceil`, `std::bit_width`, `std::countr_zero`
+#include <bit>    // `std::bit_ceil`, `std::bit_width`, `std::countr_zero`
+#include <limits> // `std::numeric_limits`
 
-#include "usearch/utilities/types.hpp" // `vram_widest_candidate_slots_k`, `divide_round_up`
+#include "usearch/utilities/types.hpp" // `vram_widest_candidate_slots_k`, `divide_round_up`, `saturating_add`
 
 namespace unum::usearch::utilities {
 
@@ -37,12 +38,17 @@ struct gpu_arena_shape_t {
     u32_t tail_entries;
     u32_t scratch_bytes;
 
-    /** A multiple of 16, as the kernels' twin rounds it, for a walk over @p node_id_type_ IDs. */
+    /** A multiple of 16, as the kernels' twin rounds it, for a walk over @p node_id_type_ IDs, or
+     *  the largest @c u32_t for a slice past what 32 bits address, which every planner refuses. */
     template <typename node_id_type_>
-    constexpr std::size_t slice_bytes() const noexcept {
-        std::size_t const bytes = visited_slots * gpu_visited_slot_bytes<node_id_type_> +
-                                  tail_entries * gpu_scored_node_bytes<node_id_type_> + scratch_bytes;
-        return (bytes + 15) & ~std::size_t {15};
+    constexpr u32_t slice_bytes() const noexcept {
+        constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
+        u32_t const visited_bytes = saturating_multiply(visited_slots,
+                                                        static_cast<u32_t>(gpu_visited_slot_bytes<node_id_type_>));
+        u32_t const tail_bytes = saturating_multiply(tail_entries,
+                                                     static_cast<u32_t>(gpu_scored_node_bytes<node_id_type_>));
+        u32_t const bytes = saturating_add(saturating_add(visited_bytes, tail_bytes), scratch_bytes);
+        return bytes > saturated_k - 15 ? saturated_k : (bytes + 15) & ~15u;
     }
 };
 
@@ -55,23 +61,28 @@ constexpr u32_t gpu_walk_breadth(u32_t expansion, u32_t count) noexcept { return
  *  re-selecting walk's own node and row. A walk past it re-scores, see
  *  @ref unum::usearch::utilities::vram_visited_set. */
 constexpr u32_t gpu_walk_visits(u32_t candidate_nodes, u32_t connectivity, u32_t lanes) noexcept {
-    return (candidate_nodes + 1) * max_of(connectivity, lanes) + connectivity + 1;
+    return saturating_add(saturating_multiply(saturating_add(candidate_nodes, 1u), max_of(connectivity, lanes)),
+                          saturating_add(connectivity, 1u));
 }
 
 /** Entries an arena frontier's spill tail holds: what @p expansion expansions stage, a row or a
  *  landmark draw each, and a draw per restart, which precedes an expansion. */
 constexpr u32_t gpu_walk_tail_entries(u32_t expansion, u32_t connectivity, u32_t lanes) noexcept {
-    return expansion * (max_of(connectivity, lanes) + lanes);
+    return saturating_multiply(expansion, saturating_add(max_of(connectivity, lanes), lanes));
 }
 
 /** The slice of a walk claiming at most @p visits IDs: the exact visited set, at most half full,
- *  the load its linear probing is designed for, then @p tail_entries of spill tail, rounded to an
- *  even count so the builder scratch past it starts on a 16-byte boundary for either entry width,
- *  then @p scratch_bytes of that scratch. */
+ *  the load its linear probing is designed for, and empty for a slice claiming none, then
+ *  @p tail_entries of spill tail, rounded to an even count so the builder scratch past it starts on
+ *  a 16-byte boundary for either entry width, then @p scratch_bytes of that scratch. A saturated
+ *  count yields a saturated shape, which every planner refuses before it carves. */
 constexpr gpu_arena_shape_t gpu_arena_shape(u32_t visits, u32_t tail_entries, u32_t scratch_bytes) noexcept {
+    constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
+    if (visits > saturated_k / 4 || tail_entries == saturated_k) return {saturated_k, 0, saturated_k, scratch_bytes};
+    u32_t const tail = (tail_entries + 1) & ~1u;
+    if (!visits) return {0, 0, tail, scratch_bytes};
     u32_t const visited_slots = std::bit_ceil(2 * visits);
-    return {visited_slots, 32 - static_cast<u32_t>(std::bit_width(visited_slots - 1)), (tail_entries + 1) & ~1u,
-            scratch_bytes};
+    return {visited_slots, 32 - static_cast<u32_t>(std::bit_width(visited_slots - 1)), tail, scratch_bytes};
 }
 
 /** Rounds @p expansion, never zero, to the register ladder's rungs of 2 to

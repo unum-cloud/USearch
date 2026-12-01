@@ -278,6 +278,7 @@ static void test_dense_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
     expect_gets(index, dense_rows_k);
     expect_self_recall(index, rows, dense_rows_k);
     expect_walk_recall(index, rows, recall_samples_k, dense_expansion_k, 0.9);
+    expect_wide_breadth_refused(index, rows, rows);
     if (cell.residency == usearch_residency_ram_k) expect_repeatable_walks(index, rows, recall_samples_k);
     expect_predicate(index, rows, dense_rows_k);
     expect_hints(index, rows, recall_samples_k, dense_expansion_k,

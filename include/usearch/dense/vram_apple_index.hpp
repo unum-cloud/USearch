@@ -382,9 +382,13 @@ struct vram_apple_index {
      *  while walking, then the candidate cache, and per cached candidate its score, three ID
      *  spans, its distance and its norms. */
     u32_t build_scratch_bytes_per_warp(u32_t selection_nodes) const noexcept {
-        u32_t const candidate_bytes = static_cast<u32_t>(row_bytes() + gpu_scored_node_bytes<node_id_t> +
-                                                         3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
-        return metal_batch_spans_bytes_k + max_of(static_cast<u32_t>(row_bytes()), selection_nodes * candidate_bytes);
+        // A row past 32 bits saturates here rather than narrowing to its low word.
+        constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
+        if (row_bytes() > saturated_k) return saturated_k;
+        u32_t const row = static_cast<u32_t>(row_bytes());
+        u32_t const candidate_bytes =
+            saturating_add(row, gpu_scored_node_bytes<node_id_t> + 3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
+        return saturating_add(metal_batch_spans_bytes_k, max_of(row, saturating_multiply(selection_nodes, candidate_bytes)));
     }
 
     /** Which frontier a simdgroup's arena slice serves: the register ladder needs only the exact
@@ -397,9 +401,9 @@ struct vram_apple_index {
     gpu_arena_shape_t arena_shape_for(u32_t candidate_nodes, frontier_kind_t frontier_kind,
                                       u32_t walks = 1) const noexcept {
         u32_t const connectivity = static_cast<u32_t>(this->connectivity()), lanes = wave_lanes();
-        u32_t const visits = walks * gpu_walk_visits(candidate_nodes, connectivity, lanes);
+        u32_t const visits = saturating_multiply(walks, gpu_walk_visits(candidate_nodes, connectivity, lanes));
         u32_t const tail = frontier_kind == frontier_kind_t::wide_arena_k
-                               ? walks * gpu_walk_tail_entries(candidate_nodes, connectivity, lanes)
+                               ? saturating_multiply(walks, gpu_walk_tail_entries(candidate_nodes, connectivity, lanes))
                                : 0;
         return gpu_arena_shape(visits, tail, 0);
     }
@@ -411,9 +415,9 @@ struct vram_apple_index {
         std::size_t const simdgroups = std::size_t {device_.multiprocessor_count} *
                                        resident_blocks_(vram_kernel_t::search_k, vram_widest_candidate_slots_k) *
                                        metal_simdgroups_k;
-        return simdgroups * (walk_arena_shape_(0, vram_widest_candidate_slots_k).template slice_bytes<node_id_t>() +
-                             fold_bytes) <=
-               device_.max_buffer_bytes;
+        u32_t const slice_bytes = walk_arena_shape_(0, vram_widest_candidate_slots_k).template slice_bytes<node_id_t>();
+        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return false;
+        return simdgroups * (slice_bytes + fold_bytes) <= device_.max_buffer_bytes;
     }
 
     /** Whether an insert launch fits on this device: every simdgroup the widest register rung's
@@ -423,8 +427,9 @@ struct vram_apple_index {
         std::size_t const simdgroups = std::size_t {device_.multiprocessor_count} *
                                        resident_blocks_(vram_kernel_t::insert_k, vram_widest_candidate_slots_k) *
                                        metal_simdgroups_k;
-        return simdgroups * build_arena_shape_(0, vram_widest_candidate_slots_k, 1).template slice_bytes<node_id_t>() <=
-               device_.max_buffer_bytes;
+        u32_t const slice_bytes = build_arena_shape_(0, vram_widest_candidate_slots_k, 1).template slice_bytes<node_id_t>();
+        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return false;
+        return simdgroups * slice_bytes <= device_.max_buffer_bytes;
     }
 
     /** Bytes this index occupies: its storage and its counters. */
@@ -559,12 +564,14 @@ struct vram_apple_index {
 
     /** The bytes a context grows to before it can insert @p rows rows: its counters, one arena
      *  slice per simdgroup in flight, and the staged rows beside the row an import widens through
-     *  and the back-link chains; zero before the first growth. */
+     *  and the back-link chains; zero before the first growth, and for a slice past what 32 bits
+     *  address, which the insert refuses. */
     std::size_t traversal_memory_usage(std::size_t rows, insert_config_t config = {}) const noexcept {
         if (!geometry_.dimensions || !device_.multiprocessor_count) return 0;
         u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
         u32_t const candidate_slots = candidate_slots_for_(expansion);
         gpu_arena_shape_t const arena_shape = build_arena_shape_(expansion, candidate_slots, 1);
+        if (arena_shape.template slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)()) return 0;
         std::size_t const arena_warps = std::size_t {device_.multiprocessor_count} *
                                         resident_blocks_(vram_kernel_t::insert_k, candidate_slots) * metal_simdgroups_k;
         return counters_bytes_k + arena_warps * arena_shape.template slice_bytes<node_id_t>() + rows * row_bytes() +
@@ -587,10 +594,12 @@ struct vram_apple_index {
     };
 
     /**
-     *  Inserts @p new_rows under @p keys and the contiguous IDs claimed from the watermark, growing
-     *  the storage on demand, waits for the device, files the keys, publishes the rows, and reports
-     *  telemetry. One batch or load holds the claim word at a time, so another one in flight, or a
-     *  closed word, answers @c contended_k.
+     *  @brief Inserts @p new_rows under @p keys and the contiguous IDs claimed from the watermark,
+     *      growing the storage on demand.
+     *
+     *  Waits for the device, files the keys, publishes the rows and reports telemetry. One batch
+     *  or load holds the claim word at a time, so another one in flight, or a closed word, answers
+     *  @c contended_k.
      *
      *  @par Statuses:
      *  - @c cancelled_k The index keeps it, as @c status says.
@@ -598,7 +607,7 @@ struct vram_apple_index {
      *    index, @p assigned_ids are not one per row, @p context rides another device or cannot
      *    walk, or @c status keeps it.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @c status keeps it.
-     *  - @c overflow_k The rows pass the ceiling.
+     *  - @c overflow_k The rows pass the ceiling, or a walker's slice what 32 bits address.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      */
     expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t assigned_ids,
@@ -645,7 +654,8 @@ struct vram_apple_index {
 
     /** The bytes a context grows to before it can search or multiply @p rows rows under @p config,
      *  writing @c config.count columns per row: its counters, one arena slice per simdgroup in
-     *  flight, and the staged rows beside their outputs. */
+     *  flight, and the staged rows beside their outputs; zero for a slice past what 32 bits
+     *  address, which the walk refuses. */
     std::size_t traversal_memory_usage(std::size_t rows, search_config_t config) const noexcept {
         if (!geometry_.dimensions || !device_.multiprocessor_count) return 0;
         // Search widens the candidates to cover its count while multiply walks the bare factor, so
@@ -653,11 +663,12 @@ struct vram_apple_index {
         u32_t const expansion = max_of<u32_t>(gpu_walk_breadth(config.expansion_factor, config.count),
                                               non_zero_expansion_factor(config));
         u32_t const candidate_slots = candidate_slots_for_(expansion);
+        u32_t const slice_bytes = walk_arena_shape_(expansion, candidate_slots).template slice_bytes<node_id_t>();
+        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return 0;
         std::size_t const arena_warps = std::size_t {walk_blocks_(
                                             rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots))} *
                                         metal_simdgroups_k;
-        return counters_bytes_k +
-               arena_warps * walk_arena_shape_(expansion, candidate_slots).template slice_bytes<node_id_t>() +
+        return counters_bytes_k + arena_warps * slice_bytes +
                rows * (row_bytes() + config.count * (sizeof(node_id_t) + sizeof(distance_t)) + sizeof(u32_t)) +
                widened_bytes_();
     }
@@ -666,12 +677,14 @@ struct vram_apple_index {
      *  the heads and their weights. */
     std::size_t traversal_memory_usage(std::size_t rows, search_config_t config,
                                        indexer_heads<scalar_t> const& heads) const noexcept {
-        return traversal_memory_usage(rows, config) + heads.heads.extent(0) * (row_bytes() + sizeof(f32_t));
+        std::size_t const walk_bytes = traversal_memory_usage(rows, config);
+        if (!walk_bytes) return 0;
+        return walk_bytes + heads.heads.extent(0) * (row_bytes() + sizeof(f32_t));
     }
 
     /**
-     *  The nearest published neighbors of every query row, ascending, with sentinel IDs past the
-     *  live matches.
+     *  @brief The nearest published neighbors of every query row, ascending, with sentinel IDs past
+     *      the live matches.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The outputs hold other than one row per query or fewer than
@@ -680,6 +693,7 @@ struct vram_apple_index {
      *  - @c unsupported_k A scan is asked, which this vendor has none of.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
                                      nk::matrix_span<distance_t> result_distances, search_config_t config,
@@ -688,8 +702,7 @@ struct vram_apple_index {
     }
 
     /**
-     *  The batched @c search ranked by a lightning indexer; a dot verb, refusing every other
-     *  metric.
+     *  @brief The batched @c search ranked by a lightning indexer, which only dot serves.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
@@ -699,6 +712,7 @@ struct vram_apple_index {
      *  - @c unsupported_k A scan is asked, which this vendor has none of.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
                                      nk::matrix_span<node_id_t> result_ids,
@@ -711,12 +725,13 @@ struct vram_apple_index {
     }
 
     /**
-     *  One query in, the nearest matches ascending in @c context.results.
+     *  @brief One query in, the nearest matches ascending in @c context.results.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
      *    device or cannot walk.
      *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
                                      traversal_context_t& context) noexcept {
@@ -737,8 +752,8 @@ struct vram_apple_index {
     }
 
     /**
-     *  Graph products of every left-hand row: each keeps the pairs its walk scored, until its
-     *  output row fills.
+     *  @brief Graph products of every left-hand row: each keeps the pairs its walk scored, until
+     *      its output row fills.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
@@ -746,6 +761,7 @@ struct vram_apple_index {
      *    rides another device or cannot walk.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
@@ -2292,10 +2308,17 @@ struct vram_apple_index {
         if (status_t const refusal = rows_refusal_(new_rows); failed(refusal)) return {{}, refusal};
 
         // Growth relocates the storage, so it runs under the hold a reserve takes too, and the
-        // first one builds the pipelines every size below reads.
+        // first one builds the pipelines every size below reads. Every inserting simdgroup owns an
+        // arena slice for its exact visited set and its scratch, refused before anything grows.
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        u32_t candidate_slots = 0;
         {
             batch_lock_t batch {batch_};
             if (status_t const bound = bind_(); failed(bound)) return {{}, bound};
+            candidate_slots = candidate_slots_for_(expansion);
+            if (build_arena_shape_(expansion, candidate_slots, 1).template slice_bytes<node_id_t>() ==
+                (std::numeric_limits<u32_t>::max)())
+                return {{}, status_code_t::overflow_k};
             if (status_t const grown = grow_nodes_(first_id + rows); failed(grown)) return {{}, grown};
         }
         // The growth covered the keys, and the claim makes this thread the map's one writer.
@@ -2316,9 +2339,6 @@ struct vram_apple_index {
         std::memset(context.staging_.host + links_offset, 0xFF, (first_id + rows) * sizeof(u32_t));
         std::memset(context.staging_.host + links_offset + links_bytes_(rows, first_id + rows, 0), 0,
                     waves * sizeof(u32_t));
-        // Every inserting simdgroup owns an arena slice for its exact visited set and its scratch.
-        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
-        u32_t const candidate_slots = candidate_slots_for_(expansion);
         u32_t const blocks = device_.multiprocessor_count * resident_blocks_(vram_kernel_t::insert_k, candidate_slots);
         metal_arguments_t arguments = arguments_();
         if (status_t const sized = shape_arena_(context, arguments, build_arena_shape_(expansion, candidate_slots, 1),
@@ -2418,9 +2438,11 @@ struct vram_apple_index {
 
     /** Sizes @p context 's arena for @p blocks threadgroups of slices shaped @p shape, taking
      *  epochs for @p work walks and zeroing it when fresh or when the epochs wrap, and fills the
-     *  slice shape and the epoch base into @p arguments. */
+     *  slice shape and the epoch base into @p arguments, refusing a slice past 32 bits. */
     status_t shape_arena_(traversal_context_t& context, metal_arguments_t& arguments, gpu_arena_shape_t shape,
                           std::size_t blocks, std::size_t work) noexcept {
+        if (shape.template slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
+            return status_code_t::overflow_k;
         std::size_t const slices = blocks * metal_simdgroups_k;
         bool fresh = false;
         if (status_t const sized = context.ensure_(context.arena_, slices * shape.template slice_bytes<node_id_t>(),
@@ -2434,7 +2456,7 @@ struct vram_apple_index {
         arguments.visited_slots = shape.visited_slots;
         arguments.hash_shift = shape.visited_hash_shift;
         arguments.tail_entries = shape.tail_entries;
-        arguments.slice_bytes = static_cast<u32_t>(shape.template slice_bytes<node_id_t>());
+        arguments.slice_bytes = shape.template slice_bytes<node_id_t>();
         arguments.epoch_base = static_cast<u32_t>(context.epoch_floor_);
         context.epoch_floor_ += work;
         return status_code_t::success_k;

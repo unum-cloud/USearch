@@ -154,6 +154,7 @@ static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t g
     if (!check_built(cell, index, sequences.view(), sizes.sequences)) return;
     expect_gets(index, sizes.sequences);
     expect_walk_recall(index, queries, recall_samples_k, sequence_expansion_k, 0.8);
+    expect_wide_breadth_refused(index, sequences.view(), queries);
     expect_refined(index, queries, recall_samples_k, sequence_expansion_k, usearch_status_success_k);
     expect_health(index, sizes.sequences);
     expect_cursor(index, sizes.sequences);

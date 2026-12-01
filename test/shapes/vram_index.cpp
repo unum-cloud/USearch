@@ -188,7 +188,8 @@ using cell_vendor_t = apple_cells_t;
  *      of @p kernel alike.
  *
  *  Every match the GPU reports must hold the pair's serial distance, ascending, and the GPU's
- *  recall at ten must reach the RAM index's at the same breadth, give or take a twentieth.
+ *  recall at ten must reach the RAM index's at the same breadth, give or take a twentieth. A search
+ *  at a breadth of 2²⁷, whose slice passes what 32 bits address, is refused.
  */
 template <typename scalar_type_, typename vram_index_type_>
 static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& executor, nk_kernel_kind_t kernel,
@@ -331,6 +332,11 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             vram_index.search({tape.data(), query_offsets}, ids.span(), distances.span(), search_config, context)
                 .status,
             status_code_t::success_k);
+    if (held())
+        expect_equal(
+            vram_index.search({tape.data(), query_offsets}, ids.span(), distances.span(), {1u << 27, wanted_k}, context)
+                .status,
+            status_code_t::overflow_k);
     std::size_t vram_matched = 0;
     error_stats_t distance_errors;
     for (std::size_t query = 0; query != recall_samples_k && held(); ++query) {

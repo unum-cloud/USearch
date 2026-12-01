@@ -147,6 +147,7 @@ static void test_geospatial_behaviors(sweep_cell_t const& cell, util::u64_t seed
     if (!check_built(cell, index, points.data(), geospatial_entries_k)) return;
     expect_gets(index, geospatial_entries_k);
     expect_walk_recall(index, queries, recall_samples_k, geospatial_expansion_k, 0.8);
+    expect_wide_breadth_refused(index, points.data(), queries);
     expect_refined(index, queries, recall_samples_k, geospatial_expansion_k, usearch_status_success_k);
     expect_within(index, queries);
     expect_health(index, geospatial_entries_k);

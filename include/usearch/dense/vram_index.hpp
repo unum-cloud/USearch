@@ -706,7 +706,7 @@ struct vram_shard_core {
     u32_t build_scratch_bytes_per_warp(u32_t selection_nodes) const noexcept {
         u32_t const candidate_bytes = static_cast<u32_t>(row_bytes() + gpu_scored_node_bytes<node_id_t> +
                                                          3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
-        return max_of(static_cast<u32_t>(row_bytes()), selection_nodes * candidate_bytes);
+        return max_of(static_cast<u32_t>(row_bytes()), saturating_multiply(selection_nodes, candidate_bytes));
     }
 
     /** The serialized extents: published nodes x logical dimensions & connectivity - the fragment
@@ -819,9 +819,9 @@ struct vram_shard_core {
     gpu_arena_shape_t arena_shape_for(u32_t candidate_nodes, frontier_kind_t frontier_kind,
                                       u32_t walks = 1) const noexcept {
         u32_t const connectivity = static_cast<u32_t>(this->connectivity()), lanes = kernels_type_::wave_lanes();
-        u32_t const visits = walks * gpu_walk_visits(candidate_nodes, connectivity, lanes);
+        u32_t const visits = saturating_multiply(walks, gpu_walk_visits(candidate_nodes, connectivity, lanes));
         u32_t const tail = frontier_kind == frontier_kind_t::wide_arena_k
-                               ? walks * gpu_walk_tail_entries(candidate_nodes, connectivity, lanes)
+                               ? saturating_multiply(walks, gpu_walk_tail_entries(candidate_nodes, connectivity, lanes))
                                : 0;
         return gpu_arena_shape(visits, tail, 0);
     }
@@ -895,7 +895,7 @@ struct vram_shard_core {
 
     /** The bytes an executor's run must hold before a context carved over it can insert @p rows
      *  rows, one aligned term per carve the verb makes; zero before the first growth binds the
-     *  device. */
+     *  device, and for a warp's slice past what 32 bits address, which the insert refuses. */
     std::size_t traversal_memory_usage(std::size_t rows, insert_config_t config = {}) const noexcept {
         if (!dimensions() || !device_.multiprocessor_count) return 0;
         auto aligned = [](std::size_t bytes) noexcept {
@@ -904,6 +904,7 @@ struct vram_shard_core {
         u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
         u32_t const candidate_slots = candidate_slots_for_(expansion);
         gpu_arena_shape_t const arena_shape = build_arena_shape_(expansion, candidate_slots, 1);
+        if (arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)()) return 0;
         std::size_t const arena_warps = device_.multiprocessor_count *
                                         kernels_type_::resident_blocks_(vram_kernel_t::insert_k, candidate_slots) *
                                         vram_warps_per_block_k;
@@ -974,7 +975,8 @@ struct vram_shard_core {
      *
      *  @par Statuses:
      *  - @c cancelled_k The index keeps it, as @ref status says.
-     *  - @c overflow_k The rows pass the ceiling or the reserved range, or @ref status keeps it.
+     *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
+     *    bits address, or @ref status keeps it.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c uninitialized_k The @ref status keeps it.
      *  - @c config_mismatch_k The @p keys are not one per row, the rows are not as wide as the
@@ -1035,9 +1037,11 @@ struct vram_shard_core {
                                        indexer_heads<scalar_t> const& heads) const noexcept {
         // The heads share the staging carve, and aligning their bytes apart can only overestimate
         // it.
+        // A walk its planner refuses needs nothing, and the heads ride with no walk.
+        std::size_t const walk_bytes = kernels_.traversal_memory_usage(*this, rows, config);
+        if (!walk_bytes) return 0;
         std::size_t const heads_bytes = heads.heads.extent(0) * (row_bytes() + sizeof(f32_t));
-        return kernels_.traversal_memory_usage(*this, rows, config) +
-               divide_round_up<std::size_t>(heads_bytes, default_alignment_k) * default_alignment_k;
+        return walk_bytes + divide_round_up<std::size_t>(heads_bytes, default_alignment_k) * default_alignment_k;
     }
 
     /** The bytes an attend over @p rows rows needs, one walk per @p head_count of them: the walks'
@@ -1050,8 +1054,9 @@ struct vram_shard_core {
                                                shards * (dimensions() * sizeof(f32_t) + sizeof(softmax_state_t)) +
                                                dimensions() * sizeof(f64_t)) +
                                        import_bytes_(rows, nk_f64_k);
-        return kernels_.traversal_memory_usage(*this, head_count ? rows / head_count : rows, config) +
-               divide_round_up<std::size_t>(rows_bytes, default_alignment_k) * default_alignment_k;
+        std::size_t const walk_bytes = kernels_.traversal_memory_usage(*this, head_count ? rows / head_count : rows, config);
+        if (!walk_bytes) return 0;
+        return walk_bytes + divide_round_up<std::size_t>(rows_bytes, default_alignment_k) * default_alignment_k;
     }
 
     /**
@@ -1079,6 +1084,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query
      *    rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
                                      nk::matrix_span<distance_t> result_distances, search_config_t config,
@@ -1088,9 +1094,12 @@ struct vram_shard_core {
                        queries.rows, context, completion);
     }
 
-    /** The batched @c search ranked by a lightning indexer: a node's distance is 1 − Σₕ wₕ ·
-     *  ReLU(qₕ · k) over the @p heads of its query, which must match the queries in count and the
-     *  index in dimensions, while the walk navigates by @p queries. A dot verb.
+    /**
+     *  @brief The batched @c search ranked by a lightning indexer; a dot verb.
+     *
+     *  A node's distance is 1 − Σₕ wₕ · ReLU(qₕ · k) over the @p heads of its query,
+     *  which must match the queries in count and the index in dimensions, while its walk
+     *  navigates by the @p queries.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
@@ -1102,6 +1111,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query or
      *    head rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
                                      nk::matrix_span<node_id_t> result_ids,
@@ -1117,14 +1127,15 @@ struct vram_shard_core {
     }
 
     /**
-     *  One query in, the nearest matches ascending in @c context.results - the correctness path; a
-     *  one-query grid never fills the machine, the batched overload does.
+     *  @brief One query in, the nearest matches ascending in @c context.results - the correctness
+     *      path; a one-query grid never fills the machine, the batched overload does.
      *
      *  @par Statuses:
      *  - @c unsupported_k A scan is asked of the vendor that has none.
      *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
      *    device or cannot walk.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
                                      traversal_context_t& context) noexcept {
@@ -1171,6 +1182,7 @@ struct vram_shard_core {
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
@@ -1223,6 +1235,7 @@ struct vram_shard_core {
      *  - @c shape_mismatch_k The @p head_count is zero or does not divide the rows, or a walk
      *    visited a node with no value row.
      *  - @c uninitialized_k The index never grew.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     template <typename value_lookup_type_>
     expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
@@ -1872,6 +1885,7 @@ struct vram_shard_core {
      *  @par Statuses:
      *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
+     *  - @c overflow_k A restitch warp's slice passes what 32 bits address.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
      */
     expected<refine_plan_t> plan_refine(refine_config_t config, traversal_context_t& context) noexcept {
@@ -2248,7 +2262,7 @@ struct vram_shard_core {
      *  published now under @p config: the context's counters, the round's columns and the restitch
      *  arena, then a split's partition scratch and its targets' rounds past two @p targets. */
     std::size_t traversal_memory_usage(refine_config_t config, std::size_t targets = 0) const noexcept {
-        if (!dimensions() || !device_.multiprocessor_count) return 0;
+        if (!dimensions() || !device_.multiprocessor_count || restitch_saturates_()) return 0;
         auto aligned = [](std::size_t bytes) noexcept { return round_up_to_multiple(bytes, default_alignment_k); };
         std::size_t const entries = targets > 1 ? divide_round_up<std::size_t>(size(), targets) : size();
         round_shape_t const shape = round_shape_(entries, config.cache_bytes);
@@ -2971,6 +2985,14 @@ struct vram_shard_core {
         // grower, and a rejected grid publishes nothing, so the caller un-claims it exactly.
         std::size_t const total_nodes = first_id + rows, picks = rows * connectivity();
         if (status_t const grown = grow_nodes_(total_nodes, stream); failed(grown)) return {{}, grown};
+        // Every inserting warp owns an arena slice for its exact visited set, refused before any
+        // copy reads the caller's rows.
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        u32_t const candidate_slots = candidate_slots_for_(expansion);
+        u32_t const selection_nodes = walk_selection_nodes_(expansion, candidate_slots);
+        gpu_arena_shape_t const arena_shape = build_arena_shape_(expansion, candidate_slots, 1);
+        if (arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
+            return {{}, {status_code_t::overflow_k, "An inserting warp's slice passes 32 bits"}};
         // The keys ride the launch's stream ahead of the rows they name.
         for (std::size_t row = 0; row != rows; ++row) keyed_.assign(first_id + static_cast<node_id_t>(row), keys[row]);
         if (status_t const uploaded = upload_keys_({first_id, total_nodes}, stream); failed(uploaded))
@@ -2994,11 +3016,6 @@ struct vram_shard_core {
             failed(imported))
             return {{}, imported};
 
-        // Every inserting warp owns an arena slice for its exact visited set.
-        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
-        u32_t const candidate_slots = candidate_slots_for_(expansion);
-        u32_t const selection_nodes = walk_selection_nodes_(expansion, candidate_slots);
-        gpu_arena_shape_t const arena_shape = build_arena_shape_(expansion, candidate_slots, 1);
         std::size_t const arena_warps = device_.multiprocessor_count *
                                         kernels_type_::resident_blocks_(vram_kernel_t::insert_k, candidate_slots) *
                                         vram_warps_per_block_k;
@@ -3287,12 +3304,20 @@ struct vram_shard_core {
     }
 
     /** Bytes the restitch warps' arena takes: their selection scratch, where shared memory cannot
-     *  fit it, and none otherwise. */
+     *  fit it, and none otherwise; the largest @c u32_t per warp when that scratch passes 32 bits. */
     std::size_t restitch_arena_bytes_() const noexcept {
         u32_t const scratch_bytes = build_scratch_bytes_per_warp(reselection_nodes_());
         if (kernels_.build_scratch_fits(*this, scratch_bytes)) return 0;
         return std::size_t {restitch_blocks_()} * vram_warps_per_block_k *
                gpu_arena_shape(0, 0, scratch_bytes).template slice_bytes<node_id_t>();
+    }
+
+    /** Whether a restitch warp's scratch passes the 32 bits a kernel addresses its slice in. */
+    bool restitch_saturates_() const noexcept {
+        u32_t const scratch_bytes = build_scratch_bytes_per_warp(reselection_nodes_());
+        return !kernels_.build_scratch_fits(*this, scratch_bytes) &&
+               gpu_arena_shape(0, 0, scratch_bytes).template slice_bytes<node_id_t>() ==
+                   (std::numeric_limits<u32_t>::max)();
     }
 
     /** Bytes a round's device scratch and its page-locked mirrors take. */
@@ -3411,6 +3436,12 @@ struct vram_shard_core {
      *  every phase adds to it. */
     status_t carve_round_(refine_plan_t& plan, traversal_context_t& context, std::size_t entries,
                           std::size_t cache_bytes, std::size_t pinned_floor) noexcept {
+        // A restitch warp's scratch past 32 bits is refused before anything is carved.
+        u32_t const scratch_bytes = build_scratch_bytes_per_warp(reselection_nodes_());
+        bool const scratch_shared = kernels_.build_scratch_fits(*this, scratch_bytes);
+        gpu_arena_shape_t const restitch_arena_shape = gpu_arena_shape(0, 0, scratch_shared ? 0u : scratch_bytes);
+        if (restitch_arena_shape.template slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
+            return status_code_t::overflow_k;
         round_shape_t const shape = round_shape_(entries, cache_bytes);
         if (status_t const carved = carve_health_(plan.health, context, shape); failed(carved)) return carved;
         plan.shape_ = shape;
@@ -3422,15 +3453,13 @@ struct vram_shard_core {
         // A restitch warp keeps its selection scratch in the block's shared memory when it fits,
         // aliasing the neighborhood's staged rows, which the scoring is done with by then.
         std::size_t const staged_row = staged_row_bytes_();
-        u32_t const scratch_bytes = build_scratch_bytes_per_warp(reselection_nodes_());
-        bool const scratch_shared = kernels_.build_scratch_fits(*this, scratch_bytes);
         std::size_t const warps_scratch = scratch_shared ? std::size_t {vram_warps_per_block_k} * scratch_bytes : 0;
         std::size_t const mates_bytes = kernels_type_::mates_shared_bytes_(shape.capacity * staged_row);
         bool const staged = kernels_.round_scratch_fits(*this, max_of(mates_bytes, warps_scratch));
         plan.restitch_staged_bytes_ = staged ? static_cast<u32_t>(mates_bytes) : 0u;
         plan.restitch_shared_bytes_ = static_cast<u32_t>(
             max_of<std::size_t>(plan.restitch_staged_bytes_, warps_scratch));
-        plan.restitch_arena_shape_ = gpu_arena_shape(0, 0, scratch_shared ? 0u : scratch_bytes);
+        plan.restitch_arena_shape_ = restitch_arena_shape;
         std::size_t const gather_staged = kernels_type_::gather_shared_bytes_(shape.hubs_per_draw * staged_row);
         plan.gather_staged_bytes_ = kernels_.round_scratch_fits(*this, gather_staged)
                                         ? static_cast<u32_t>(gather_staged)

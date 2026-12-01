@@ -903,6 +903,7 @@ typedef struct usearch_dense_insert_t {
  *  - @c usearch_status_unsupported_k The handle is a loaded NVMe one.
  *  - @c usearch_status_contended_k A refinement, reshard or clear holds the handle, or on
  *    VRAM a save or another insertion does; nothing is inserted.
+ *  - @c usearch_status_overflow_k The @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_insert(usearch_dense_insert_t* arguments);
 
@@ -1038,6 +1039,7 @@ typedef struct usearch_dense_refine_t {
  *    earlier overflow.
  *  - @c usearch_status_unsupported_k or @c usearch_status_unsupported_layout_k A VRAM handle
  *    keeps such an earlier failure.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_refine(usearch_dense_refine_t* arguments);
 
@@ -1230,6 +1232,7 @@ typedef struct usearch_dense_search_t {
  *    @c hints on any VRAM handle, or @c hints on an NVMe view holding no key table.
  *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
  *  - @c usearch_status_shape_mismatch_k A hinted query counts more keys than the hints' columns.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_search(usearch_dense_search_t* arguments);
 
@@ -1465,6 +1468,7 @@ typedef struct usearch_dense_reshard_t {
  *    one; nothing moves.
  *  - @c usearch_status_overflow_k A part passes a target's capacity or its node IDs, or on NVMe
  *    holds too few entries to give every target one.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_reshard(usearch_dense_reshard_t* arguments);
 
@@ -2110,6 +2114,7 @@ typedef struct usearch_dense_multiply_t {
  *  @par Statuses:
  *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A scan, or a @c predicate on a VRAM handle.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_multiply(usearch_dense_multiply_t* arguments);
 
@@ -2269,6 +2274,7 @@ typedef struct usearch_dense_attend_t {
  *    a NULL row.
  *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A scan, or a @c predicate on a VRAM handle.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_attend(usearch_dense_attend_t* arguments);
 
@@ -2388,6 +2394,7 @@ typedef struct usearch_dense_maxsim_t {
  *    or any walk when the view allows no key scans either.
  *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
  *  - @c usearch_status_shape_mismatch_k A hinted query counts more keys than the hints' columns.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments);
 

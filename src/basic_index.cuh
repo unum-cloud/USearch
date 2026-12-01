@@ -550,7 +550,8 @@ void basic_refine(arguments_type_* arguments) noexcept {
     if (submitted<verb_>(arguments)) return;
     call_outcome_t outcome(*arguments);
     reset_refined(*arguments);
-    if (!accepts_plan(*arguments, outcome)) return;
+    if (!accepts_plan(*arguments, outcome) || rejects_expansion_factor(arguments->refine.expansion_factor, outcome))
+        return;
     visit_basic(*arguments->index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         typename punned_type_::executor_t call_executor;
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments->executor, call_executor,
@@ -577,7 +578,9 @@ void basic_reshard(arguments_type_* arguments) noexcept {
     if (submitted<verb_>(arguments)) return;
     call_outcome_t outcome(*arguments);
     reset_refined(*arguments);
-    if (!accepts_plan(*arguments, outcome) || !accepts_reshard_lists(*arguments, outcome)) return;
+    if (!accepts_plan(*arguments, outcome) || !accepts_reshard_lists(*arguments, outcome) ||
+        rejects_expansion_factor(arguments->refine.expansion_factor, outcome))
+        return;
     // A live plan reads its own lists and keeps the table it was opened with.
     auto const live = arguments->plan ? *arguments->plan : nullptr;
     handle_type_ const* const first = live ? nullptr : arguments->sources[0];
@@ -670,7 +673,8 @@ void basic_insert(arguments_type_* arguments) noexcept {
     if (arguments->keys.stride && arguments->keys.stride < sizeof(usearch_key_t))
         return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key"),
                void();
-    if (!traits_t::accepts(*arguments, outcome)) return;
+    if (!traits_t::accepts(*arguments, outcome) || rejects_expansion_factor(arguments->expansion_factor, outcome))
+        return;
     visit_basic(*arguments->index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         typename punned_type_::executor_t call_executor;
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments->executor, call_executor,
@@ -693,6 +697,7 @@ void basic_search(arguments_type_* arguments) noexcept {
     std::size_t const count = arguments->count, wanted = arguments->wanted;
     if (arguments->stats) *arguments->stats = {};
     *arguments->matches = {};
+    if (rejects_expansion_factor(arguments->expansion_factor, outcome, arguments->traversal)) return;
     visit_basic(*arguments->index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         arena_residency_t const residency = punned.verbs.residency(punned.variant);
         if (!accepts_traversal(residency, arguments->traversal, arguments->predicate, outcome)) return;

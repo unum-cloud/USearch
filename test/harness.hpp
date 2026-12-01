@@ -1664,6 +1664,29 @@ void expect_walk_recall(handle<verbs_type_>& index, typename verbs_type_::querie
     expect_true(recall >= floor, "recall at ten {:.3f} under the floor {:.3f}", recall, floor);
 }
 
+/** A walk breadth past 32 bits refuses with @c overflow_k before it narrows: inserting the next
+ *  entry of @p inputs leaves the size as it was, and walking the first of @p queries ranks nothing,
+ *  while an exact scan reads no breadth and runs. */
+template <typename verbs_type_>
+void expect_wide_breadth_refused(handle<verbs_type_>& index, typename verbs_type_::values_t inputs,
+                                 typename verbs_type_::queries_t queries) {
+    if constexpr (sizeof(std::size_t) > sizeof(util::u32_t)) {
+        constexpr std::size_t breadth_k = std::size_t {1} << 32;
+        std::size_t const size = describe(index).size;
+        usearch_traversal_stats_t stats {};
+        usearch_outcome_t const inserted = insert_entries(index, inputs, 1, size, cell_batch_k, breadth_k, stats);
+        expect_true(inserted.status == usearch_status_overflow_k);
+        expect_true(describe(index).size == size);
+        copied_matches_t found;
+        usearch_outcome_t const walked = search_queries(index, queries, 1, cell_batch_k, cell_wanted_k, breadth_k,
+                                                        usearch_traversal_walk_k, stats, found);
+        expect_true(walked.status == usearch_status_overflow_k);
+        usearch_outcome_t const scanned = search_queries(index, queries, 1, cell_batch_k, cell_wanted_k, breadth_k,
+                                                         usearch_traversal_scan_k, stats, found);
+        expect_true(scanned.status != usearch_status_overflow_k);
+    }
+}
+
 /** The first @p count queries' first matches hint a second search of them, which answers
  *  @p accepted: on success a key no entry holds is counted once per query, and each query ranks at
  *  least as near as its hint. */

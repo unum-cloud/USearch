@@ -193,6 +193,7 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
 
     if (!check_built(cell, index, shapes.view(), sizes.shapes)) return {};
     expect_walk_recall(index, queries, recall_samples_k, shapes_expansion_k, 0.8);
+    expect_wide_breadth_refused(index, shapes.view(), queries);
     // An NVMe cell builds in RAM and views its checkpoint only once saved, so it walks hinted.
     expect_hints(index, queries, recall_samples_k, shapes_expansion_k,
                  index.residency == usearch_residency_ram_k ? usearch_status_success_k : usearch_status_unsupported_k);

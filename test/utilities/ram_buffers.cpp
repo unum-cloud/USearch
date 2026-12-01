@@ -6,7 +6,8 @@
  *      @c sorted_buffer, and @c growing_hash_set - and the @c ram_sorts.hpp @c radix_group.
  *
  *  The containers' four-wide and larger-N batch overloads are covered, plus @c insert_many and @c pop_many
- *  on the heap. Eight threads race the first-failure latch of @c types.hpp.
+ *  on the heap. Eight threads race the first-failure latch of @c types.hpp, and its saturating
+ *  helpers stick at the largest @c u32_t.
  *
  *  Mirrors the structure of @c test/dense_metric.hpp:
  *
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>        // `std::numeric_limits` - the saturating helpers' ceiling
 #include <memory>        // `std::allocator` - every container names its allocator
 #include <unordered_set> // The reference oracle of the hash-set growth-parity audit
 #include <vector>
@@ -34,6 +36,7 @@
 #include "usearch/utilities/ram_buffers.hpp"
 #include "usearch/utilities/ram_sorts.hpp"
 #include "usearch/utilities/ram_tables.hpp"
+#include "usearch/utilities/vram_walks.hpp" // `gpu_walk_visits`, `gpu_arena_shape` - the saturated slices
 
 #include "harness.hpp"
 
@@ -542,6 +545,33 @@ void test_keep_first_failure_pairs() noexcept {
     }
 }
 
+/** Sums and products past the largest @c u32_t stick at it, while those up to it stay exact. */
+void test_saturating_sizes() noexcept {
+    constexpr util::u32_t max_k = (std::numeric_limits<util::u32_t>::max)();
+    expect_equal(util::saturating_add(max_k, 1u), max_k);
+    expect_equal(util::saturating_add(max_k - 1, 1u), max_k);
+    expect_equal(util::saturating_add(0u, 0u), 0u);
+    expect_equal(util::saturating_multiply(max_k, 2u), max_k);
+    expect_equal(util::saturating_multiply(1u << 16, 1u << 16), max_k);
+    expect_equal(util::saturating_multiply(0xFFFFu, 0xFFFFu), 0xFFFE0001u);
+    expect_equal(util::saturating_multiply(max_k, 0u), 0u);
+    expect_equal(util::saturating_multiply(0u, 0u), 0u);
+    // The walk sizes saturate where they used to wrap, and a saturated shape answers a saturated slice.
+    expect_equal(util::gpu_walk_visits(1u << 27, 32u, 32u), max_k);
+    expect_equal(util::gpu_walk_tail_entries(1u << 27, 32u, 32u), max_k);
+    expect_equal(util::gpu_arena_shape(max_k / 4 + 1u, 0u, 0u).slice_bytes<util::u32_t>(), max_k);
+    expect_equal(util::gpu_arena_shape(0u, max_k, 0u).slice_bytes<util::u32_t>(), max_k);
+    // A slice claiming no IDs keeps no visited set, so a scratch-only slice is its scratch alone.
+    util::gpu_arena_shape_t const empty = util::gpu_arena_shape(0u, 0u, 32u);
+    expect_equal(empty.visited_slots, 0u);
+    expect_equal(empty.visited_hash_shift, 0u);
+    expect_equal(empty.slice_bytes<util::u32_t>(), 32u);
+    // The largest slice is the last whole 16-byte word, and one byte more saturates.
+    constexpr util::u32_t largest_slice_k = max_k & ~15u;
+    expect_equal(util::gpu_arena_shape(0u, 0u, largest_slice_k).slice_bytes<util::u32_t>(), largest_slice_k);
+    expect_equal(util::gpu_arena_shape(0u, 0u, largest_slice_k + 1u).slice_bytes<util::u32_t>(), max_k);
+}
+
 void run_ram_buffers_cases() {
     util::u64_t const seed = test_run.settings.seed;
     run_test_case("test_sorted_buffer_single_element", test_sorted_buffer_single_element);
@@ -603,6 +633,7 @@ void run_ram_buffers_cases() {
     run_test_case("test_chunked_column", test_chunked_column);
     run_test_case("test_expand_entries_forward", test_expand_entries_forward);
     run_test_case("test_keep_first_failure_pairs", test_keep_first_failure_pairs);
+    run_test_case("test_saturating_sizes", test_saturating_sizes);
 }
 
 } // namespace unum::usearch::test::utilities

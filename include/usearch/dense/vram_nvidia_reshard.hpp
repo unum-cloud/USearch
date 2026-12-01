@@ -462,13 +462,19 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
                 if (failed(cuda_vendor_t::select(index.api(), device))) return status_code_t::device_k;
                 // The member's searches by the bin's other rows, then the fold's slices, if shared
                 // memory cannot hold them.
+                // A search or a fold slice past 32 bits is refused before any arena is reserved.
+                std::size_t const search_bytes =
+                    index.traversal_memory_usage(min_of(vram_indexes_t::window_rows_k, rows), search);
+                u32_t const fold_slice_bytes =
+                    gpu_arena_shape(0, 0, index.build_scratch_bytes_per_warp(index.core().reselection_nodes_()))
+                        .template slice_bytes<node_id_t>();
+                if (!search_bytes || fold_slice_bytes == (std::numeric_limits<u32_t>::max)())
+                    return status_code_t::overflow_k;
                 std::size_t const walk_bytes =
-                    index.traversal_memory_usage(min_of(vram_indexes_t::window_rows_k, rows), search) +
+                    search_bytes +
                     std::size_t {index.device_specs().multiprocessor_count} *
                         vram_index_t::kernels_t::resident_blocks_(vram_dense_kernel_t::fold_k, 0) *
-                        vram_warps_per_block_k *
-                        gpu_arena_shape(0, 0, index.build_scratch_bytes_per_warp(index.core().reselection_nodes_()))
-                            .template slice_bytes<node_id_t>() +
+                        vram_warps_per_block_k * fold_slice_bytes +
                     default_alignment_k;
                 typename device_executor_t::stream_t& stream = stream_at_(device_executor, members_[member]);
                 arenas_.push_back_reserved(

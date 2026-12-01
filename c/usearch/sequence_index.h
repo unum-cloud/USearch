@@ -778,6 +778,7 @@ typedef struct usearch_sequence_insert_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is a view.
+ *  - @c usearch_status_overflow_k The @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_sequence_insert(usearch_sequence_insert_t* arguments);
 
@@ -851,6 +852,7 @@ typedef struct usearch_sequence_refine_t {
  *    on another index or executor.
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
  *  - @c usearch_status_contended_k An insertion or another refinement holds the handle.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_sequence_refine(usearch_sequence_refine_t* arguments);
 
@@ -1008,6 +1010,7 @@ typedef struct usearch_sequence_search_t {
  *    a RAM one.
  *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
  *  - @c usearch_status_shape_mismatch_k A hinted query counts more keys than the hints' columns.
+ *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_sequence_search(usearch_sequence_search_t* arguments);
 
@@ -1205,6 +1208,7 @@ typedef struct usearch_sequence_reshard_t {
  *  - @c usearch_status_contended_k An insertion or refinement in flight on a handle named; nothing
  *    moves.
  *  - @c usearch_status_overflow_k A part passes a target shard's ceiling.
+ *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_sequence_reshard(usearch_sequence_reshard_t* arguments);
 

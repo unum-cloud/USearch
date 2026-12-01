@@ -3049,13 +3049,14 @@ struct vram_apple_graph {
     /** Bytes of one walker's scratch over @p selection_nodes candidates, as the walks carve it: the
      *  query span and the pivot span of @p span_bytes each, a simdgroup's three ID spans, then per
      *  candidate its score, its selected and candidate IDs, its kept position and its distance, in
-     *  whole 16-byte words. */
+     *  whole 16-byte words. A count past what @c u32_t holds saturates at its largest value. */
     static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes) noexcept {
         std::size_t const ids_bytes = round_up_to_multiple<std::size_t>(3 * metal_simdgroup_width_k * sizeof(u32_t),
                                                                         16);
         std::size_t const candidate_bytes = gpu_scored_node_bytes<u32_t> + 3 * sizeof(u32_t) + sizeof(f32_t);
-        return static_cast<u32_t>(
-            round_up_to_multiple<std::size_t>(2 * span_bytes + ids_bytes + selection_nodes * candidate_bytes, 16));
+        return static_cast<u32_t>(min_of<std::size_t>(
+            round_up_to_multiple<std::size_t>(std::size_t {2} * span_bytes + ids_bytes + selection_nodes * candidate_bytes, 16),
+            (std::numeric_limits<u32_t>::max)()));
     }
 
     /** The shape of a building pass requesting @p expansion_factor over nodes preparing into
@@ -3121,16 +3122,19 @@ struct vram_apple_graph {
         gpu_arena_shape_t widest = spanless.arena_shape;
         widest.scratch_bytes = build_scratch_bytes_(
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()));
-        return widest.template slice_bytes<u32_t>() + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
-               (std::numeric_limits<u32_t>::max)();
+        u32_t const slice_bytes = widest.template slice_bytes<u32_t>();
+        return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
+               slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+                   (std::numeric_limits<u32_t>::max)() - 15;
     }
 
     /** Whether a search walker's slice under @p config, its two spans over a query prepared into
      *  @p span_bytes included, stays within the 32 bits a kernel addresses a slice in. */
     bool search_fits_(search_config_t config, std::size_t span_bytes) const noexcept {
-        return walk_arena_shape_(config, 0).template slice_bytes<u32_t>() +
-                   round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
-               (std::numeric_limits<u32_t>::max)();
+        u32_t const slice_bytes = walk_arena_shape_(config, 0).template slice_bytes<u32_t>();
+        return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
+               slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
+                   (std::numeric_limits<u32_t>::max)() - 15;
     }
 
     /** The widest span any node of @p tape prepares into for @p role, raising @p longest to the
@@ -3163,7 +3167,7 @@ struct vram_apple_graph {
         arguments.hash_shift = shape.visited_hash_shift;
         arguments.tail_entries = shape.tail_entries;
         arguments.scratch_bytes_per_warp = shape.scratch_bytes;
-        arguments.slice_bytes = static_cast<u32_t>(shape.template slice_bytes<u32_t>());
+        arguments.slice_bytes = shape.template slice_bytes<u32_t>();
         arguments.epoch_base = static_cast<u32_t>(context.epoch_floor_);
         context.epoch_floor_ += work;
         return status_code_t::success_k;

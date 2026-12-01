@@ -17,6 +17,7 @@
 #include <array>            // `std::array` - the predicate's batch
 #include <bit>              // `std::bit_cast` - the C key struct & `us::util::uuid128_t` share sixteen bytes
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
+#include <limits>           // `std::numeric_limits` - the breadth a C walk may name
 #include <memory>           // `std::unique_ptr` - the executor's topology
 #include <mutex>            // `std::lock_guard` over the ticks' lock
 #include <new>              // `std::nothrow` - the plan handle a long verb opens
@@ -428,6 +429,15 @@ struct variants_view_t {
     bool empty() const noexcept { return !count; }
     void* operator[](std::size_t position) const noexcept { return variant_at(handles, position); }
 };
+
+/** Whether a C call's walk breadth @p expansion_factor passes the 32 bits a walk counts its
+ *  candidates in, once @p outcome records why; an exact scan by @p traversal reads no breadth. */
+inline bool rejects_expansion_factor(std::size_t expansion_factor, usearch_outcome_t* outcome,
+                                     usearch_traversal_t traversal = usearch_traversal_walk_k) noexcept {
+    return traversal != usearch_traversal_scan_k &&
+           expansion_factor > (std::numeric_limits<candidates_count_t>::max)() &&
+           !propagate_error(usearch_status_overflow_k, outcome, "The expansion factor passes 32 bits");
+}
 
 /** The engine config a C call's breadth and traversal name. */
 inline search_config_t search_config_of(std::size_t expansion_factor, usearch_traversal_t traversal) noexcept {
