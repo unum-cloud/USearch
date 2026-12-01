@@ -34,6 +34,7 @@
 #include <forkunion/forkunion.hpp> // `fu::topology_t`, `fu::pool_t` - the threads a case races
 
 #include "usearch/utilities/ram_buffers.hpp"
+#include "usearch/utilities/ram_device.hpp" // `memory_domain_near_drives`, `no_memory_domain_k`
 #include "usearch/utilities/ram_sorts.hpp"
 #include "usearch/utilities/ram_tables.hpp"
 #include "usearch/utilities/vram_walks.hpp" // `gpu_walk_visits`, `gpu_arena_shape` - the saturated slices
@@ -517,6 +518,26 @@ void test_expand_entries_forward() noexcept {
     expect_true(storage == unchanged);
 }
 
+/** Memory domains with the allowed cores on the first alone, as a cpuset leaves the harvest. */
+struct allowed_on_first_domain_t {
+    std::size_t memory_domains = 2;
+    std::size_t memory_domains_count() const noexcept { return memory_domains; }
+    std::size_t compute_domains_count() const noexcept { return 1; }
+    fu_memory_domain_id_t memory_domain_near(std::size_t) const noexcept { return 0; }
+    std::size_t cores_in(std::size_t) const noexcept { return 4; }
+};
+
+/** Drives on a domain no allowed core sits on, or on a one-domain host, spawn their threads
+ *  anywhere, while drives on an allowed domain of several spawn near it. */
+void test_near_drives_skips_domains_without_allowed_cores() noexcept {
+    allowed_on_first_domain_t const two_domains {2};
+    expect_equal(util::memory_domain_near_drives(two_domains, 1), util::no_memory_domain_k);
+    expect_equal(util::memory_domain_near_drives(two_domains, 0), fu_memory_domain_id_t {0});
+    expect_equal(util::memory_domain_near_drives(two_domains, util::no_memory_domain_k), util::no_memory_domain_k);
+    allowed_on_first_domain_t const one_domain {1};
+    expect_equal(util::memory_domain_near_drives(one_domain, 0), util::no_memory_domain_k);
+}
+
 /** Threads fail at once with distinct codes and notes, and the latch keeps one thread's pair whole,
  *  never one thread's code beside another's note. */
 void test_keep_first_failure_pairs() noexcept {
@@ -632,6 +653,8 @@ void run_ram_buffers_cases() {
     run_test_case("test_max_heap_pop_many<8>", test_max_heap_pop_many<8>);
     run_test_case("test_chunked_column", test_chunked_column);
     run_test_case("test_expand_entries_forward", test_expand_entries_forward);
+    run_test_case("test_near_drives_skips_domains_without_allowed_cores",
+                  test_near_drives_skips_domains_without_allowed_cores);
     run_test_case("test_keep_first_failure_pairs", test_keep_first_failure_pairs);
     run_test_case("test_saturating_sizes", test_saturating_sizes);
 }

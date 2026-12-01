@@ -1435,9 +1435,9 @@ inline std::size_t nvme_default_threads(fu_topology_t topology, std::size_t queu
 
 /** Discovers the topology and spawns @p threads into @p handle under @p ceiling, each opening the
  *  engine @p config names as deep and polled as the media under @p paths admit and holding at most
- *  @p scratch_limit bytes of scratch, near the first memory domain @p ram names, else the media's,
- *  answering @p handle, or null once the outcome records why not; zero threads takes
- *  @ref nvme_default_threads over those media. */
+ *  @p scratch_limit bytes of scratch, near the first memory domain @p ram names, else the media's
+ *  when an allowed core sits there, answering @p handle, or null once the outcome records why not;
+ *  zero threads takes @ref nvme_default_threads over those media. */
 inline usearch_executor_t spawn_nvme_executor(usearch_executor_handle_t& handle, std::size_t threads,
                                               std::span<usearch_bytes_view_t const> paths,
                                               usearch_ram_options_t const& ram, util::io_queue_config_t config,
@@ -1454,11 +1454,10 @@ inline usearch_executor_t spawn_nvme_executor(usearch_executor_handle_t& handle,
     if (fu::failed(topology.harvest()))
         return propagate_error(usearch_status_device_k, outcome, "Topology discovery failed"), nullptr;
     if (!threads) threads = nvme_default_threads(topology.get(), queues);
-    // A named domain wins; drives on one socket keep their issuers there, on several spread out.
+    // A named domain wins; else drives on one allowed domain keep their issuers there.
     fu_memory_domain_id_t const near_domain = ram.memory_domains && ram.memory_domains_count
                                                   ? static_cast<fu_memory_domain_id_t>(ram.memory_domains[0])
-                                              : topology.memory_domains_count() > 1 ? shape.memory_domain
-                                                                                    : util::no_memory_domain_k;
+                                                  : util::memory_domain_near_drives(topology, shape.memory_domain);
     std::span<util::io_device_queues_t const> const media_queues = util::to_span(shape.queues);
     config.polling = util::nvme_polling(media_queues);
     std::size_t const opening_depth = threads ? util::nvme_queue_depth(media_queues, threads) : 0;

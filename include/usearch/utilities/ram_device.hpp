@@ -57,6 +57,19 @@ inline fu_memory_domain_id_t memory_domain_of_pci(char const* bus_id) noexcept {
     return fu_memory_domain_id_of_pci(bus_id, &domain) == fu_success_k ? domain : no_memory_domain_k;
 }
 
+/** The memory domain an executor over drives nearest @p drives_domain spawns near: that one where
+ *  @p topology holds several and the caller may run on a core of it, else @c no_memory_domain_k. */
+template <typename topology_type_>
+fu_memory_domain_id_t memory_domain_near_drives(topology_type_ const& topology,
+                                                fu_memory_domain_id_t drives_domain) noexcept {
+    // The harvest counts every online node but emits compute domains only for the allowed cores
+    if (topology.memory_domains_count() <= 1 || drives_domain == no_memory_domain_k) return no_memory_domain_k;
+    for (std::size_t compute_domain = 0; compute_domain != topology.compute_domains_count(); ++compute_domain)
+        if (topology.memory_domain_near(compute_domain) == drives_domain && topology.cores_in(compute_domain))
+            return drives_domain;
+    return no_memory_domain_k;
+}
+
 /** Allocates on one ForkUnion memory domain, so storage is placed beside the threads that walk
  *  it; @c no_memory_domain_k means the plain heap, which also serves every block under a page, as
  *  per-entry packs and neighbor lists are, and every block where ForkUnion places nothing. It

@@ -1482,9 +1482,9 @@ typedef struct usearch_executor_for_nvme_t {
     usearch_nvme_options_t nvme;
 
     /** The memory domains its threads and their scratch sit on, whose first entry wins over the
-     *  domain the devices sit on; @c NULL takes the devices' domain. Only @c memory_domains is
-     *  read: @c shard_capacity, @c memory_limit and @c cpu_class_ceiling belong to RAM indexes, and
-     *  @c nvme.cpu_class_ceiling caps the threads. */
+     *  domain the devices sit on; @c NULL takes the devices' domain when the caller may run on a
+     *  core of it. Only @c memory_domains is read: @c shard_capacity, @c memory_limit and
+     *  @c cpu_class_ceiling belong to RAM indexes, while @c nvme.cpu_class_ceiling caps threads. */
     usearch_ram_options_t ram;
 
     /** Threads to spawn, one submission ring apiece; zero derives from the devices' queue capabilities. */
@@ -1503,7 +1503,8 @@ typedef struct usearch_executor_for_nvme_t {
 
 /**
  *  @brief Creates an executor of host threads for NVMe-resident indexes, one submission ring
- *      apiece, near the first memory domain @c ram names, else the one the devices sit on.
+ *      apiece, near the first memory domain @c ram names, else the devices' domain when an
+ *      allowed core sits there.
  *
  *  One ring per thread is what keeps submission lock-free: a thread owns its ring outright, so
  *  an external-memory walk never coordinates with a sibling to issue a read. A ring reports its
