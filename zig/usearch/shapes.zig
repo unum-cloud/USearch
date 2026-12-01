@@ -1,5 +1,6 @@
 //! The shapes modality - Shape Search over 3D point clouds of any size, like molecules, conformers
-//! and protein backbones, invariant to rotation, reflection, translation and point order.
+//! and protein backbones, invariant to rotation and translation, and the unordered kinds to
+//! reflection and point order too.
 //!
 //! `ShapesIndex` is the handle; `TapeView` is the batch currency every verb reads, the `[x, y, z]`
 //! points of every shape end to end around one more point offset than entries, as an Apache Arrow
@@ -79,9 +80,10 @@ pub const ShapesMetric = enum(c_int) {
     wasserstein_procrustes = 4,
     /// Residual after the best rigid motion along the best monotone alignment of two chains.
     warping_procrustes = 5,
-    /// Residual after the best rigid superposition of two protein chains.
+    /// Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.
     protein_superposition = 6,
-    /// Residual after the best rigid superposition of two RNA chains.
+    /// One minus the TM-score of two ordered C3' traces on the RNA distance scale, under proper
+    /// rotations only.
     rna_superposition = 7,
     _,
 
@@ -1427,7 +1429,7 @@ pub const ShapesCursor = struct {
 
 test "metrics keep the values the linked library spells them by" {
     try std.testing.expectEqualStrings("chamfer", ShapesMetric.chamfer.name());
-    inline for (1..5) |value| {
+    inline for (1..8) |value| {
         const metric: ShapesMetric = @enumFromInt(value);
         try std.testing.expectEqual(@as(?ShapesMetric, metric), ShapesMetric.fromName(metric.name()));
     }

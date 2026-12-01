@@ -69,9 +69,9 @@ export enum ShapesMetric {
   WassersteinProcrustes = "wasserstein-procrustes",
   /** Residual after the best rigid motion along the best monotone alignment of two chains. */
   WarpingProcrustes = "warping-procrustes",
-  /** Residual after the best rigid superposition of two protein chains. */
+  /** Ordered C-alpha backbones superposed by proper rotations, scored like TM-score. */
   ProteinSuperposition = "protein-superposition",
-  /** Residual after the best rigid superposition of two RNA chains. */
+  /** Ordered RNA C3' traces, as the protein kind at US-align's RNA scale. */
   RnaSuperposition = "rna-superposition",
 }
 

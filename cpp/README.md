@@ -565,7 +565,7 @@ The receivers, reports and plans work as the dense ones do: `refine` and `reshar
 
 ## Shape Indexes
 
-A `shapes_index_t` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation, reflection, translation and point order.
+A `shapes_index_t` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Its tape holds `[x, y, z]` points end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```cpp
@@ -582,6 +582,7 @@ auto [matches, status] = index.search<float>({&probe[0][0], probe_offsets}, 1, a
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
+`protein-superposition` and `rna-superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `usearch_shapes_init_ram_t` freezes every shape's point count.
 `get<T>` converts each shape to the scalar it is asked for and answers it in its inserted pose, and `count` reports a key's total and largest point counts.
 

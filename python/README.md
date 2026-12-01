@@ -382,6 +382,7 @@ A checkpoint records the classes and costs, so `load_*` and `view_*` take none.
 ## Shape Indexes
 
 `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, with Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, all invariant to rotation, reflection, translation and point order.
+`PROTEIN_SUPERPOSITION` and `RNA_SUPERPOSITION` compare ordered backbones, tell mirror images and reversed chains apart.
 A batch is a list of `(points, 3)` matrices, which may differ in their point counts.
 
 ```python

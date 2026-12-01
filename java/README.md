@@ -512,7 +512,7 @@ The verbs, receivers, plans and reports are the dense ones: `refine`, `reshard` 
 
 ## Shape Indexes
 
-A shape index searches 3D point clouds of any size, like molecules and conformers, invariant to rotation, reflection, translation and point order.
+A shape index searches 3D point clouds of any size, like molecules and conformers, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets that count points:
 
 ```java
@@ -528,6 +528,7 @@ try (Executor pool = Executor.forRam(new int[0], null, 0);
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in, and `ShapesMetric.fromName` reads one back from its spelling.
+`PROTEIN_SUPERPOSITION` and `RNA_SUPERPOSITION` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` freezes every shape's point count.
 `get` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.
 

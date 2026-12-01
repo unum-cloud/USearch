@@ -690,7 +690,7 @@ The receivers, reports and plans work as the dense ones do: every verb takes its
 
 ## Shape Indexes
 
-A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation, reflection, translation and point order.
+A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```go
@@ -712,6 +712,7 @@ found, _, err := matches.Query(0) // key 1
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
+`ShapesMetricProteinSuperposition` and `ShapesMetricRNASuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `Points` in `ShapesOptions` freezes every shape's point count.
 `Get` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `Count` reports a key's total and largest point counts.
 Every verb takes its own `Shapes*Config`, as `Search` takes a `ShapesSearchConfig` and `Insert` a `ShapesInsertConfig`, and the rest works as the dense verbs do.

@@ -352,7 +352,7 @@ The receivers, reports and plans work as the dense ones do: `SequenceRefine`, `S
 
 ## Shape Indexes
 
-A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation, reflection, translation and point order.
+A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Each shape is a real matrix of `{x, y, z}` rows, and a batch crosses as one tape of points end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```wolfram
@@ -364,6 +364,7 @@ ShapesSearch[index, {{{0., 0., 0.}, {1., 0., 0.}}}, 1, ArenaInit[]]["Keys"]    (
 ```
 
 Metrics are `chamfer`, the default, `hausdorff`, `gromov-wasserstein` and `wasserstein-procrustes`, over `f32`, the default, or `f16` storage.
+`protein-superposition` and `rna-superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `"Points"` freezes every shape's point count, and `ShapesReserve[receiver, entries, points]` reserves the entries and the points they hold in all.
 `ShapesGet[receiver, key, arena]` answers each shape under a key in its inserted pose, `ShapesCount[receiver, key]` its `"Entries"` with their `"TotalPoints"` and `"LargestPoints"`, and `ShapesDescribe` adds the `"TotalPoints"` stored.
 Refinement, resharding and plans work as in a sequence index.

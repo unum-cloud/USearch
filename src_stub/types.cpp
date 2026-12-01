@@ -136,8 +136,8 @@ uint64_t usearch_dense_dtypes_compiled(void) { return dense_dtypes_compiled_k; }
 uint64_t usearch_sequence_metrics_compiled(void) { return sequence_metrics_compiled_k; }
 uint64_t usearch_geospatial_relations_compiled(void) { return geospatial_relations_compiled_k; }
 
-/** The stand-in scores Chamfer and Hausdorff alone, so every build leaves the transport kinds
- *  out. */
+/** The stand-in scores Chamfer and Hausdorff alone, so every build leaves the transport and ordered
+ *  kinds out. */
 uint64_t usearch_shapes_metrics_compiled(void) {
     return shapes_metrics_compiled_k & ((std::uint64_t {1} << usearch_shapes_metric_chamfer_k) |
                                         (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k));

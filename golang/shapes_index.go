@@ -68,7 +68,7 @@ import "C"
 
 // region: Geometry
 
-// ShapesMetric names how two shapes compare, with no correspondence between their points.
+// ShapesMetric names how two shapes compare, with no given correspondence between their points.
 type ShapesMetric int32
 
 const (
@@ -87,11 +87,11 @@ const (
 	// ShapesMetricWarpingProcrustes is the residual after the best rigid motion along the best
 	// monotone alignment of two chains.
 	ShapesMetricWarpingProcrustes ShapesMetric = C.usearch_shapes_metric_warping_procrustes_k
-	// ShapesMetricProteinSuperposition is the residual after the best rigid superposition of two
-	// protein chains.
+	// ShapesMetricProteinSuperposition superposes ordered C-alpha backbones by proper rotations,
+	// scored like TM-score.
 	ShapesMetricProteinSuperposition ShapesMetric = C.usearch_shapes_metric_protein_superposition_k
-	// ShapesMetricRNASuperposition is the residual after the best rigid superposition of two RNA
-	// chains.
+	// ShapesMetricRNASuperposition scores ordered RNA C3' traces as the protein kind does, at
+	// US-align's RNA scale.
 	ShapesMetricRNASuperposition ShapesMetric = C.usearch_shapes_metric_rna_superposition_k
 )
 

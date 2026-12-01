@@ -42,7 +42,7 @@ constexpr std::size_t shapes_min_points_k = 12;
 /** Points in the largest generated cloud, which sizes every stack buffer below. */
 constexpr std::size_t shapes_max_points_k = 16;
 
-/** The four shape kinds, each checked through every fixture's kit. */
+/** The four unordered shape kinds, each checked through every fixture's kit. */
 constexpr std::array<nk_kernel_kind_t, 4> shapes_kernels_k {nk_kernel_chamfers_packed_k, nk_kernel_hausdorffs_packed_k,
                                                             nk_kernel_wassersteinprocrustes_packed_k,
                                                             nk_kernel_gromovwassersteins_packed_k};
@@ -635,6 +635,147 @@ void test_shapes_kernels(u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** One superposition distance between @p first and @p second through @p scorer , in @c f64 . */
+template <typename scorer_type_, typename value_type_>
+f64_t superposed(scorer_type_& scorer, value_type_ const& first, value_type_ const& second) {
+    scorer.reset(first);
+    std::array<typename scorer_type_::distance_t, 1> distances {};
+    expect_true(scorer.push(second) == metric_staging_t::staged_k);
+    scorer.drain(distances, unbounded_radius<typename scorer_type_::distance_t>());
+    expect_equal(scorer.status(), status_code_t::success_k);
+    return distances[0];
+}
+
+/** Both superposition kinds keep order and handedness: symmetric bit for bit, zero against a rigid
+ *  motion of a chain, apart from its mirror image and its reversal, NaN for NaN or an infinite
+ *  coordinate, finite at extreme magnitudes and for a chain at the storage type's edge, settled for
+ *  empty and one-point chains, each at its own distance scale, and warm without allocating. */
+template <typename scalar_type_>
+void test_shapes_superposition(u64_t seed) {
+    using fixture_t =
+        shapes_fixture<typename shapes_ladder<scalar_type_, nk_cap_any_k>::kit_t, nk_kernel_chamfers_packed_k>;
+    using kit_t = typename fixture_t::kit_t;
+    using value_t = typename fixture_t::value_t;
+    constexpr std::size_t points_k = 150;
+    f64_t const motion_bound = std::is_same_v<scalar_type_, nk::f32_t> ? 1e-6 : 1e-2;
+    allocation_ledger_t ledger;
+    {
+        counting_allocator_t const allocator {ledger};
+        // A random walk of Cα steps, 3.8 apart and turning by at most a right angle
+        split_mix_generator_t random_generator {stream_key(seed, "superposition")};
+        uniform_between<f64_t> const centered {-1, 1};
+        std::vector<std::array<f64_t, 3>> walk(points_k);
+        std::array<f64_t, 3> heading {1, 0, 0};
+        for (std::size_t point = 1; point != points_k; ++point) {
+            std::array<f64_t, 3> turned {heading[0] + centered(random_generator),
+                                         heading[1] + centered(random_generator),
+                                         heading[2] + centered(random_generator)};
+            f64_t const norm = std::sqrt(turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2]);
+            for (std::size_t axis = 0; axis != 3; ++axis)
+                heading[axis] = turned[axis] / norm, walk[point][axis] = walk[point - 1][axis] + 3.8 * heading[axis];
+        }
+        std::array<f64_t, 4> const rotation {0.5, -0.5, 0.5, 0.5};
+        auto chain_of = [&](auto&& transform) -> std::vector<scalar_type_> {
+            std::vector<scalar_type_> chain;
+            for (std::size_t point = 0; point != points_k; ++point) {
+                std::array<f64_t, 3> const moved = transform(point);
+                for (f64_t coordinate : moved) chain.push_back(narrowed_value<scalar_type_>(coordinate));
+            }
+            return chain;
+        };
+        std::vector<scalar_type_> const original = chain_of(
+            [&](std::size_t point) -> std::array<f64_t, 3> { return walk[point]; });
+        std::vector<scalar_type_> const moved = chain_of([&](std::size_t point) -> std::array<f64_t, 3> {
+            std::array<f64_t, 3> turned = rotate_point(walk[point], rotation);
+            return {turned[0] + 7, turned[1] - 3, turned[2] + 11};
+        });
+        std::vector<scalar_type_> const mirrored = chain_of([&](std::size_t point) -> std::array<f64_t, 3> {
+            return {-walk[point][0], walk[point][1], walk[point][2]};
+        });
+        std::vector<scalar_type_> const reversed = chain_of(
+            [&](std::size_t point) -> std::array<f64_t, 3> { return walk[points_k - 1 - point]; });
+        std::vector<scalar_type_> const shorter(original.begin(), original.begin() + 3 * (points_k * 2 / 3));
+        f64_t const magnitude = std::is_same_v<scalar_type_, nk::f32_t> ? 0x1p100 : 0x1p6;
+        std::vector<scalar_type_> const extreme = chain_of([&](std::size_t point) -> std::array<f64_t, 3> {
+            return {walk[point][0] * magnitude, walk[point][1] * magnitude, walk[point][2] * magnitude};
+        });
+        std::vector<scalar_type_> not_a_number = original, infinite = original, positive_infinite = original;
+        not_a_number[40] = narrowed_value<scalar_type_>(std::numeric_limits<f64_t>::quiet_NaN());
+        infinite[41] = narrowed_value<scalar_type_>(-std::numeric_limits<f64_t>::infinity());
+        positive_infinite[42] = narrowed_value<scalar_type_>(std::numeric_limits<f64_t>::infinity());
+        // Packing rebases this chain, and restoring its first point rounds past the storage range
+        f64_t const largest = std::is_same_v<scalar_type_, nk::f16_t> ? 65504.0 : 0x1p126;
+        std::array<scalar_type_, 9> const edge {
+            narrowed_value<scalar_type_>(largest),  narrowed_value<scalar_type_>(0.0),
+            narrowed_value<scalar_type_>(0.0),      narrowed_value<scalar_type_>(-largest),
+            narrowed_value<scalar_type_>(0.0),      narrowed_value<scalar_type_>(0.0),
+            narrowed_value<scalar_type_>(-largest), narrowed_value<scalar_type_>(0.0),
+            narrowed_value<scalar_type_>(0.0)};
+        // Two centered segments, 2 and 2.25 long, whose ends sit 0.125 apart once superposed
+        std::array<scalar_type_, 6> const unit_line {
+            narrowed_value<scalar_type_>(-1.0), narrowed_value<scalar_type_>(0.0), narrowed_value<scalar_type_>(0.0),
+            narrowed_value<scalar_type_>(1.0),  narrowed_value<scalar_type_>(0.0), narrowed_value<scalar_type_>(0.0)};
+        std::array<scalar_type_, 6> const stretched_line {
+            narrowed_value<scalar_type_>(-1.125), narrowed_value<scalar_type_>(0.0), narrowed_value<scalar_type_>(0.0),
+            narrowed_value<scalar_type_>(1.125),  narrowed_value<scalar_type_>(0.0), narrowed_value<scalar_type_>(0.0)};
+        std::array<scalar_type_, 3> const lone {narrowed_value<scalar_type_>(1.0), narrowed_value<scalar_type_>(2.0),
+                                                narrowed_value<scalar_type_>(3.0)};
+        value_t const original_pack = fixture_t::pack(original, allocator),
+                      moved_pack = fixture_t::pack(moved, allocator);
+        value_t const mirrored_pack = fixture_t::pack(mirrored, allocator);
+        value_t const reversed_pack = fixture_t::pack(reversed, allocator);
+        value_t const shorter_pack = fixture_t::pack(shorter, allocator),
+                      extreme_pack = fixture_t::pack(extreme, allocator);
+        value_t const not_a_number_pack = fixture_t::pack(not_a_number, allocator);
+        value_t const infinite_pack = fixture_t::pack(infinite, allocator);
+        value_t const positive_infinite_pack = fixture_t::pack(positive_infinite, allocator);
+        value_t const edge_pack = fixture_t::pack(edge, allocator),
+                      unit_line_pack = fixture_t::pack(unit_line, allocator);
+        value_t const stretched_line_pack = fixture_t::pack(stretched_line, allocator);
+        value_t const empty_pack = fixture_t::pack({}, allocator), lone_pack = fixture_t::pack(lone, allocator);
+
+        auto expect_contract = [&]<superposition_scale_t<typename kit_t::distance_t> scale_>(f64_t expected_scale) {
+            shapes_metric<kit_t, nk_kernel_superposition_k, counting_allocator_t, scale_> scorer(allocator);
+            auto distance = [&](value_t const& first, value_t const& second) -> f64_t {
+                return superposed(scorer, first, second);
+            };
+            f64_t const rigid_motion = distance(original_pack, moved_pack);
+            std::size_t const warm_allocations = ledger.allocations;
+            expect_true(distance(original_pack, moved_pack) == rigid_motion);
+            expect_equal(ledger.allocations, warm_allocations);
+            f64_t const ratio = 0.125 / expected_scale;
+            expect_true(std::fabs(distance(unit_line_pack, stretched_line_pack) - (1 - 1 / (1 + ratio * ratio))) <=
+                        1e-6);
+            for (value_t const* other : {&moved_pack, &mirrored_pack, &reversed_pack, &shorter_pack}) {
+                f64_t const forward = distance(original_pack, *other), backward = distance(*other, original_pack);
+                expect_true(std::memcmp(&forward, &backward, sizeof(f64_t)) == 0);
+            }
+            expect_true(rigid_motion <= motion_bound);
+            expect_true(distance(original_pack, mirrored_pack) > 0.2);
+            expect_true(distance(original_pack, reversed_pack) > 0.2);
+            f64_t const partial = distance(original_pack, shorter_pack);
+            expect_true(partial > 0 && partial < 0.3);
+            f64_t const extreme_distance = distance(original_pack, extreme_pack);
+            expect_true(extreme_distance >= 0 && extreme_distance <= 1);
+            expect_true(std::isnan(distance(original_pack, not_a_number_pack)));
+            expect_true(std::isnan(distance(not_a_number_pack, original_pack)));
+            expect_true(std::isnan(distance(original_pack, infinite_pack)));
+            expect_true(std::isnan(distance(original_pack, positive_infinite_pack)));
+            f64_t const edge_distance = distance(edge_pack, edge_pack);
+            if constexpr (std::is_same_v<scalar_type_, nk::f16_t>) expect_true(edge_distance <= 1e-6);
+            else expect_true(edge_distance >= 0 && edge_distance <= 1);
+            expect_true(distance(empty_pack, empty_pack) == 0);
+            expect_true(distance(empty_pack, original_pack) == 1 && distance(original_pack, empty_pack) == 1);
+            expect_true(distance(lone_pack, lone_pack) == 0);
+            f64_t const lone_against_chain = distance(lone_pack, original_pack);
+            expect_true(lone_against_chain > 0.9 && lone_against_chain < 1);
+        };
+        expect_contract.template operator()<protein_superposition_scale<typename kit_t::distance_t>>(0.5);
+        expect_contract.template operator()<rna_superposition_scale<typename kit_t::distance_t>>(0.3);
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
 /** A save returns each cloud's inserted pose within one storage rounding, and a reload, which packs
  *  the saved pose again, scores against the query as before to the storage precision. */
 template <typename fixture_type_>
@@ -876,6 +1017,8 @@ void run_shapes_cases() {
                   test_basic_safegraphs_hostile<procrustes_fixture_t>, seed, "wasserstein-procrustes");
     run_test_case("test_shapes_kernels<chamfer_fixture_t>", test_shapes_kernels<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_kernels<procrustes_fixture_t>", test_shapes_kernels<procrustes_fixture_t>, seed);
+    run_test_case("test_shapes_superposition<nk::f32_t>", test_shapes_superposition<nk::f32_t>, seed);
+    run_test_case("test_shapes_superposition<nk::f16_t>", test_shapes_superposition<nk::f16_t>, seed);
     run_test_case("test_shapes_codec<chamfer_fixture_t>", test_shapes_codec<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_codec<procrustes_fixture_t>", test_shapes_codec<procrustes_fixture_t>, seed);
     run_test_case("test_shapes_packing<chamfer_fixture_t>", test_shapes_packing<chamfer_fixture_t>, seed);

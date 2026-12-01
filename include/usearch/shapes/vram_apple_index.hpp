@@ -8,11 +8,11 @@
  *  Plain C++ for a unit building with Metal, as every Apple face: the kit is MSL the graph compiles
  *  at its first @c reserve from NumKong's Metal shapes source and the kit, so the host members
  *  reading it live here. Each walk family's kits compile into a library of their own, Chamfer's
- *  serving Hausdorff too, so an index compiles only its family's walks. Shapes are NumKong packs
- *  end to end, as @c nk::shapes_pack lays them out, in the caller's tape and in the index; a load
- *  packs its saved clouds on the host, straight into the unified tape. f16 packs score in f32 math;
- *  NumKong ships no f32 Metal body meeting CUDA's f32 guarantee, so a face over f32 clouds refuses
- *  its first @c reserve with @c unsupported_k.
+ *  serving Hausdorff too and superposition's one per distance scale, so an index compiles only its
+ *  family's walks. Shapes are NumKong packs end to end, as @c nk::shapes_pack lays them out, in the
+ *  caller's tape and in the index; a load packs its saved clouds on the host, straight into the
+ *  unified tape. f16 packs score in f32 math; NumKong ships no f32 Metal body meeting CUDA's f32
+ *  guarantee, so a face over f32 clouds refuses its first @c reserve with @c unsupported_k.
  */
 #pragma once
 
@@ -27,8 +27,9 @@
 #include <numkong/shapes/metal.h> // `nk_shapes_source_metal_`, `nk_wassersteinprocrustes_simdgroup_scratch_bytes_f16_metal_`
 
 #include "usearch/utilities/types.hpp"
-#include "usearch/shapes/ram_metric.hpp" // `shapes_ladder` - the serial kit packing a load's clouds
-#include "usearch/shapes/ram_index.hpp"  // `codec` - a pack's cloud in and out
+#include "usearch/shapes/ram_metric.hpp"          // `shapes_ladder` - the serial kit packing a load's clouds
+#include "usearch/shapes/ram_index.hpp"           // `codec` - a pack's cloud in and out
+#include "usearch/shapes/vram_apple_metric.metal" // the widest chain and a superposition's scratch alone, on a host
 #include "usearch/basic/vram_apple_index.hpp"
 
 namespace unum::usearch::shapes {
@@ -50,16 +51,19 @@ inline constexpr char metal_shapes_metric_source_k[] = {
 
 #pragma region Face
 
-/** The MSL kit walking by @p family , as the prelude names it. */
-constexpr char const* metal_shapes_kit_name(u32_t family) noexcept {
+/** The MSL kit walking by @p family , as the prelude names it, at the distance scale @p scale for
+ *  superposition. */
+constexpr char const* metal_shapes_kit_name(u32_t family, superposition_scale_t<f32_t> scale = nullptr) noexcept {
     return family == nk_kernel_wassersteinprocrustes_packed_k ? "shapes::metal_f16_wasserstein_procrustes_kit_t"
            : family == nk_kernel_gromovwassersteins_packed_k  ? "shapes::metal_f16_gromov_wasserstein_kit_t"
-                                                              : "shapes::metal_f16_chamfer_kit_t";
+           : family != nk_kernel_superposition_k              ? "shapes::metal_f16_chamfer_kit_t"
+           : scale == &rna_superposition_scale<f32_t>         ? "shapes::metal_f16_rna_superposition_kit_t"
+                                                              : "shapes::metal_f16_protein_superposition_kit_t";
 }
 
 /** Bytes a simdgroup keeps to itself scoring f16 packs of @p bytes at most under the walk family
- *  @p family , a multiple of 16: the transport's state for as many points as the pack's axes hold,
- *  none for Chamfer and Hausdorff. */
+ *  @p family , a multiple of 16: its state for as many points as the pack's axes hold, none for
+ *  Chamfer and Hausdorff. */
 inline std::size_t metal_shapes_scratch_bytes(std::size_t bytes, u32_t family) noexcept {
     constexpr std::size_t saturated_k = (std::numeric_limits<std::size_t>::max)();
     std::size_t const points = bytes / (3 * sizeof(nk_f16_t));
@@ -72,15 +76,24 @@ inline std::size_t metal_shapes_scratch_bytes(std::size_t bytes, u32_t family) n
                                   ? nk_wassersteinprocrustes_simdgroup_scratch_bytes_f16_metal_(points)
                               : family == nk_kernel_gromovwassersteins_packed_k
                                   ? nk_gromovwassersteins_simdgroup_scratch_bytes_f16_metal_(points)
+                              : family == nk_kernel_superposition_k
+                                  ? std::size_t {metal_superposition_scratch_bytes(points)}
                                   : 0;
     return state > saturated_k - 15 ? saturated_k : round_up_to_multiple<std::size_t>(state, 16);
 }
 
 /** The kit hooks a shapes graph on Apple GPUs reads: the walk family walking by the kernel kind
- *  @p family_ between packs of @p scalar_ clouds, over node IDs of @p node_id_type_. Only f16 packs
- *  score; the face refuses others before any of these runs. */
-template <nk::a_shapes_dtype scalar_, typename node_id_type_, u32_t family_>
+ *  @p family_ between packs of @p scalar_ clouds, at the distance scale @p scale_ names for
+ *  superposition, over node IDs of @p node_id_type_. Only f16 packs score; the face refuses others
+ *  before any of these runs. */
+template <nk::a_shapes_dtype scalar_, typename node_id_type_, u32_t family_,
+          superposition_scale_t<f32_t> scale_ = nullptr>
 struct vram_apple_kits {
+    static_assert(scale_ == nullptr
+                      ? family_ != nk_kernel_superposition_k
+                      : family_ == nk_kernel_superposition_k && (scale_ == &protein_superposition_scale<f32_t> ||
+                                                                 scale_ == &rna_superposition_scale<f32_t>),
+                  "the Metal superposition kits score at TM-score's or US-align's scale alone");
 
     /** Rungs of the kit's canonical kernels: one, walking by its family's kernel kind and serving
      *  every cloud, which its builders compile on too. */
@@ -88,28 +101,39 @@ struct vram_apple_kits {
     inline static constexpr std::size_t build_rungs_count_k = canonical_rungs_count_k;
 
     /** Simdgroups of a threadgroup of one walker: a transport's take one per sign flip, as a wider
-     *  threadgroup would idle in its rounds, and Chamfer's as many as an entry has lanes. */
-    inline static constexpr u32_t block_warps_k = family_ == nk_kernel_chamfers_packed_k ? metal_simdgroup_width_k : 8;
+     *  threadgroup would idle in its rounds, Chamfer's as many as an entry has lanes, and a family
+     *  scoring a pair on one simdgroup in its own scratch the fewest, as each carves its own. */
+    inline static constexpr u32_t block_warps_k = family_ == nk_kernel_chamfers_packed_k ? metal_simdgroup_width_k
+                                                  : family_ == nk_kernel_wassersteinprocrustes_packed_k ||
+                                                          family_ == nk_kernel_gromovwassersteins_packed_k
+                                                      ? 8
+                                                      : metal_simdgroups_k;
 
     /** Whether the kits' family walks by @p kernel , which admits the metric naming it. */
     static constexpr bool walks(nk_kernel_kind_t kernel) noexcept { return shapes_family_of(kernel) == family_; }
 
-    inline static constexpr char const* metal_kit_name_k = metal_shapes_kit_name(family_);
+    inline static constexpr char const* metal_kit_name_k = metal_shapes_kit_name(family_, scale_);
     inline static constexpr char const* metal_sources_k[] = {nk_shapes_source_metal_, metal_shapes_metric_source_k};
 
   private:
     template <typename, typename, typename, typename>
     friend struct basic::vram_apple_graph;
-    template <nk::a_shapes_dtype, typename, u32_t>
+    template <nk::a_shapes_dtype, typename, u32_t, superposition_scale_t<f32_t>>
     friend struct vram_apple_index;
 
     /** The serial kit a pack's cloud goes in and out through. */
     using pack_kit_t = typename shapes_ladder<scalar_, nk_cap_serial_k>::kit_t;
 
-    /** The one rung serves every cloud, for either role, under a kernel the family walks by, and
-     *  none under another. */
-    std::size_t rung_serving_(score_role_t, std::size_t) const noexcept {
-        return walks(kernel_) ? 0 : canonical_rungs_count_k;
+    /** The one rung serves every cloud under a kernel the family walks by, and every chain up to the
+     *  widest under superposition, for either role; none serves another kernel or a longer chain. */
+    std::size_t rung_serving_(score_role_t, std::size_t longest) const noexcept {
+        if (!walks(kernel_)) return canonical_rungs_count_k;
+        if constexpr (scale_ == nullptr) return 0;
+        else {
+            nk_size_t widest = 0;
+            pack_kit_t::pack_size(metal_superposition_widest_points_k, &widest);
+            return longest <= widest ? 0 : canonical_rungs_count_k;
+        }
     }
 
     /** A simdgroup scores a shape for either role, its lanes splitting the outer cloud's points. */
@@ -183,14 +207,16 @@ struct vram_apple_kits {
 };
 
 /** Similarity Search over 3D point clouds of @p scalar_ on Apple GPUs, under the kernel kind it is
- *  built with, walking by the kits of the family @p family_ names: a threadgroup walks each query,
- *  a simdgroup scoring each candidate or the threadgroup's simdgroups one together. Node IDs are
- *  @p node_id_type_. It owns a @c basic::vram_apple_graph over its kits and forwards its verbs,
- *  types and constants, which that graph documents. */
-template <nk::a_shapes_dtype scalar_, typename node_id_type_, u32_t family_>
+ *  built with, walking by the kits of the family @p family_ names, at the distance scale @p scale_
+ *  names for superposition: a threadgroup walks each query, a simdgroup scoring each candidate or
+ *  the threadgroup's simdgroups one together. Node IDs are @p node_id_type_. It owns a
+ *  @c basic::vram_apple_graph over its kits and forwards its verbs, types and constants, which that
+ *  graph documents. */
+template <nk::a_shapes_dtype scalar_, typename node_id_type_, u32_t family_,
+          superposition_scale_t<f32_t> scale_ = nullptr>
 struct vram_apple_index {
     /* Components */
-    using kits_t = vram_apple_kits<scalar_, node_id_type_, family_>;
+    using kits_t = vram_apple_kits<scalar_, node_id_type_, family_, scale_>;
     using graph_t = basic::vram_apple_graph<node_id_type_, kits_t>;
     using traversal_context_t = typename graph_t::traversal_context_t;
 
@@ -224,7 +250,8 @@ struct vram_apple_index {
 
     /** Pins the index to the allocator's device, scoring under @p kernel, which the family walks
      *  by: @c nk_kernel_chamfers_packed_k or @c nk_kernel_hausdorffs_packed_k for Chamfer's, else
-     *  @c nk_kernel_wassersteinprocrustes_packed_k or @c nk_kernel_gromovwassersteins_packed_k. */
+     *  @c nk_kernel_wassersteinprocrustes_packed_k or @c nk_kernel_gromovwassersteins_packed_k, or
+     *  @c nk_kernel_superposition_k under a scale. */
     explicit vram_apple_index(nk_kernel_kind_t kernel, metal_shared_allocator_t const& allocator = {}) noexcept
         : graph_(kernel, allocator) {
         graph_.kits().kernel_ = kernel;

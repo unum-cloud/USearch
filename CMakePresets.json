@@ -134,6 +134,30 @@
       }
     },
     {
+      "name": "shapes_lean",
+      "hidden": true,
+      "description": "The point-set shapes metrics alone, composed over a `features_*` preset.",
+      "cacheVariables": {
+        "USEARCH_SHAPES_METRICS": "chamfer;hausdorff"
+      }
+    },
+    {
+      "name": "shapes_molecules",
+      "hidden": true,
+      "description": "The shapes metrics for molecules, conformers and pockets: the point-set ones and both transports.",
+      "cacheVariables": {
+        "USEARCH_SHAPES_METRICS": "chamfer;hausdorff;gromov-wasserstein;wasserstein-procrustes"
+      }
+    },
+    {
+      "name": "shapes_biology",
+      "hidden": true,
+      "description": "The shapes metrics for protein backbones and RNA traces: Chamfer as the first pass and both superpositions.",
+      "cacheVariables": {
+        "USEARCH_SHAPES_METRICS": "chamfer;protein-superposition;rna-superposition"
+      }
+    },
+    {
       "name": "debug",
       "inherits": [
         "base",

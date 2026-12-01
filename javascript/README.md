@@ -526,6 +526,7 @@ Stored sequences read back folded: packed class codes for proteins, class bytes 
 ## Shape Indexes
 
 `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, with Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, all invariant to rotation, reflection, translation and point order.
+`ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A shape is one `Float32Array`, `Float64Array` or `Float16Array` of `x, y, z` interleaved, and `Tape.ofShapes` packs a list into one tape whose offsets count points.
 
 ```js

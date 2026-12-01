@@ -26,11 +26,18 @@
 template <typename scalar_type_, gpu_class_t gpu_class_>
 using shapes_vram_kit = typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(gpu_class_)>::kit_t;
 
+/** The kit ordered chains of @p scalar_type_ superpose with at the scale @p scale_type_ on a GPU of
+ *  @p gpu_class_ , its ladder's pick at the class's NumKong mask. */
+template <typename scalar_type_, gpu_class_t gpu_class_, typename scale_type_>
+using superposition_vram_kit =
+    typename us::shapes::superposition_ladder<scalar_type_, numkong_capabilities_of(gpu_class_), scale_type_>::kit_t;
+
 /** The kernel kinds the walk families of the shapes metrics walk by, in the order of their
  *  metrics' C values, as a class's bundle table keeps them: Chamfer's, serving Hausdorff too,
- *  then Gromov-Wasserstein's and Wasserstein-Procrustes'. */
+ *  then Gromov-Wasserstein's, Wasserstein-Procrustes' and superposition's. */
 inline constexpr util::u32_t shapes_families_k[] = {nk_kernel_chamfers_packed_k, nk_kernel_gromovwassersteins_packed_k,
-                                                    nk_kernel_wassersteinprocrustes_packed_k};
+                                                    nk_kernel_wassersteinprocrustes_packed_k,
+                                                    nk_kernel_superposition_k};
 
 /** Whether the build keeps a metric of the walk family walking by @p family . */
 constexpr bool shapes_family_kept(util::u32_t family) noexcept {
@@ -39,6 +46,9 @@ constexpr bool shapes_family_kept(util::u32_t family) noexcept {
                shapes_metric_compiled(usearch_shapes_metric_hausdorff_k);
     if (family == nk_kernel_gromovwassersteins_packed_k)
         return shapes_metric_compiled(usearch_shapes_metric_gromov_wasserstein_k);
+    if (family == nk_kernel_superposition_k)
+        return shapes_metric_compiled(usearch_shapes_metric_protein_superposition_k) ||
+               shapes_metric_compiled(usearch_shapes_metric_rna_superposition_k);
     return family == nk_kernel_wassersteinprocrustes_packed_k &&
            shapes_metric_compiled(usearch_shapes_metric_wasserstein_procrustes_k);
 }

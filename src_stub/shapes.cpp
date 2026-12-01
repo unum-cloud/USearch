@@ -153,8 +153,8 @@ static bool known_metric(usearch_shapes_metric_t metric) {
 }
 
 /** Refuses a kind no build spells with @c unknown_kind_k, and with @c unsupported_k one this
- *  build's @c USEARCH_SHAPES_METRICS leaves out or the stand-in does not score: the transport kinds
- *  need a solver and an SVD, which a brute-force stand-in deliberately leaves out. */
+ *  build's @c USEARCH_SHAPES_METRICS leaves out or the stand-in does not score: the transport and
+ *  ordered kinds need a solver and an SVD, which a brute-force stand-in deliberately leaves out. */
 static bool reject_shapes_metric(usearch_shapes_metric_t metric, usearch_outcome_t* outcome) {
     if (reject_if(!known_metric(metric), usearch_status_unknown_kind_k, "Unknown shapes metric", outcome)) return true;
     return reject_if(!member_compiled(usearch_shapes_metrics_compiled(), metric), usearch_status_unsupported_k,

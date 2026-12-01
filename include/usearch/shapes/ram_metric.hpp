@@ -14,9 +14,10 @@
  *
  *  A kit binds one ISA's four kernels, Chamfer, Hausdorff, Wasserstein-Procrustes and
  *  Gromov-Wasserstein, with their three workspace sizes, its pack kernel, the unpack and
- *  pack-reading kernels, which every ISA shares, and the cast that brings a caller's coordinates
- *  into the stored scalar and back out. @c shapes_ladder picks the widest kit this build compiled
- *  in under the requested capability mask, at compile time, so no capability is tested at run time.
+ *  pack-reading kernels, which every ISA shares, the superposition the ordered kinds fit with, and
+ *  the cast that brings a caller's coordinates into the stored scalar and back out.
+ *  @c shapes_ladder picks the widest kit this build compiled in under the requested capability
+ *  mask, at compile time, so no capability is tested at run time.
  *
  *  @section shapes_ram_metric_bounds Bounds
  *
@@ -29,20 +30,26 @@
  *    point of the other
  *
  *  Both hold for the exact definitions and are symmetric. Chamfer and Hausdorff kernels take the
- *  round's radius and apply these themselves, as the GPU metric's do, while the transport kinds
- *  score every candidate exactly.
+ *  round's radius and apply these themselves, as the GPU metric's do, while the transport and
+ *  ordered kinds evaluate every candidate without a radius cutoff.
  */
 #pragma once
 
+#include <cmath>   // `std::sqrt`, `std::cbrt`, `std::exp`, `std::isnan` - the superposition's scales and features
 #include <cstddef> // `std::size_t`
+#include <cstring> // `std::memcmp` - a superposed pair's canonical order
 
-#include <limits> // `std::numeric_limits` - the distance a failed round reports
-#include <span>   // `std::span`
+#include <array>       // `std::array` - a superposition's fits and level sizes
+#include <limits>      // `std::numeric_limits` - the distance a failed round reports
+#include <span>        // `std::span`
+#include <type_traits> // `std::is_same_v` - the dtype of a superposition's math
+#include <utility>     // `std::swap` - the median's partitions
 
-#include <numkong/cast.h>     // `nk_cast_serial` & kin - the kits' scalar casts
-#include <numkong/shapes.h>   // `nk_shapes_pack_f16_neon` & kin - the per-backend kernels
-#include <numkong/packed.hpp> // `nk::shapes_packed`
-#include <numkong/tensor.hpp> // `nk::matrix_view` - the staged clouds a round packs
+#include <numkong/cast.h>       // `nk_cast_serial` & kin - the kits' scalar casts
+#include <numkong/shapes.h>     // `nk_shapes_pack_f16_neon` & kin - the per-backend kernels
+#include <numkong/alignments.h> // `nk_superposition_f32_serial` & kin - the ordered kinds' rigid fits
+#include <numkong/packed.hpp>   // `nk::shapes_packed`
+#include <numkong/tensor.hpp>   // `nk::matrix_view` - the staged clouds a round packs
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/ram_buffers.hpp"
@@ -109,6 +116,7 @@ struct f32_serial_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_serial;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_serial;
 };
 
 #if NUMKONG_TARGET_NEON
@@ -130,6 +138,7 @@ struct f32_neon_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_neon;
 };
 #else
 
@@ -160,6 +169,7 @@ struct f32_haswell_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_haswell;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_haswell;
 };
 #else
 
@@ -190,6 +200,7 @@ struct f32_skylake_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_skylake;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_skylake;
 };
 #else
 
@@ -220,6 +231,7 @@ struct f32_rvv_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_rvv;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_rvv;
 };
 #else
 
@@ -250,6 +262,7 @@ struct f32_powervsx_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_powervsx;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_powervsx;
 };
 #else
 
@@ -280,6 +293,7 @@ struct f32_v128relaxed_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_v128relaxed;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto superposition = nk_superposition_f64_v128relaxed;
 };
 #else
 
@@ -308,6 +322,7 @@ struct f16_serial_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_serial;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_serial;
 };
 
 #if NUMKONG_TARGET_NEON
@@ -329,6 +344,7 @@ struct f16_neon_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
 
@@ -360,6 +376,7 @@ struct f16_neonfhm_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
 
@@ -390,6 +407,7 @@ struct f16_haswell_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_haswell;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_haswell;
 };
 #else
 
@@ -420,6 +438,7 @@ struct f16_skylake_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_skylake;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_skylake;
 };
 #else
 
@@ -450,6 +469,7 @@ struct f16_rvv_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_rvv;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_rvv;
 };
 #else
 
@@ -480,6 +500,7 @@ struct f16_powervsx_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_powervsx;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_powervsx;
 };
 #else
 
@@ -510,6 +531,7 @@ struct f16_v128relaxed_shapes_kit_t {
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_v128relaxed;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto superposition = nk_superposition_f32_v128relaxed;
 };
 #else
 
@@ -526,6 +548,11 @@ struct f16_v128relaxed_shapes_kit_t {
  *  unselected kit's body never has to exist. Only the scalars some kit stores specialize it. */
 template <nk::a_shapes_dtype scalar_, nk_capability_t caps_>
 struct shapes_ladder;
+
+/** The device kit superposing ordered chains of @p scalar_ at the distance scale @p scale_type_
+ *  under @p caps_ ; each GPU vendor's metric specializes it. */
+template <nk::a_shapes_dtype scalar_, nk_capability_t caps_, typename scale_type_>
+struct superposition_ladder;
 
 /** The kernel kind the walk family scoring by @p kernel walks by: Chamfer's for Hausdorff, which
  *  walks on Chamfer's rung, and @p kernel itself for the others. */
@@ -574,6 +601,632 @@ struct shapes_ladder<nk::f32_t, caps_> {
 
 #pragma endregion Kits
 
+#pragma region Superposition
+
+/** A superposition kind's distance scale d0 at the chains' mean length, in the pair's math. */
+template <typename math_type_>
+using superposition_scale_t = math_type_ (*)(math_type_ length) noexcept;
+
+/** TM-score's distance scale for Cα backbones at mean chain length @p length, floored at 0.5. */
+template <typename math_type_>
+math_type_ protein_superposition_scale(math_type_ length) noexcept {
+    math_type_ const scale = length > 15 ? math_type_(1.24) * std::cbrt(length - 15) - math_type_(1.8) : math_type_(0);
+    return scale > math_type_(0.5) ? scale : math_type_(0.5);
+}
+
+/** US-align's distance scale for RNA C3′ traces at mean chain length @p length. */
+template <typename math_type_>
+math_type_ rna_superposition_scale(math_type_ length) noexcept {
+    return length <= 11   ? math_type_(0.3)
+           : length <= 15 ? math_type_(0.4)
+           : length <= 19 ? math_type_(0.5)
+           : length <= 23 ? math_type_(0.6)
+           : length < 30  ? math_type_(0.7)
+                          : math_type_(0.6) * std::sqrt(length - math_type_(0.5)) - math_type_(2.5);
+}
+
+/**
+ *  @brief TM-align's semiglobal alignment of @p rows × @p columns @p similarities , each row over
+ *      its band from @p band_begins to @p band_ends , and @p cells_per_row cells apart.
+ *
+ *  A row's cells start at its band's first column. A gap costs 0.6 when it opens after a match and
+ *  nothing as it extends; cells outside a band read as fresh starts, ties go diagonal, then left,
+ *  then up, and the traceback starts from the best cell. Takes two rows of @p values and
+ *  @p matched flags, @p columns + 1 long, and a step per cell in @p steps ; writes the matched
+ *  pairs first pair first and returns their count.
+ */
+template <typename math_type_>
+std::size_t superposition_alignment(math_type_ const* similarities, std::size_t rows, std::size_t columns,
+                                    std::size_t cells_per_row, nk_u32_t const* band_begins, nk_u32_t const* band_ends,
+                                    math_type_* values, nk_u8_t* matched, nk_u8_t* steps, nk_u32_t* path_rows,
+                                    nk_u32_t* path_columns) noexcept {
+    constexpr math_type_ gap = 0.6;
+    math_type_ *previous = values, *current = values + columns + 1;
+    nk_u8_t *previous_matched = matched, *current_matched = matched + columns + 1;
+    for (std::size_t column = 0; column <= columns; ++column)
+        previous[column] = current[column] = 0, previous_matched[column] = current_matched[column] = 0;
+    // Each row clears the band it held two rows ago, so cells outside a band read as fresh starts
+    std::array<std::size_t, 2> stale_begins {}, stale_ends {};
+    math_type_ best = 0;
+    std::size_t best_row = 0, best_column = 0;
+    for (std::size_t row = 0; row != rows; ++row) {
+        std::size_t const begin = band_begins[row], end = band_ends[row];
+        for (std::size_t column = stale_begins[row & 1]; column < stale_ends[row & 1]; ++column)
+            current[column] = 0, current_matched[column] = 0;
+        current[begin] = 0, current_matched[begin] = 0;
+        std::size_t const row_cells = row * cells_per_row - begin;
+        for (std::size_t column = begin; column != end; ++column) {
+            math_type_ const diagonal = previous[column] + similarities[row_cells + column];
+            math_type_ const up = previous[column + 1] - (previous_matched[column + 1] ? gap : 0);
+            math_type_ const left = current[column] - (current_matched[column] ? gap : 0);
+            nk_u8_t const step = diagonal >= up && diagonal >= left ? 1 : left >= up ? 3 : 2;
+            math_type_ const value = step == 1 ? diagonal : step == 3 ? left : up;
+            current[column + 1] = value, current_matched[column + 1] = step == 1, steps[row_cells + column] = step;
+            if (value > best) best = value, best_row = row + 1, best_column = column + 1;
+        }
+        stale_begins[row & 1] = begin, stale_ends[row & 1] = end + 1;
+        std::swap(previous, current), std::swap(previous_matched, current_matched);
+    }
+    std::size_t count = 0;
+    for (std::size_t row = best_row, column = best_column;
+         row && column && column - 1 >= band_begins[row - 1] && column - 1 < band_ends[row - 1];) {
+        nk_u8_t const step = steps[(row - 1) * cells_per_row + column - 1 - band_begins[row - 1]];
+        if (step == 1)
+            path_rows[count] = static_cast<nk_u32_t>(--row), path_columns[count++] = static_cast<nk_u32_t>(--column);
+        else if (step == 2) --row;
+        else --column;
+    }
+    for (std::size_t low = 0, high = count; low + 1 < high; ++low, --high)
+        std::swap(path_rows[low], path_rows[high - 1]), std::swap(path_columns[low], path_columns[high - 1]);
+    return count;
+}
+
+/**
+ *  @brief One pair of chains under the superposition kinds' metric: the column chain is moved onto
+ *      the row chain, level by level, and the best saturating score of any fit is kept.
+ *
+ *  Points are @b [count,3] in each pack's principal frame, every chain followed by its halving
+ *  levels. The buffers are one slice of the round arena, carved for the round's longest chain.
+ */
+template <typename kit_type_>
+class superposition_pair {
+  public:
+    using kit_t = kit_type_;
+    using scalar_t = typename kit_t::scalar_t;
+    using math_t = typename kit_t::distance_t;
+
+    /**
+     *  @brief Carves the buffers for chains of up to @p points points from @p arena in one slice.
+     *
+     *  @par Statuses:
+     *  - @c overflow_k The chains pass 32-bit point indices, or the buffers the address space.
+     *  - @c out_of_memory_k The arena cannot hold the buffers.
+     */
+    template <typename arena_type_>
+    status_t open(arena_type_& arena, std::size_t points) noexcept {
+        if (points >= (std::numeric_limits<nk_u32_t>::max)()) return status_code_t::overflow_k;
+        u64_t const count = max_of<std::size_t>(points, 1), cells = count * cells_per_point_k;
+        u64_t const level_coordinates = 3 * (2 * count + coarse_points_k);
+        std::array<u64_t, 20> const bytes {3 * count * sizeof(scalar_t),
+                                           level_coordinates * sizeof(math_t),
+                                           level_coordinates * sizeof(math_t),
+                                           3 * count * sizeof(math_t),
+                                           5 * count * sizeof(math_t),
+                                           5 * count * sizeof(math_t),
+                                           cells * sizeof(math_t),
+                                           count * sizeof(math_t),
+                                           count * sizeof(math_t),
+                                           2 * (count + 1) * sizeof(math_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           count * sizeof(nk_u32_t),
+                                           2 * (count + 1) * sizeof(nk_u8_t),
+                                           cells * sizeof(nk_u8_t)};
+        std::array<u64_t, 20> offsets {};
+        u64_t total = 0;
+        for (std::size_t slice = 0; slice != bytes.size(); ++slice)
+            offsets[slice] = total, total += round_up_to_multiple(bytes[slice], u64_t {nk_default_alignment_k});
+        if (total > (std::numeric_limits<std::size_t>::max)()) return status_code_t::overflow_k;
+        byte_t* const slice = reinterpret_cast<byte_t*>(
+            arena.allocate(static_cast<std::size_t>(total), nk_default_alignment_k));
+        if (!slice) return status_code_t::out_of_memory_k;
+        unpacked_ = at_<scalar_t>(slice, offsets[0]), row_levels_ = at_<math_t>(slice, offsets[1]);
+        column_levels_ = at_<math_t>(slice, offsets[2]), moved_ = at_<math_t>(slice, offsets[3]);
+        row_features_ = at_<math_t>(slice, offsets[4]), column_features_ = at_<math_t>(slice, offsets[5]);
+        similarities_ = at_<math_t>(slice, offsets[6]), path_similarities_ = at_<math_t>(slice, offsets[7]);
+        median_values_ = at_<math_t>(slice, offsets[8]), values_ = at_<math_t>(slice, offsets[9]);
+        band_begins_ = at_<nk_u32_t>(slice, offsets[10]), band_ends_ = at_<nk_u32_t>(slice, offsets[11]);
+        path_rows_ = at_<nk_u32_t>(slice, offsets[12]), path_columns_ = at_<nk_u32_t>(slice, offsets[13]);
+        kept_rows_ = at_<nk_u32_t>(slice, offsets[14]), kept_columns_ = at_<nk_u32_t>(slice, offsets[15]);
+        fit_rows_ = at_<nk_u32_t>(slice, offsets[16]), fit_columns_ = at_<nk_u32_t>(slice, offsets[17]);
+        matched_ = at_<nk_u8_t>(slice, offsets[18]), steps_ = at_<nk_u8_t>(slice, offsets[19]);
+        scalar_t const largest = scalar_t::finite_max();
+        record_(kit_t::cast(&largest, scalar_t::dtype(), &largest_coordinate_, math_dtype_k, 1, nullptr));
+        features_stride_ = static_cast<std::size_t>(count);
+        return status_code_t::success_k;
+    }
+
+    /** The distance between the chains of @p first and @p second, which must be canonical, at the
+     *  distance scale @p scale . */
+    math_t distance(void const* first, void const* second, superposition_scale_t<math_t> scale) noexcept {
+        rows_ = widen_(first, row_levels_), columns_ = widen_(second, column_levels_);
+        for (std::size_t cell = 0; cell != 3 * rows_; ++cell)
+            if (std::isnan(row_levels_[cell])) return row_levels_[cell];
+        for (std::size_t cell = 0; cell != 3 * columns_; ++cell)
+            if (std::isnan(column_levels_[cell])) return column_levels_[cell];
+        if (!rows_ || !columns_) return rows_ == columns_ ? 0 : 1;
+        math_t const length = (static_cast<math_t>(rows_) + static_cast<math_t>(columns_)) / 2;
+        scale_ = scale(length), inverse_scale_squared_ = 1 / (scale_ * scale_), best_ = 0;
+        path_count_ = kept_count_ = 0, kept_rotation_ = {1, 0, 0, 0, 1, 0, 0, 0, 1}, kept_shift_ = {0, 0, 0};
+
+        // Halve both chains together until the shorter fits 64 points, each level after its parent
+        std::array<std::size_t, 32> level_rows {rows_}, level_columns {columns_}, row_offsets {}, column_offsets {};
+        std::size_t levels = 0;
+        while (min_of(level_rows[levels], level_columns[levels]) > coarse_points_k) {
+            row_offsets[levels + 1] = row_offsets[levels] + level_rows[levels];
+            column_offsets[levels + 1] = column_offsets[levels] + level_columns[levels];
+            level_rows[levels + 1] = halve_(row_levels_ + 3 * row_offsets[levels], level_rows[levels],
+                                            row_levels_ + 3 * row_offsets[levels + 1]);
+            level_columns[levels + 1] = halve_(column_levels_ + 3 * column_offsets[levels], level_columns[levels],
+                                               column_levels_ + 3 * column_offsets[levels + 1]);
+            ++levels;
+        }
+        enter_(row_offsets[levels], column_offsets[levels], level_rows[levels], level_columns[levels]);
+        seed_();
+        while (levels--) {
+            enter_(row_offsets[levels], column_offsets[levels], level_rows[levels], level_columns[levels]);
+            upsampled_bands_();
+            rotation_ = kept_rotation_, shift_ = kept_shift_, best_ = 0, kept_count_ = 0;
+            refine_(1);
+        }
+        polish_();
+        return 1 - best_ / length;
+    }
+
+    /** The point count of @p pack , or zero with its NumKong failure recorded. */
+    std::size_t points(void const* pack) noexcept {
+        nk_size_t count = 0;
+        nk_status_t const read = kit_t::packed_shape(pack, &count, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                     nullptr);
+        record_(read);
+        return read == nk_success_k ? static_cast<std::size_t>(count) : 0;
+    }
+
+    /** The first NumKong failure of any pair, if any. */
+    nk_status_t failure() const noexcept { return failure_; }
+
+  private:
+    static constexpr nk_dtype_t math_dtype_k = std::is_same_v<math_t, nk_f32_t> ? nk_f32_k : nk_f64_k;
+    static constexpr std::size_t coarse_points_k = 64;
+    static constexpr std::size_t band_k = 32;
+
+    /** Cells a row of the similarities and steps holds: the coarsest level's shorter side fits
+     *  64 points, and a finer row spans its band. */
+    static constexpr std::size_t cells_per_point_k = max_of(coarse_points_k, 2 * band_k + 1);
+    static constexpr std::array<int, 4> proper_flips_k {0, 3, 5, 6};
+
+    scalar_t* unpacked_ = nullptr;
+    math_t *row_levels_ = nullptr, *column_levels_ = nullptr, *moved_ = nullptr;
+    math_t *row_features_ = nullptr, *column_features_ = nullptr, *similarities_ = nullptr;
+    math_t *path_similarities_ = nullptr, *median_values_ = nullptr, *values_ = nullptr;
+    nk_u32_t *band_begins_ = nullptr, *band_ends_ = nullptr, *path_rows_ = nullptr, *path_columns_ = nullptr;
+    nk_u32_t *kept_rows_ = nullptr, *kept_columns_ = nullptr, *fit_rows_ = nullptr, *fit_columns_ = nullptr;
+    nk_u8_t *matched_ = nullptr, *steps_ = nullptr;
+    std::size_t features_stride_ = 0, cells_per_row_ = 0;
+    math_t largest_coordinate_ = 0;
+    nk_status_t failure_ = nk_success_k;
+
+    math_t const *row_points_ = nullptr, *column_points_ = nullptr;
+    std::size_t rows_ = 0, columns_ = 0, path_count_ = 0, kept_count_ = 0;
+    std::array<math_t, 9> rotation_ {}, kept_rotation_ {};
+    std::array<math_t, 3> shift_ {}, kept_shift_ {};
+    std::array<math_t, 5> feature_weights_ {};
+    math_t scale_ = 1, inverse_scale_squared_ = 1, best_ = 0;
+
+    /** The buffer at @p offset bytes into the round's @p slice . */
+    template <typename value_type_>
+    static value_type_* at_(byte_t* slice, u64_t offset) noexcept {
+        return reinterpret_cast<value_type_*>(slice + offset);
+    }
+
+    /**
+     *  @brief Restores @p pack 's cloud into @p points in its principal frame, as the shape kinds
+     *      see it, and returns its count, zero with the failure recorded when NumKong refuses.
+     *
+     *  A restored coordinate past the storage type's range is a packed one rounded on its way back,
+     *  so it takes the largest finite value, within one storage step of the cloud's own.
+     */
+    nk_size_t widen_(void const* pack, math_t* points) noexcept {
+        nk_size_t count = 0;
+        std::array<math_t, 3> centroid {};
+        std::array<math_t, 4> frame {};
+        nk_status_t const read = kit_t::packed_shape(pack, &count, centroid.data(), frame.data(), nullptr, nullptr,
+                                                     nullptr, nullptr);
+        record_(read);
+        if (read != nk_success_k || !count) return 0;
+        nk_status_t const unpacked = kit_t::unpack(pack, reinterpret_cast<typename scalar_t::raw_t*>(unpacked_),
+                                                   nullptr);
+        nk_status_t const widened = kit_t::cast(unpacked_, scalar_t::dtype(), moved_, math_dtype_k, 3 * count, nullptr);
+        record_(unpacked), record_(widened);
+        if (unpacked != nk_success_k || widened != nk_success_k) return 0;
+        math_t const x = frame[0], y = frame[1], z = frame[2], w = frame[3];
+        std::array<math_t, 9> const axes {1 - 2 * (y * y + z * z), 2 * (x * y - w * z),     2 * (x * z + w * y),
+                                          2 * (x * y + w * z),     1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                                          2 * (x * z - w * y),     2 * (y * z + w * x),     1 - 2 * (x * x + y * y)};
+        for (nk_size_t cell = 0; cell != 3 * count; ++cell)
+            if (std::isinf(moved_[cell])) moved_[cell] = std::copysign(largest_coordinate_, moved_[cell]);
+        for (nk_size_t point = 0; point != count; ++point) {
+            math_t const* restored = moved_ + 3 * point;
+            for (int axis = 0; axis != 3; ++axis)
+                points[3 * point + axis] = axes[axis * 3] * (restored[0] - centroid[0]) +
+                                           axes[axis * 3 + 1] * (restored[1] - centroid[1]) +
+                                           axes[axis * 3 + 2] * (restored[2] - centroid[2]);
+        }
+        return count;
+    }
+
+    void record_(nk_status_t status) noexcept {
+        if (failure_ == nk_success_k) failure_ = status;
+    }
+
+    void enter_(std::size_t row_offset, std::size_t column_offset, std::size_t rows, std::size_t columns) noexcept {
+        row_points_ = row_levels_ + 3 * row_offset, column_points_ = column_levels_ + 3 * column_offset;
+        rows_ = rows, columns_ = columns;
+    }
+
+    /** Halves @p count points into the centroids of consecutive pairs, a lone last point kept. */
+    static std::size_t halve_(math_t const* points, std::size_t count, math_t* halved) noexcept {
+        std::size_t const halves = (count + 1) / 2;
+        for (std::size_t index = 0; index != halves; ++index) {
+            std::size_t const first = 2 * index, second = first + 1 < count ? first + 1 : first;
+            for (int axis = 0; axis != 3; ++axis)
+                halved[3 * index + axis] = (points[3 * first + axis] + points[3 * second + axis]) / 2;
+        }
+        return halves;
+    }
+
+    void full_bands_() noexcept {
+        for (std::size_t row = 0; row != rows_; ++row)
+            band_begins_[row] = 0, band_ends_[row] = static_cast<nk_u32_t>(columns_);
+        cells_per_row_ = columns_;
+    }
+
+    /** The similarity cell of @p row and @p column , which must lie in the row's band. */
+    math_t& similarity_(std::size_t row, std::size_t column) noexcept {
+        return similarities_[row * cells_per_row_ + column - band_begins_[row]];
+    }
+
+    /** Aligns the level over the similarities its bands hold, keeping the path. */
+    void align_() noexcept {
+        path_count_ = superposition_alignment(similarities_, rows_, columns_, cells_per_row_, band_begins_, band_ends_,
+                                              values_, matched_, steps_, path_rows_, path_columns_);
+    }
+
+    /** Aligns by 1 / (1 + d² / d0²) between the row points and the moved column points. */
+    void align_moved_() noexcept {
+        for (std::size_t column = 0; column != columns_; ++column) {
+            math_t const* point = column_points_ + 3 * column;
+            for (int axis = 0; axis != 3; ++axis)
+                moved_[3 * column + axis] = rotation_[axis * 3] * point[0] + rotation_[axis * 3 + 1] * point[1] +
+                                            rotation_[axis * 3 + 2] * point[2] + shift_[axis];
+        }
+        for (std::size_t row = 0; row != rows_; ++row) {
+            math_t const* point = row_points_ + 3 * row;
+            for (std::size_t column = band_begins_[row]; column != band_ends_[row]; ++column) {
+                math_t const* moved = moved_ + 3 * column;
+                math_t const delta_x = point[0] - moved[0], delta_y = point[1] - moved[1];
+                math_t const delta_z = point[2] - moved[2];
+                similarity_(row, column) = 1 / (1 + (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z) *
+                                                        inverse_scale_squared_);
+            }
+        }
+        align_();
+    }
+
+    /** Scores the path under the fit as Σ 1 / (1 + d² / d0²), keeping each pair's term. */
+    math_t path_score_() noexcept {
+        math_t sum = 0;
+        for (std::size_t index = 0; index != path_count_; ++index) {
+            math_t const *row = row_points_ + 3 * path_rows_[index],
+                         *column = column_points_ + 3 * path_columns_[index];
+            math_t distance_squared = 0;
+            for (int axis = 0; axis != 3; ++axis) {
+                math_t const delta = row[axis] -
+                                     (rotation_[axis * 3] * column[0] + rotation_[axis * 3 + 1] * column[1] +
+                                      rotation_[axis * 3 + 2] * column[2] + shift_[axis]);
+                distance_squared += delta * delta;
+            }
+            math_t const similarity = 1 / (1 + distance_squared * inverse_scale_squared_);
+            path_similarities_[index] = similarity, sum += similarity;
+        }
+        return sum;
+    }
+
+    /** Fits the column chain onto the row chain over @p count pairs of @p pair_rows and
+     *  @p pair_columns . */
+    void fit_pairs_(nk_u32_t const* pair_rows, nk_u32_t const* pair_columns, std::size_t count) noexcept {
+        std::array<nk_f64_t, 9> rotation {};
+        std::array<nk_f64_t, 3> shift {};
+        nk_f64_t rmsd = 0;
+        nk_status_t const fitted = kit_t::superposition(column_points_, columns_, row_points_, rows_, pair_columns,
+                                                        pair_rows, count, rotation.data(), shift.data(), &rmsd,
+                                                        nullptr);
+        record_(fitted);
+        if (fitted != nk_success_k) return;
+        for (std::size_t cell = 0; cell != 9; ++cell) rotation_[cell] = static_cast<math_t>(rotation[cell]);
+        for (std::size_t axis = 0; axis != 3; ++axis) shift_[axis] = static_cast<math_t>(shift[axis]);
+    }
+
+    /** Fits over the path pairs above @p threshold , or over all of them when fewer than 3 are. */
+    void fit_(math_t threshold) noexcept {
+        if (!path_count_) return;
+        std::size_t kept = 0;
+        for (std::size_t index = 0; index != path_count_; ++index) kept += path_similarities_[index] > threshold;
+        bool const every = kept < 3;
+        kept = 0;
+        for (std::size_t index = 0; index != path_count_; ++index)
+            if (every || path_similarities_[index] > threshold)
+                fit_rows_[kept] = path_rows_[index], fit_columns_[kept] = path_columns_[index], ++kept;
+        fit_pairs_(fit_rows_, fit_columns_, kept);
+    }
+
+    void keep_(math_t score) noexcept {
+        if (!(score > best_)) return;
+        best_ = score, kept_count_ = path_count_, kept_rotation_ = rotation_, kept_shift_ = shift_;
+        for (std::size_t index = 0; index != path_count_; ++index)
+            kept_rows_[index] = path_rows_[index], kept_columns_[index] = path_columns_[index];
+    }
+
+    /** Runs @p rounds from the fit: align, score, refit on pairs closer than d0, score again,
+     *  keeping the best; returns the best score of these rounds. */
+    math_t refine_(int rounds) noexcept {
+        math_t best = 0;
+        for (int round = 0; round != rounds; ++round) {
+            align_moved_();
+            math_t const aligned = path_score_();
+            keep_(aligned);
+            fit_(math_t(0.5));
+            math_t const refit = path_score_();
+            keep_(refit);
+            best = max_of(best, max_of(aligned, refit));
+        }
+        return best;
+    }
+
+    void flip_(int flip) noexcept {
+        rotation_ = {(flip & 1) ? math_t(-1) : math_t(1), 0, 0, 0, (flip & 2) ? math_t(-1) : math_t(1), 0, 0, 0,
+                     (flip & 4) ? math_t(-1) : math_t(1)};
+        shift_ = {0, 0, 0};
+    }
+
+    /** The signed volume of the tetrahedron of the 4 consecutive points from @p first . */
+    static math_t signed_volume_(math_t const* first) noexcept {
+        std::array<math_t, 9> edges;
+        for (int edge = 0; edge != 3; ++edge)
+            for (int axis = 0; axis != 3; ++axis) edges[edge * 3 + axis] = first[3 * (edge + 1) + axis] - first[axis];
+        return (edges[0] * (edges[4] * edges[8] - edges[5] * edges[7]) -
+                edges[1] * (edges[3] * edges[8] - edges[5] * edges[6]) +
+                edges[2] * (edges[3] * edges[7] - edges[4] * edges[6])) /
+               6;
+    }
+
+    /** Five rotation-free features of every point: the distances 2, 3 and 4 further along the
+     *  chain, or back from its end, the signed volume of 4 consecutive points, and how many
+     *  neighbours lie within 10. */
+    void features_(math_t const* points, std::size_t count, math_t* features) const noexcept {
+        // The longest step between neighbours bounds how fast the chain can come back within 10
+        math_t longest_step = 0;
+        for (std::size_t index = 0; index + 1 < count; ++index) {
+            math_t const *point = points + 3 * index, delta_x = point[3] - point[0], delta_y = point[4] - point[1];
+            math_t const delta_z = point[5] - point[2];
+            longest_step = max_of(longest_step, std::sqrt(delta_x * delta_x + delta_y * delta_y + delta_z * delta_z));
+        }
+        longest_step *= math_t(1.00001);
+        for (std::size_t index = 0; index != count; ++index) {
+            math_t const* point = points + 3 * index;
+            for (std::size_t offset = 2; offset != 5; ++offset) {
+                std::size_t const partner = index + offset < count ? index + offset
+                                            : index >= offset      ? index - offset
+                                                                   : index;
+                math_t const *other = points + 3 * partner, delta_x = other[0] - point[0],
+                             delta_y = other[1] - point[1], delta_z = other[2] - point[2];
+                features[(offset - 2) * features_stride_ + index] = std::sqrt(delta_x * delta_x + delta_y * delta_y +
+                                                                              delta_z * delta_z);
+            }
+            features[3 * features_stride_ + index] =
+                count >= 4 ? signed_volume_(points + 3 * (index + 3 < count ? index : count - 4)) : 0;
+            std::size_t neighbours = 0;
+            for (std::size_t other = 0; other < count;) {
+                math_t const delta_x = points[3 * other] - point[0], delta_y = points[3 * other + 1] - point[1];
+                math_t const delta_z = points[3 * other + 2] - point[2];
+                math_t const squared = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z;
+                if (squared < 100) {
+                    neighbours += other != index, ++other;
+                    continue;
+                }
+                // Later points stay past 10 while the distance left exceeds their steps, and a
+                // rounding margin keeps the count exactly the full scan's
+                math_t const distance = std::sqrt(squared);
+                math_t const slack = distance - 10 - math_t(1e-3) - distance * math_t(1e-5);
+                math_t const skippable = longest_step > 0 && slack > 0 ? slack / longest_step : 0;
+                other += 1 + (skippable < static_cast<math_t>(count) ? static_cast<std::size_t>(skippable) : count);
+            }
+            features[4 * features_stride_ + index] = static_cast<math_t>(neighbours);
+        }
+    }
+
+    /** The feature similarity of @p row and @p column , by the inverse pooled variances. */
+    math_t feature_similarity_(std::size_t row, std::size_t column) const noexcept {
+        math_t exponent = 0;
+        for (std::size_t feature = 0; feature != 5; ++feature) {
+            math_t const delta = row_features_[feature * features_stride_ + row] -
+                                 column_features_[feature * features_stride_ + column];
+            exponent += feature_weights_[feature] * delta * delta;
+        }
+        return std::exp(-exponent);
+    }
+
+    /** The lower median of the path's feature similarities, kept as its pairs' similarities. */
+    math_t path_feature_median_() noexcept {
+        for (std::size_t index = 0; index != path_count_; ++index)
+            path_similarities_[index] = median_values_[index] = feature_similarity_(path_rows_[index],
+                                                                                    path_columns_[index]);
+        if (!path_count_) return 0;
+        std::size_t low = 0, high = path_count_ - 1, wanted = (path_count_ - 1) / 2;
+        while (low < high) {
+            std::size_t const middle = (low + high) / 2;
+            math_t const pivot = median_values_[middle];
+            median_values_[middle] = median_values_[high], median_values_[high] = pivot;
+            std::size_t store = low;
+            for (std::size_t index = low; index != high; ++index)
+                if (median_values_[index] < pivot) std::swap(median_values_[index], median_values_[store++]);
+            median_values_[high] = median_values_[store], median_values_[store] = pivot;
+            if (wanted == store) break;
+            if (wanted < store) high = store - 1;
+            else low = store + 1;
+        }
+        return median_values_[wanted];
+    }
+
+    /** Weighs each feature by the inverse of its variance pooled over both chains, or by 1 where
+     *  that variance vanishes or its inverse overflows. */
+    void feature_weights_from_variances_() noexcept {
+        for (std::size_t feature = 0; feature != 5; ++feature) {
+            math_t pooled = 0;
+            std::array<math_t const*, 2> const sides {row_features_ + feature * features_stride_,
+                                                      column_features_ + feature * features_stride_};
+            std::array<std::size_t, 2> const counts {rows_, columns_};
+            for (std::size_t side = 0; side != 2; ++side) {
+                math_t sum = 0, deviations = 0;
+                for (std::size_t index = 0; index != counts[side]; ++index) sum += sides[side][index];
+                math_t const mean = sum / static_cast<math_t>(counts[side]);
+                for (std::size_t index = 0; index != counts[side]; ++index)
+                    deviations += (sides[side][index] - mean) * (sides[side][index] - mean);
+                pooled += deviations / static_cast<math_t>(counts[side]) / 2;
+            }
+            math_t const inverse = pooled > 0 ? 1 / pooled : 1;
+            feature_weights_[feature] = std::isinf(inverse) ? 1 : inverse;
+        }
+    }
+
+    /** At the coarsest level: the local-feature path's fit and the 4 proper flips each take one
+     *  round, and the best two take two more. */
+    void seed_() noexcept {
+        features_(row_points_, rows_, row_features_);
+        features_(column_points_, columns_, column_features_);
+        feature_weights_from_variances_();
+        full_bands_();
+        for (std::size_t row = 0; row != rows_; ++row)
+            for (std::size_t column = 0; column != columns_; ++column)
+                similarity_(row, column) = feature_similarity_(row, column);
+        align_();
+        math_t const median = path_feature_median_();
+        flip_(0);
+        fit_(median);
+        std::array<std::array<math_t, 9>, 5> rotations;
+        std::array<std::array<math_t, 3>, 5> shifts;
+        std::array<math_t, 5> scores;
+        for (std::size_t seed = 0; seed != 5; ++seed) {
+            if (seed) flip_(proper_flips_k[seed - 1]);
+            scores[seed] = refine_(1), rotations[seed] = rotation_, shifts[seed] = shift_;
+        }
+        std::size_t first = 0, second = 1;
+        if (scores[second] > scores[first]) first = 1, second = 0;
+        for (std::size_t seed = 2; seed != 5; ++seed)
+            if (scores[seed] > scores[first]) second = first, first = seed;
+            else if (scores[seed] > scores[second]) second = seed;
+        for (std::size_t survivor : {first, second})
+            rotation_ = rotations[survivor], shift_ = shifts[survivor], refine_(2);
+    }
+
+    /** Bands each row ±32 around the kept path of the level above, rows between kept pairs on the
+     *  line joining them. */
+    void upsampled_bands_() noexcept {
+        nk_u32_t* centers = band_begins_;
+        nk_u32_t const unset = (std::numeric_limits<nk_u32_t>::max)();
+        for (std::size_t row = 0; row != rows_; ++row) centers[row] = unset;
+        for (std::size_t index = 0; index != kept_count_; ++index) {
+            std::size_t const row = 2 * std::size_t {kept_rows_[index]},
+                              column = 2 * std::size_t {kept_columns_[index]};
+            for (std::size_t half = 0; half != 2; ++half)
+                if (row + half < rows_)
+                    centers[row + half] = static_cast<nk_u32_t>(column + half < columns_ ? column + half
+                                                                                         : columns_ - 1);
+        }
+        std::size_t anchor = rows_;
+        for (std::size_t row = 0; row != rows_ && anchor == rows_; ++row)
+            if (centers[row] != unset) anchor = row;
+        if (anchor == rows_)
+            for (std::size_t row = 0; row != rows_; ++row)
+                centers[row] = static_cast<nk_u32_t>(u64_t {row} * columns_ / rows_);
+        else {
+            for (std::size_t row = 0; row != anchor; ++row)
+                centers[row] = centers[anchor] > anchor - row ? static_cast<nk_u32_t>(centers[anchor] - (anchor - row))
+                                                              : 0;
+            std::size_t last = anchor;
+            for (std::size_t row = anchor + 1; row != rows_; ++row) {
+                if (centers[row] == unset) continue;
+                u64_t const run = row - last;
+                for (std::size_t between = last + 1; between != row; ++between) {
+                    u64_t const offset = between - last;
+                    centers[between] = static_cast<nk_u32_t>(
+                        (u64_t {centers[last]} * (run - offset) + u64_t {centers[row]} * offset) / run);
+                }
+                last = row;
+            }
+            for (std::size_t row = last + 1; row != rows_; ++row) {
+                std::size_t const center = centers[last] + (row - last);
+                centers[row] = static_cast<nk_u32_t>(center < columns_ ? center : columns_ - 1);
+            }
+        }
+        for (std::size_t row = 0; row != rows_; ++row) {
+            std::size_t const center = centers[row];
+            band_begins_[row] = static_cast<nk_u32_t>(center > band_k ? center - band_k : 0);
+            band_ends_[row] = static_cast<nk_u32_t>(center + band_k + 1 < columns_ ? center + band_k + 1 : columns_);
+        }
+        cells_per_row_ = min_of(2 * band_k + 1, columns_);
+    }
+
+    /** Fits the @p count path pairs from @p first , then refits on the path's pairs above
+     *  @p threshold up to 20 times while the score rises, keeping the best. */
+    void refit_fragment_(std::size_t first, std::size_t count, math_t threshold) noexcept {
+        fit_pairs_(path_rows_ + first, path_columns_ + first, count);
+        math_t previous = 0;
+        for (int iteration = 0; iteration != 20; ++iteration) {
+            math_t const score = path_score_();
+            if (!(score > previous)) return;
+            previous = score, best_ = max_of(best_, score);
+            fit_(threshold);
+        }
+    }
+
+    /** Polishes the kept path's superposition as the TM-score program does: fits fragments of it,
+     *  halving from the whole path to an eighth of it or 8 pairs, each moved by half its length,
+     *  then refits each on the pairs within d0 clamped to [4.5, 8] until the score stops rising. */
+    void polish_() noexcept {
+        std::size_t const count = kept_count_;
+        if (count < 3) return;
+        for (std::size_t index = 0; index != count; ++index)
+            path_rows_[index] = kept_rows_[index], path_columns_[index] = kept_columns_[index];
+        path_count_ = count;
+        math_t const cutoff = scale_ < math_t(4.5) ? math_t(4.5) : scale_ > math_t(8) ? math_t(8) : scale_;
+        math_t const threshold = 1 / (1 + cutoff * cutoff * inverse_scale_squared_);
+        std::size_t const shortest = count / 8 > 8 ? count / 8 : 8;
+        for (std::size_t fragment = count; fragment >= shortest || fragment == count; fragment /= 2) {
+            std::size_t const step = fragment / 2 ? fragment / 2 : 1;
+            for (std::size_t start = 0; start + fragment <= count; start += step)
+                refit_fragment_(count - start - fragment, fragment, threshold);
+        }
+    }
+};
+
+#pragma endregion Superposition
+
 #pragma region Metric
 
 /** One stored cloud's pack as a batched round reads a query: the pack the kernels take, none for a
@@ -589,9 +1242,12 @@ struct pack_view_t {
  *
  *  A viewed pack stays valid until the drain that closes its quad, as the metric concept
  *  promises; a @b [points,3] cloud is packed into @c round_arena_, which every drain rewinds.
- *  Only the kernels of @p kernel_ are named, so a metric of one kind compiles none of the others.
+ *  Only the kernels of @p kernel_ are named, so a metric of one kind compiles none of the others;
+ *  the superposition kind requires its distance scale @p scale_ .
  */
-template <typename kit_type_, nk_kernel_kind_t kernel_, typename allocator_type_ = forkunion_allocator_t>
+template <typename kit_type_, nk_kernel_kind_t kernel_, typename allocator_type_ = forkunion_allocator_t,
+          superposition_scale_t<typename kit_type_::distance_t> scale_ = nullptr>
+    requires(kernel_ != nk_kernel_superposition_k || scale_ != nullptr)
 class shapes_metric {
   public:
     using kit_t = kit_type_;
@@ -691,7 +1347,7 @@ class shapes_metric {
      *  @param[out] distances One slot per staged candidate, in push order, for every query,
      *      query-major.
      *  @param[in] radius Chamfer and Hausdorff distances up to it are exact; past it, any value
-     *      past it. The transport kinds score every candidate exactly.
+     *      past it. The transport and ordered kinds ignore it and evaluate every candidate.
      */
     void drain(std::span<distance_t> distances, distance_t radius) noexcept {
         if (succeeded(last_status_) && staged_count_) last_status_ = score_(distances.data(), radius);
@@ -726,7 +1382,7 @@ class shapes_metric {
 
     /** Fills @p needs with the workspace the metric's kind needs for the widest clouds seen. */
     nk_status_t workspace_(nk_workspace_t* needs) const noexcept
-        requires(kernel_ != nk_kernel_hausdorffs_packed_k)
+        requires(kernel_ != nk_kernel_hausdorffs_packed_k && kernel_ != nk_kernel_superposition_k)
     {
         if constexpr (kernel_ == nk_kernel_chamfers_packed_k)
             return kit_t::chamfers_workspace(widest_points_, widest_points_, needs, nullptr);
@@ -749,10 +1405,45 @@ class shapes_metric {
                                            &radius, nullptr));
     }
 
+    /**
+     *  @brief Scores every query against the quad into @p results, @b [queries,candidates], by the
+     *      superposition schedule in the round arena.
+     *
+     *  Each pair is canonical, the chain with fewer points first and then the smaller pack bytes,
+     *  so the distance is symmetric bit for bit.
+     */
+    status_t score_(distance_t* results, distance_t) noexcept
+        requires(kernel_ == nk_kernel_superposition_k)
+    {
+        superposition_pair<kit_t> pair;
+        std::size_t const count = staged_count_;
+        std::size_t widest = 0;
+        for (std::size_t query = 0; query != queries_.size(); ++query)
+            widest = max_of(widest, pair.points(queries_[query]));
+        for (std::size_t candidate = 0; candidate != count; ++candidate)
+            widest = max_of(widest, pair.points(staged_packs_[candidate]));
+        if (pair.failure() != nk_success_k) return status_of(pair.failure());
+        if (status_t const opened = pair.open(round_arena_, widest); failed(opened)) return opened;
+        for (std::size_t query = 0; query != queries_.size(); ++query)
+            for (std::size_t candidate = 0; candidate != count; ++candidate) {
+                void const *first = queries_[query], *second = staged_packs_[candidate];
+                std::size_t const first_points = pair.points(first), second_points = pair.points(second);
+                nk_size_t bytes = 0;
+                nk_status_t const sized = first_points == second_points ? kit_t::pack_size(first_points, &bytes)
+                                                                        : nk_success_k;
+                if (sized != nk_success_k) return status_of(sized);
+                bool const swapped = second_points < first_points ||
+                                     (first_points == second_points && std::memcmp(second, first, bytes) < 0);
+                results[query * count + candidate] = pair.distance(swapped ? second : first, swapped ? first : second,
+                                                                   scale_);
+            }
+        return status_of(pair.failure());
+    }
+
     /** Scores every query against the quad in one call into @p results, @b [queries,candidates],
      *  with the kernel of the metric's one kind, in a workspace sized for the widest clouds. */
     status_t score_(distance_t* results, distance_t radius) noexcept
-        requires(kernel_ != nk_kernel_hausdorffs_packed_k)
+        requires(kernel_ != nk_kernel_hausdorffs_packed_k && kernel_ != nk_kernel_superposition_k)
     {
         void const* const* const queries = queries_.data();
         void const* const* const candidates = staged_packs_.data();

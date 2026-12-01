@@ -422,7 +422,8 @@ unsafe extern "C" {
 
 // region: Geometry
 
-/// The shape kinds, every one invariant to rotation, reflection, translation and point order.
+/// The shape kinds, every one invariant to rotation and translation, the unordered ones to
+/// reflection and point order as well.
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 #[non_exhaustive]
@@ -439,9 +440,9 @@ pub enum ShapesMetric {
     WassersteinProcrustes = 4,
     /// Residual after the best rigid motion along the best monotone alignment of two chains.
     WarpingProcrustes = 5,
-    /// Residual after the best rigid superposition of two protein chains.
+    /// Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.
     ProteinSuperposition = 6,
-    /// Residual after the best rigid superposition of two RNA chains.
+    /// Ordered RNA C3' traces, as the protein kind at US-align's RNA scale.
     RnaSuperposition = 7,
 }
 

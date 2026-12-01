@@ -155,7 +155,7 @@ See the [C++ guide](https://github.com/unum-cloud/USearch/blob/main/include/usea
 | :------------------ | :------------------------------------------ | :--------------------------------------------------------------- | :------------------------------------ |
 | __Dense Vectors__   | Equal-width numeric rows or packed bit sets | Inner-Product, Angular, Euclidean, Hamming, & Jaccard            | RAM, VRAM, & NVMe engines             |
 | __Sequences__       | Variable-length byte strings & UTF-8 text   | Global alignment, window containment, & shifted overlap          | Experimental C++ engine & C interface |
-| __Shapes__          | 3D point clouds of any size                 | Chamfer, Hausdorff, Wasserstein-Procrustes, & Gromov-Wasserstein | Experimental C++ engine & C interface |
+| __Shapes__          | 3D point clouds of any size                 | Chamfer, Hausdorff, Wasserstein-Procrustes, Gromov-Wasserstein, & backbone superposition | Experimental C++ engine & C interface |
 | __Geospatial Sets__ | WGS-84 points, point sets, & sampled paths  | Point proximity; declared Overlap, Shape, Coverage, & Route      | Experimental C++ engine & C interface |
 
 ### Building Indexes

@@ -48,4 +48,6 @@ template struct shapes_amd_code_object<hip_class_k, nk_f16_k, nk_kernel_wasserst
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_chamfers_packed_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_gromovwassersteins_packed_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_wassersteinprocrustes_packed_k>;
+template struct shapes_amd_code_object<hip_class_k, nk_f16_k, nk_kernel_superposition_k>;
+template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_superposition_k>;
 template struct basic_class_tables<shapes_traits_t, vendored_residency_t::vram_amd_k, hip_class_k>;

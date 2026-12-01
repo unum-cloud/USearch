@@ -147,6 +147,10 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal("gromov-wasserstein", ShapesMetric.GromovWasserstein.Name());
         Assert.True(Names.TryParse("wasserstein-procrustes", out ShapesMetric shapesMetric));
         Assert.Equal(ShapesMetric.WassersteinProcrustes, shapesMetric);
+        Assert.True(Names.TryParse("protein-superposition", out shapesMetric));
+        Assert.Equal(ShapesMetric.ProteinSuperposition, shapesMetric);
+        Assert.True(Names.TryParse("rna-superposition", out shapesMetric));
+        Assert.Equal(ShapesMetric.RnaSuperposition, shapesMetric);
         Assert.False(Names.TryParse("gromov_wasserstein", out ShapesMetric _));
 
         USearchException failure = new(Status.ReadOnly, "detail");

@@ -47,7 +47,21 @@ constexpr nk_kernel_kind_t kernel_of(usearch_shapes_metric_t metric) noexcept {
     case usearch_shapes_metric_hausdorff_k: return nk_kernel_hausdorffs_packed_k;
     case usearch_shapes_metric_gromov_wasserstein_k: return nk_kernel_gromovwassersteins_packed_k;
     case usearch_shapes_metric_wasserstein_procrustes_k: return nk_kernel_wassersteinprocrustes_packed_k;
+    case usearch_shapes_metric_protein_superposition_k:
+    case usearch_shapes_metric_rna_superposition_k: return nk_kernel_superposition_k;
     default: return nk_kernel_unknown_k; // refused by `admits`
+    }
+}
+
+/** The distance scale a superposition kind fits at in @p math_type_ : TM-score's for proteins,
+ *  US-align's for RNA. */
+template <typename math_type_>
+constexpr us::shapes::superposition_scale_t<math_type_> superposition_scale_of(
+    usearch_shapes_metric_t metric) noexcept {
+    switch (metric) {
+    case usearch_shapes_metric_protein_superposition_k: return us::shapes::protein_superposition_scale<math_type_>;
+    case usearch_shapes_metric_rna_superposition_k: return us::shapes::rna_superposition_scale<math_type_>;
+    default: return nullptr;
     }
 }
 
@@ -76,7 +90,8 @@ struct shapes_ram_variant {
     using index_t = basic::ram_indexes<shard_t>;
     using value_t = typename shard_t::value_t;
     using codec_t = us::shapes::codec<kit_t>;
-    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t>;
+    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t,
+                                               superposition_scale_of<typename kit_t::distance_t>(metric_)>;
     using refine_plan_t = typename index_t::refine_plan_t;
     using reshard_plan_t = typename index_t::reshard_plan_t;
     static constexpr usearch_shapes_metric_t metric_k = metric_;
@@ -338,7 +353,8 @@ struct shapes_nvme_variant {
     using scalar_t = scalar_type_;
     using kit_t = typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(cpu_class_)>::kit_t;
     using codec_t = us::shapes::codec<kit_t>;
-    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t>;
+    using metric_t = us::shapes::shapes_metric<kit_t, kernel_of(metric_), thread_allocator_t,
+                                               superposition_scale_of<typename kit_t::distance_t>(metric_)>;
     using index_t = basic::nvme_indexes<codec_t, util::uuid128_t, util::u32_t, typename kit_t::distance_t,
                                         default_io_queue_t, fu::pool_t, row_kit_of<cpu_class_>,
                                         atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>>;
@@ -424,13 +440,28 @@ util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_,
     return sample_entries(*this, shapes_metric_factory<metric_t> {}, query_of, inputs, outputs, config, executor);
 }
 
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
+
+/** The kit an NVIDIA or AMD face over packs of @p scalar_type_ for @p gpu_class_ scores the kind
+ *  @p metric_ with: a superposition kit at the kind's scale, the class's shapes kit otherwise. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+using shapes_vram_kit_of =
+    std::conditional_t<kernel_of(metric_) == nk_kernel_superposition_k,
+                       superposition_vram_kit<scalar_type_, gpu_class_,
+                                              std::conditional_t<metric_ == usearch_shapes_metric_rna_superposition_k,
+                                                                 us::shapes::rna_superposition_scale_t,
+                                                                 us::shapes::protein_superposition_scale_t>>,
+                       shapes_vram_kit<scalar_type_, gpu_class_>>;
+
+#endif
+
 #if USEARCH_ARCH_CUDA_
 
 /** The NVIDIA face over packs of @p scalar_type_ for @p gpu_class_ on the fatbin of the walk family
  *  of the kind @p metric_ . */
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 using shapes_vram_nvidia_face = us::shapes::vram_nvidia_index<
-    shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+    shapes_vram_kit_of<metric_, scalar_type_, gpu_class_>, util::u32_t,
     shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype(), us::shapes::shapes_family_of(kernel_of(metric_))>>;
 
 /** Builds one shard of the shapes face of the kind @p metric_ over packs of @p scalar_type_ for
@@ -456,7 +487,7 @@ struct shapes_vram_nvidia_build {
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_nvidia_variant {
     using executor_t = util::cuda_executor_t;
-    using kit_t = shapes_vram_kit<scalar_type_, gpu_class_>;
+    using kit_t = shapes_vram_kit_of<metric_, scalar_type_, gpu_class_>;
     using build_t = shapes_vram_nvidia_build<metric_, scalar_type_, gpu_class_>;
     using face_t = typename build_t::face_t;
     using index_t = basic::vram_nvidia_indexes<face_t, util::uuid128_t, build_t>;
@@ -642,12 +673,13 @@ util::expected<traversal_stats_t> shapes_vram_nvidia_variant<metric_, scalar_typ
 #if USEARCH_ARCH_METAL_
 
 /** Builds one shard of the shapes face over packs of @p scalar_type_ on an Apple device, walking by
- *  the family of the kind @p metric_ , each shard scoring under the kernel the frozen geometry of
- *  its variant names. */
+ *  the family of the kind @p metric_ at its distance scale for superposition, each shard scoring
+ *  under the kernel the frozen geometry of its variant names. */
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_>
 struct shapes_vram_apple_build {
     using face_t =
-        us::shapes::vram_apple_index<scalar_type_, util::u32_t, us::shapes::shapes_family_of(kernel_of(metric_))>;
+        us::shapes::vram_apple_index<scalar_type_, util::u32_t, us::shapes::shapes_family_of(kernel_of(metric_)),
+                                     superposition_scale_of<util::f32_t>(metric_)>;
 
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
@@ -831,7 +863,7 @@ struct shapes_vram_apple_variant {
  *  family of the kind @p metric_ . */
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 using shapes_vram_amd_face = us::shapes::vram_amd_index<
-    shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+    shapes_vram_kit_of<metric_, scalar_type_, gpu_class_>, util::u32_t,
     shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), us::shapes::shapes_family_of(kernel_of(metric_))>>;
 
 /** Builds one shard of the shapes face of the kind @p metric_ over packs of @p scalar_type_ for
@@ -857,7 +889,7 @@ struct shapes_vram_amd_build {
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_amd_variant {
     using executor_t = util::hip_executor_t;
-    using kit_t = shapes_vram_kit<scalar_type_, gpu_class_>;
+    using kit_t = shapes_vram_kit_of<metric_, scalar_type_, gpu_class_>;
     using build_t = shapes_vram_amd_build<metric_, scalar_type_, gpu_class_>;
     using face_t = typename build_t::face_t;
     using index_t = basic::vram_amd_indexes<face_t, util::uuid128_t, build_t>;
@@ -1056,10 +1088,10 @@ struct kept_shapes_variants {
                                         shapes_dtype_compiled(usearch_scalar_of(scalars_::dtype())),
                                         type_list<variant_template_<metric_, scalars_, class_>>, type_list<>>...>::type,
                                     type_list<>>;
-    using type =
-        typename joined_type_lists<kept<usearch_shapes_metric_chamfer_k>, kept<usearch_shapes_metric_hausdorff_k>,
-                                   kept<usearch_shapes_metric_gromov_wasserstein_k>,
-                                   kept<usearch_shapes_metric_wasserstein_procrustes_k>>::type;
+    using type = typename joined_type_lists<
+        kept<usearch_shapes_metric_chamfer_k>, kept<usearch_shapes_metric_hausdorff_k>,
+        kept<usearch_shapes_metric_gromov_wasserstein_k>, kept<usearch_shapes_metric_wasserstein_procrustes_k>,
+        kept<usearch_shapes_metric_protein_superposition_k>, kept<usearch_shapes_metric_rna_superposition_k>>::type;
 };
 
 /** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
@@ -1082,7 +1114,9 @@ struct shapes_variants_of<vendored_residency_t::nvme_k, class_> {
 inline constexpr std::uint64_t shapes_device_metrics_k =
     (std::uint64_t {1} << usearch_shapes_metric_chamfer_k) | (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k) |
     (std::uint64_t {1} << usearch_shapes_metric_gromov_wasserstein_k) |
-    (std::uint64_t {1} << usearch_shapes_metric_wasserstein_procrustes_k);
+    (std::uint64_t {1} << usearch_shapes_metric_wasserstein_procrustes_k) |
+    (std::uint64_t {1} << usearch_shapes_metric_protein_superposition_k) |
+    (std::uint64_t {1} << usearch_shapes_metric_rna_superposition_k);
 #endif
 #if USEARCH_ARCH_CUDA_ && USEARCH_TARGET_MONOVERSIONED
 template <auto class_>

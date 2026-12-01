@@ -3,7 +3,8 @@
 Molecules, conformers and protein backbones arrive as a `TapeView` of points, every shape's `x`,
 `y` and `z` end to end between Apache Arrow offsets that count points, and score under Chamfer,
 Hausdorff, Gromov-Wasserstein or Wasserstein-Procrustes, invariant to rotation, reflection,
-translation and point order.
+translation and point order, or under protein and RNA superposition, which keep the order and the
+handedness.
 
 The verbs mirror the dense ones, and so do the receivers: verbs on the index run on the calling
 thread, `index.on(executor)` blocks on that executor, and `index.deferred(executor)` submits there
@@ -88,7 +89,7 @@ from usearch.types import (
 
 @fieldwise_init
 struct ShapesMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """How two shapes compare, with no correspondence between their points - `usearch_shapes_metric_t`.
+    """How two shapes compare, with no given correspondence between their points - `usearch_shapes_metric_t`.
     `Library.shapes_metric_name` spells each one as the engine does."""
 
     var code: c_int
@@ -106,9 +107,9 @@ struct ShapesMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     comptime WARPING_PROCRUSTES = Self(5)
     """Residual after the best rigid motion along the best monotone alignment of two chains."""
     comptime PROTEIN_SUPERPOSITION = Self(6)
-    """Residual after the best rigid superposition of two protein chains."""
+    """Ordered C-alpha backbones superposed by proper rotations, scored like TM-score."""
     comptime RNA_SUPERPOSITION = Self(7)
-    """Residual after the best rigid superposition of two RNA chains."""
+    """Ordered RNA C3' traces, as the protein kind at US-align's RNA scale."""
 
 
 @fieldwise_init

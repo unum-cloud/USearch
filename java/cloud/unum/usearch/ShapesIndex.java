@@ -70,7 +70,10 @@ import cloud.unum.usearch.Types.Verb;
  */
 public final class ShapesIndex implements AutoCloseable {
 
-    /** How two shapes compare, each invariant to rotation, reflection, translation and point order. */
+    /**
+     * How two shapes compare, each invariant to rotation and translation, the unordered kinds to
+     * reflection and point order as well.
+     */
     public enum ShapesMetric {
 
         /** A kind the library could not name. */
@@ -85,9 +88,9 @@ public final class ShapesIndex implements AutoCloseable {
         WASSERSTEIN_PROCRUSTES(4),
         /** Residual after the best rigid motion along the best monotone alignment of two chains. */
         WARPING_PROCRUSTES(5),
-        /** Residual after the best rigid superposition of two protein chains. */
+        /** Ordered C-alpha backbones superposed by proper rotations, scored like TM-score. */
         PROTEIN_SUPERPOSITION(6),
-        /** Residual after the best rigid superposition of two RNA chains. */
+        /** Ordered RNA C3' traces, as the protein kind at US-align's RNA scale. */
         RNA_SUPERPOSITION(7);
 
         private final int code;

@@ -534,7 +534,7 @@ The receivers, reports and plans work as the dense ones do: `refine` and `reshar
 
 ## Shape Indexes
 
-A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation, reflection, translation and point order.
+A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Its tape holds `[3]` points end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```zig
@@ -550,6 +550,7 @@ const pair = try index.get(f32, matches.query(0).keys[0], &arena); // `TapeEntri
 ```
 
 The metrics are `.chamfer`, `.hausdorff`, `.gromov_wasserstein` and `.wasserstein_procrustes`, over `.f16` or `.f32` storage, whatever scalar the points arrive in.
+`.protein_superposition` and `.rna_superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count, and `reserve` takes the points to expect beside the entries.
 `get` converts each shape to the element type it names and returns it in its inserted pose, within the stored rounding, and `count` reports a key's total and largest point counts.
 

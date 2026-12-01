@@ -475,7 +475,7 @@ The verbs come from `SequenceVerbs`, and the receivers, reports and plans work a
 
 ## Shape Indexes
 
-A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation, reflection, translation and point order.
+A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, invariant to rotation and translation, and the unordered kinds to reflection and point order too.
 Its tape holds `x`, `y` and `z` of every point end to end, with offsets that count points, as an Arrow `List` column lays them out:
 
 ```mojo
@@ -491,6 +491,7 @@ print(index.search(probe.view(), 1, arena).query_keys(0)[0])  # 1
 ```
 
 The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
+`PROTEIN_SUPERPOSITION` and `RNA_SUPERPOSITION` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count.
 `get[DType.float32]` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.
 

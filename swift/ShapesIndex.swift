@@ -14,8 +14,8 @@ import USearchC
 
 // MARK: - Options
 
-/// A shape distance kind, spelled as the library spells it. Each is invariant to rotation,
-/// reflection, translation and point order.
+/// A shape distance kind, spelled as the library spells it. Each is invariant to rotation and
+/// translation, the unordered kinds to reflection and point order as well.
 public struct ShapesMetric: Hashable, Sendable, CustomStringConvertible {
     /// The engine's own value.
     let raw: usearch_shapes_metric_t
@@ -34,9 +34,9 @@ public struct ShapesMetric: Hashable, Sendable, CustomStringConvertible {
     public static let wassersteinProcrustes = ShapesMetric(raw: usearch_shapes_metric_wasserstein_procrustes_k)
     /// Residual after the best rigid motion along the best monotone alignment of two chains.
     public static let warpingProcrustes = ShapesMetric(raw: usearch_shapes_metric_warping_procrustes_k)
-    /// Residual after the best rigid superposition of two protein chains.
+    /// Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.
     public static let proteinSuperposition = ShapesMetric(raw: usearch_shapes_metric_protein_superposition_k)
-    /// Residual after the best rigid superposition of two RNA chains.
+    /// Ordered RNA C3' traces, as the protein kind at US-align's RNA scale.
     public static let rnaSuperposition = ShapesMetric(raw: usearch_shapes_metric_rna_superposition_k)
 
     /// The metric rendered as the library spells it.

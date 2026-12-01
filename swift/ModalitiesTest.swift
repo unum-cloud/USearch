@@ -617,6 +617,8 @@ struct ShapesIndexTests {
         #expect(ShapesMetric(name: "not-a-metric") == nil)
         #expect(ShapesMetric.gromovWasserstein.description == "gromov-wasserstein")
         #expect(ShapesMetric(name: "wasserstein-procrustes") == .wassersteinProcrustes)
+        #expect(ShapesMetric(name: "protein-superposition") == .proteinSuperposition)
+        #expect(ShapesMetric(name: "rna-superposition") == .rnaSuperposition)
         #expect(ShapesMetric(name: "gromov_wasserstein") == nil)
     }
 }

@@ -50,6 +50,7 @@
 #include "usearch/shapes/ram_metric.hpp"       // `shapes_ladder`
 #include "usearch/shapes/ram_index.hpp"        // `codec::save_pack`, `codec::load_pack` - the pose conversion
 #include "usearch/shapes/vram_nvidia_index.hpp"
+#include "usearch/shapes/vram_superposition.cuh" // `vram_superposition_distance` - the ordered kinds' warp body
 
 namespace unum::usearch::shapes {
 using namespace unum::usearch::utilities;
@@ -387,6 +388,222 @@ template <nk_capability_t caps_>
     requires((caps_ & nk_cap_cuda_k) != 0)
 struct shapes_ladder<nk::f32_t, caps_> {
     using kit_t = typename highest_kit<caps_, f32_ampere_shapes_kit_t>::type;
+};
+
+/** The kernel kind the superposition kits' one rung walks by. */
+inline constexpr u32_t cuda_superposition_rungs_k[] = {nk_kernel_superposition_k};
+
+/** Protein superposition between f16 packs in f32 math, a warp to a pair over its own scratch. */
+struct f16_ampere_protein_superposition_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
+    inline static constexpr char name_k[] = "f16_ampere_protein_superposition_kit_t";
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = cuda_superposition_rungs_k;
+
+    using warp_t = cuda_warp_t;
+    using scan_t = ampere_scan_t;
+    using canonical_query_t = vram_pack_query_t;
+    using selector_t = basic::vram_keep_diverse_t;
+    using scalar_t = nk::f16_t;
+    using math_t = nk_f32_t;
+    using scale_t = protein_superposition_scale_t;
+
+    static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+    static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
+    static constexpr u32_t canonical_team_warps(u32_t) noexcept { return 1; }
+    static constexpr u32_t canonical_records_bytes(u32_t) noexcept { return 0; }
+    static constexpr std::size_t canonical_scratch_bytes(std::size_t bytes, nk_kernel_kind_t) noexcept {
+        return vram_superposition_scratch_bytes<math_t>(bytes / (3 * sizeof(nk_f16_t)));
+    }
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept { return kernel == nk_kernel_superposition_k; }
+
+    template <typename node_id_type_>
+    static __device__ __forceinline__ void load_values(basic::vram_load<node_id_type_> const& load) noexcept {
+        cuda_shapes_load_values<nk_f16_t>(load);
+    }
+    static constexpr std::size_t canonical_span_bytes(byte_t const*, std::size_t bytes) noexcept {
+        return round_up_to_multiple<std::size_t>(bytes, 16);
+    }
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
+                                                                          u32_t lane) noexcept {
+        return vram_prepare_pack(shape, span, lane);
+    }
+    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return vram_superposition_bound<scalar_t>(query.pack, shape.start);
+    }
+    template <u32_t rung_>
+    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                    vram_bytes_view_u32_t shape, distance_t,
+                                                                    vram_bytes_span_u32_t canonical_scratch, byte_t*,
+                                                                    u32_t, u32_t, u32_t lane) noexcept {
+        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
+            query.pack, shape.start, canonical_scratch, lane));
+    }
+};
+
+/** RNA superposition between f16 packs in f32 math, a warp to a pair over its own scratch. */
+struct f16_ampere_rna_superposition_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
+    inline static constexpr char name_k[] = "f16_ampere_rna_superposition_kit_t";
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = cuda_superposition_rungs_k;
+
+    using warp_t = cuda_warp_t;
+    using scan_t = ampere_scan_t;
+    using canonical_query_t = vram_pack_query_t;
+    using selector_t = basic::vram_keep_diverse_t;
+    using scalar_t = nk::f16_t;
+    using math_t = nk_f32_t;
+    using scale_t = rna_superposition_scale_t;
+
+    static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+    static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
+    static constexpr u32_t canonical_team_warps(u32_t) noexcept { return 1; }
+    static constexpr u32_t canonical_records_bytes(u32_t) noexcept { return 0; }
+    static constexpr std::size_t canonical_scratch_bytes(std::size_t bytes, nk_kernel_kind_t) noexcept {
+        return vram_superposition_scratch_bytes<math_t>(bytes / (3 * sizeof(nk_f16_t)));
+    }
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept { return kernel == nk_kernel_superposition_k; }
+
+    template <typename node_id_type_>
+    static __device__ __forceinline__ void load_values(basic::vram_load<node_id_type_> const& load) noexcept {
+        cuda_shapes_load_values<nk_f16_t>(load);
+    }
+    static constexpr std::size_t canonical_span_bytes(byte_t const*, std::size_t bytes) noexcept {
+        return round_up_to_multiple<std::size_t>(bytes, 16);
+    }
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
+                                                                          u32_t lane) noexcept {
+        return vram_prepare_pack(shape, span, lane);
+    }
+    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return vram_superposition_bound<scalar_t>(query.pack, shape.start);
+    }
+    template <u32_t rung_>
+    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                    vram_bytes_view_u32_t shape, distance_t,
+                                                                    vram_bytes_span_u32_t canonical_scratch, byte_t*,
+                                                                    u32_t, u32_t, u32_t lane) noexcept {
+        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
+            query.pack, shape.start, canonical_scratch, lane));
+    }
+};
+
+/** Protein superposition between f32 packs in f64 math, a warp to a pair over its own scratch. */
+struct f32_ampere_protein_superposition_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
+    inline static constexpr char name_k[] = "f32_ampere_protein_superposition_kit_t";
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = cuda_superposition_rungs_k;
+
+    using warp_t = cuda_warp_t;
+    using scan_t = ampere_scan_t;
+    using canonical_query_t = vram_pack_query_t;
+    using selector_t = basic::vram_keep_diverse_t;
+    using scalar_t = nk::f32_t;
+    using math_t = nk_f64_t;
+    using scale_t = protein_superposition_scale_t;
+
+    static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+    static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
+    static constexpr u32_t canonical_team_warps(u32_t) noexcept { return 1; }
+    static constexpr u32_t canonical_records_bytes(u32_t) noexcept { return 0; }
+    static constexpr std::size_t canonical_scratch_bytes(std::size_t bytes, nk_kernel_kind_t) noexcept {
+        return vram_superposition_scratch_bytes<math_t>(bytes / (3 * sizeof(nk_f32_t)));
+    }
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept { return kernel == nk_kernel_superposition_k; }
+
+    template <typename node_id_type_>
+    static __device__ __forceinline__ void load_values(basic::vram_load<node_id_type_> const& load) noexcept {
+        cuda_shapes_load_values<nk_f32_t>(load);
+    }
+    static constexpr std::size_t canonical_span_bytes(byte_t const*, std::size_t bytes) noexcept {
+        return round_up_to_multiple<std::size_t>(bytes, 16);
+    }
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
+                                                                          u32_t lane) noexcept {
+        return vram_prepare_pack(shape, span, lane);
+    }
+    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return vram_superposition_bound<scalar_t>(query.pack, shape.start);
+    }
+    template <u32_t rung_>
+    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                    vram_bytes_view_u32_t shape, distance_t,
+                                                                    vram_bytes_span_u32_t canonical_scratch, byte_t*,
+                                                                    u32_t, u32_t, u32_t lane) noexcept {
+        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
+            query.pack, shape.start, canonical_scratch, lane));
+    }
+};
+
+/** RNA superposition between f32 packs in f64 math, a warp to a pair over its own scratch. */
+struct f32_ampere_rna_superposition_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
+    inline static constexpr char name_k[] = "f32_ampere_rna_superposition_kit_t";
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = cuda_superposition_rungs_k;
+
+    using warp_t = cuda_warp_t;
+    using scan_t = ampere_scan_t;
+    using canonical_query_t = vram_pack_query_t;
+    using selector_t = basic::vram_keep_diverse_t;
+    using scalar_t = nk::f32_t;
+    using math_t = nk_f64_t;
+    using scale_t = rna_superposition_scale_t;
+
+    static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+    static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
+    static constexpr u32_t canonical_team_warps(u32_t) noexcept { return 1; }
+    static constexpr u32_t canonical_records_bytes(u32_t) noexcept { return 0; }
+    static constexpr std::size_t canonical_scratch_bytes(std::size_t bytes, nk_kernel_kind_t) noexcept {
+        return vram_superposition_scratch_bytes<math_t>(bytes / (3 * sizeof(nk_f32_t)));
+    }
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept { return kernel == nk_kernel_superposition_k; }
+
+    template <typename node_id_type_>
+    static __device__ __forceinline__ void load_values(basic::vram_load<node_id_type_> const& load) noexcept {
+        cuda_shapes_load_values<nk_f32_t>(load);
+    }
+    static constexpr std::size_t canonical_span_bytes(byte_t const*, std::size_t bytes) noexcept {
+        return round_up_to_multiple<std::size_t>(bytes, 16);
+    }
+    static __device__ __forceinline__ canonical_query_t canonical_prepare(vram_bytes_view_u32_t shape, byte_t* span,
+                                                                          u32_t lane) noexcept {
+        return vram_prepare_pack(shape, span, lane);
+    }
+    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                       vram_bytes_view_u32_t shape) noexcept {
+        return vram_superposition_bound<scalar_t>(query.pack, shape.start);
+    }
+    template <u32_t rung_>
+    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                    vram_bytes_view_u32_t shape, distance_t,
+                                                                    vram_bytes_span_u32_t canonical_scratch, byte_t*,
+                                                                    u32_t, u32_t, u32_t lane) noexcept {
+        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
+            query.pack, shape.start, canonical_scratch, lane));
+    }
+};
+
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cuda_k) != 0)
+struct superposition_ladder<nk::f16_t, caps_, protein_superposition_scale_t> {
+    using kit_t = typename highest_kit<caps_, f16_ampere_protein_superposition_kit_t>::type;
+};
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cuda_k) != 0)
+struct superposition_ladder<nk::f16_t, caps_, rna_superposition_scale_t> {
+    using kit_t = typename highest_kit<caps_, f16_ampere_rna_superposition_kit_t>::type;
+};
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cuda_k) != 0)
+struct superposition_ladder<nk::f32_t, caps_, protein_superposition_scale_t> {
+    using kit_t = typename highest_kit<caps_, f32_ampere_protein_superposition_kit_t>::type;
+};
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cuda_k) != 0)
+struct superposition_ladder<nk::f32_t, caps_, rna_superposition_scale_t> {
+    using kit_t = typename highest_kit<caps_, f32_ampere_rna_superposition_kit_t>::type;
 };
 
 #pragma endregion Kits

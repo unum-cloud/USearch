@@ -11,12 +11,9 @@
  *  scores against a 60-atom molecule, without padding, truncation, or resampling anywhere in the
  *  interface.
  *
- *  Points are unordered and hold no identity, so no kind pairs point @c i with point @c i of
- *  the other side: each finds its own matching. Every kind is invariant to rotation, reflection
- *  and translation, so a shape scores zero against any rigid motion of itself - and against its
- *  mirror image, which is why enantiomers compare as equals. Sets of embeddings scored by late
- *  interaction belong to the dense modality's @c usearch_dense_maxsim, and chains whose order
- *  holds meaning to the sequence modality.
+ *  Chamfer, Hausdorff and both transports treat points as unordered: each finds its own matching,
+ *  invariant to rotation, reflection and translation, so enantiomers compare as equals. Sets of
+ *  embeddings scored by late interaction belong to the dense modality's @c usearch_dense_maxsim.
  *
  *  Handles are created by a lifecycle verb naming both an action and a residency, each spelled
  *  @c usearch_shapes_ and the suffix below:
@@ -58,17 +55,16 @@
  *  points - and never the coordinates, so it needs no superposition at all. It starts from the
  *  best Wasserstein-Procrustes plans and ranks shapes best of the four, at the highest cost.
  *
- *  All four kinds are symmetric bit for bit, which is what lets them weigh a graph edge.
+ *  Every kind is symmetric bit for bit within a backend, which is what lets it weigh a graph edge.
  *
  *  @section shapes_index_determinism Determinism
  *
- *  The transport kinds iterate, so the modality pins every source of variation a graph index
- *  cannot tolerate: fixed starts from the eight flips, a Wasserstein-Procrustes descent that
+ *  The transport and ordered kinds iterate, so the modality pins every source of variation a graph
+ *  index cannot tolerate: fixed starts from the eight flips, a Wasserstein-Procrustes descent that
  *  stops only when its cost stops falling, a fixed Gromov-Wasserstein step budget rather than a
- *  convergence-tolerance early exit, and a canonical ordering of each unordered pair before it
- *  is solved. Without that last step a solver can settle in two different local optima
- *  depending on argument order, and the graph would disagree with itself about an edge it had
- *  already inserted.
+ *  convergence-tolerance early exit, and a canonical ordering of each unordered pair before it is
+ *  solved. Without that last step a solver can settle in two different local optima depending on
+ *  argument order, and the graph would disagree with itself about an edge it had already inserted.
  *
  *  A checkpoint keeps every shape in the pose it was inserted in, and loading turns it onto its
  *  principal axes again, so distances after a reload agree with those before it to the precision
@@ -146,7 +142,7 @@ typedef struct usearch_shapes_refine_plan_handle_t* usearch_shapes_refine_plan_t
 typedef struct usearch_shapes_reshard_plan_handle_t* usearch_shapes_reshard_plan_t;
 
 /**
- *  @brief How two shapes compare, with no correspondence between their points.
+ *  @brief How two shapes compare, with no given correspondence between their points.
  *
  *  Writes @c d for the distance between two points, @c S for one of the eight sign flips
  *  @b diag(±1,±1,±1), and @c P for a transport plan: a non-negative @b [|A|,|B|] matrix whose
@@ -234,10 +230,47 @@ typedef enum usearch_shapes_metric_t {
     /** Residual after the best rigid motion along the best monotone alignment of two chains. */
     usearch_shapes_metric_warping_procrustes_k = 5,
 
-    /** Residual after the best rigid superposition of two protein chains. */
+    /**
+     *  @brief Ordered superposition of protein Cα backbones, with no knobs to tune.
+     *
+     *  Pairs residue @c i of one chain with at most one residue of the other, keeping their order,
+     *  and fits the proper rotation that best superposes the pairs; the saturating score forgives
+     *  the loops that differ between relatives. A mirror image or a reversed chain is another
+     *  shape. Alignment and fit alternate on a pyramid of segment centroids, from the 4 proper
+     *  flips and a path of local features, banded ±32 at each finer level and polished at full
+     *  resolution. It scores f32 and f16 on CPUs and GPUs, with TM-score's d₀ at the mean length L
+     *  of both chains.
+     *
+     *  PS(A,B) = 1 − Σ_{(i,j) ∈ path} 1 / (1 + ‖R × bⱼ + t − aᵢ‖² / d₀²) / L, for the best path,
+     *  rotation R and translation t the schedule's alignments and fits reach, not a global optimum.
+     *
+     *  @code{.py}
+     *  L = (A.shape[0] + B.shape[0]) / 2
+     *  d0 = max(0.5, 1.24 * cbrt(L - 15) - 1.8)                # Å
+     *  best = 0
+     *  for R, t in seeds:                                      # 4 proper flips, local features
+     *      for round in rounds:
+     *          S = 1 / (1 + (cdist(A, B @ R.T + t) / d0) ** 2)  # [|A|,|B|]
+     *          path = align(S, gap=0.6)                          # order-keeping, free ends
+     *          best = max(best, S[path].sum())
+     *          R, t = kabsch(B[path.j], A[path.i])               # proper rotation
+     *  superposition = 1 - best / L
+     *  @endcode
+     */
     usearch_shapes_metric_protein_superposition_k = 6,
 
-    /** Residual after the best rigid superposition of two RNA chains. */
+    /**
+     *  @brief Ordered superposition of RNA C3′ traces, at US-align's RNA distance scale.
+     *
+     *  The alignment, fit and schedule of the protein kind, on CPUs and GPUs alike, where only d₀
+     *  changes: from 0.3 Å for the shortest traces to 0.6 × √(L − 0.5) − 2.5 from 30 nucleotides
+     *  up, in f32 and f16 both.
+     *
+     *  @code{.py}
+     *  d0 = 0.3 if L <= 11 else 0.4 if L <= 15 else 0.5 if L <= 19 else 0.6 if L <= 23 \
+     *      else 0.7 if L < 30 else 0.6 * sqrt(L - 0.5) - 2.5
+     *  @endcode
+     */
     usearch_shapes_metric_rna_superposition_k = 7,
 } usearch_shapes_metric_t;
 
