@@ -167,8 +167,8 @@ static void expect_poses_round_trip(handle<shapes_verbs_t>& index, std::string c
     }
 }
 
-/** One metric of one cell, as the file's docblock describes; AMD and Apple GPUs walk Chamfer and
- *  Hausdorff alone, refusing the transports at open. */
+/** One metric of one cell, as the file's docblock describes; Apple GPUs walk Chamfer and Hausdorff
+ *  alone, refusing the transports at open. */
 static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes_metadata_t geometry,
                                         util::u64_t seed) {
     if (!kept_in(usearch_shapes_metrics_compiled(), geometry.metric))
@@ -181,7 +181,7 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     if (!expect_true(bool(session))) return {};
     if (cell.residency == usearch_residency_vram_k && transport) {
         st::vector<usearch_gpu_device_t> const listed = listed_devices();
-        if (listed[session.devices[0]].vendor != usearch_gpu_vendor_nvidia_k) {
+        if (listed[session.devices[0]].vendor == usearch_gpu_vendor_apple_k) {
             usearch_shapes_index_t refused = nullptr;
             usearch_outcome_t outcome {};
             st::vector<std::int32_t> placement;

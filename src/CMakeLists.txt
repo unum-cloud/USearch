@@ -915,8 +915,8 @@ if (usearch_SEQUENCE_METRICS_kept_)
     )
 endif ()
 # A width `USEARCH_SHAPES_DTYPES` leaves out compiles no bundle, so a class table holds each kept family's kept widths
-# alone, f16 before f32, where the class units find them by `shapes_dtype_compiled`. AMD and Apple kits walk the nearest
-# family alone, as multiversioned Blackwell's packed f16 kits do, so those rows compile its units alone.
+# alone, f16 before f32, where the class units find them by `shapes_dtype_compiled`. Apple kits walk the nearest family
+# alone, as multiversioned Blackwell's packed f16 kits do, so those rows compile its units alone.
 set(usearch_shapes_bundles_)
 set(usearch_shapes_nearest_bundles_)
 set(usearch_shapes_nearest_f16_bundles_)
@@ -962,8 +962,11 @@ if (usearch_SEQUENCE_METRICS_kept_)
         LIBRARIES stringzilla::header
     )
 endif ()
-if (usearch_shapes_nearest_bundles_)
-    usearch_variants(shapes vram amd ${usearch_amd_classes_} GATE BASIC KERNELS ${usearch_shapes_nearest_bundles_})
+if (usearch_shapes_bundles_)
+    usearch_variants(
+        shapes vram amd ${usearch_amd_classes_} GATE BASIC
+        KERNELS ${usearch_shapes_bundles_}
+    )
 endif ()
 if (usearch_GEOSPATIAL_RELATIONS_kept_)
     usearch_variants(geospatial vram amd ${usearch_amd_classes_} GATE BASIC)

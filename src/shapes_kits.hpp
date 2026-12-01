@@ -63,10 +63,12 @@ struct shapes_nvidia_fatbin {
     static util::bytes_view_t bytes() noexcept;
 };
 
-/** One class's shapes kits over one dtype as a code object, defined in its class unit,
- *  @c src/shapes/vram_variants_amd.hip, beside the bytes it embeds. */
-template <gpu_class_t gpu_class_, nk_dtype_t dtype_>
+/** One class's shapes kits over one dtype as the code object of the walk family walking by the
+ *  kernel kind @p family_ : the walks of its one rung and the kernels loading its values, defined
+ *  in its class unit, @c src/shapes/vram_variants_amd.hip, beside the bytes it embeds. */
+template <gpu_class_t gpu_class_, nk_dtype_t dtype_, util::u32_t family_>
 struct shapes_amd_code_object {
     inline static constexpr nk_capability_t capability_k = numkong_capabilities_of(gpu_class_);
+    inline static constexpr util::u32_t rungs_k[] = {family_};
     static util::bytes_view_t bytes() noexcept;
 };

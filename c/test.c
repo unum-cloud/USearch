@@ -3290,7 +3290,7 @@ void test_shapes_saves_and_loads_a_file(void) {
 }
 
 /** A GPU shapes index inserts and describes its clouds, and lands a search's matches in its
- *  executor's device arena; NVIDIA GPUs walk the transports, AMD and Apple ones refuse them, and
+ *  executor's device arena; NVIDIA and AMD GPUs walk the transports, Apple ones refuse them, and
  *  the verbs it lacks refuse. Skipped without a GPU. */
 char const* test_shapes_vram(void) {
     usearch_outcome_t outcome = {0};
@@ -3319,11 +3319,11 @@ char const* test_shapes_vram(void) {
                                                             .metric = usearch_shapes_metric_wasserstein_procrustes_k,
                                                             .quantization = usearch_scalar_f16_k,
                                                             .vram = vram});
-    bool const walked = listed.vendor == usearch_gpu_vendor_nvidia_k &&
+    bool const walked = (listed.vendor == usearch_gpu_vendor_nvidia_k || listed.vendor == usearch_gpu_vendor_amd_k) &&
                         !left_out(usearch_shapes_metrics_compiled(), usearch_shapes_metric_wasserstein_procrustes_k,
                                   "");
     expect_at(outcome.status == (walked ? usearch_status_success_k : usearch_status_unsupported_k), __FILE__, __LINE__,
-              "NVIDIA GPUs walk the transports a build keeps, and AMD and Apple ones refuse them");
+              "NVIDIA and AMD GPUs walk the transports a build keeps, and Apple ones refuse them");
     expect_at((transport != NULL) == walked, __FILE__, __LINE__, "Only an admitted initialization returns a handle");
     usearch_shapes_free(transport);
 

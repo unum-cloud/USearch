@@ -32,6 +32,17 @@ namespace unum::usearch::basic {
 /* Checked where only HIP builds compile, since wasm32 hosts see the header but never a device. */
 static_assert(sizeof(std::size_t) == sizeof(u64_t), "The caller's offsets cross as the device's words");
 
+/** What the wavefronts of a block share to score one entry together: the round's entries other than
+ *  the sentinel, which decide whether they do, and the @p records_bytes_ bytes of records they meet
+ *  through; nothing for a kit scoring every entry on one team. */
+template <u32_t records_bytes_>
+struct hip_block_team {
+    u32_t live;
+    alignas(16) byte_t records[records_bytes_];
+};
+template <>
+struct hip_block_team<0> {};
+
 /**
  *  @brief Scores each round of a walk's entries with the whole block: warp zero posts the query
  *      and an entry per lane, and every warp scores its share on @p rung_ of @p kit_ for @p role_.
@@ -52,8 +63,12 @@ struct hip_block_schedule {
     /** Entries one warp scores per round. */
     inline static constexpr u32_t entries_per_warp_k = warp_t::width_k / lanes_per_entry_k;
 
+    /** Wavefronts that score one entry together, sharing its work, on a rung splitting it so. */
+    inline static constexpr u32_t team_warps_k = vram_team_warps<kit_, role_, rung_>();
+    inline static constexpr node_id_type_ sentinel_k = (std::numeric_limits<node_id_type_>::max)();
+
     /** The round warp zero posts, a warp's width of entries or two, and the distances the block
-     *  writes for it. */
+     *  writes for it, beside the records where its wavefronts score an entry together. */
     struct shared_t {
         query_t query;
         node_id_type_ ids[2 * warp_t::width_k];
@@ -61,6 +76,7 @@ struct hip_block_schedule {
         distance_t radius;
         u32_t entries;
         u32_t finished;
+        [[no_unique_address]] hip_block_team<vram_records_bytes<kit_, role_, rung_>()> team;
     };
 
     shared_t& round;
@@ -79,6 +95,10 @@ struct hip_block_schedule {
                                                 node_id_type_ node_id, distance_t radius, u32_t lane) noexcept {
         round.ids[lane] = node_id;
         if (lane == 0) round.query = query, round.radius = radius, round.entries = warp_t::width_k;
+        if constexpr (team_warps_k > 1) {
+            u32_t const live = warp_t::count(warp_t::ballot(node_id != sentinel_k));
+            if (lane == 0) round.team.live = live;
+        }
         barrier_();
         score_share_(storage, 0, lane);
         barrier_();
@@ -94,6 +114,11 @@ struct hip_block_schedule {
         vram_split_by_bytes<warp_t>(storage, ids, count, lane, scored);
         round.ids[lane] = scored[0].id(), round.ids[warp_t::width_k + lane] = scored[1].id();
         if (lane == 0) round.query = query, round.radius = radius, round.entries = 2 * warp_t::width_k;
+        if constexpr (team_warps_k > 1) {
+            u32_t const live = warp_t::count(warp_t::ballot(scored[0].id() != sentinel_k)) +
+                               warp_t::count(warp_t::ballot(scored[1].id() != sentinel_k));
+            if (lane == 0) round.team.live = live;
+        }
         barrier_();
         score_share_(storage, 0, lane);
         barrier_();
@@ -133,12 +158,29 @@ struct hip_block_schedule {
             }
             return;
         }
+        // A round filling half the block's teams or fewer splits each entry over all of them.
+        if constexpr (team_warps_k > 1)
+            if (round.team.live * 2 <= warps_() * entries_per_warp_k) return score_together_(storage, warp, lane);
         for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_warp_k * warps_()) {
             u32_t const position = first + lane / lanes_per_entry_k;
             node_id_type_ const node_id = round.ids[position];
             distance_t const distance = vram_score_entry<kit_, role_, rung_>(storage, round.query, node_id,
                                                                              round.radius, canonical_scratch, lane);
             if (lane % lanes_per_entry_k == 0) round.distances[position] = distance;
+        }
+    }
+
+    /** Scores a round too short to keep every team busy alone: each entry on every wavefront at
+     *  once, the calling wavefront @p warp taking its share of the entry's work. */
+    __device__ __forceinline__ void score_together_(vram_ragged_view<node_id_type_> const& storage, u32_t warp,
+                                                    u32_t lane) noexcept
+        requires(team_warps_k > 1)
+    {
+        for (u32_t position = 0; position != round.entries; ++position) {
+            distance_t const distance = vram_score_entry<kit_, role_, rung_>(storage, round.query, round.ids[position],
+                                                                             round.radius, canonical_scratch,
+                                                                             round.team.records, warp, warps_(), lane);
+            if (warp == 0 && lane == 0) round.distances[position] = distance;
         }
     }
 

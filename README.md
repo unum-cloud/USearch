@@ -369,7 +369,7 @@ Every modality is served in every residency, with the exceptions the notes under
 
 ² Apple GPUs refuse geospatial sets & `f32` shapes with `usearch_status_unsupported_k`, as no Metal kernel meets their `f64` & `f32` numerics contract.
 
-Every GPU refuses filtered search, since a host predicate cannot narrow a device walk; AMD & Apple GPUs score shapes with Chamfer & Hausdorff alone, & Apple GPUs refuse attention too.
+Every GPU refuses filtered search, since a host predicate cannot narrow a device walk; Apple GPUs score shapes with Chamfer & Hausdorff alone & refuse attention too.
 
 The [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency) lists the verbs each residency serves.
 

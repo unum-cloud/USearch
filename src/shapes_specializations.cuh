@@ -822,18 +822,18 @@ struct shapes_vram_apple_variant {
 
 #if USEARCH_ARCH_ROCM_
 
-/* The faces' members reading the kits, defined in the class unit this one compiles as. */
-extern template struct us::shapes::vram_amd_index<shapes_vram_kit<nk::f16_t, hip_class_k>, util::u32_t,
-                                                  shapes_amd_code_object<hip_class_k, nk_f16_k>>;
-extern template struct us::shapes::vram_amd_index<shapes_vram_kit<nk::f32_t, hip_class_k>, util::u32_t,
-                                                  shapes_amd_code_object<hip_class_k, nk_f32_k>>;
+/** The AMD face over packs of @p scalar_type_ for @p gpu_class_ on the code object of the walk
+ *  family of the kind @p metric_ . */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+using shapes_vram_amd_face = us::shapes::vram_amd_index<
+    shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+    shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), us::shapes::shapes_family_of(kernel_of(metric_))>>;
 
-/** Builds one shard of the shapes face over packs of @p scalar_type_ for @p gpu_class_ on a HIP
- *  device, scoring under the kernel the variant's frozen geometry names. */
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+/** Builds one shard of the shapes face of the kind @p metric_ over packs of @p scalar_type_ for
+ *  @p gpu_class_ on a HIP device, scoring under the kernel the variant's frozen geometry names. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_amd_build {
-    using face_t = us::shapes::vram_amd_index<shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
-                                              shapes_amd_code_object<gpu_class_, scalar_type_::dtype()>>;
+    using face_t = shapes_vram_amd_face<metric_, scalar_type_, gpu_class_>;
 
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
@@ -846,20 +846,21 @@ struct shapes_vram_amd_build {
 };
 
 /** The shapes alternative on AMD GPUs of @p gpu_class_ : the basic VRAM shards over packs of
- *  @p scalar_type_, scoring Chamfer or Hausdorff as the geometry names, with 32-bit node IDs. A
- *  batch packs its clouds on the host end to end through the CPU floor's kit, the same way every
- *  RAM variant packs them. */
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+ *  @p scalar_type_, scoring by the kind @p metric_ on its walk family's code object, with 32-bit
+ *  node IDs. A batch packs its clouds on the host end to end through the CPU floor's kit, the same
+ *  way every RAM variant packs them. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_amd_variant {
     using executor_t = util::hip_executor_t;
     using kit_t = shapes_vram_kit<scalar_type_, gpu_class_>;
-    using build_t = shapes_vram_amd_build<scalar_type_, gpu_class_>;
+    using build_t = shapes_vram_amd_build<metric_, scalar_type_, gpu_class_>;
     using face_t = typename build_t::face_t;
     using index_t = basic::vram_amd_indexes<face_t, util::uuid128_t, build_t>;
     using refine_plan_t = typename index_t::refine_plan_t;
     using scalar_t = scalar_type_;
     using pack_kit_t =
         typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(cpu_ladder_floor_k)>::kit_t;
+    static constexpr usearch_shapes_metric_t metric_k = metric_;
     static constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
     static constexpr gpu_class_t gpu_class_k = gpu_class_;
 
@@ -936,8 +937,8 @@ struct shapes_vram_amd_variant {
         counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept;
 };
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<scalar_type_, gpu_class_>::pack_(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::pack_(
     counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept {
     using raw_t = typename scalar_type_::raw_t;
     std::size_t const count = tape.count();
@@ -979,8 +980,8 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<scal
     return {{packed, {offsets, count + 1}}, util::status_code_t::success_k};
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_class_>::insert(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<traversal_stats_t> shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::insert(
     usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config, util::hip_executor_t& executor,
     progress_ticks_t& ticks) noexcept {
     // The batch's own pages, since batches routed to disjoint shards may land at once.
@@ -997,20 +998,20 @@ util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_clas
     return {inserted, insert_status};
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::status_t shapes_vram_amd_variant<scalar_type_, gpu_class_>::save(std::string_view path,
-                                                                       util::hip_executor_t& executor,
-                                                                       progress_ticks_t& ticks) noexcept {
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::status_t shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::save(std::string_view path,
+                                                                                util::hip_executor_t& executor,
+                                                                                progress_ticks_t& ticks) noexcept {
     return with_shapes_provenance(geometry, [&](util::save_config_t const& config) noexcept {
         return vram_amd_save(index, path, codec_t {}, config, token_of(geometry.metric), executor, ticks);
     });
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 template <typename checkpoint_type_>
-util::status_t shapes_vram_amd_variant<scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
-                                                                       util::hip_executor_t& executor,
-                                                                       progress_ticks_t& ticks) noexcept {
+util::status_t shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
+                                                                                util::hip_executor_t& executor,
+                                                                                progress_ticks_t& ticks) noexcept {
     if (util::status_t const loaded = index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
                                                  static_cast<util::connectivity_t>(geometry.connectivity), ticks);
         failed(loaded))
@@ -1022,8 +1023,8 @@ util::status_t shapes_vram_amd_variant<scalar_type_, gpu_class_>::load(checkpoin
     return util::status_code_t::success_k;
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_class_>::search(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<traversal_stats_t> shapes_vram_amd_variant<metric_, scalar_type_, gpu_class_>::search(
     counted_tape_t queries, matches_outputs_t& outputs, search_config_t config,
     util::growing_arena<util::forkunion_allocator_t>& pages, util::hip_executor_t& executor,
     progress_ticks_t& ticks) noexcept {
@@ -1057,9 +1058,9 @@ struct kept_shapes_variants {
 };
 
 /** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
- *  the host and on storage, one per kept kind and stored scalar an NVIDIA class's kits serve, which
- *  on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one per stored
- *  scalar an AMD or Apple class's kits serve. */
+ *  the host and on storage, one per kept kind and stored scalar an NVIDIA or AMD class's kits
+ *  serve, which on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one
+ *  per stored scalar an Apple class's kits serve. */
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::ram_k, class_> {
     using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
@@ -1070,7 +1071,7 @@ struct shapes_variants_of<vendored_residency_t::nvme_k, class_> {
     using type = typename kept_shapes_variants<shapes_nvme_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
                                                nk::f16_t>::type;
 };
-#if USEARCH_ARCH_CUDA_
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
 
 /** The kinds whose walk families have device units; another kept kind makes no VRAM variant. */
 inline constexpr std::uint64_t shapes_device_metrics_k =
@@ -1111,11 +1112,9 @@ struct shapes_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple
 #if USEARCH_ARCH_ROCM_
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::vram_amd_k, class_> {
-    using type = typename joined_type_lists<
-        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f32_k),
-                           type_list<shapes_vram_amd_variant<nk::f32_t, class_>>, type_list<>>,
-        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
-                           type_list<shapes_vram_amd_variant<nk::f16_t, class_>>, type_list<>>>::type;
+    using type =
+        typename kept_shapes_variants<shapes_vram_amd_variant, class_,
+                                      shapes_metrics_compiled_k & shapes_device_metrics_k, nk::f32_t, nk::f16_t>::type;
 };
 #endif
 

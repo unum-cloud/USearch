@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date October 15, 2026
  *  @brief The shapes VRAM cell: Chamfer and Hausdorff on an NVIDIA, AMD or Apple GPU, and both
- *      transports on an NVIDIA one, beside the RAM index on the same clouds.
+ *      transports on an NVIDIA or AMD one, beside the RAM index on the same clouds.
  *
  *  Each cell is judged by recall against the serial ranking, and every distance it reports by the
  *  serial kernels' error bound, but a transport's on collinear layouts, which may settle elsewhere
@@ -594,11 +594,11 @@ using shapes_face_t = vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_
 
 #elif USEARCH_ARCH_ROCM_
 
-/** The AMD face over packs of @p scalar_type_ under the kits of @p gpu_class_, whose one code
- *  object per dtype holds the walk family of Chamfer and Hausdorff, the one its kits walk. */
-template <typename scalar_type_, gpu_class_t gpu_class_, u32_t>
+/** The AMD face over packs of @p scalar_type_ under the kits of @p gpu_class_, on the code object
+ *  of the walk family walking by @p family_ . */
+template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
 using shapes_face_t = vram_amd_index<shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
-                                     shapes_amd_code_object<gpu_class_, scalar_type_::dtype()>>;
+                                     shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), family_>>;
 
 #endif
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
@@ -614,12 +614,12 @@ constexpr gpu_class_t hip_f32_class_k = gpu_class_compiled(gpu_class_t::amd_cdna
                                                                                      : hip_class_k;
 
 /** Hands @p check the face over packs of @p scalar_type_ under the kits of @p gpu_class_ walking by
- *  @p family_ , or skips where the build compiles none: a kept family's on NVIDIA's F32 class, and
- *  the nearest family's on any class. */
+ *  @p family_ , or skips where the build compiles none: a kept family's on NVIDIA's and AMD's F32
+ *  classes, and the nearest family's on any class. */
 template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_, typename check_type_>
 static case_result_t on_shapes_face(check_type_& check) {
-    if constexpr (!shapes_family_kept(family_) ||
-                  (family_ != nk_kernel_chamfers_packed_k && gpu_class_ != cuda_f32_class_k))
+    if constexpr (!shapes_family_kept(family_) || (family_ != nk_kernel_chamfers_packed_k &&
+                                                   gpu_class_ != cuda_f32_class_k && gpu_class_ != hip_f32_class_k))
         return case_result_t::skipped("built without the metric in USEARCH_SHAPES_METRICS");
     else {
         check(std::type_identity<shapes_face_t<scalar_type_, gpu_class_, family_>> {});
@@ -659,14 +659,14 @@ static case_result_t test_shapes_vram_family_extremes(u64_t seed, cell_vendor_t:
 }
 
 /** Every collection under the kits of @p gpu_class_: the F16 ones and, where the class builds F32
- *  packs, the F32 ones. Only NVIDIA's F32 class walks the transports, over fewer clouds, as their
- *  serial references are slow, and at the edges of the range. */
+ *  packs, the F32 ones. Only NVIDIA's and AMD's F32 classes walk the transports, over fewer clouds,
+ *  as their serial references are slow, and at the edges of the range. */
 template <gpu_class_t gpu_class_>
 static void run_shapes_vram_class_cases(cell_vendor_t::executor_t& executor, char const* gpu_class) {
     constexpr nk_kernel_kind_t chamfer_k = nk_kernel_chamfers_packed_k, hausdorff_k = nk_kernel_hausdorffs_packed_k;
     constexpr nk_kernel_kind_t procrustes_k = nk_kernel_wassersteinprocrustes_packed_k;
     constexpr nk_kernel_kind_t gromov_k = nk_kernel_gromovwassersteins_packed_k;
-    constexpr bool transports_k = gpu_class_ == cuda_f32_class_k;
+    constexpr bool transports_k = gpu_class_ == cuda_f32_class_k || gpu_class_ == hip_f32_class_k;
     struct cell_t {
         char const* name;
         char const* label;
