@@ -7,18 +7,25 @@ We judge contributions by merit, not credentials or origin, but prefer accounts 
 
 ## 2. Think in Decades, Not in Pull Requests
 
-Our projects represent years of engineering and commitments extending decades into the future.
+Years of work went into these projects, and we hope they stay useful for decades, so we weigh every change by how it will age.
 Even excellent contributions may be rejected if they compromise architectural coherence or introduce complexity for marginal use cases.
 
-Respect maintainer time and long-term priorities.
-If you benefit from our work, consider contributing code, expertise, compute, or production experience.
+Respect maintainer time and long-term priorities, which rank contributions in this order:
+
+1. Bug reports with a minimal reproducer: the input, the build, the platform, and what you expected.
+2. Bug fixes, each with a test that fails before it and passes after.
+3. Feature requests that describe the problem, not the implementation.
+4. Features and "improvements" in code, only after their design is agreed in an issue.
+
+Unrequested features and refactors rarely follow the design language the rest of the project keeps, so they are usually closed unmerged, however good the code.
+If you benefit from our work, consider contributing reproducible bugs, expertise, compute, or production experience.
 
 ## 3. Trace Ideas to Their Origins
 
 We value original ideas and honest attribution, especially when commercializing open source.
 Look beyond recent computer science papers and fashionable terminology: many supposedly novel techniques have much older roots in mathematics, physics, biology, or engineering.
 
-Rebranding isn't invention.
+A new name for an old idea is still the old idea, and we'd rather credit where it came from.
 Of course, after Apple put an "i" in front of everything, we're hardly innocent of putting a "U" in front of storage, search, and everything else.
 
 ## 4. Challenge Conventional Wisdom

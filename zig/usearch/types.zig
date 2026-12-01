@@ -50,7 +50,7 @@ extern fn usearch_gpu_class_name(gpu_class: usearch_gpu_class_t) [*:0]const u8;
 const usearch_cpu_class_t = c_int;
 /// Mirrors `usearch_gpu_class_t`, whose zero as a ceiling means none.
 const usearch_gpu_class_t = c_int;
-/// Mirrors `usearch_nvme_class_t`, whose zero derives the devices' own class.
+/// Mirrors `usearch_nvme_class_t`, whose zero derives the newest engine the host and media admit.
 const usearch_nvme_class_t = c_int;
 /// Mirrors `usearch_load_path_t`, whose zero names no load from a path.
 const usearch_load_path_t = c_int;
@@ -606,7 +606,8 @@ const usearch_ram_options_t = extern struct {
 
 /// The devices a VRAM-resident index places its shards in. Mirrors `usearch_vram_options_t`.
 const usearch_vram_options_t = extern struct {
-    /// CUDA device ordinals to place shards on; null derives one free device.
+    /// Device ordinals to place shards on; null puts an index on device zero and an executor on
+    /// every listed device of the first vendor with a known class.
     devices: ?[*]const i32 = null,
     /// Entries in `devices`; zero derives.
     devices_count: usize = 0,
@@ -925,10 +926,14 @@ pub const ExecutorForRamConfig = struct {
 
 /// Optional settings of `Executor.forVram`, mirroring `usearch_executor_for_vram_t`.
 pub const ExecutorForVramConfig = struct {
-    /// The devices of the indexes it will drive; empty derives one free device.
+    /// The devices of the indexes it will drive; empty drives every listed device of the first
+    /// vendor with a known class.
     devices: []const i32 = &.{},
-    /// The caller's CUDA streams, one per device in `devices` order, which answer `unsupported`
-    /// until they are wired; null uses the one non-blocking stream per device the executor opens.
+    /// The caller's streams to adopt, one per device in `devices` order, an `id<MTLCommandQueue>`
+    /// on Apple: a CUDA or HIP stream becomes the executor's, which destroys it when freed, and a
+    /// Metal queue is retained, the executor releasing its own reference while the caller keeps
+    /// theirs. A refused call leaves every stream the caller's; null opens one non-blocking stream
+    /// per device.
     streams: ?[]const ?*anyopaque = null,
     /// The ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
     scratch_limit: usize = 0,
@@ -998,9 +1003,8 @@ pub const Executor = struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Opens one non-blocking stream on every named device, created and destroyed with the
-    /// executor, all driven by whichever host thread submits; caller `streams` answer
-    /// `unsupported` until they are wired.
+    /// Opens or adopts one stream on every named device, all driven by whichever host thread
+    /// submits.
     /// Calls `usearch_executor_for_vram`.
     pub fn forVram(config: ExecutorForVramConfig) Error!Executor {
         // C reads one stream per device and has no count of its own to check them against.

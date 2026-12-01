@@ -165,7 +165,7 @@ neighborhood_order_t order_by_neighborhood(std::span<u16_t const> entry_neighbor
  *  A wide neighborhood's entries sort by the neighborhood their last gather gave each, the new
  *  ones ascending by ID; one that gather left whole, its every entry nearest to one hub as
  *  duplicates are, is cut into pieces by ID instead. New starts go into @p offsets past its
- *  @p count + 1, which must hold as many slots as @ref split_room counts; then the starts sort and
+ *  @p count + 1, which must hold as many slots as @c split_room counts; then the starts sort and
  *  their repeats merge.
  */
 template <typename node_id_type_>

@@ -20,8 +20,8 @@ body:
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      placeholder: Detail the steps taken to reproduce the behavior.
+      label: Minimal reproducer
+      placeholder: Code or commands someone can paste and run, with the input data or how to generate it, and the build options if you built from source.
     validations:
       required: true
   - type: textarea
@@ -52,6 +52,9 @@ body:
       options:
         - x86
         - Arm
+        - RISC-V
+        - Power
+        - GPU
     validations:
       required: true
   - type: dropdown

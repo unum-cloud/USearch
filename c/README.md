@@ -4,15 +4,28 @@ This is the C 99 interface every other binding wraps: the headers in `c/usearch/
 Building the library needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
 Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 Calling it takes any C99 compiler.
-It exposes all four modalities, each served by the engine in RAM, on NVMe and on NVIDIA, AMD and Apple GPUs, short of geospatial sets and `f32` shapes on Apple; `-D USEARCH_BUILD_STUB=1` adds a brute-force stand-in under the same names.
+It exposes all four modalities, each served by the engine in RAM, on NVMe and on NVIDIA, AMD and Apple GPUs, short of geospatial sets and `f32` shapes on Apple, once a build compiles their members, as [Installation](#installation) explains; `-D USEARCH_BUILD_STUB=1` adds a brute-force stand-in under the same names.
 
 ## Installation
+
+Build both libraries from a checkout, where `USEARCH_BUILD_LIBRARIES` adds them to the default targets:
 
 ```sh
 cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 && cmake --build build_release --config Release
 ```
 
 That leaves both libraries in `build_release/`, holding the default selection; precompiled ones ship on the [releases page](https://github.com/unum-cloud/USearch/releases).
+The default selection compiles the `bf16`, `u1x8`, `i8` and `e4m3` dense types and leaves sequences, shapes and geospatial sets out, so their verbs answer `usearch_status_unsupported_k` until a build names their members.
+Five lists name them, each reported at runtime as a mask by its query:
+
+- `USEARCH_DENSE_DTYPES`, through `usearch_dense_dtypes_compiled`;
+- `USEARCH_SHAPES_METRICS`, through `usearch_shapes_metrics_compiled`;
+- `USEARCH_SHAPES_DTYPES`, `f16` and `f32` by default, through `usearch_shapes_dtypes_compiled`;
+- `USEARCH_SEQUENCE_METRICS`, through `usearch_sequence_metrics_compiled`;
+- `USEARCH_GEOSPATIAL_RELATIONS`, through `usearch_geospatial_relations_compiled`.
+
+Adding `-D USEARCH_SEQUENCE_METRICS="utf8-containment;dna-overlap"` to the configure line compiles two sequence metrics, and the `release` preset compiles every member.
+
 Put `c/` on the include path, or `include/` once installed, where the C headers sit beside the C++ ones, and link either library.
 One header, `usearch/usearch.h`, pulls in every modality: `dense_index.h`, `sequence_index.h`, `shapes_index.h` and `geospatial_index.h`.
 `ctest --test-dir build_release -R usearch_test_c` runs the smoke test in `c/test.c`.
@@ -28,7 +41,7 @@ cpack --config build_release/CPackConfig.cmake # usearch-<version>-<platform>-sd
 ```
 
 Consumers link `usearch::shared` or `usearch::static` after `find_package(usearch)`, `usearch::abi` for the C headers alone, and `usearch::cpp` for the C++ wrappers, or go through `pkg-config --cflags --libs usearch`.
-`find_package(usearch REQUIRED COMPONENTS header)` asks for the header-only engine, `usearch::header`, finding the installed NumKong, StringZilla, ForkUnion and SmashTable it includes, and fails where it was not installed.
+`find_package(usearch REQUIRED COMPONENTS header)` asks for the header-only engine, `usearch::header`, finding the installed NumKong, StringZilla, ForkUnion, SmashTable and yyjson it includes, and fails where it was not installed.
 
 `-D USEARCH_BUILD_STUB=1` adds a brute-force stand-in under the same library names in `build_release/stub/`.
 It answers every verb of every modality by exhaustive scan with the C++ standard library alone, so a binding links and runs its suite in seconds without building the engine.
@@ -166,7 +179,7 @@ usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor,
 ```
 
 Threads interleave across the named domains, so a half-size executor takes half of every socket rather than all of one, and the default stops at 7/8 because full occupancy starves ordered publication.
-`usearch_executor_for_vram` opens one non-blocking stream per device and destroys it with the executor, and `usearch_executor_for_nvme` spawns one thread per submission ring.
+`usearch_executor_for_vram` opens one non-blocking stream per device and destroys it with the executor, or adopts the caller's `streams`, a CUDA or HIP stream becoming the executor's and a Metal queue retained, and `usearch_executor_for_nvme` spawns one thread per submission ring.
 An executor's kind must match the residency of every handle it drives, and a mismatch reports `usearch_status_device_k`.
 
 A `NULL` executor is accepted by every verb and runs the call on the caller's own thread, final when it returns whatever its `completion`, which suits size lookups and other short calls.
@@ -281,7 +294,8 @@ Every dense verb is exported for every residency, and the engine answers what a 
 ### GPUs
 
 A VRAM index lives on the devices its `vram` options name, one shard per device, and a VRAM executor drives it through the non-blocking stream it opens on each device and destroys with itself.
-The executor drives only its own streams, so passing your own in `streams` answers `usearch_status_unsupported_k`, and a call without an executor runs on each device's null legacy stream:
+Passing your own in `streams`, one per device and never a default stream, has the executor adopt them instead: a CUDA or HIP stream becomes the executor's, which synchronizes and destroys it when freed, a Metal command queue on Apple is retained, and a refused creation leaves every stream yours.
+A call without an executor runs on each device's null legacy stream:
 
 ```c
 int32_t const device = 0;
@@ -784,11 +798,14 @@ usearch_sequence_search(&(usearch_sequence_search_t) {.index = sequences,
                                                       .wanted = 3});
 ```
 
-| Metric | Sequences | Score |
-| :-- | :-- | :-- |
+| Metric              | Sequences                  | Score                             |
+| :------------------ | :------------------------- | :-------------------------------- |
 | `protein_alignment` | proteins, BLOSUM62 classes | global alignment with linear gaps |
-| `dna_overlap` | DNA and RNA, both strands | aligning one sequence sliding over the other, at the shift most windows vote for |
-| `utf8_containment` | UTF-8 text in any case | the share of the query's distinct windows of 5 and 8 bytes the stored side lacks |
+| `dna_overlap`       | DNA and RNA, both strands  | shifted overlap¹                  |
+| `utf8_containment`  | UTF-8 text in any case     | missing windows²                  |
+
+> ¹ Aligning one sequence sliding over the other, at the shift most windows vote for.
+> ² The share of the query's distinct windows of 5 and 8 bytes the stored side lacks.
 
 The metric names everything about the sequences, so there is no alphabet to pass; `costs`, 256×256 similarities between raw bytes and a gap, replaces a metric's own where it has them, and `utf8_containment` refuses any with `usearch_status_config_mismatch_k`.
 Inputs are raw bytes, which the library folds itself, and a stored sequence reads back folded: packed class codes for proteins, one class code a byte for DNA, and case-folded UTF-8 for text.
@@ -826,6 +843,49 @@ usearch_shapes_insert(&(usearch_shapes_insert_t) {.index = conformers,
                                                              .scalar = usearch_scalar_f32_k}});
 ```
 
+Keys need not be unique, so the conformers of one molecule share its key under a `values_per_key` bound:
+
+```c
+float const points[] = {
+    0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,       // first conformer, 4 atoms
+    0, 0, 0, 1, 0, 0, 0, 1.2f, 0, 0, 0, 0.9f, // second conformer of the same molecule
+    0, 0, 0, 1, 1, 0, 2, 3, 0, 4, 5, 1,       // another molecule
+};
+uint64_t const offsets[] = {0, 4, 8, 12};
+usearch_key_t const keys[] = {molecule, molecule, other_molecule};
+usearch_tape_view_t const tape = {
+    .data = points, .layout = usearch_tape_u64_k, .offsets = {.u64 = offsets}, .scalar = usearch_scalar_f32_k};
+
+usearch_shapes_index_t index = NULL;
+usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {.index = &index,
+                                                      .outcome = &outcome,
+                                                      .metric = usearch_shapes_metric_wasserstein_procrustes_k,
+                                                      .quantization = usearch_scalar_f16_k,
+                                                      .values_per_key = 64});
+usearch_shapes_insert(&(usearch_shapes_insert_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .count = 3,
+                                                  .keys = {keys, sizeof(usearch_key_t)},
+                                                  .shapes = tape});
+usearch_shapes_refine(&(usearch_shapes_refine_t) {.index = index, .executor = executor, .outcome = &outcome});
+
+usearch_matches_view_t matches = {0};
+usearch_shapes_search(&(usearch_shapes_search_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .count = 1,
+                                                  .queries = tape, // the first conformer, as `count` is one
+                                                  .matches = &matches,
+                                                  .arena = arena,
+                                                  .wanted = 10});
+```
+
+Insert cheaply and spend the wide `expansion_factor` on `usearch_shapes_refine`, which pays most here, where one comparison scores a whole shape against another.
+A cancelled `usearch_shapes_refine` leaves the graph correct and the next call starts over.
+To run under a time budget and continue where a cancel stopped, pass `usearch_shapes_refine` a `usearch_shapes_refine_plan_t` in `plan`, read where it stopped from `phase`, and close it with `usearch_shapes_refine_plan_finish`.
+Searches continue throughout, while insertions and saves wait until the plan finishes.
+
 Chamfer and Hausdorff pair every point with its nearest partner after aligning the principal axes under all eight sign flips, keeping the best.
 Wasserstein-Procrustes pairs points by an exact transport plan, alternated with the best rotation or reflection.
 Gromov-Wasserstein compares each side's internal distances.
@@ -834,7 +894,7 @@ Warping-Procrustes pairs the points of two ordered chains along a monotone path,
 `protein-superposition` and `rna-superposition` score one minus the TM-score of ordered C-alpha backbones and C3' traces, telling mirror images and reversed chains apart.
 A non-zero `points` freezes the count, rejecting insertions of any other with `usearch_status_shape_mismatch_k`.
 The verbs are the sequence ones, where `get` converts to an `outputs_scalar` and returns each shape in its inserted pose, and `count` reports a key's total and largest point counts.
-The engine serves Chamfer, Hausdorff, both transports and both superpositions in RAM and on NVMe over `f16` or `f32` points, refusing other quantizations and `view_ram` with `usearch_status_unsupported_k`, and all six on NVIDIA, AMD and Apple GPUs, where Apple stores `f16` points alone; `sample`, `health` and cursors with `starts` and `links` serve RAM indexes and NVMe views.
+The engine serves all seven kinds in RAM and on NVMe over `f16` or `f32` points, refusing other quantizations and `view_ram` with `usearch_status_unsupported_k`, and all seven on NVIDIA, AMD and Apple GPUs, where Apple stores `f16` points alone; `sample`, `health` and cursors with `starts` and `links` serve RAM indexes and NVMe views.
 The stand-in scores Chamfer and Hausdorff in the frame the points arrive in, refuses the transport and ordered kinds and quantizations other than `f16` and `f32` with `usearch_status_unsupported_k`, and refuses every VRAM verb with `usearch_status_device_k`.
 
 ## Geospatial Indexes
@@ -896,7 +956,7 @@ The stand-in scans every entry exactly, keeps the doubles inserted, refuses ever
 - __Batched admission.__
   The predicate is one call per key; the span-admission form exists only in the C++ layer, since a C callback per candidate batch would cost more than it amortizes.
 - __Custom metrics.__
-  A metric of your own, over payloads of your own, belongs to the C++ baseline tier, whose index takes any batched metric you write; see [`include/usearch/basic/README.md`](../include/usearch/basic/README.md).
+  A metric of your own, over payloads of your own, belongs to the C++ baseline tier, whose index takes any batched metric you write; see the [templates guide](../include/usearch/README.md#writing-metrics).
 
 ## Design
 

@@ -649,7 +649,7 @@ pub struct SequenceLoadVramConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// CUDA device ordinals to place the parts on; empty derives one free device.
+    /// Device ordinals to place the parts on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -722,7 +722,7 @@ pub struct SequenceLoadVramBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload fans out over; `None` reads on the calling thread.
     pub executor: Option<&'config Executor>,
-    /// CUDA device ordinals to place shards on; empty derives one free device.
+    /// Device ordinals to place shards on; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick on the devices; `None` means no ceiling.
     pub gpu_class_ceiling: Option<GPUClass>,
@@ -1052,8 +1052,8 @@ impl SequenceIndex {
         check(outcome).map(|()| index)
     }
 
-    /// Creates an empty, mutable index in device memory, one shard per device; empty derives one
-    /// free device.
+    /// Creates an empty, mutable index in device memory, one shard per device; empty takes device
+    /// zero.
     pub fn init_vram(options: &SequenceOptions, devices: &[i32]) -> Result<Self> {
         let mut index = SequenceIndex::null();
         let mut outcome = usearch_outcome_t::default();

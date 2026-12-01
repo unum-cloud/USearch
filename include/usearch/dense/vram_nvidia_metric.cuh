@@ -609,7 +609,7 @@ __device__ __forceinline__ float2 cuda_e3m2x2_to_f32x2_ampere(u32_t packed_pair)
     return __half22float2(cuda_bits_to_f16x2(cuda_e3m2x2_to_f16x2_ampere(packed_pair)));
 }
 
-/** The @c e2m3 twin of @ref cuda_e3m2x2_to_f16x2_ampere: three mantissa bits, bias 1 against the
+/** The @c e2m3 twin of @c cuda_e3m2x2_to_f16x2_ampere: three mantissa bits, bias 1 against the
  *  half's 15. */
 __device__ __forceinline__ u32_t cuda_e2m3x2_to_f16x2_ampere(u32_t packed_pair) noexcept {
     u32_t const magnitudes = ((packed_pair & 0x001Fu) | ((packed_pair & 0x1F00u) << 8)) << (10 - 3);

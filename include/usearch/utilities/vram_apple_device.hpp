@@ -1140,7 +1140,7 @@ struct metal_device_arena_t {
         return reinterpret_cast<value_type_*>(chunks_.back().host);
     }
 
-    /** Whether @p address lies in memory handed out since the last @ref clear: the older chunks
+    /** Whether @p address lies in memory handed out since the last @c clear: the older chunks
      *  whole, and the newest up to its last carve. */
     bool contains(void const* address) const noexcept {
         byte_t const* const byte = static_cast<byte_t const*>(address);

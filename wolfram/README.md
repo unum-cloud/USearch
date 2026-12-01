@@ -1,11 +1,12 @@
 # USearch for Wolfram
 
-USearch binds the C ABI in `include/usearch/` to the [Wolfram Language](https://www.wolfram.com/language/) through `LibraryLink`, with `wolfram/lib.c` as the boundary and the `USearch.wl` package as the interface.
+USearch binds the C ABI in `c/usearch/` to the [Wolfram Language](https://www.wolfram.com/language/) through `LibraryLink`, with `wolfram/lib.c` as the boundary and the `USearch.wl` package as the interface.
 It needs Mathematica or the Wolfram Engine 12 or newer, on Linux, macOS or Windows, since keys and monoliths cross as `NumericArray` and lists as `DataStore`.
 It exposes dense, sequence, shape and geospatial indexes, each on blocking and deferred receivers.
 
 ## Installation
 
+It needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 The library is a subdirectory of the root project rather than a project of its own, so build it from the repository root:
 
 ```sh
@@ -104,7 +105,7 @@ ExecutorDrain[executor, "parked"]                                    (* or "spin
 ```
 
 `ExecutorDrain` picks whether the workers sleep or spin once idle, `parked` when the mood is left out.
-`"Streams"` is declared for your CUDA stream addresses, one per device, which answer `"unsupported"`, since the executor drives only its own; an empty list uses the one stream per device the executor opens and destroys with itself.
+`"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
 
 ## Arenas
 
@@ -385,7 +386,7 @@ Length[nearby["Keys"]]    (* 2: both stops within 500 metres, in chord metres *)
 ```
 
 `GeospatialWithin[receiver, queries, metres, arena]` reports every entry the relation admits inside the radius, however many, laid out as `DenseMultiply` lays its pairs, while `GeospatialSearch[receiver, queries, wanted, arena]` ranks the `wanted` nearest, a zero `"Metres"` ranking by distance alone.
-`"Relation"` takes the integer value of `usearch_geospatial_relation_t`, since the C library spells no names for it: `usearch_geospatial_relation_near_k`, the default, widens the radius by both positions' accuracies, `_sees_k` and `_seen_k` test the view cones, and `_visible_k` tests a line of sight over the handle's terrain.
+`"Relation"` takes the integer value of `usearch_geospatial_relation_t`, whose names `usearch_geospatial_relation_name` spells: 1 for `near`, the default, widens the radius by both positions' accuracies, 3 for `sees` and 4 for `seen` test the view cones, and 2 for `visible` tests a line of sight over the handle's terrain.
 `GeospatialGet[receiver, key, arena]` answers a key's observations within the stored rounding, each unrecorded field reading as `Missing["NotRecorded"]`, and `GeospatialCount[receiver, key]` the entries under it.
 Refinement, resharding and plans work as in a sequence index.
 
@@ -400,7 +401,7 @@ Refinement, resharding and plans work as in a sequence index.
 ## Design
 
 - __A thin layer over the C ABI.__
-  Every name follows `include/usearch/`: a C verb `usearch_dense_<verb>` is a `Dense<Verb>` here, every option is a C field, and every usage message names the C symbol it calls or says it is binding-only.
+  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a `Dense<Verb>` here, every option is a C field, and every usage message names the C symbol it calls or says it is binding-only.
   Metrics, quantizations, moods, phases and statuses cross as the strings `usearch_*_name` spells, read back through `usearch_*_from_name`, so the C library owns every spelling; the geospatial relation, which C names nowhere, crosses as its integer value.
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the kernel's own thread, `DenseIndexOn[index, executor]` runs it on an executor's workers, and `DenseIndexDeferred[index, executor]` submits it there, all with the same arguments.

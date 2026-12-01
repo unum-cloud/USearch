@@ -1,6 +1,6 @@
 PROJECT_NAME           = USearch
 OUTPUT_DIRECTORY       = ../build/
-INPUT                  = ../c/usearch ../cpp/usearch
+INPUT                  = ../c/usearch ../cpp/usearch ../include/usearch
 EXCLUDE                = ../c/usearch/usearch.h
 RECURSIVE              = YES
 FILE_PATTERNS          = *.h *.hpp *.cuh

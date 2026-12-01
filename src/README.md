@@ -96,11 +96,13 @@ Each class unit compiles its variants with the class's own flags into a table of
 - `usearch_dense_vram_variants_apple` compiles the Apple variants as plain C++, one unit per Apple class, their kernels compiled from embedded source at first use.
   Nothing links Metal, Foundation or `libobjc`: `metal_api_t::load` opens them.
 - `usearch_sequence_cpu_variants`, `usearch_shapes_cpu_variants` and `usearch_geospatial_cpu_variants` collect each modality's class units, `<modality>/cpu_variants_<class>.cpp`, each instantiating its RAM and NVMe tables, under the flags the dense rows computed for `intel_haswell`, `intel_skylake`, `aws_g2`, `apple_m2`, `alibaba_c930`, `ibm_power10` and `wasm64_extended`.
-- `usearch_<modality>_vram_variants_nvidia` embeds a basic modality's NVIDIA fatbins, one per sequence metric or shapes dtype and one for geospatial, every kit compiled past the Ampere floor.
+- `usearch_<modality>_vram_variants_<class>` embeds a basic modality's NVIDIA fatbins or AMD code objects, one per sequence metric or shapes family and width and one for geospatial: on a multiversioned NVIDIA build the Ampere floor alone, datacenter Blackwell adding its packed `f16` Chamfer and Hausdorff, and on AMD every kept class, over its own wavefront.
+  `usearch_sequence_vram_variants_apple` and `usearch_shapes_vram_variants_apple` compile for the Apple7 floor alone, splicing StringZilla's and NumKong's Metal sources, while geospatial sets and `f32` shapes have no Apple kernel.
 - `usearch_punned` - `types.cpp`, `arrow.cpp` & the dispatch units, `dense_index.cpp`, `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp`.
 
 `USEARCH_PUNNED_LIBRARIES` and `USEARCH_PUNNED_OBJECTS` hand all of them to `usearch_shared`, `usearch_static` and `usearch_test_c`, and the static archive holds the yyjson, NumKong and ForkUnion objects too, so a binding links one library.
 `USEARCH_DENSE_DTYPES` lists the dtypes every unit keeps variants of, `bf16`, `u1x8`, `i8` and `e4m3` by default, and each GPU class bundles their kernels in ladder order, so the list's own order never moves a bundle.
+`USEARCH_SHAPES_DTYPES` keeps the `f16` or `f32` bundles of every kept shapes family, and Apple compiles shapes only while it keeps `f16`.
 `USEARCH_SHAPES_METRICS` and `USEARCH_SEQUENCE_METRICS` pin every CPU variant to one kept metric, and with `USEARCH_GEOSPATIAL_RELATIONS` an empty list skips the modality's rows, its dispatch unit learning which GPU classes it holds through `USEARCH_TARGET_BASIC_<VENDOR>_<CLASS>`.
 Device discovery loads each class's probe, one empty kernel, so it reads no modality's bundles.
 
@@ -160,4 +162,4 @@ Sequence, shapes and geospatial compile the same classes, each into a RAM and an
 - Containment and overlap distances are reported from zero to one, rather than as the kernels' fixed point.
 - Checkpoints are one SafeGraphs monolith for a lone live shard, or one part per live shard beside a `.json` manifest, whose metric token is `protein-alignment`, `dna-overlap`, `utf8-containment`, `chamfer`, `hausdorff`, `gromov-wasserstein`, `wasserstein-procrustes`, `warping-procrustes`, `protein-superposition` or `rna-superposition`, with `connectivity`, the folded costs and `points` in the provenance.
 
-`refine` and `reshard` run rounds on RAM and NVIDIA indexes, `sample` serves RAM ones, and a cursor opens at start keys and reports links there, while `view_ram` answers `usearch_status_unsupported_k`.
+`refine` and `reshard` run rounds on RAM indexes and on NVIDIA, AMD and Apple GPUs, while NVMe views refuse them as read-only, `sample` serves RAM ones, and a cursor opens at start keys and reports links there, while `view_ram` answers `usearch_status_unsupported_k`.

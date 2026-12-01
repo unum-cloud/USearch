@@ -109,8 +109,8 @@ expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_*
  *
  *  A round takes the whole part. Every part keeps its rows, so the capacity plays no part. It
  *  writes fresh files, as a reshard does, so it runs as the same @c nvme_reshard_plan that
- *  @ref plan_reshard and @ref plan_build open. The source must outlive the plan, which reads it and
- *  never edits it.
+ *  @ref unum::usearch::dense::plan_reshard and @ref unum::usearch::dense::plan_build open. The
+ *  source must outlive the plan, which reads it and never edits it.
  *
  *  @par Statuses:
  *  - @c uninitialized_k @p source views nothing, or holds no rows.
@@ -172,7 +172,8 @@ expected<nvme_reshard_plan<indexes_type_>> plan_build(std::span<std::string_view
  *  - @c contended_k Another refine or reshard holds the writer, or another writer took the
  *    manifest's lock.
  *  - @c out_of_memory_k The workspace cannot be allocated or hold one row of some phase.
- *  - Any status opening the first part's rewrite answers, as @ref plan_refine lists them.
+ *  - Any status opening the first part's rewrite answers, as
+ *    @ref unum::usearch::dense::plan_refine lists them.
  */
 template <typename indexes_type_>
 expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refine_config_t config,
@@ -182,17 +183,18 @@ expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refi
  *  @brief Opens a reshard of the loaded @p sources into the loaded @p targets: several sources into
  *      one target, or any sources into several empty targets.
  *
- *  Into one target, its own parts and every source's pack as @ref plan_reshard packs them into
- *  parts beside the target's manifest, which then names them, every target part that took a part in
- *  running rounds that link it until one stops improving; the other sources are read, never edited,
- *  and a caller drops them once @c finish answers success. A target alone, of one part and under a
- *  capacity it fits, keeps it. Into several targets, every part of every source, in source order,
- *  is cut into one contiguous range per target, the edges the cuts cross dropped, and range @c r of
- *  part @c s arrives as part @c s of target @c r, running rounds until one stops improving; ranges
- *  by ID, rather than parts grown over the links as the RAM split grows them, keep the split a
- *  streamed copy, and the rounds re-stitch what the cuts dropped. Target @c r's manifest is the
- *  first source manifest's stem, a dash, the first free split number, and a dash and @c r from one
- *  on; @c finish empties every source and loads every target.
+ *  Into one target, its own parts and every source's pack as
+ *  @ref unum::usearch::dense::plan_reshard packs them into parts beside the target's manifest,
+ *  which then names them, every target part that took a part in running rounds that link it until
+ *  one stops improving; the other sources are read, never edited, and a caller drops them once
+ *  @c finish answers success. A target alone, of one part and under a capacity it fits, keeps it.
+ *  Into several targets, every part of every source, in source order, is cut into one contiguous
+ *  range per target, the edges the cuts cross dropped, and range @c r of part @c s arrives as part
+ *  @c s of target @c r, running rounds until one stops improving; ranges by ID, rather than parts
+ *  grown over the links as the RAM split grows them, keep the split a streamed copy, and the rounds
+ *  re-stitch what the cuts dropped. Target @c r's manifest is the first source manifest's stem, a
+ *  dash, the first free split number, and a dash and @c r from one on; @c finish empties every
+ *  source and loads every target.
  *
  *  The plan owns both lists and its workspace, @p config.refine.memory_limit bytes, zero deriving
  *  one that runs each round in RAM, and holds the writer of the target, or of the first source it
@@ -206,7 +208,7 @@ expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refi
  *    another kernel, geometry or key width.
  *  - @c overflow_k A part holds too few entries to give every split target one.
  *  - @c contended_k A refine or reshard holds the writer.
- *  - Any status opening the rewrite answers, as @ref plan_reshard lists them.
+ *  - Any status opening the rewrite answers, as @ref unum::usearch::dense::plan_reshard lists them.
  */
 template <typename indexes_type_, typename queue_type_, typename threads_type_>
     requires std::is_same_v<nvme_executor<queue_type_, threads_type_>, typename indexes_type_::executor_t>
@@ -3311,13 +3313,14 @@ expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refi
 }
 
 /**
- *  @brief Refines every part of the loaded @p index: the one-shot @ref plan_refine, run to its end
- *      and finished. @p progress hears the phase's tasks run and in all after each, and a cancel
- *      stops at the next task, leaving the parts before it refined.
+ *  @brief Refines every part of the loaded @p index: the one-shot
+ *      @ref unum::usearch::dense::plan_refine, run to its end and finished. @p progress hears the
+ *      phase's tasks run and in all after each, and a cancel stops at the next task, leaving the
+ *      parts before it refined.
  *
  *  @par Statuses:
  *  - @c cancelled_k @p progress stopped the pass; the report counts the parts committed.
- *  - Any status @ref plan_refine, its tasks or its finish answers.
+ *  - Any status @ref unum::usearch::dense::plan_refine, its tasks or its finish answers.
  */
 template <typename indexes_type_, typename progress_type_ = dummy_progress_t>
 expected<refine_report_t> refine(indexes_type_& index, refine_config_t config,
@@ -3347,12 +3350,12 @@ expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_*
 
 /**
  *  @brief Reshards the loaded @p sources into the loaded @p targets: the one-shot
- *      @ref plan_reshard, run to its end and finished. @p progress hears the phase's tasks run and
- *      in all after each; a cancel leaves every index serving its own parts.
+ *      @ref unum::usearch::dense::plan_reshard, run to its end and finished. @p progress hears the
+ *      phase's tasks run and in all after each; a cancel leaves every index serving its own parts.
  *
  *  @par Statuses:
  *  - @c cancelled_k @p progress stopped the rewrite.
- *  - Any status @ref plan_reshard, its tasks or its finish answers.
+ *  - Any status @ref unum::usearch::dense::plan_reshard, its tasks or its finish answers.
  */
 template <typename indexes_type_, typename queue_type_, typename threads_type_,
           typename progress_type_ = dummy_progress_t>

@@ -236,7 +236,7 @@ export interface DenseLoadRamConfig {
 export interface DenseLoadVramConfig {
   /** The executor the upload runs on, one stream per device; absent uploads on the default stream. */
   executor?: Executor;
-  /** CUDA ordinals to place the parts on; absent takes one free device. */
+  /** Device ordinals to place the parts on; absent takes device zero. */
   devices?: number[];
   /** The newest GPU class dispatch may pick, by canonical name, capped below the best class every
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
@@ -263,7 +263,7 @@ export interface DenseLoadRamBufferConfig {
 export interface DenseLoadVramBufferConfig {
   /** The executor the upload runs on, one stream per device; absent uploads on the default stream. */
   executor?: Executor;
-  /** CUDA ordinals to place the shards on; the monolith lands whole on the first. */
+  /** Device ordinals to place the shards on; the monolith lands whole on the first. */
   devices?: number[];
   /** The newest GPU class dispatch may pick, by canonical name, capped below the best class every
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
@@ -1541,10 +1541,10 @@ export class DenseIndex implements Disposable {
   }
 
   /**
-   *  Creates an empty, mutable index in device memory, one shard per named CUDA ordinal.
+   *  Creates an empty, mutable index in device memory, one shard per named device ordinal.
    *
    *  @param options - The geometry.
-   *  @param devices - CUDA ordinals to shard over; absent takes one free device.
+   *  @param devices - Device ordinals to shard over; absent takes device zero.
    *  @returns An index a VRAM executor's verbs run on.
    *  @throws Will throw an error if any option is of incorrect type or invalid value.
    */

@@ -6,6 +6,8 @@ It exposes dense indexes, and the sequence, shape and geospatial indexes beside 
 
 ## Installation
 
+Fetch the package, which records its URL and hash in your `build.zig.zon`:
+
 ```sh
 zig fetch --save git+https://github.com/unum-cloud/USearch
 ```
@@ -18,6 +20,7 @@ exe.root_module.addImport("usearch", usearch.module("usearch"));
 ```
 
 No C or C++ is compiled here: the engine is CMake's to build, and this module consumes it through the C headers alone.
+Building that engine needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 
 ## Quickstart
 
@@ -101,7 +104,7 @@ var gpus = try usearch.Executor.forVram(.{ .devices = &.{ 0, 1 }, .streams = nul
 var drives = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
 ```
 
-Zero threads takes 7/8 of the cores, since full occupancy starves the ordered publication path; `forVram` takes no thread count at all, driving from the calling thread one stream per device, which the executor opens and destroys with itself; your own CUDA streams answer `unsupported` until they are wired.
+Zero threads takes 7/8 of the cores, since full occupancy starves the ordered publication path; `forVram` takes no thread count at all, driving from the calling thread one stream per device, which the executor opens and destroys with itself, or adopts from your `.streams`, one CUDA or HIP stream or Metal command queue per device.
 `drain(mood)` waits until no call holds the executor, then lets the threads go `.parked` or stay `.spinning` once idle.
 
 ## Arenas
@@ -477,6 +480,8 @@ const first_head = attended.row(0);
 ```
 
 ### Introspection
+
+Read an index's size, memory, dispatched class and shards, the kernels compiled in and runnable here, and how much of the graph a search reaches:
 
 ```zig
 const description = try index.describe();

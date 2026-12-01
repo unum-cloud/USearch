@@ -1313,11 +1313,13 @@ public sealed unsafe class Executor : IDisposable
     /// executor, all of them driven by the one host thread that calls the verbs - which is why
     /// this factory takes no thread count. Calls <c>usearch_executor_for_vram</c>.
     /// </summary>
-    /// <param name="devices">CUDA device ordinals to place shards on; empty derives one free
-    /// device.</param>
-    /// <param name="streams">The caller's CUDA streams, one per device in that order, which answer
-    /// unsupported until they are wired; empty uses the one non-blocking stream per device the
-    /// executor opens and destroys with itself.</param>
+    /// <param name="devices">Device ordinals to place shards on, NVIDIA first, then AMD, then Apple;
+    /// empty drives every listed device of the first vendor with a known class.</param>
+    /// <param name="streams">The caller's streams to adopt, one per device in that order, an
+    /// <c>id&lt;MTLCommandQueue&gt;</c> on Apple: a CUDA or HIP stream becomes the executor's, which
+    /// destroys it when disposed, and a Metal queue is retained, the executor releasing its own
+    /// reference while the caller keeps theirs. A refused call leaves every stream the caller's;
+    /// empty opens one non-blocking stream per device, destroyed with the executor.</param>
     /// <param name="scratchLimit">The ceiling on scratch bytes per device; zero lets scratch grow as
     /// geometry asks.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick, capped below the best
@@ -1964,7 +1966,8 @@ internal struct NativeRamOptions
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeVramOptions
 {
-    /// <summary>CUDA device ordinals to place shards on; null derives one free device.</summary>
+    /// <summary>Device ordinals to place shards on; null puts an index on device zero and an
+    /// executor on every listed device of the first vendor with a known class.</summary>
     public IntPtr Devices;
     /// <summary>How many ordinals the list holds; zero derives.</summary>
     public nuint DevicesCount;

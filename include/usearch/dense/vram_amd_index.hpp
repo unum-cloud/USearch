@@ -200,7 +200,7 @@ struct hip_dense_kernel_speller_t {
         return shared_count_k + static_cast<std::size_t>(kernel) * gpu_rungs_per_kernel_k + gpu_rung_index(slots);
     }
 
-    /** The slots of rung @p rung, inverting @ref gpu_rung_index: none for the arena frontier, then
+    /** The slots of rung @p rung, inverting @c gpu_rung_index: none for the arena frontier, then
      *  2, 4, 8 and 16. */
     static constexpr u32_t slots_of(std::size_t rung) noexcept { return rung ? 1u << rung : 0u; }
 

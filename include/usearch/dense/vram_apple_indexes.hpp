@@ -103,11 +103,12 @@ expected<typename indexes_type_::reshard_plan_t> plan_reshard(std::span<indexes_
                                                               reshard_config_t const& config = {}) noexcept;
 
 /**
- *  @brief The one-shot @ref plan_reshard, then @c run and @c finish; @p on_visited answers as in
- *      @c reshard_plan_t::run, and a cancel still closes the rounds and reports @c cancelled_k.
+ *  @brief The one-shot @ref unum::usearch::dense::plan_reshard, then @c run and @c finish;
+ *      @p on_visited answers as in @c reshard_plan_t::run, and a cancel still closes the rounds and
+ *      reports @c cancelled_k.
  *
  *  @par Statuses:
- *  - Those of @ref plan_reshard, or of the plan's @c run and @c finish.
+ *  - Those of @ref unum::usearch::dense::plan_reshard, or of the plan's @c run and @c finish.
  */
 template <typename indexes_type_, typename progress_type_ = dummy_progress_t>
 expected<reshard_report_t> reshard(std::span<indexes_type_* const> sources, std::span<indexes_type_* const> targets,

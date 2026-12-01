@@ -27,9 +27,9 @@
  *  manifest when several shards are live, each part at the aligned offset it lists, as the dense
  *  tier lays one out.
  *
- *  The RAM tower's checkpoints are free functions here, @ref save, @ref load and
- *  @ref storage_requirements over a @c basic::ram_indexes, so the tower itself names no SafeGraphs
- *  or yyjson header and stays dependency-free.
+ *  The RAM tower's checkpoints are free functions over a @c basic::ram_indexes, so the tower itself
+ *  names no SafeGraphs or yyjson header and stays dependency-free: @ref unum::usearch::basic::save,
+ *  @ref unum::usearch::basic::load and @ref unum::usearch::basic::storage_requirements.
  */
 #pragma once
 
@@ -285,8 +285,8 @@ expected<std::size_t> lay_out_shard_parts_(
 }
 
 /**
- *  @brief Bytes a buffer @ref save_shards of @p shards writes: a lone live shard's monolith, or the
- *      manifest and every live shard's part it lists.
+ *  @brief Bytes a buffer @ref unum::usearch::basic::save_shards of @p shards writes: a lone live
+ *      shard's monolith, or the manifest and every live shard's part it lists.
  *
  *  The counts are read now, so a buffer sized here fits a save no entry is inserted before.
  *
@@ -310,8 +310,9 @@ expected<std::size_t> shard_storage_requirements(shards_type_& shards, residency
  *      head, or the manifest leading it and one monolith per live shard at the offsets it lists,
  *      the manifest written last as the commit record.
  *
- *  Size @p buffer by @ref shard_storage_requirements. Until the commit the buffer's lead is zeroed,
- *  so a stopped save never reads as a checkpoint. A refusal of @p codec passes through.
+ *  Size @p buffer by @ref unum::usearch::basic::shard_storage_requirements. Until the commit the
+ *  buffer's lead is zeroed, so a stopped save never reads as a checkpoint, and a refusal of
+ *  @p codec passes through.
  *
  *  @par Statuses:
  *  - @c uninitialized_k No shard is live, a shard's plan is spent, or the pool of @p executor has
@@ -559,7 +560,8 @@ status_t save(ram_indexes<index_type_>& indexes, std::string_view path, codec_ty
  *  @brief Reads the monolith or manifest at @p path into the placed, empty shards of @p indexes,
  *      part @c p into live shard @c p, opened past the placed ones over their memory domains.
  *
- *  Takes the gate alone, as @ref save does. A refusal of @p codec passes through.
+ *  Takes the gate alone, as @ref unum::usearch::basic::save does. A refusal of @p codec passes
+ *  through to the caller.
  *
  *  @par Statuses:
  *  - @c contended_k A call holds the gate, the set is sealed while a shard generation must
@@ -584,8 +586,8 @@ status_t load(ram_indexes<index_type_>& indexes, std::string_view path, codec_ty
 }
 
 /**
- *  @brief Bytes a buffer @ref save under @p config writes: a lone live shard's monolith, or the
- *      manifest and every live shard's part it lists.
+ *  @brief Bytes a buffer @ref unum::usearch::basic::save under @p config writes: a lone live
+ *      shard's monolith, or the manifest and every live shard's part it lists.
  *
  *  Sizing goes through @c shard_storage_requirements and opens no shard, so the residency it
  *  takes needs no owner.
@@ -604,7 +606,7 @@ expected<std::size_t> storage_requirements(ram_indexes<index_type_> const& index
 
 /**
  *  @brief Writes the live shards of @p indexes into @p buffer through @c save_shards, sized by
- *      @ref storage_requirements, taking the gate as the path form does.
+ *      @ref unum::usearch::basic::storage_requirements, taking the gate as the path form does.
  *
  *  @par Statuses:
  *  - @c contended_k A call holds the gate, a mutator or an open plan holds a shard, or the

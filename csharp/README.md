@@ -1,10 +1,12 @@
 # USearch for C#
 
-The C# binding calls the flat C interface in `include/usearch/` through source-generated `[LibraryImport]` stubs over `libusearch_shared`, so it compiles no native shim of its own.
+The C# binding calls the flat C interface in `c/usearch/` through source-generated `[LibraryImport]` stubs over `libusearch_shared`, so it compiles no native shim of its own.
 It requires .NET 10, and the package holds the native library for Linux x64 and macOS Arm64.
 It exposes dense, sequence, shape and geospatial indexes.
 
 ## Installation
+
+Install from NuGet, which ships the native library for Linux and Windows on x64 and for macOS on Arm64:
 
 ```sh
 dotnet add package Cloud.Unum.USearch
@@ -21,7 +23,13 @@ cp build_relwithdebinfo/libusearch_shared.dylib csharp/lib/runtimes/osx-arm64/na
 cd csharp && dotnet test
 ```
 
+The package holds the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no sequence, shapes or geospatial member, which answer `Status.Unsupported`.
+The `relwithdebinfo` preset above compiles every member, and `-D USEARCH_SEQUENCE_METRICS`, `-D USEARCH_SHAPES_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` name a narrower set.
+`USearchCapabilities.DenseDTypesCompiled()`, `ShapesMetricsCompiled()`, `ShapesDTypesCompiled()`, `SequenceMetricsCompiled()` and `GeospatialRelationsCompiled()` report what the loaded library holds, as masks.
+
 ## Quickstart
+
+Build an angular `bf16` index of 3-dimensional vectors in RAM, insert one under key 42 on the calling thread, then search for it on a thread pool:
 
 ```csharp
 using Cloud.Unum.USearch;
@@ -223,6 +231,8 @@ A `RowsView` only points at memory it never owns: it holds the `Memory<T>` it wa
 
 ### Search
 
+Insert a batch of rows on the pool, then search each of them for its four nearest entries, read back per query:
+
 ```csharp
 Key[] keys = [1UL, 2UL, 3UL];
 DenseTraversalStats stats = new();
@@ -252,6 +262,8 @@ foreach (int breadth in new[] { 16, 32, 64, 128 })
 
 ### Filtered Search
 
+A predicate admits or rejects each candidate by its key, here keeping the even ones:
+
 ```csharp
 Matches admitted = index.On(pool).Search(
     RowsView.RowsOf<float>(vector, dimensions: 3), wanted: 10, arena,
@@ -265,6 +277,8 @@ It must not throw: an exception escaping it terminates the process.
 A host predicate cannot narrow a device walk, so a VRAM handle refuses one with `Status.Unsupported`.
 
 ### Retrieval and Streaming
+
+Read back the vectors stored under a key, walk every entry in batches with a cursor, or pull matches nearest-first from a stream for as long as you need them:
 
 ```csharp
 DenseVectors vectors = index.On(pool).Get<F32>(key, arena);         // Every entry under the key, zero-copy
@@ -285,6 +299,8 @@ A cursor keeps no executor: a pull on it runs on the caller's thread, and one th
 Every pull takes its arena, so one arena serves a scan and any other verb between pulls, and a drained pull answers an empty view.
 
 ### Refinement
+
+Once insertions are done, run one refinement pass over the whole index, with a wider expansion than the inserts used:
 
 ```csharp
 RefineReport report = index.On(pool).Refine(expansionFactor: 256);
@@ -310,6 +326,8 @@ While a plan lives the index admits no insertion and no save.
 
 ### Resharding
 
+Gather shards into one index, cut one into several, or recut an index's own shards in place, all through one verb:
+
 ```csharp
 index.On(pool).Reshard([index, shard1, shard2], [index]);                         // Gathers both shards into the index
 index.On(pool).Reshard([index], [left, right], seed: 7);                          // Cuts the index into two empty targets
@@ -322,6 +340,8 @@ Its `progress` delegate stops only the closing rounds, never a move, and a `Dens
 
 ### Sampling
 
+Draw a connected sample of 256 keys around a focus for a 3D view, placed beside the keys already on screen:
+
 ```csharp
 Sample drawn = index.On(pool).Sample(
     256, arena, new DenseSampleConfig { Shown = shown, ShownCoordinates = shownXyz, Focus = near, Seed = 42 });
@@ -331,6 +351,8 @@ Sample drawn = index.On(pool).Sample(
 Its `Keys`, `EntryOrdinals`, `Parents` and `Coordinates` read in place from the arena.
 
 ### Sparse Multiplication
+
+Multiply a batch of rows against the index and keep every product the walks scored, not only the best matches:
 
 ```csharp
 DenseProducts products = index.On(pool).Multiply(RowsView.RowsOf<float>(left, dimensions: 3), arena, wanted: 64);
@@ -342,6 +364,8 @@ Every pair a traversal scored is an exact product the caller would otherwise rec
 It runs on the inner-product kinds alone, and the pairs a walk never reaches are the low and negative products.
 
 ### Late Interaction
+
+Score multi-vector documents as ColBERT does, storing each document's token rows under one key and summing each query token's best match:
 
 ```csharp
 DenseOptions colbert = DenseOptions.Default with
@@ -382,6 +406,8 @@ The type argument names the kind the attended rows land as, `F32` here, as it na
 `rowOf` is a host function that must not throw, so it serves RAM handles alone: a VRAM walk resolves rows through a device function, which this binding does not build.
 
 ### Introspection
+
+Describe an index, audit how much of its graph a search reaches, count the entries under a key, and list the kernel families this machine runs:
 
 ```csharp
 DenseIndexDescription description = index.Describe();    // Metadata, size, capacity, memory, capabilities
@@ -486,7 +512,7 @@ Every verb takes one argument struct, as the C interface does, and holds a refer
 ## Design
 
 - __A thin layer over the C ABI.__
-  Every name follows `include/usearch/`: a C verb `usearch_dense_<verb>` is a `<Verb>` method here, and enums mirror C enums, never strings.
+  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a `<Verb>` method here, and enums mirror C enums, never strings.
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the calling thread, `On(executor)` blocks on an executor, and `Deferred(executor)` submits it, all with the same arguments.
 - __Deferred calls use the language's own idioms.__

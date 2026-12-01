@@ -456,7 +456,7 @@ struct hip_module_t {
 #pragma endregion Shared VRAM Driver
 
 /**
- *  @brief USearch's optional AMD entries beyond @ref hip_api_t: the virtual-memory ones that
+ *  @brief USearch's optional AMD entries beyond @c hip_api_t: the virtual-memory ones that
  *      @c libamdhip64 exports.
  *
  *  They resolve apart from the shared table, so a runtime lacking one keeps it whole; USearch then

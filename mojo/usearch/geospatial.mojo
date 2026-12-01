@@ -186,7 +186,7 @@ def _terrain_trampoline[
         Int(rows),
         Int(columns),
         Span[Float32, MutUntrackedOrigin](
-            unsafe_ptr=UnsafePointer[Float32, MutUntrackedOrigin](unsafe_from_address=heights), length=length
+            unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=heights), length=length
         ),
         stride,
         Pointer[State, MutAnyOrigin](unsafe_from_address=state),

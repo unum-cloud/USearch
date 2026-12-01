@@ -1,7 +1,17 @@
 # Contributing to USearch
 
 Thank you for coming here!
-It's always nice to have third-party contributors 🤗
+
+## Bugs First
+
+The most useful contributions, in order:
+
+- __A reproducible bug report:__ the smallest input that fails, the exact version and build, the hardware, and what you expected.
+- __A bug fix__ with the test that catches it.
+- __A feature request__ that describes the problem you face.
+
+Features, refactors and "improvements" come last, and only after we agree on a design in an issue.
+USearch keeps one design language across its kernels, C ABI and bindings, and code written before that conversation rarely fits it.
 
 ---
 
@@ -76,7 +86,7 @@ ctest --preset release            # runs the suites
 Every preset writes into `build_<preset name>` and exports a `compile_commands.json` for the language server.
 The development ones build with LLVM through Ninja and link with `lld`; `tsan` uses GCC, and CI rows pick their compiler once, through `CC` and `CXX`.
 `check` compiles every suite at `-O0` with warnings as errors.
-The rest match CI: `library` for the C library alone, `linux_arm64`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
+The rest match CI: `library` for the C library alone, `linux_arm64`, `linux_riscv64`, `linux_ppc64le`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
 Three of them are about GPUs: `cuda` compiles the CUDA suites for the host GPU alone, which is the fastest way to iterate and the tree the repo's `.clangd` reads, while `cuda_release` emits a fat binary spanning every architecture through both Blackwell lines; `rocm` and `metal` do the same for AMD and Apple.
 `xeon4_hopper`, `xeon6_blackwell`, `grace_hopper` and `vera_rubin` compile the C library for one machine alone: its CPU through `USEARCH_MARCH` in a monoversioned build, `USEARCH_MULTIVERSIONED=OFF`, and its one GPU code through `USEARCH_CUDA_ARCH`.
 `cuda_trace` adds `-ftime-trace`, dropping a profile beside every object for when a translation unit starts dominating the build.
@@ -117,7 +127,7 @@ The CMakeLists.txt file has a number of options you can pass:
     An empty list is allowed, and the environment seeds each list at the first configure, as `USEARCH_SHAPES_METRICS="chamfer;hausdorff" pip install .` does.
     Every package ships the defaults, the hidden `features_default` preset, while the development, sanitizer and benchmark presets inherit `features_full`, and `features_empty` and `features_minimal` bound the range.
     A left-out member answers `usearch_status_unsupported_k`, the `usearch_*_compiled` queries report each list as a mask, and binding suites skip on them.
-    The C interface refuses a dtype the build left out with `usearch_status_unsupported_k`; the Rust crate builds from source and keeps the default four.
+    The C interface refuses a dtype the build left out with `usearch_status_unsupported_k`; the Rust crate builds from source and reads all five lists from the environment, as `USEARCH_SEQUENCE_METRICS=utf8-containment cargo build` does.
 - Which CPUs to target:
   - `USEARCH_MARCH` - the floor of USearch's own units, seeded from the environment variable of the same name: empty for the architecture's floor, an ISA level like `x86-64-v3`, `native` for this host, or a CPU name like `graniterapids` or `neoverse-v2`, also when cross-compiling.
     Every class unit adds its class's flags over it, the tests and benchmarks drop their host tuning for it, and NumKong, StringZilla, ForkUnion and SmashTable take the same value.
@@ -527,7 +537,8 @@ A try-only claim is an atomic bit or `fu::spin_mutex_t`, anything that waits is 
   Tools use the C ABI and never include an engine header.
 - In every U* library, a file never includes both a library's SDK umbrella `<X/X.hpp>` and its native umbrella `<X.hpp>`, and nothing under `include/` includes a header that resolves under `cpp/`.
   C headers are the ABI every SDK sits on, so they are free everywhere.
-- Each library keeps its containers in `include/<lib>/*.hpp` behind its `::types` target, which links only the C ABI, carries no define, includes no kernel and calls nothing the library exports.
+- Each kernel library, such as NumKong or StringZilla, keeps its containers in `include/<lib>/*.hpp` behind its `::types` target, which links only the C ABI, carries no define, includes no kernel and calls nothing the library exports.
+  Each engine keeps its templates in `include/<lib>/`, which its `::header` target names.
   ForkUnion and SmashTable define nothing for header-only builds, so their `::header` is also their container layer.
 - Every operation one of a library's kernels backs is a verb under `cpp/`, which links the library, calls only `_best` exports and includes only C and `::types` headers.
 - No relative header path sits in two of `c/`, `include/` and `cpp/`.
@@ -616,51 +627,75 @@ A view or span holds `std::size_t` extents unless its name spells a narrower wid
 
 ### Vocabulary
 
-| Concept                                                          | Word                                  | Refused                                       |
-| :--------------------------------------------------------------- | :------------------------------------ | :-------------------------------------------- |
-| a kind of work in a plan, ended by a barrier                     | phase                                 | stage, step, pass                             |
-| the same work again, counted                                     | repetition, named for what repeats: round, depth, nesting | phase, pass       |
-| an independent unit of one phase, run by any thread in any order | task                                 | step, chunk                                   |
-| sequential work                                                  | step                                  | task                                          |
-| a per-capability kernel bundle                                   | kit                                   | trait                                         |
-| a compiled alternative per class, dtype or residency             | variant                               | arm, cell                                     |
-| RAM, VRAM or NVMe                                                | residency                             | home, memory side                             |
-| an exported operation and its table entry                        | verb; trampoline                      | …                                             |
-| a fixed-shape collection a verb fills                            | outputs                               | landing, lander                               |
-| a member of a plan, cursor or walk                               | what it holds and when it holds it    | bits, current, state, data, flags, tmp, scratch |
-| `*_index` in prose                                                                                  | mono-index                                                                                                      | singular, mono, standalone, single                                    |
-| `*_indexes` in prose                                                                                | sharded index                                                                                                   | plural, group, collection, multi                                      |
-| a mono-index inside a sharded index                                                                 | shard                                                                                                           | …                                                                     |
-| one shard's graph in one file; several                                                              | monolith; parts under a manifest                                                                                | …                                                                     |
-| which device or NUMA domain a shard sits on                                                         | placement                                                                                                       | …                                                                     |
-| a residency split by the vendor its VRAM needs, one compiled variant each                           | vendored residency                                                                                              | home, tower                                                           |
-| a stored item; its ID inside a shard; its ordinal in a batch                                        | entry; node; offset                                                                                             | row, value, member, item                                              |
-| a horizontal slice of a physical matrix                                                             | row                                                                                                             | …                                                                     |
-| one query and its results                                                                           | query                                                                                                           | row                                                                   |
-| a dedicated per-residency or per-vendor implementation; its C-facing side                           | tower; face                                                                                                     | backend, engine class                                                 |
-| the two long operations; the handles a reshard reads from and moves into                            | refine, reshard; sources, targets                                                                               | absorb, split, compact, compaction, merge, donor, receiver, recipient |
-| a reshard of several sources into one target; of one source into several; of one handle into itself | gather; cut; recut                                                                                              | pack, absorb, merge, split, compact                                   |
-| a callback consuming intermediate results                                                           | sink                                                                                                            | landing                                                               |
-| the device fan-out's wait                                                                           | await                                                                                                           | join                                                                  |
-| the nodes a refinement round re-selects                                                             | picked                                                                                                          | dirty, seam, marked                                                   |
-| the nodes a walk has met and the ones it still has to expand                                        | visited, frontier                                                                                               | met, seen, queue                                                      |
-| the reachability check: its verb, its plan and its phase inside a refine; what it returns           | health; reachability                                                                                            | check, scan, sweep, audit                                             |
-| the phases of a refine or a reshard                                                                 | the same word in every plan: copy, build, partition, scatter, health, heal, hubs, gather, restitch, write, done | stage, audit, step, picking, sweeping, copying, reconnect, land       |
-| what a sample returns; the points it starts from; the ones it keeps near                            | draws; shown; focus                                                                                             | pick, anchor, landmark, context, seed, pivot                          |
-| a strong component outside the root's; one nothing links into; one with no link out                 | island; unreached island; stranded island                                                                       | orphan, remainder                                                     |
-| an entry none of whose links is nearer to a target than itself                                      | dead end                                                                                                        | trap, local minimum, stall                                            |
-| the entries a round draws to gather around; the one entry the health check starts from              | hubs; root                                                                                                      | centre, pivot, landmark, seed, region root, audit root                |
-| the entries nearest one hub; the most one may hold, a core's cache                                  | neighborhood; neighborhood capacity                                                                             | region, bucket, cluster, cell, slice                                  |
-| what a matrix engine multiplies at once                                                             | kit tile                                                                                                        | tile alone                                                            |
-| what one round concludes                                                                            | improved, converged, stalled, stopped                                                                           | settled, done                                                         |
-| device row storage                                                                                  | flat matrix, flat column                                                                                        | plane                                                                 |
-| node ID width under `utilities/` and `basic/`                                                       | `node_id_type_`                                                                                                 | `node_id_t`, `u32_t node`                                             |
-| the candidates a walk keeps                                                                         | candidates                                                                                                      | pool                                                                  |
-| a bit run of a plan, cursor or walk | one `growing_bitset_t` member named for what it holds | bitset, buffer |
-| how a batch's entries are shared among shards                                                       | split_batch_into_shards, offsets                                                                                | seat, deal, landed                                                    |
-| who owns what a call reads | owner; the caller allocates and frees it | lent, lend, lends, lending, lender, borrow, borrowed, borrows, borrowing, loan, loans, loaned, lease, leases, leased |
+| Concept                                              | Word                       | Refused                                    |
+| :--------------------------------------------------- | :------------------------- | :----------------------------------------- |
+| a kind of work in a plan, ended by a barrier         | phase                      | stage, step, pass                          |
+| the same work again, counted                         | repetition¹                | phase, pass                                |
+| an independent unit of one phase²                    | task                       | step, chunk                                |
+| sequential work                                      | step                       | task                                       |
+| a per-capability kernel bundle                       | kit                        | trait                                      |
+| a compiled alternative per class, dtype or residency | variant                    | arm, cell                                  |
+| RAM, VRAM or NVMe                                    | residency                  | home, memory side                          |
+| an exported operation and its table entry            | verb; trampoline           | …                                          |
+| a fixed-shape collection a verb fills                | outputs                    | landing, lander                            |
+| a member of a plan, cursor or walk                   | what it holds              | bits, current, state, data, flags          |
+| a member's lifetime                                  | when it holds it           | tmp, scratch                               |
+| `*_index` in prose                                   | mono-index                 | singular, mono, standalone³                |
+| `*_indexes` in prose                                 | sharded index              | plural, group, collection, multi           |
+| a mono-index inside a sharded index                  | shard                      | …                                          |
+| one shard's graph in one file; several               | monolith; parts⁴           | …                                          |
+| which device or NUMA domain a shard sits on          | placement                  | …                                          |
+| a residency split by vendor⁵                         | vendored residency         | home, tower                                |
+| a stored item; its ID in a shard; its batch ordinal  | entry; node; offset        | row, value, member, item                   |
+| a horizontal slice of a physical matrix              | row                        | …                                          |
+| one query and its results                            | query                      | row                                        |
+| a dedicated implementation⁶; its C-facing side       | tower; face                | backend, engine class                      |
+| the two long operations                              | refine, reshard            | absorb, split, compact, merge⁷             |
+| the handles a reshard reads from and moves into      | sources, targets           | donor, receiver, recipient                 |
+| the three shapes of a reshard⁸                       | gather; cut; recut         | pack, absorb, merge, split⁹                |
+| a callback consuming intermediate results            | sink                       | landing                                    |
+| the device fan-out's wait                            | await                      | join                                       |
+| the nodes a refinement round re-selects              | picked                     | dirty, seam, marked                        |
+| the nodes a walk met; the ones left to expand        | visited, frontier          | met, seen, queue                           |
+| the reachability check¹⁰; what it returns            | health; reachability       | check, scan, sweep, audit                  |
+| the phases of a refine or a reshard                  | one word per phase¹¹       | stage, audit, step, picking¹²              |
+| what a sample returns, starts from and keeps near    | draws; shown; focus        | pick, anchor, landmark¹³                   |
+| a strong component outside the root's                | island¹⁴                   | orphan, remainder                          |
+| an entry with no link nearer the target              | dead end                   | trap, local minimum, stall                 |
+| what a round gathers around; the check's start       | hubs; root                 | centre, pivot, landmark, seed¹⁵            |
+| a hub's nearest entries; how many fit a core's cache | neighborhood; its capacity | region, bucket, cluster¹⁶                  |
+| what a matrix engine multiplies at once              | kit tile                   | tile alone                                 |
+| what one round concludes                             | a verdict¹⁷                | settled, done                              |
+| device row storage                                   | flat matrix, flat column   | plane                                      |
+| node ID width under `utilities/` and `basic/`        | `node_id_type_`            | `node_id_t`, `u32_t node`                  |
+| the candidates a walk keeps                          | candidates                 | pool                                       |
+| a bit run of a plan, cursor or walk                  | a `growing_bitset_t`¹⁸     | bitset, buffer                             |
+| how a batch's entries are shared among shards        | split_batch_into_shards¹⁹  | seat, deal, landed                         |
+| who owns what a call reads                           | owner                      | lent, lend, lends, lending, lender         |
+| what a call reads and keeps                          | the caller allocates       | borrow, borrowed, borrows, borrowing       |
+| how long what a call reads lives                     | valid until final          | loan, loans, loaned, lease, leases, leased |
 
-`.githooks/pre-commit` refuses the last row's words in identifiers of every language, split at `_` and at camelCase, with comments and string literals blanked; Rust's standard `borrow`, `Borrowed` and `borrow_raw` names stay.
+> ¹ Named for what repeats: round, depth or nesting.
+> ² Run by any thread in any order.
+> ³ And single.
+> ⁴ Several parts, under a manifest.
+> ⁵ One compiled variant each, by the vendor its VRAM needs.
+> ⁶ One per residency or per vendor.
+> ⁷ And compaction.
+> ⁸ Several sources into one target, one source into several, and one handle into itself.
+> ⁹ And compact.
+> ¹⁰ Its verb, its plan and its phase inside a refine.
+> ¹¹ The same word in every plan: copy, build, partition, scatter, health, heal, hubs, gather, restitch, write and done.
+> ¹² And sweeping, copying, reconnect and land.
+> ¹³ And context, seed and pivot.
+> ¹⁴ One nothing links into is an unreached island, and one with no link out a stranded island.
+> ¹⁵ And region root and audit root; the check's start is the one entry the health check walks from.
+> ¹⁶ And cell and slice.
+> ¹⁷ Improved, converged, stalled or stopped.
+> ¹⁸ One member, named for what it holds.
+> ¹⁹ With its offsets.
+
+`.githooks/pre-commit` refuses the last three rows' words in identifiers of every language, split at `_` and at camelCase, with comments and string literals blanked; Rust's standard `borrow`, `Borrowed` and `borrow_raw` names stay.
 
 ### Macro Naming
 
@@ -790,8 +825,10 @@ Benchmarks never include `test/`, each tree keeps its own harness, and neither u
 
 ### Running
 
+The `debug` preset builds every suite unoptimized, with Clang and full DWARF, and `ctest` runs them all; the `asan` preset repeats it under AddressSanitizer:
+
 ```sh
-cmake --preset debug                    # Clang with AddressSanitizer
+cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug
 ```
@@ -800,7 +837,7 @@ ctest --preset debug
 Each opens by naming the build, the machine and the settings:
 
 ```text
-USearch 3.0.0
+USearch 3.0.0-rc.1
 - Compiled for: serial,neon,neonsdot,neonbfdot,neonfhm,neonfp8
 - This machine: serial,neon,neonsdot,neonbfdot,neonfhm
 - Seed: 42, scale: 1
@@ -842,16 +879,25 @@ pytest prints the same header, opening with `USearch <version> from <path>` and 
 
 ### Environment
 
-| Variable                  | Flag                | Default                        | Meaning                                                                                               |
-| :------------------------ | :------------------ | :----------------------------- | :---------------------------------------------------------------------------------------------------- |
-| `USEARCH_SEED`            | `--seed`            | `42`                           | Seed every stream derives from, any unsigned 64-bit value, or `random` to draw one                    |
-| `USEARCH_FILTER`          | `--filter`          | unset                          | C++ only: cases and benchmark rows to run, a regex searched in their labels                           |
-| `USEARCH_SCALE`           | `--scale`           | `1`                            | Multiplier for every baseline iteration count in C++, like `0.1` or `10`; pytest prints it            |
-| `USEARCH_TRAP_ON_FAILURE` | `--trap-on-failure` | unset                          | C++ only: raises `SIGTRAP` at the first failed check, to stop there under a debugger                  |
-| `USEARCH_NO_SKIPS`        | `--no-skips`        | unset                          | C++ only: exits 3 when any case skipped, for a rig that must run everything                           |
-| `USEARCH_DEVICES`         | `--devices`         | first device of every vendor   | C++ only: comma-separated USearch device ordinals, like `0` or `0,2`, as [Devices](#devices) explains |
-| `USEARCH_NVME_PATHS`      | `--nvme-paths`      | unset                          | C++ only: comma-separated NVMe namespaces in the grammar of `usearch_nvme_options_t::paths`           |
-| `USEARCH_DIMS`            |                     | `1,3,15,16,17,63,64,65,97,256` | Python only: the dimension counts the dense tests sweep, one count or a comma list                    |
+| Variable                  | Flag                | Default               | Meaning                                   |
+| :------------------------ | :------------------ | :-------------------- | :---------------------------------------- |
+| `USEARCH_SEED`            | `--seed`            | `42`                  | the seed every stream derives from¹       |
+| `USEARCH_FILTER`          | `--filter`          | unset                 | C++ cases and benchmark rows to run²      |
+| `USEARCH_SCALE`           | `--scale`           | `1`                   | the C++ iteration multiplier³             |
+| `USEARCH_TRAP_ON_FAILURE` | `--trap-on-failure` | unset                 | C++: `SIGTRAP` at the first failed check⁴ |
+| `USEARCH_NO_SKIPS`        | `--no-skips`        | unset                 | C++: exit 3 when any case skipped⁵        |
+| `USEARCH_DEVICES`         | `--devices`         | first of every vendor | C++: device ordinals, like `0,2`⁶         |
+| `USEARCH_NVME_PATHS`      | `--nvme-paths`      | unset                 | C++: NVMe namespaces⁷                     |
+| `USEARCH_DIMS`            |                     | ten counts⁸           | Python: the dense dimensions swept        |
+
+> ¹ Any unsigned 64-bit value, or `random` to draw one.
+> ² A regex searched in their labels.
+> ³ Multiplies every baseline iteration count, like `0.1` or `10`; pytest prints it.
+> ⁴ To stop there under a debugger.
+> ⁵ For runners that must cover everything.
+> ⁶ Comma-separated USearch device ordinals, as [Devices](#devices) explains.
+> ⁷ Comma-separated, in the grammar of `usearch_nvme_options_t::paths`.
+> ⁸ `1,3,15,16,17,63,64,65,97,256`, replaced by one count or a comma list.
 
 A flag overrides its variable in the C++ suites and the benchmarks, as `--seed 7` or `--seed=7`; the C, Python, Rust and Mojo suites read the variables alone.
 The C suite runs every case, pytest selects through its own `-k`, and the Rust suite reads only `USEARCH_SEED`, filtering through `cargo test <name>` instead.

@@ -227,8 +227,8 @@ type SequenceLoadRamConfig struct {
 type SequenceLoadVramConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the CUDA ordinals to place the parts on, part p loading whole onto device p modulo
-	// their count; empty derives one free device.
+	// Devices are the device ordinals to place the parts on, part p loading whole onto device p modulo
+	// their count; empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
@@ -264,8 +264,8 @@ type SequenceLoadRamBufferConfig struct {
 type SequenceLoadVramBufferConfig struct {
 	// Executor is the one the upload runs on; nil uploads on the default stream of each device.
 	Executor *Executor
-	// Devices are the CUDA ordinals to place shards on, the monolith loading whole onto the first;
-	// empty derives one free device.
+	// Devices are the device ordinals to place shards on, the monolith loading whole onto the first;
+	// empty takes device zero.
 	Devices []int32
 	// GPUClassCeiling is the newest class dispatch may pick, capped below the best class every named
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
@@ -507,8 +507,8 @@ func SequenceInitRam(options SequenceOptions, memoryDomains []int32) (*SequenceI
 	return sequenceIndexOf(block(&call, nil))
 }
 
-// SequenceInitVram creates an empty, mutable index in device memory, sharded across the CUDA
-// ordinals devices names and never replicated; empty derives one free device.
+// SequenceInitVram creates an empty, mutable index in device memory, sharded across the device
+// ordinals devices names and never replicated; empty takes device zero.
 func SequenceInitVram(options SequenceOptions, devices []int32) (*SequenceIndex, error) {
 	if err := options.Costs.check(); err != nil {
 		return nil, err

@@ -608,7 +608,7 @@ struct cuda_module_t {
 #pragma endregion Shared VRAM Driver
 
 /**
- *  @brief USearch's optional NVIDIA entries beyond @ref cuda_api_t: virtual memory and the Tensor
+ *  @brief USearch's optional NVIDIA entries beyond @c cuda_api_t: virtual memory and the Tensor
  *      Memory Accelerator's encoder from @c libcuda, and cuFile from its own library.
  *
  *  They resolve apart from the shared table, so a driver lacking one keeps it whole; USearch then

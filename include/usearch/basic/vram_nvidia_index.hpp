@@ -236,8 +236,8 @@ template <typename kit_>
 inline constexpr u32_t cuda_build_resident_blocks<kit_> = kit_::build_resident_blocks_k;
 
 /** Blocks of @p kernel on its @p slots rung resident per multiprocessor - the register budget its
- *  launch bounds set and its grid's share of every multiprocessor: @ref cuda_build_resident_blocks
- *  of @p kit_ for the builders and the back-link riding their grid and arena; a walk's by its rung;
+ *  launch bounds set and its grid's share of every multiprocessor: @c cuda_build_resident_blocks of
+ *  @p kit_ for the builders and the back-link riding their grid and arena; a walk's by its rung;
  *  eight for the passes striding the neighbors matrix and a split's nodes, oversubscribed so enough
  *  nodes stay in flight; and the builders' count for the rest, whose grids follow their work. The
  *  graph's kernels carry no kit and take two. */
@@ -378,7 +378,7 @@ struct cuda_kits_kernel_speller_t {
                static_cast<std::size_t>(kernel) * gpu_rungs_per_kernel_k + gpu_rung_index(slots);
     }
 
-    /** The slots of register rung @p rung, inverting @ref gpu_rung_index: none for the arena
+    /** The slots of register rung @p rung, inverting @c gpu_rung_index: none for the arena
      *  frontier, then 2, 4, 8 and 16. */
     static constexpr u32_t slots_of(std::size_t rung) noexcept { return rung ? 1u << rung : 0u; }
 

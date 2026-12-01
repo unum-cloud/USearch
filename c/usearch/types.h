@@ -1411,6 +1411,8 @@ typedef struct usearch_executor_for_vram_t {
  *    its stream.
  *  - @c usearch_status_config_mismatch_k Devices of more than one vendor, or a stream on another
  *    device than its entry names.
+ *  - @c usearch_status_unsupported_k The devices share no class this build holds at or under the
+ *    @c gpu_class_ceiling.
  */
 USEARCH_EXPORT void usearch_executor_for_vram(usearch_executor_for_vram_t* arguments);
 

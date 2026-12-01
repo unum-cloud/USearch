@@ -411,7 +411,7 @@ napi_value usearch_js_scalars(napi_env env);
 size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns);
 
 /**
- *  @brief Reads NUMA node IDs or CUDA ordinals from an array of numbers.
+ *  @brief Reads NUMA node IDs or device ordinals from an array of numbers.
  *
  *  A residency arm views its array only for the length of one factory call, so the
  *  allocation lives no longer than the constructor that made it.

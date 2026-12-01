@@ -8,12 +8,16 @@ Detailed symbol documentation lives on [docs.rs](https://docs.rs/usearch).
 
 ## Installation
 
+Add the crate to your manifest; it carries the engine's sources rather than a prebuilt library:
+
 ```sh
 cargo add usearch
 ```
 
 CMake builds the engine from the crate's sources and links it as a static archive.
 That build compiles the four most common dense storage types, `bf16`, `u1x8`, `i8` and `e4m3`, and an index over any other is refused as `Unsupported`.
+It leaves the sequence, shapes and geospatial members out, so those indexes answer `Unsupported` until the environment names them: `build.rs` reads `USEARCH_DENSE_DTYPES`, `USEARCH_SHAPES_METRICS`, `USEARCH_SHAPES_DTYPES`, `USEARCH_SEQUENCE_METRICS` and `USEARCH_GEOSPATIAL_RELATIONS`, as `USEARCH_SHAPES_METRICS="chamfer;hausdorff" cargo build` does.
+`dense_dtypes_compiled`, `shapes_metrics_compiled`, `shapes_dtypes_compiled`, `sequence_metrics_compiled` and `geospatial_relations_compiled` report what the linked library holds, as masks.
 [NumKong](https://github.com/ashvardanian/NumKong) is a hard dependency rather than a feature: its matrices, scalar types, and traits _are_ this crate's vocabulary, and it supplies the SIMD kernels.
 
 Two features swap the implementation of the C interface the crate links, and naming both is refused:
@@ -143,7 +147,8 @@ threads.drain(Mood::Spinning)?;                                        // waits 
 
 `for_ram` and `for_nvme` take a thread count, where zero derives one.
 `for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
-`for_vram_on_streams` names your own CUDA streams instead, one per device, and answers `Status::Unsupported` until caller streams are wired; it stays `unsafe`, since those streams must outlive the executor.
+`for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, instead: a stream becomes the executor's, which destroys it when dropped, and a queue is retained.
+It stays `unsafe`, since every stream must be live on its device.
 `Executor::default()` owns nothing and runs every call handed to it on the calling thread.
 One call holds an executor at a time, so two threads that genuinely overlap take one apiece; an executor is `Send` but not `Sync`, while index handles stay freely shared.
 `drain` waits until no call holds the executor and sets the `Mood` idle workers adopt, and dropping an executor drains it, then frees it.
@@ -228,7 +233,7 @@ A panic inside a predicate, progress handler or value lookup aborts the process,
 ## Residency
 
 Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, one free device, or wherever the manifest points.
+Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
 
 ```rust
 use std::path::Path;
@@ -561,6 +566,8 @@ println!("{:?}", context.view()?.shape());
 
 ### Introspection
 
+Read an index's size, memory and dispatched classes, the kernels compiled in and runnable here, how much of the graph a search reaches, and how many entries share a key:
+
 ```rust
 let description = index.describe()?;
 println!("{} entries in {} bytes", description.size, description.memory_usage);
@@ -594,11 +601,15 @@ let matches = index.search(Tape::of(["LAZY DOG"]), 1, &mut arena)?;
 assert_eq!(matches.query(0)?.keys, [Key::from(2u64)]);
 ```
 
-| Metric | Sequences | Score | Default costs |
-| :-- | :-- | :-- | :-- |
-| `SequenceMetric::ProteinAlignment` | proteins | global alignment with linear gaps | BLOSUM62, gap 7 |
-| `SequenceMetric::DnaOverlap` | DNA and RNA | shifted overlap, also as the reverse complement | transition half a transversion, gap 2 |
-| `SequenceMetric::Utf8Containment` | UTF-8 text | share of the query's windows the stored side lacks, case-folded | none |
+| Metric                             | Sequences   | Score                             | Default costs               |
+| :--------------------------------- | :---------- | :-------------------------------- | :-------------------------- |
+| `SequenceMetric::ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
+| `SequenceMetric::DnaOverlap`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
+| `SequenceMetric::Utf8Containment`  | UTF-8 text  | missing windows³                  | none                        |
+
+> ¹ Also as the reverse complement.
+> ² A transition costs half a transversion.
+> ³ The share of the query's windows the stored side lacks, case-folded.
 
 `SequenceOptions::costs` takes a `SequenceCosts`, 256 × 256 similarities between raw bytes with a gap cost; `None` keeps the metric's own, and a containment refuses any.
 `SequenceOptions::sketch_bytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.

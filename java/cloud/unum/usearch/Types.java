@@ -814,14 +814,18 @@ public final class Types {
          * <p>
          * Calls {@code usearch_executor_for_vram}.
          *
-         * @param devices CUDA device ordinals to place shards on; an empty list derives one free device.
+         * @param devices Device ordinals to place shards on, NVIDIA first, then AMD, then Apple, as
+         *     {@code gpuDevices} lists them; an empty list drives every listed device of the first
+         *     vendor with a known class.
          * @param gpuClassCeiling the newest class dispatch may pick, capped below the best class
          *     every named device loads; a ceiling no named device loads is refused as UNSUPPORTED;
          *     {@code null} means no ceiling.
-         * @param streams No streams, which uses the one non-blocking stream per device the executor
-         *     opens and destroys with itself; one CUDA stream per device in {@code devices} order is
-         *     declared for the caller's own streams, which answer UNSUPPORTED, since the executor
-         *     drives only its own.
+         * @param streams No streams, which has the executor open one non-blocking stream per device
+         *     and destroy it with itself, or the caller's streams to adopt, one per device in
+         *     {@code devices} order, an {@code id<MTLCommandQueue>} on Apple. A CUDA or HIP stream
+         *     becomes the executor's, which destroys it when closed; a Metal queue is retained, the
+         *     executor releasing its own reference while the caller keeps theirs. A refused call
+         *     leaves every stream the caller's.
          * @param scratchLimit The ceiling on scratch bytes per device; zero lets scratch grow.
          * @throws USearchException DEVICE when a named device does not answer, and OUT_OF_MEMORY when
          *     the scratch cannot be claimed.

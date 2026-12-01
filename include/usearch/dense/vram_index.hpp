@@ -1921,8 +1921,8 @@ struct vram_shard_core {
 
     /**
      *  @brief One reshard in flight from this index into its targets, on one device, in the shape
-     *      of @ref refine_plan_t: @ref queue a phase, @ref wait for it, @ref advance past it, and
-     *      @ref finish once no phase follows.
+     *      of @ref refine_plan_t "refine_plan_t": @ref queue a phase, @ref wait for it,
+     *      @ref advance past it, and @ref finish once no phase follows.
      *
      *  The moves come first: the partition grows one graph-local part per target on the device,
      *  the barrier after it assigns every source node its slot, the scatter moves every node's

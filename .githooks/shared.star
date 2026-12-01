@@ -1345,6 +1345,105 @@ def probe(marker: str = "#") -> int:
     return len(marker)
 """))
 
+def _markdown_tables_stay_narrow(c):
+    lines = c.lines()
+    fenced = False
+    wide = []
+    for number in c.hit_lines(["fence", "row"]):
+        if c.has("fence", number):
+            fenced = not fenced
+            continue
+        line = lines[number - 1]
+        if fenced or not c.is_added(number) or re.fullmatch(r"\s*\|[\s:|-]*\|?\s*", line):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        # Link targets never render, and non-ASCII letters count as none, so both runners measure alike.
+        shown = re.sub(r"[^\x00-\x7f]", "", re.sub(r"\]\[[^\]]*\]|\]\([^)]*\)", "]", " | ".join(cells)))
+        if len(shown) > MARKDOWN_TABLE_WIDTH:
+            wide.append("line %d: %d characters" % (number, len(shown)))
+    if not wide:
+        return []
+    return [c.deny(wide, "%s writes a table row wider than %d characters, which scrolls sideways; keep each cell to a\n" % (c.path(), MARKDOWN_TABLE_WIDTH) +
+                   "few words and move the explanations into a block quote of superscript notes under the table:")]
+
+MARKDOWN_TABLE_WIDTH = 120
+
+check("markdown_tables_stay_narrow", _markdown_tables_stay_narrow, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "row": r"^\s*\|"})
+example(rejects = "markdown_tables_stay_narrow", path = "README.md", text = source_file("README.md", r"""| Feature   | Ours | Theirs |
+| :-------- | :--- | :----- |
+| Precision | Sub-byte to Float64 types, widened per scalar type, with compensated sums and exact results where it applies | Partial Float16 |
+"""))
+example(accepts = "markdown_tables_stay_narrow", path = "README.md", text = source_file("README.md", r"""| Feature   | Ours                 | Theirs           |
+| :-------- | :------------------- | :--------------- |
+| Precision | Sub-byte to Float64¹ | Partial Float16² |
+
+> ¹ Widened per scalar type, with compensated sums and exact results where it applies.
+> ² No Float8 or sub-byte types.
+
+```text
+| A wide row in a fence | stays as written, because it shows output rather than a table to read, so no limit applies |
+```
+"""))
+
+def _markdown_code_follows_prose(c):
+    lines = c.lines()
+    fenced = False
+    before = "prose"
+    found = []
+    for index in range(len(lines)):
+        line = lines[index]
+        if re.match(r"(```|~~~)", line):
+            if not fenced and c.is_added(index + 1):
+                if before == "heading":
+                    found.append("line %d: the code block opens its section" % (index + 1))
+                elif before == "fence":
+                    found.append("line %d: the code block follows another" % (index + 1))
+            fenced = not fenced
+            before = "fence"
+            continue
+        if fenced or not line.strip():
+            continue
+        before = "heading" if re.match(r"#{1,6} ", line) else "prose"
+    if not found:
+        return []
+    return [c.deny(found, "%s starts a code block with no sentence before it, which renders as two blocks in a row on the\n" % c.path() +
+                   "website; say what the snippet does first:")]
+
+# A fence indented under a list item belongs to that item, so only fences at the margin are judged.
+check("markdown_code_follows_prose", _markdown_code_follows_prose, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^(```|~~~)"})
+example(rejects = "markdown_code_follows_prose", path = "README.md", text = source_file("README.md", r"""## Saving
+
+```python
+index.save("index.safegraphs")
+```
+"""))
+example(rejects = "markdown_code_follows_prose", path = "README.md", text = source_file("README.md", r"""Build the library, then link it:
+
+```sh
+cmake --build build
+```
+
+```go
+import "github.com/unum-cloud/usearch/golang"
+```
+"""))
+example(accepts = "markdown_code_follows_prose", path = "README.md", text = source_file("README.md", r"""## Saving
+
+Save the index to one file, then load it back:
+
+```python
+index.save("index.safegraphs")
+```
+
+- Install the wheel first:
+
+  ```sh
+  pip install usearch
+  ```
+"""))
+
 check("docblock_brackets_match_content", _docblock_brackets_match_content, paths = ["*.ts", "*.mts", "*.js", "*.mjs", "*.cjs"],
       view = "raw", when = "always", patterns = COMMENT_BRACKETS)
 

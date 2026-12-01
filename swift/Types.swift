@@ -1019,14 +1019,16 @@ public final class Executor: @unchecked Sendable {
         return Executor(raw: try created(executor))
     }
 
-    /// Opens one non-blocking stream on every named device, created and destroyed with the
-    /// executor, all of them driven by the one host thread that calls the verbs - which is why this
-    /// factory takes no thread count.
+    /// Opens or adopts one stream on every named device, all of them driven by the one host thread
+    /// that calls the verbs - which is why this factory takes no thread count.
     ///
-    /// `streams` is declared for the caller's CUDA streams, one per device in `devices` order,
-    /// which answer `unsupported`, since the executor drives only its own; nil uses the executor's
-    /// own. A zero `scratchLimit` lets per-device scratch grow as geometry asks. A
-    /// `gpuClassCeiling` no named device loads is refused with `unsupported`; nil means no ceiling.
+    /// `streams` adopts the caller's streams, one per device in `devices` order, an
+    /// `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which destroys
+    /// it when freed, and a Metal queue is retained, the executor releasing its own reference while
+    /// the caller keeps theirs. A refused call leaves every stream the caller's, and nil opens one
+    /// non-blocking stream per device, destroyed with the executor. A zero `scratchLimit` lets
+    /// per-device scratch grow as geometry asks. A `gpuClassCeiling` no named device loads is
+    /// refused with `unsupported`; nil means no ceiling.
     public static func forVram(
         devices: [Int32] = [],
         gpuClassCeiling: GPUClass? = nil,
@@ -1159,7 +1161,10 @@ struct ArenaWrite {
     func read<Value, Failure: Swift.Error>(_ body: () throws(Failure) -> Value) throws(Failure) -> Value {
         precondition(usearch_arena_export_open(arena.raw) == usearch_status_success_k, "a call holds the arena")
         defer { usearch_arena_export_close(arena.raw) }
-        precondition(usearch_arena_generation(arena.raw) == generation, "the arena was rewound since this view was written")
+        precondition(
+            usearch_arena_generation(arena.raw) == generation,
+            "the arena was rewound since this view was written"
+        )
         precondition(arena.hostAccess == .readable, hostRefusal)
         return try body()
     }
@@ -1193,7 +1198,11 @@ public struct ArenaDescription: Sendable {
 
     /// A description built by hand, as a test of a host read uses.
     public init(
-        residency: Residency, device: Int32?, vendor: GpuVendor, vendorOrdinal: Int32?, hostAccess: HostAccess
+        residency: Residency,
+        device: Int32?,
+        vendor: GpuVendor,
+        vendorOrdinal: Int32?,
+        hostAccess: HostAccess
     ) {
         self.residency = residency
         self.device = device

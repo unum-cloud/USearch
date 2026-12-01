@@ -3021,7 +3021,7 @@ struct vram_apple_graph {
         walkers_fit_t fit {};
         u32_t slots = 0, blocks = 0, canonical_scratch_bytes = 0;
 
-        /** Bytes of the arena its grid carves, a slice per simdgroup, as @ref shape_arena_ carves
+        /** Bytes of the arena its grid carves, a slice per simdgroup, as @c shape_arena_ carves
          *  it. */
         std::size_t arena_bytes() const noexcept {
             return std::size_t {blocks} * metal_simdgroups_k * arena_shape.template slice_bytes<u32_t>();

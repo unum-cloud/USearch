@@ -346,8 +346,8 @@ static char const doc_DenseIndex_init_vram[] =                                  
     "  quantization (Scalar, optional): The stored scalar type. Defaults to `Scalar.BF16`.\n"            //
     "  connectivity (int, optional): Connections per node; 0 derives it from the geometry.\n"            //
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                       //
-    "  devices (Sequence[int], optional): CUDA ordinals to shard across; None derives one\n"             //
-    "    free device.\n"                                                                                 //
+    "  devices (Sequence[int], optional): Device ordinals to shard across; None takes device\n"          //
+    "    zero.\n"                                                                                        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"       //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"                  //
     "\n"                                                                                                 //
@@ -2925,7 +2925,7 @@ static char const doc_DenseIndex_load_vram[] =                                  
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  devices (Sequence[int], optional): CUDA ordinals to place the parts on.\n"                  //
+    "  devices (Sequence[int], optional): Device ordinals to place the parts on.\n"                //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
     "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"      //
@@ -2986,7 +2986,7 @@ static char const doc_DenseIndex_load_vram_buffer[] =                           
     "\n"                                                                                           //
     "Args:\n"                                                                                      //
     "  buffer (buffer): One serialized monolith.\n"                                                //
-    "  devices (Sequence[int], optional): CUDA ordinals to place shards on.\n"                     //
+    "  devices (Sequence[int], optional): Device ordinals to place shards on.\n"                   //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
     "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"      //

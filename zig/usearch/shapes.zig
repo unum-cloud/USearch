@@ -213,7 +213,7 @@ pub const ShapesLoadRamConfig = struct {
 pub const ShapesLoadVramConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty derives one free device.
+    /// The devices to place the parts on; empty takes device zero.
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
@@ -746,7 +746,7 @@ pub const ShapesIndex = extern struct {
     }
 
     /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty derives one free device. Calls `usearch_shapes_init_vram`.
+    /// empty takes device zero. Calls `usearch_shapes_init_vram`.
     pub fn initVram(options: ShapesOptions, devices: []const i32) Error!ShapesIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};

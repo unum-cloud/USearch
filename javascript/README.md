@@ -1,10 +1,12 @@
 # USearch for JavaScript
 
-This package binds the C ABI in `include/usearch/` through a Node-API addon written in plain C over `<node_api.h>`, with no C++ wrapper in between.
+This package binds the C ABI in `c/usearch/` through a Node-API addon written in plain C over `<node_api.h>`, with no C++ wrapper in between.
 It needs Node.js 22 or newer, ships prebuilt addons for Linux and macOS on x86-64 and Arm64 and for Windows on x86-64, and loads as CommonJS or an ES module, with TypeScript declarations.
 It exposes dense, sequence, shape and geospatial indexes, each with the same receivers, plans and cursors.
 
 ## Installation
+
+Install from npm, which ships the addon prebuilt for Linux and macOS on x64 and Arm64:
 
 ```sh
 npm install usearch
@@ -13,6 +15,7 @@ npm install usearch
 ### Building From Source
 
 The addon links against the C interface as a static archive, so `usearch.node` holds the engine inside it rather than beside it.
+It needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 `cmake-js` compiles it, and `prebuild` stages it where `node-gyp-build` looks:
 
 ```sh
@@ -94,7 +97,7 @@ const diskPool = usearch.Executor.forNvme({ threads: 4, paths: ['/mnt/nvme0', '/
 ```
 
 `forRam` creates an executor of host threads and spreads them over the named NUMA nodes, absent naming none and spreading them over every node.
-`forVram` opens one stream on each named ordinal, absent taking one free device, created and destroyed with the executor; `streams` given as `BigInt` addresses, one per device, answer `Status.Unsupported`, since the executor drives only its own.
+`forVram` opens one stream on each named ordinal, absent taking every listed device of the first vendor with a known class, created and destroyed with the executor; `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device, are adopted instead, a stream destroyed with the executor and a queue retained.
 It takes no thread count because one host thread drives one stream per device, so the device list is what sizes the work rather than a number of workers.
 `forNvme` opens one submission ring per worker over the named device or directory paths, absent deriving them.
 Each factory's config holds only what its own C structure takes: `memoryDomains` for RAM, `devices` for VRAM, and `paths` for NVMe.
@@ -190,7 +193,7 @@ const deviceIndex = usearch.DenseIndex.initVram({ dimensions: 128 }, [0, 1]);
 const diskIndex = usearch.DenseIndex.viewNvme('index.safegraphs.json', { executor: diskPool, paths: ['/mnt/nvme0', '/mnt/nvme1'] });
 ```
 
-`initRam` shards over the named NUMA nodes, absent spreading the shards over every node, and `initVram` over the named CUDA ordinals, absent taking one free device.
+`initRam` shards over the named NUMA nodes, absent spreading the shards over every node, and `initVram` over the named device ordinals, absent taking device zero.
 An NVMe index is never initialized, only served in place from a checkpoint, read-only, and `keyTableDomains` holds a key table in RAM beside it; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
 `loadNvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith refuses with `Status.Unsupported`.
 An index's `free()` waits for every deferred call naming it, and a freed index refuses every later call.
@@ -480,6 +483,8 @@ Its two floats travel in one row because a maximum without its partition is a nu
 
 ### Introspection
 
+Describe an index's geometry, size and dispatched classes, test and count a key, audit how much of the graph a search reaches, and read the library's version and kernels:
+
 ```js
 const { metadata, size, capacity, memoryUsage, cpuClass, gpuClass, shardsCount } = index.describe();
 metadata.dimensions;                                   // The frozen geometry, as a checkpoint reports it
@@ -509,11 +514,15 @@ console.log(integerFromKey(matches.get(0).keys), matches.get(0).scores[0]); // 2
 console.log(new TextDecoder().decode(words.get(2n, new Arena()).get(0))); // "sitting"
 ```
 
-| Metric | Sequences | Score | Default costs |
-| :-- | :-- | :-- | :-- |
-| `SequenceMetric.ProteinAlignment` | proteins | global alignment with linear gaps | BLOSUM62, gap 7 |
-| `SequenceMetric.DnaOverlap` | DNA and RNA | shifted overlap, also as the reverse complement | transition half a transversion, gap 2 |
-| `SequenceMetric.Utf8Containment` | UTF-8 text | share of the query's windows the stored side lacks, case-folded | none |
+| Metric                            | Sequences   | Score                             | Default costs               |
+| :-------------------------------- | :---------- | :-------------------------------- | :-------------------------- |
+| `SequenceMetric.ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
+| `SequenceMetric.DnaOverlap`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
+| `SequenceMetric.Utf8Containment`  | UTF-8 text  | missing windows³                  | none                        |
+
+> ¹ Also as the reverse complement.
+> ² A transition costs half a transversion.
+> ³ The share of the query's windows the stored side lacks, case-folded.
 
 `costs` is `{ similarities, gap }`: an `Int8Array` of 256 × 256 scores between raw bytes, viewed for the call, beside a `gap` cost, which the library folds into classes of bytes sharing their rows and columns.
 Absent, the index scores by the metric's own costs, and a containment refuses any.
@@ -579,7 +588,7 @@ The Arrow converters of `c/usearch/arrow.h` are not bound either; `Tape` reads t
 ## Design
 
 - __A thin layer over the C ABI.__
-  Every name follows `include/usearch/`: a C verb `usearch_dense_<verb>` is a camel-cased `<verb>` here, every type is its C name without `usearch_` and `_t`, and a verb's argument structure becomes its `Dense*Config`.
+  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a camel-cased `<verb>` here, every type is its C name without `usearch_` and `_t`, and a verb's argument structure becomes its `Dense*Config`.
   Enums mirror C enums through the C name tables, so a misspelling is refused rather than read as a default.
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the calling thread, `on(executor)` blocks on an executor, and `deferred(executor)` submits it, all with the same arguments.

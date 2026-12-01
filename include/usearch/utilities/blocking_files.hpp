@@ -68,7 +68,7 @@ namespace unum::usearch::utilities {
 
 #pragma region Native Files
 
-/** How @ref open_native_file opens a file. */
+/** How @c open_native_file opens a file. */
 enum class file_access_t {
 
     /** Reads an existing file, sharing it with other readers. */
@@ -84,7 +84,7 @@ enum class file_access_t {
     exclusive_read_write_k,
 };
 
-/** Whether @ref open_native_file reads and writes through the page cache or past it. */
+/** Whether @c open_native_file reads and writes through the page cache or past it. */
 enum class file_buffering_t {
 
     /** Through the page cache, any offset and length. */

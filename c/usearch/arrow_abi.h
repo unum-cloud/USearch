@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-/// \file abi.h Arrow C Data Interface
+/// \file arrow_abi.h Arrow C Data Interface
 ///
 /// The Arrow C Data interface defines a very small, stable set
 /// of C definitions which can be easily copied into any project's

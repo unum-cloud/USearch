@@ -930,8 +930,8 @@ pub struct DenseLoadVramConfig<'config> {
     pub path: &'config Path,
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
     pub executor: Option<&'config Executor>,
-    /// CUDA device ordinals to place the parts on, part `p` loading whole into device `p` modulo
-    /// their count; empty derives one free device.
+    /// Device ordinals to place the parts on, part `p` loading whole into device `p` modulo
+    /// their count; empty takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as unsupported; `None` means no ceiling.
@@ -1006,8 +1006,8 @@ pub struct DenseLoadVramBufferConfig<'config> {
     pub buffer: &'config [u8],
     /// The executor the upload runs on; `None` uploads on the default stream of each device.
     pub executor: Option<&'config Executor>,
-    /// CUDA device ordinals to place shards on, the monolith loading whole into the first; empty
-    /// derives one free device.
+    /// Device ordinals to place shards on, the monolith loading whole into the first; empty
+    /// takes device zero.
     pub devices: &'config [i32],
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as unsupported; `None` means no ceiling.
@@ -1095,7 +1095,7 @@ impl<Rows: RowsView> From<Rows> for DenseInsertConfig<'_, Rows> {
 /// The knobs of [`DenseVerbs::refine`].
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
-/// [`Deferred::wait_with_inputs`] hands it back.
+/// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
 pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan> {
     /// The breadth of any walk beside the round; zero derives it from the geometry.
     pub expansion_factor: usize,
@@ -1295,7 +1295,7 @@ impl From<usize> for DenseAttendConfig<'_> {
 /// the knobs of the closing rounds; see [`DenseVerbs::reshard`].
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
-/// [`Deferred::wait_with_inputs`] hands it back.
+/// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
 pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan> {
     /// The handles whose entries move, each named once.
     pub sources: &'config [&'config DenseIndex],
@@ -1303,7 +1303,7 @@ pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan> {
     pub targets: &'config [&'config DenseIndex],
     /// NUMA node IDs of a RAM placement recut in place; `None` keeps the placement.
     pub memory_domains: Option<&'config [i32]>,
-    /// CUDA device ordinals of a VRAM placement recut in place; `None` keeps it.
+    /// Device ordinals of a VRAM placement recut in place; `None` keeps it.
     pub devices: Option<&'config [i32]>,
     /// Drives of an NVMe placement recut in place; `None` keeps it.
     pub paths: Option<&'config [&'config Path]>,
@@ -1841,7 +1841,7 @@ impl DenseIndex {
     }
 
     /// Creates an empty, mutable index in device memory, sharded across `devices` and never
-    /// replicated; empty derives one free device.
+    /// replicated; empty takes device zero.
     pub fn init_vram(options: &DenseOptions, devices: &[i32]) -> Result<Self> {
         let mut index = DenseIndex::null();
         let mut outcome = usearch_outcome_t::default();

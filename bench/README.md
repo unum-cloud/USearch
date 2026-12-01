@@ -225,16 +225,21 @@ The PubChem and GDB-13 sets come from the USearchMolecules bucket through RetriE
 
 The other modalities keep their own entries, judged by the exact scan each binary runs.
 
-| Dataset                             | Entries                                     | Metric                  | Scales        |
-| :---------------------------------- | :------------------------------------------ | :---------------------- | :------------ |
-| `leipzig-news-10m`, Leipzig Corpora | English news sentences                      | `alignment` over `utf8` | 10M           |
-| `fineweb-sentences-*`, FineWeb      | English web sentences, deduplicated         | `alignment` over `utf8` | 100M, 1B      |
-| `hg002-reads-*`, GIAB HG002         | 150-nt Illumina reads                       | `alignment`             | 10M, 100M, 1B |
-| `pubchem-conformers-*`, PubChem 3D  | `f16` atoms, one conformer per molecule     | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `gdb13-conformers-*`, GDB-13 3D     | `f16` atoms, one conformer per molecule     | `chamfer`, `hausdorff`  | 10M, 100M, 1B |
-| `real-conformers-*`, Enamine REAL   | `f16` atoms, one conformer per molecule     | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `alphafold-ca-*`, AlphaFold DB      | `f16` Cα atoms, one backbone per protein    | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `panoramax-*`, Panoramax            | street-level observations, 11 `f64` columns | near, sees, seen        | 10M, 100M     |
+| Dataset                             | Entries                    | Metric                  | Scales        |
+| :---------------------------------- | :------------------------- | :---------------------- | :------------ |
+| `leipzig-news-10m`, Leipzig Corpora | English news sentences     | `alignment` over `utf8` | 10M           |
+| `fineweb-sentences-*`, FineWeb      | English web sentences¹     | `alignment` over `utf8` | 100M, 1B      |
+| `hg002-reads-*`, GIAB HG002         | 150-nt Illumina reads      | `alignment`             | 10M, 100M, 1B |
+| `pubchem-conformers-*`, PubChem 3D  | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `gdb13-conformers-*`, GDB-13 3D     | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M, 1B |
+| `real-conformers-*`, Enamine REAL   | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `alphafold-ca-*`, AlphaFold DB      | `f16` Cα backbones³        | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `panoramax-*`, Panoramax            | street-level observations⁴ | near, sees, seen        | 10M, 100M     |
+
+> ¹ Deduplicated.
+> ² One conformer per molecule, as `f16` atoms.
+> ³ One backbone per protein, as `f16` Cα atoms.
+> ⁴ Eleven `f64` columns each.
 
 Sequence sets are text files with one entry per line, which `--base-texts` reads.
 Leipzig publishes at most 1M sentences per corpus, so `leipzig-news-10m` joins ten yearly English news corpora.
@@ -395,6 +400,9 @@ build_release/usearch_bench_dense_ram_index_search --huge-pages 16 ...
 The pool splits per NUMA domain, so a single-domain run must fit its domain's share.
 
 ## Profiling
+
+The `profile` preset builds the benchmarks fully optimized with the symbols `perf` needs, into `build_profile/`.
+Count stalls, cache and TLB misses with `perf stat`, sample loads with `perf mem` or Arm's Statistical Profiling Extension, and find the hot code with `perf record`:
 
 ```sh
 sudo -E perf stat -d build_profile/usearch_bench_dense_ram_index_search ...

@@ -390,7 +390,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         return try adopted(index, callState, options.terrain)
     }
 
-    /// Initializes an empty, mutable index in device memory; an empty list derives one free device.
+    /// Initializes an empty, mutable index in device memory; an empty list takes device zero.
     public static func initVram(
         _ options: GeospatialOptions = GeospatialOptions(),
         devices: [Int32] = []

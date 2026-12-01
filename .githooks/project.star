@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "647c65ce872f0160311e0d6020263384c225ab74d3ef91d3a955e5ae39f92a7c",
+    shared_sha256 = "0c784effea3787127e1567be5c163908f4d364a1062e715474497a66202ec2f8",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -1729,9 +1729,13 @@ example(accepts = "vocabulary_table", path = "CONTRIBUTING.md", text = r"""### V
 | the nodes a refinement round re-selects | picked | dirty, seam, marked |
 | the nodes a walk has met and the ones it still has to expand | visited, frontier | met, seen, queue |
 | device row storage | flat matrix, flat column | plane |
-| a sharded index's shard, the thread it claims and the work it hands out | shard, thread, partition | pool, seat, deal, landed |
-| who owns what a call reads | owner; the caller allocates, valid until final | lent, lend, lends, lending, lender, borrow, borrowed, borrows, borrowing, loan, loans, loaned, lease, leases, leased |
-| a member of a plan, cursor or walk | what it holds and when it holds it | bits, current, state, data, flags, tmp, scratch, bitset, buffer |
+| a sharded index's shard and the thread it claims | shard, thread | pool, seat |
+| the work a shard hands out | partition | deal, landed |
+| who owns what a call reads | owner | lent, lend, lends, lending, lender |
+| what a call reads and keeps | the caller allocates | borrow, borrowed, borrows, borrowing |
+| how long what a call reads lives | valid until final | loan, loans, loaned, lease, leases, leased |
+| a member of a plan, cursor or walk | what it holds | bits, current, state, data, flags |
+| a member's lifetime | when it holds it | tmp, scratch, bitset, buffer |
 """)
 
 def _abstraction_growth(c):

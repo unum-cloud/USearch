@@ -745,6 +745,10 @@ struct [[nodiscard]] shard_load_plan {
      *  part's key column, once, for the host key maps. The tasks then hand the shard plans the
      *  device's own column bytes, so the residency must open plans that copy device to device.
      *
+     *  @param[in,out] shards The empty shards the parts load into.
+     *  @param[in] residency Opens the shard plans past the placed shards.
+     *  @param[in] source The checkpoint, in host or device memory.
+     *  @param[in] config The reservation every shard takes.
      *  @param[in] copy Copies device bytes into host memory, returning once they arrived:
      *      <tt>status_t copy(bytes_span_t host, bytes_view_t device)</tt>; never called for bytes that are
      *      already on the host.
@@ -852,6 +856,7 @@ struct [[nodiscard]] shard_load_plan {
      *  mapping, and the run's keys through the page-aligned start of @p staging, widened to the
      *  shards' key type on their way into the key column.
      *
+     *  @param[in] task One task this plan dispensed.
      *  @param[in] staging At least @ref staging_bytes of the calling thread's own.
      *
      *  @par Statuses:

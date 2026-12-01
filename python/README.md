@@ -14,18 +14,23 @@ Every modality takes the same receivers, `refine` and `reshard`, each with its o
 
 ## Installation
 
+Install from PyPI, which ships wheels for Linux, macOS and Windows on x86 and Arm:
+
 ```sh
 pip install usearch
 ```
 
 The wheels hold the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no shapes, sequence or geospatial members.
-A build from source widens it through the environment:
+A build from source needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
+It widens the selection through the environment:
 
 ```sh
 USEARCH_SHAPES_METRICS="chamfer;hausdorff" pip install usearch --no-binary usearch
 ```
 
 ## Quickstart
+
+Index ten thousand random 256-dimensional vectors on the calling thread, then search for the ten nearest to each of the first hundred on a thread pool:
 
 ```python
 import numpy as np
@@ -188,6 +193,8 @@ An NVMe view refuses every mutating verb, and `key_table_domains` holds its key 
 
 ## Serialization
 
+Save an index to one `.safegraphs` file, then load it back as a new mutable index, or serve it in place without copying:
+
 ```python
 index.on(pool).save("index.safegraphs")
 copy = DenseIndex.load_ram("index.safegraphs", executor=pool)  # A new, mutable index in host memory
@@ -247,6 +254,8 @@ A `progress` handler is called with `(completed, total)` units, and `False` stop
 
 ### Retrieval and Streaming
 
+Read back what a key stores, walk every entry in batches with a cursor, or pull matches nearest-first from a stream until they grow too far:
+
 ```python
 index.get(42)  # a (count, dimensions) `DenseVectors` of what is stored under it
 cursor = index.cursor()  # entry scan, pulled in batches; `cursor([42])` walks out from key 42
@@ -277,6 +286,8 @@ A stopped round still re-links its islands before raising `CancelledError`, and 
 
 ### Resharding
 
+Gather several indexes into one, cut one between two empty targets, or recut an index's shards in place, all through `reshard`:
+
 ```python
 first.on(pool).reshard([first, second, third], [first])  # gathers every entry into `first`
 first.on(pool).reshard([first], [left, right], seed=7)  # cuts `first` between two empty targets
@@ -287,6 +298,8 @@ Entries move with their links, then every target that took entries runs one roun
 A `usearch.DenseReshardPlan` resumes a stopped reshard as a refine plan does.
 
 ### Sampling
+
+Draw 256 keys around a focus for a 3D view, each placed beside the keys already shown:
 
 ```python
 drawn = index.on(pool).sample(256, shown=shown, shown_coordinates=xyz, focus=near, seed=42)
@@ -334,6 +347,8 @@ The `carry` rows hold each query's largest logit and partition, so this branch r
 
 ### Introspection
 
+Count and test a key, describe the index, audit how much of its graph a search reaches, and list the kernel families this machine runs:
+
 ```python
 index.count(42)  # entries sharing this key
 42 in index  # the same question, as a membership test
@@ -365,11 +380,15 @@ assert np.asarray(matches.distances)[0, 0] == 0
 
 The query is the reverse complement of the second read, so it comes back first at distance zero.
 
-| Metric | Sequences | Score | Default costs |
-| :-- | :-- | :-- | :-- |
-| `PROTEIN_ALIGNMENT` | proteins | global alignment with linear gaps | BLOSUM62, gap 7 |
-| `DNA_OVERLAP` | DNA and RNA | shifted overlap, also as the reverse complement | transition half a transversion, gap 2 |
-| `UTF8_CONTAINMENT` | UTF-8 text | share of the query's windows the stored side lacks, case-folded | none |
+| Metric              | Sequences   | Score                             | Default costs               |
+| :------------------ | :---------- | :-------------------------------- | :-------------------------- |
+| `PROTEIN_ALIGNMENT` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
+| `DNA_OVERLAP`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
+| `UTF8_CONTAINMENT`  | UTF-8 text  | missing windows³                  | none                        |
+
+> ¹ Also as the reverse complement.
+> ² A transition costs half a transversion.
+> ³ The share of the query's windows the stored side lacks, case-folded.
 
 Costs come from `similarities`, any buffer of 256 × 256 signed bytes scoring raw bytes against each other, and a `gap` cost beside them; leaving both out keeps the metric's own, and a containment takes none.
 `sketch_bytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.

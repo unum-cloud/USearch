@@ -509,7 +509,7 @@ inline constexpr sz_size_t share_resolution_k = sz_size_t(1) << 23;
  *      windows and spanning @p candidate_windows windows of its own over every width.
  *
  *  Lexicographic in fixed point: the query's distinct windows the candidate lacks, over all of
- *  them, rounded down to @ref share_primary_levels_k, above @ref share_secondary_bits_k bits of the
+ *  them, rounded down to @c share_primary_levels_k, above @c share_secondary_bits_k bits of the
  *  candidate's windows the query lacks, over all of them, rounded up. A candidate holding every
  *  query window sits at zero only when it adds no window of its own, so the exact row ranks above
  *  every longer row containing it. Never increasing in @p held, so @p held at its largest bounds
@@ -1037,7 +1037,7 @@ inline constexpr f64_t spectrum_bandwidth_share_k = 0.086;
 
 /** The window count at which a proportional step of a folded alphabet equals the tables' own. A
  *  window's phase advances by its place times the step times this count over the sequence's
- *  windows, so the bandwidth is those windows times @ref spectrum_step_windows_k over the count. */
+ *  windows, so the bandwidth is those windows times @c spectrum_step_windows_k over the count. */
 inline constexpr u32_t spectrum_reference_windows_k = static_cast<u32_t>(
     spectrum_step_windows_k / spectrum_bandwidth_share_k + 0.5);
 static_assert(spectrum_reference_windows_k == 140);
@@ -2638,9 +2638,9 @@ constexpr u32_t banded_overlap_gap(alignment_costs_t const& costs) noexcept { re
  *  @brief The banded overlap distance of two sequences, @p shorter and @p longer symbols long,
  *      whose voted shift lays @p span symbols over each other at the band's @p cost.
  *
- *  Lexicographic in fixed point, as @ref containment_distance is: the cost over twice the gap cost
+ *  Lexicographic in fixed point, as @c containment_distance is: the cost over twice the gap cost
  *  of the shorter side, which bounds it, since a substitution never costs a band more than two
- *  gaps, rounded down to @ref share_primary_levels_k, above the share of the longer side the
+ *  gaps, rounded down to @c share_primary_levels_k, above the share of the longer side the
  *  overlap leaves out, rounded up.
  *
  *  @verbatim
@@ -2667,12 +2667,17 @@ constexpr u64_t banded_overlap_lower_bound(u64_t shorter, u64_t longer) noexcept
 
 /**
  *  @brief The cost of aligning the @p span symbols at @p first to the @p span at @p second end to
- *      end under @p costs, as @ref alignment_serial charges them, inside a band of @p band cells
+ *      end under @p costs, as @c alignment_serial charges them, inside a band of @p band cells
  *      either side of the diagonal.
  *
  *  Symbols are stored bytes, class codes scored through the folded table. The band's cells of one
  *  query symbol are kept and stepped in place, each the column that many places off the diagonal.
  *
+ *  @param[in] costs The class costs and the gap the band charges.
+ *  @param[in] first The query's stored symbols.
+ *  @param[in] second The candidate's stored symbols.
+ *  @param[in] span The symbols on either side.
+ *  @param[in] band The cells either side of the diagonal.
  *  @param[out] cells Working cells, <tt>2 * band + 1</tt> of them.
  */
 constexpr u32_t alignment_band(alignment_costs_t const& costs, byte_t const* first, byte_t const* second, u32_t span,
@@ -2735,9 +2740,14 @@ constexpr std::size_t banded_overlap_scratch_bytes(std::size_t query_symbols, st
  *
  *  Every window of the candidate found once in the image votes for the shift between the two
  *  places; the most voted shift wins, the least on a tie, and the symbols it lays over each other
- *  are aligned inside the band. @ref banded_overlap_ceiling_k where fewer than
- *  @ref banded_overlap_votes_k windows agree.
+ *  are aligned inside the band. @c banded_overlap_ceiling_k where fewer than
+ *  @c banded_overlap_votes_k windows agree.
  *
+ *  @param[in] costs The class costs and the gap the band charges.
+ *  @param[in] table The query image's window table.
+ *  @param[in] symbols The query's stored symbols.
+ *  @param[in] candidate The candidate's stored symbols.
+ *  @param[in] residues The candidate's window residues at the table's widths.
  *  @param[out] votes Working space of one counter per shift, the two lengths' sum less one.
  *  @param[out] cells Working cells of the widest band.
  */

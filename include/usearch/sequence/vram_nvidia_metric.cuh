@@ -417,7 +417,7 @@ __device__ __forceinline__ void cuda_banded_overlap_tile_ampere(sz_ngrams_query_
  *  A span is sized from its query alone, so the shifts are counted a tile at a time, a tile as
  *  wide as the image: tiles ascend, and a later shift wins only with strictly more votes, so the
  *  least of the most voted shifts wins, as one pass over every shift would pick it. The band is
- *  @ref alignment_band 's.
+ *  @c alignment_band 's.
  */
 __device__ __forceinline__ u64_t cuda_banded_overlap_image_ampere(alignment_costs_t const& costs,
                                                                   sz_ngrams_query_t const& table, byte_t const* symbols,
@@ -833,7 +833,7 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
 
 /**
  *  @brief The alignment costs from @p query to @p first and to @p second at once, each the
- *      value @ref cuda_alignment_score_ampere returns for it under its own radius.
+ *      value @c cuda_alignment_score_ampere returns for it under its own radius.
  *
  *  The wavefront of the single scorer with two cells in every 32-bit register, @p first in the low
  *  half and @p second in the high, which plain adds and @c __vminu2 step together. A lane takes

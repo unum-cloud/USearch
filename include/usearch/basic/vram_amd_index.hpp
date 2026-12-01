@@ -351,7 +351,7 @@ struct hip_kits_kernel_speller_t {
                gpu_rung_index(slots);
     }
 
-    /** The slots of register rung @p rung, inverting @ref gpu_rung_index: none for the arena
+    /** The slots of register rung @p rung, inverting @c gpu_rung_index: none for the arena
      *  frontier, then 2, 4, 8 and 16. */
     static constexpr u32_t slots_of(std::size_t rung) noexcept { return rung ? 1u << rung : 0u; }
 

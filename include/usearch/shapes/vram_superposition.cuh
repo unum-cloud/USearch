@@ -793,7 +793,7 @@ class vram_superposition_pair {
 /**
  *  @brief The superposition distance between the packs @p query and @p entry of @p scalar_type_
  *      points at the scale of @p scale_type_ , in @p math_type_ , by every lane of one warp over
- *      its @p scratch , which @ref vram_superposition_scratch_bytes sizes for the longer chain.
+ *      its @p scratch , which @c vram_superposition_scratch_bytes sizes for the longer chain.
  *
  *  The pair is put in canonical order first, the chain with fewer points first and then the
  *  smaller pack bytes, so a swapped pair scores bit for bit the same, as on the CPU. A scratch too

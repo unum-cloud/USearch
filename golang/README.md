@@ -2,6 +2,7 @@
 
 The Go package binds the C ABI in `c/usearch/` through cgo, linking the pre-instantiated C library, so nothing but the vocabulary below crosses the boundary.
 It needs Go 1.24 or newer with cgo enabled and a C toolchain, on Linux, macOS or Windows.
+Building `libusearch_static` needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 It exposes dense, sequence, shape and geospatial indexes, each with the same receivers, plans and reports.
 
 ## Installation
@@ -15,9 +16,14 @@ export CGO_LDFLAGS="-L$PWD/build_release"         # or install the archive where
 go get github.com/unum-cloud/usearch/golang@main  # or @<commit>
 ```
 
+Then import the package under the `usearch` name the examples below use:
+
 ```go
 import usearch "github.com/unum-cloud/usearch/golang"
 ```
+
+That build holds the `bf16`, `u1x8`, `i8` and `e4m3` dense types and no sequence, shapes or geospatial member, which answer `StatusUnsupported` until `-D USEARCH_SEQUENCE_METRICS`, `-D USEARCH_SHAPES_METRICS` or `-D USEARCH_GEOSPATIAL_RELATIONS` name them.
+`DenseDTypesCompiled`, `ShapesMetricsCompiled`, `ShapesDTypesCompiled`, `SequenceMetricsCompiled` and `GeospatialRelationsCompiled` report what the linked archive holds, as masks.
 
 The module path carries no major version, so `go.sum` locks the commit you fetched as a pseudo-version, and tags play no part.
 
@@ -148,7 +154,7 @@ err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then ke
 
 `ExecutorForRam` and `ExecutorForNvme` take a thread count, where zero derives one: seven eighths of the cores for RAM, since full occupancy starves the ordered publication path, and the drives' queue capabilities for NVMe.
 The last argument caps each thread's scratch, past which a call fails with `StatusOutOfMemory`, and zero takes 1 GiB; an NVMe executor's memory domains place its threads over the drives' own domain.
-`ExecutorForVram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when it closes; your own CUDA streams in `streams` answer `StatusUnsupported`, since the executor drives only its own.
+`ExecutorForVram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when it closes; your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead, a stream destroyed when the executor closes and a queue retained.
 A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
 `Drain(mood)` waits until no call holds the executor and sets the `Mood` idle workers adopt, and `Close` releases them.
 Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `Executor` in their config, and run on the calling goroutine without one.
@@ -272,7 +278,7 @@ A predicate, a progress handler or a value lookup must not panic: a panic unwind
 ## Residency
 
 Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, one free device, or wherever the manifest points.
+Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
 
 ```go
 inRam, err := usearch.DenseInitRam(options, []int32{0, 1})         // one graph per socket
@@ -638,6 +644,8 @@ The attended rows take the queries' scalar type unless the config's `OutputsScal
 A `Carry` of one `DenseSoftmaxState` per query row, in the caller's memory rather than in the arena, folds this branch into another over the same queries, such as a recent window kept out of the index.
 
 ### Introspection
+
+Describe an index's geometry, size and dispatched class, test and count a key, audit how much of the graph a search reaches, and print the library's version and kernels:
 
 ```go
 description, err := index.Describe()

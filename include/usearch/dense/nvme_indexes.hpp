@@ -304,6 +304,8 @@ struct nvme_indexes {
         end_rewrite();
         return {status_code_t::contended_k, "Writer no longer holds the manifest lock"};
     }
+
+    /** Releases the writer @ref begin_rewrite claimed. */
     void end_rewrite() noexcept { atomic_ref<u64_t>(writer_->rewriting).store(0, std::memory_order_release); }
 
     /**

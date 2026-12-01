@@ -20,7 +20,7 @@ across RAM, VRAM &amp; NVMe
 <p align="center">
 Dense Vectors • Sequences • Shapes • Geospatial Sets
 <br/>
-<a href="https://github.com/unum-cloud/USearch/blob/main/include/usearch/dense/README.md">C++</a> •
+<a href="https://github.com/unum-cloud/USearch/blob/main/cpp/README.md">C++</a> •
 <a href="https://github.com/unum-cloud/USearch/blob/main/c/README.md">C</a> •
 <a href="https://github.com/unum-cloud/USearch/blob/main/python/README.md">Python</a> •
 <a href="https://github.com/unum-cloud/USearch/blob/main/rust/README.md">Rust</a> •
@@ -35,18 +35,18 @@ Dense Vectors • Sequences • Shapes • Geospatial Sets
 <br/>
 Linux • macOS • Windows • FreeBSD • iOS • Android • WASI
 <br/>
-x86 • Arm • RISC-V • WebAssembly • CUDA • ROCm • Metal
+x86 • Arm • RISC-V • Power • WebAssembly • CUDA • ROCm • Metal
 </p>
 
 ---
 
 USearch is an open-source proximity-graph index for nearest-neighbor search over dense vectors, sequences, shapes & geospatial sets.
 The same graph serves as a sparse operand, folding sparse matrix products, MaxSim scoring & softmax attention into its traversal, and one checkpoint opens in RAM, VRAM or on NVMe without being rewritten.
-Its core is a header-only C++ 23 library with no external dependencies, a commitment to lightweight systems.
+Its core is a set of header-only C++ 23 templates, whose in-RAM basic tier needs only the standard library, a commitment to lightweight systems.
 [ClickHouse][clickhouse-code], [DuckDB][duckdb-docs], [ScyllaDB](https://github.com/scylladb/vector-store) & [YugabyteDB][yugabyte-code] embed it for vector search.
 
 - ✅ __One Vector Index, Three Goals__ - Search, Sparse Matrix Multiplications, & Flash Attention folded into the graph walk.
-- ✅ __Many Modalities__ - Dense Vectors, Sequences, Shapes, & Geospatial Sets, with experimental engines beyond Dense.
+- ✅ __Many Modalities__ - Dense Vectors, Sequences, Shapes, & Geospatial Sets in every binding, with all but Dense still [experimental](#experimental-parts).
 - ✅ __Three Residencies__ - RAM, VRAM, & NVMe, exchanging portable [SafeGraphs](https://github.com/unum-cloud/USearch/blob/main/docs/format.md) files.
 - ✅ __128-bit Keys__ - Built around UUIDs for large-scale systems, with several vectors allowed under one key.
 - ✅ __Atomic Visibility__ - RAM insertion batches publish complete entries & keys behind each shard's watermark.
@@ -58,14 +58,14 @@ Even SIMD, the most vanilla of those features, often means multiplying dense `f3
 For USearch, it meant developing one of the largest collections of mixed-precision numerical kernels & algebraic transforms in [NumKong][numkong]: `i8` dot-products with `i32` accumulation, packed single-bit arithmetic, & FP8 computations on CPUs that have no native FP8 instructions.
 In slightly more detail:
 
-- ✅ __SIMD__ - AVX2, WASM v128, LASX, AVX-512, NEON, RVV, Intel AMX, & Arm SME across NumKong's kernel collection.
+- ✅ __SIMD__ - AVX2, WASM v128, LASX, AVX-512, NEON, RVV, Power VSX, Intel AMX, Arm SME, & Power MMA across NumKong's kernel collection.
 - ✅ __Extended Atomics__ - Beyond the standard libraries of C++, Rust, or Zig, with [verification models](https://github.com/unum-cloud/USearch/blob/main/verification/README.md) for the index's concurrent protocols.
 - ✅ __GPGPU__ - Generation-specific kits for NVIDIA Ampere, Ada, Hopper, Blackwell, & Blackwell RTX, AMD CDNA 3-5 through ROCm, & Apple GPUs through Metal, with GPUDirect Storage between NVMe drives and GPU memory.
 - ✅ __I/O Mechanisms__ - Blocking POSIX reads, Windows overlapped I/O, Linux AIO, `io_uring`, & SPDK in the storage engines.
 - ✅ __Memory Pinning__ - Explicit NUMA placement for shards & workers; linking a different allocator doesn't place the graph near the threads walking it.
 
 That barely begins to describe how many flavors of AVX-512 USearch distinguishes & dispatches under the hood.
-The [architecture notes](https://github.com/unum-cloud/USearch/blob/main/include/usearch/dense/README.md) go deeper into the kits, residency layers, & core components you can use beyond the default public API.
+The [templates guide](https://github.com/unum-cloud/USearch/blob/main/include/usearch/README.md) goes deeper into the kits, residency layers, & core components you can use beyond the default public API.
 The [verification notes](https://github.com/unum-cloud/USearch/blob/main/verification/README.md) cover the ordering & publication rules that a language's memory-safety guarantees alone cannot establish.
 
 [clickhouse-code]: https://github.com/ClickHouse/ClickHouse/pull/53447
@@ -89,6 +89,8 @@ Their 1-recall@10, the share of queries whose true nearest neighbor is among ten
 The [benchmark tables](https://github.com/unum-cloud/USearch/blob/main/bench/README.md#100m) record each row's expansions.
 
 ## Quickstart
+
+The example below is in Python, whose wheels on PyPI cover Linux, macOS and Windows on x86 and Arm:
 
 ```sh
 pip install usearch
@@ -147,16 +149,24 @@ The traversal's latency hiding depends on keeping useful work ready between memo
 `search_if` makes sense in RAM & NVMe because a host predicate can admit results while excluded entries still route the walk.
 An arbitrary host callback cannot run inside a device-resident GPU traversal.
 `insert` grows RAM & VRAM indexes; NVMe views serve immutable parts, with separate build & refinement operations writing new parts.
-See the [C++ guide](https://github.com/unum-cloud/USearch/blob/main/include/usearch/dense/README.md) for the layers & the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md) for the verbs served by each residency.
+See the [templates guide](https://github.com/unum-cloud/USearch/blob/main/include/usearch/README.md) for the layers & the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md) for the verbs served by each residency.
 
 ### Modalities
 
-| Modality            | Inputs                                      | Similarities & Distances                                         | Status                                |
-| :------------------ | :------------------------------------------ | :--------------------------------------------------------------- | :------------------------------------ |
-| __Dense Vectors__   | Equal-width numeric rows or packed bit sets | Inner-Product, Angular, Euclidean, Hamming, & Jaccard            | RAM, VRAM, & NVMe engines             |
-| __Sequences__       | Variable-length byte strings & UTF-8 text   | Global alignment, window containment, & shifted overlap          | Experimental C++ engine & C interface |
-| __Shapes__          | 3D point clouds of any size                 | Chamfer, Hausdorff, Wasserstein-Procrustes, Gromov-Wasserstein, Warping-Procrustes, & backbone superposition | Experimental C++ engine & C interface |
-| __Geospatial Sets__ | WGS-84 points, point sets, & sampled paths  | Point proximity; declared Overlap, Shape, Coverage, & Route      | Experimental C++ engine & C interface |
+| Modality            | Inputs                        | Similarities & Distances           | Status            |
+| :------------------ | :---------------------------- | :--------------------------------- | :---------------- |
+| __Dense Vectors__   | Equal-width rows or bit sets¹ | Inner-Product, Angular, & 3 more²  | RAM, VRAM, & NVMe |
+| __Sequences__       | Byte strings & UTF-8 text     | Alignment, containment, & overlap³ | Experimental⁴     |
+| __Shapes__          | 3D point clouds of any size   | Chamfer, Hausdorff, & 5 more⁵      | Experimental⁴     |
+| __Geospatial Sets__ | Observations⁶                 | Near, visible, sees, & seen        | Experimental⁷     |
+
+> ¹ Numeric rows of one width, or packed bit sets.
+> ² Euclidean, Hamming, & Jaccard.
+> ³ Global alignment, window containment, & shifted overlap.
+> ⁴ In every binding, on NVIDIA, AMD, & Apple GPUs too.
+> ⁵ Wasserstein-Procrustes, Gromov-Wasserstein, Warping-Procrustes, & protein & RNA backbone superposition.
+> ⁶ Positions, view cones, & time.
+> ⁷ In every binding, on NVIDIA & AMD GPUs too.
 
 ### Building Indexes
 
@@ -221,6 +231,8 @@ Several sources into one target is a gather: the other sources end empty & stay 
 One source into several targets is a cut into graph-local parts, each grown from a seeded root over the links.
 One index as its own only source & target is a recut in place: shards hold at most about 4 billion entries, so a collection past that size grows by adding shards, & a recut packs small shards into larger ones while each stays under the bound.
 NVMe parts are immutable, so a reshard writes new parts beside the manifests & leaves every index serving its own until the manifests are replaced.
+Like a refinement, a reshard is watchable, stoppable & resumable: the handler reports & cancels the closing rounds, never a move, & a plan carries a stopped reshard into the next call, which moves what is still pending & continues the rounds.
+While the plan lives, every index it names admits no insertion & no save.
 
 ## Dense Modality
 
@@ -228,8 +240,8 @@ Each shard supports up to roughly __4 billion entries__ through 32-bit internal 
 Public keys remain 128-bit UUIDs; adjacency lists store those compact node IDs rather than repeating UUIDs on every edge.
 Several shards extend the collection beyond one shard's address space: `shard_capacity` bounds each, & a full generation of shards opens a new one on the same memory domains or devices.
 
-The number of compiled storage types is controllable.
-The default four are `bf16`, `u1`, `i8`, & `e4m3`; the full eleven add `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2`, & `e2m3`.
+`USEARCH_DENSE_DTYPES` lists the storage types a build compiles, & the rest answer `usearch_status_unsupported_k`.
+The default four are `bf16`, `u1x8`, `i8`, & `e4m3`; the full eleven add `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2`, & `e2m3`.
 Inputs can arrive as `f32` or `f64` & convert on ingestion.
 Bit sets suit fingerprints; byte integers suit quantized embeddings; `e4m3` & `bf16` offer floating-point range at different memory costs.
 
@@ -294,13 +306,13 @@ Builds link the graph by the sketches, & every search walks twice: first by the 
 ## Geospatial Modality
 
 > [!WARNING]
-> Experimental: the C++ point index is ahead of the broader Geospatial C interface.
+> Experimental: every binding & NVIDIA and AMD GPUs serve it today, while its interfaces, the default binaries' contents & its relations may still change.
 
-The native index converts WGS-84 coordinates into Earth-Centered, Earth-Fixed positions stored as three centimeter-scale `i32` coordinates - __12 bytes per point__.
-Multiple points can share one key to represent sampled paths or geographic sets.
-Cheap chord distances guide candidate selection; ellipsoidal geodesic calculations refine those candidates where surface distance matters.
-Chord ordering on an ellipsoid need not match geodesic ordering, so the candidate stage remains approximate.
-The broader Overlap, Shape, Coverage, & Route calls are declared through the experimental C interface.
+Every entry is one observation: where a device was, how sure it was, which way it looked, how far it saw, & when, like a photo, a video frame or a sensor fix.
+The native index converts WGS-84 coordinates into Earth-Centered, Earth-Fixed positions stored as three centimeter-scale `i32` coordinates, 12 of the __32 bytes per observation__, quantizing the rest so that every rounding only widens a test.
+Multiple observations can share one key to represent a camera's frames, a vehicle's fixes, or geographic sets.
+Every ordering & score is the straight-line chord in meters, which ranks like the great-circle arc on a sphere & reads 1 mm short of the surface geodesic at 10 km; callers wanting geodesics compute them for the reported matches.
+One walk around each query position answers four relations: `near` widens the radius by both positions' uncertainty, `visible` adds a clear line of sight over the index's terrain, `sees` asks which cameras see a place, & `seen` what a camera sees.
 
 ## Integrations
 
@@ -336,7 +348,21 @@ USearch builds on sibling libraries: [NumKong][numkong] supplies every dense ker
 
 Related applications include [SwiftSemanticSearch](https://github.com/ashvardanian/SwiftSemanticSearch) for multimodal retrieval & [USearch Molecules](https://github.com/unum-science/USearchMolecules), indexing 7 billion molecules through 28 billion fingerprints.
 
-## Multiversioned and Monoversioned Builds
+## Build Variants
+
+USearch grows with the parts you pull in, & every part left out is refused at runtime rather than failing to link: a member or an engine with `usearch_status_unsupported_k`, a GPU the build holds no kernels for with `usearch_status_device_k`.
+
+- __One header target.__
+  `usearch::header` is the in-RAM basic graph index & the utilities under it, ten headers over any metric you write, the standard library & the C types of `usearch::abi`, with nothing to compile.
+- __The engine library.__
+  `usearch_static` & `usearch_shared` add the C ABI, every residency & the sibling libraries.
+  Each numeric type in `USEARCH_DENSE_DTYPES`, & each member of the shape, sequence & geospatial lists, adds kernels for every CPU & GPU class built.
+- __GPUs.__
+  `USEARCH_CUDA_ARCH`, `USEARCH_ROCM_ARCH` & `USEARCH_METAL_ARCH` embed device kernels & load the vendor runtime only when a device is used, growing the binary & the compile time but adding no runtime dependency.
+- __Storage.__
+  io_uring, Linux AIO, Windows IoRing & GPUDirect Storage need no switch, while `USEARCH_WITH_LINUX_SPDK` links external SPDK & DPDK archives & needs huge pages at runtime.
+
+### Multiversioned and Monoversioned Builds
 
 USearch compiles in one of two shapes, picked by `USEARCH_MULTIVERSIONED`.
 
@@ -384,11 +410,28 @@ Every binding is a thin layer over the same C ABI, so each exposes every modalit
 The C & C++ column covers the C ABI & the C++ wrapper over it in `cpp/`, while Kotlin & Scala consume the Java surface directly & match its column.
 The C++ core also exposes lower-level kits & custom folds, & each binding's guide lists what it does not expose.
 
+Default packages compile only the dense defaults, so the sequence, shapes & geospatial members need a build that names them: the `USEARCH_SEQUENCE_METRICS`, `USEARCH_SHAPES_METRICS` & `USEARCH_GEOSPATIAL_RELATIONS` lists, or a preset such as `release`, which inherits `features_full`.
+Every binding reports what its library holds through the `*_compiled` queries of the C ABI, & a left-out member answers `usearch_status_unsupported_k`.
+
+## Experimental Parts
+
+Experimental parts work today.
+What we reserve is the right to change them before the final release: their ABI, what the default binaries include, the compilation matrix, & the set of metrics & backends.
+
+- __Sequence, Shape & Geospatial indexes.__
+  They serve every binding, RAM, read-only NVMe views & GPUs: sequences & shapes on NVIDIA, AMD & Apple, geospatial sets on NVIDIA & AMD.
+  The default packages leave them out, & their member lists may still change, while the Dense modality is stable.
+- __Declared verbs.__
+  Some verbs are declared ahead of their engines & answer `usearch_status_unsupported_k` in every residency today: search streams & geospatial terrains read from a `path`.
+  Others wait on one residency, like cursors on GPUs & saving a sequence, shape or geospatial VRAM index to a buffer.
+
 ## Repository Layout
+
+The templates, the C ABI over them & each binding over that ABI keep a top-level folder of their own:
 
 ```bash
 usearch/
-├── include/usearch/  the header-only C++ 23 engine, one folder per layer & modality
+├── include/usearch/  the core C++ 23 templates & containers, one folder per layer & modality
 │   ├── utilities/    devices, shards, walks, buffers, sorts & the SafeGraphs format
 │   ├── basic/        the reference graph index the other three modalities instantiate
 │   ├── dense/        dense vectors in RAM, on NVMe & on NVIDIA, AMD & Apple GPUs

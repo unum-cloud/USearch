@@ -65,11 +65,11 @@ expected<ram_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_* 
  *      @c ram_reshard_plan::run.
  *
  *  @par Statuses:
- *  - @c invalid_argument_k As @ref plan_reshard refuses.
- *  - @c unsupported_k As @ref plan_reshard refuses.
+ *  - @c invalid_argument_k As @ref unum::usearch::dense::plan_reshard refuses.
+ *  - @c unsupported_k As @ref unum::usearch::dense::plan_reshard refuses.
  *  - @c uninitialized_k No target shard, or @p executor holds no threads, pool or arenas.
- *  - @c config_mismatch_k As @ref plan_reshard refuses, or a move step meeting rows outside its
- *    plan.
+ *  - @c config_mismatch_k As @ref unum::usearch::dense::plan_reshard refuses, or a move step
+ *    meeting rows outside its plan.
  *  - @c contended_k A call or plan holds a target or a source, a source stopped emptying, another
  *    call holds @p executor, or its pool runs another dispatch.
  *  - @c overflow_k No shard takes a move, a move passes a shard's rows, or a queue capacity

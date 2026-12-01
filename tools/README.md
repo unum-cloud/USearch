@@ -154,15 +154,19 @@ aws s3 cp s3://bucket/index.safegraphs - | usearch metadata -
 usearch dense get --index index.safegraphs --input wanted.arrows --keys-column id --outputs-dtype f32 --output vectors.arrow
 ```
 
-| Flag                      | Verbs                     | Meaning                                                                           |
-| :------------------------ | :------------------------ | :-------------------------------------------------------------------------------- |
-| `--input <path\|->`       | `insert`, `search`, `get` | An Arrow file or stream, or standard input                                        |
-| `--vectors-column <name>` | `insert`, `search`        | The rows, by default the only `fixed_size_list` or `numkong.u1x8` column          |
-| `--keys-column <name>`    | `insert`, `search`, `get` | A `fixed_size_binary(16)`, `uint64` or `int64` column, by default the row numbers |
-| `--index <address\|->`    | `search`, `get`           | The checkpoint, or standard input                                                 |
-| `--save -`                | `insert`                  | Writes the checkpoint to standard output                                          |
-| `--output <path\|->`      | `search`, `get`           | Arrow to standard output for `-`                                                  |
-| `--outputs-dtype <name>`  | `get`                     | The scalar the vectors convert to, by default the stored one                      |
+| Flag                      | Verbs                     | Meaning                                                |
+| :------------------------ | :------------------------ | :----------------------------------------------------- |
+| `--input <path\|->`       | `insert`, `search`, `get` | An Arrow file or stream, or standard input             |
+| `--vectors-column <name>` | `insert`, `search`        | The rows¹                                              |
+| `--keys-column <name>`    | `insert`, `search`, `get` | A `fixed_size_binary(16)`, `uint64` or `int64` column² |
+| `--index <address\|->`    | `search`, `get`           | The checkpoint, or standard input                      |
+| `--save -`                | `insert`                  | Writes the checkpoint to standard output               |
+| `--output <path\|->`      | `search`, `get`           | Arrow to standard output for `-`                       |
+| `--outputs-dtype <name>`  | `get`                     | The scalar the vectors convert to³                     |
+
+> ¹ By default the only `fixed_size_list` or `numkong.u1x8` column.
+> ² By default the row numbers.
+> ³ By default the stored one.
 
 Readers go by the first bytes rather than the extension: `ARROW1` opens a file and the stream continuation word a stream, either of them on a path or a pipe, and an input missing its end is refused instead of reading as a shorter one.
 Parquet is refused by name, as the tools have no Parquet reader.

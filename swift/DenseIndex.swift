@@ -482,7 +482,7 @@ public struct DenseReshardConfig {
     /// NUMA node IDs of a RAM placement of a handle recut in place, one shard per node at least;
     /// empty derives them.
     public var memoryDomains: [Int32]?
-    /// CUDA ordinals of a VRAM placement, one shard per device at least.
+    /// Device ordinals of a VRAM placement, one shard per device at least.
     public var devices: [Int32]?
     /// Drives of an NVMe placement, one shard per drive at least.
     public var paths: [String]?
@@ -686,7 +686,7 @@ public struct DenseLoadVramConfig {
     /// The executor the upload runs on, one stream per device; nil uploads from the calling thread.
     public var executor: Executor?
     /// The devices to place the parts on, part `p` loading onto device `p` modulo their count;
-    /// empty derives one free device.
+    /// empty takes device zero.
     public var devices: [Int32]
     /// The newest class dispatch may pick, capped below the best class every named device loads; a
     /// ceiling no named device loads is refused as `unsupported`; nil means no ceiling.
@@ -1039,7 +1039,7 @@ public final class DenseIndex: @unchecked Sendable {
     }
 
     /// Initializes an empty, mutable index in device memory, sharded across the named devices and
-    /// never replicated; an empty list derives one free device.
+    /// never replicated; an empty list takes device zero.
     public static func initVram(_ options: DenseOptions, devices: [Int32] = []) throws(USearchError) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)

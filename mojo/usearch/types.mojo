@@ -483,6 +483,44 @@ struct CPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """The raw `usearch_cpu_class_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
     """Derives the CPU's own class."""
+    comptime SERIAL = Self(1)
+    """The portable floor: no SIMD assumptions."""
+    comptime MONOVERSIONED = Self(2)
+    """The one class of a monoversioned build."""
+    comptime INTEL_HASWELL = Self(3)
+    """Haswell-class x86: AVX2 and FMA."""
+    comptime INTEL_SIERRA = Self(4)
+    """Sierra Forest-class x86: AVX-VNNI without AVX-512."""
+    comptime INTEL_SKYLAKE = Self(5)
+    """Skylake-class x86: the AVX-512 foundation tier."""
+    comptime INTEL_ICELAKE = Self(6)
+    """Icelake-class x86: AVX-512 VNNI and VPOPCNT."""
+    comptime AMD_GENOA = Self(7)
+    """Genoa-class x86: native bf16 dot products over AVX-512."""
+    comptime INTEL_SAPPHIRE = Self(8)
+    """Sapphire Rapids-class x86: AVX-512 FP16 and the AMX-BF16 and AMX-INT8 tiles."""
+    comptime INTEL_GRANITE = Self(9)
+    """Granite Rapids-class x86: the Sapphire Rapids bundle plus the AMX-FP16 tiles."""
+    comptime INTEL_DIAMOND = Self(10)
+    """Diamond Rapids-class x86: the Granite Rapids bundle plus AVX10.2's FP8 conversions."""
+    comptime AWS_G2 = Self(12)
+    """Graviton2-class Arm, the bare NEON floor."""
+    comptime APPLE_M2 = Self(13)
+    """Armv8.6+ NEON: dot products, bf16 and f16 fused multiplies."""
+    comptime APPLE_M4 = Self(14)
+    """Apple M4-class Arm: the Armv8.6 NEON bundle plus the SME outer-product tiles."""
+    comptime AWS_G5 = Self(15)
+    """Graviton5-class Arm, Neoverse V3."""
+    comptime NVIDIA_VERA = Self(16)
+    """Vera-class Arm with FP8 dot products."""
+    comptime ALIBABA_C930 = Self(17)
+    """Alibaba C930-class RISC-V with RVA23 vectors."""
+    comptime IBM_POWER10 = Self(18)
+    """IBM POWER10-class Power: VSX vectors and MMA accumulators."""
+    comptime WASM32_V128 = Self(19)
+    """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
+    comptime WASM64_EXTENDED = Self(20)
+    """WebAssembly with relaxed SIMD, shared memory, and 64-bit addressing."""
 
 
 @fieldwise_init
@@ -493,6 +531,30 @@ struct GPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """The raw `usearch_gpu_class_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
     """Derives the devices' own class."""
+    comptime NVIDIA_AMPERE = Self(1)
+    """Ampere-class NVIDIA, and newer GPUs whose driver compiles its PTX."""
+    comptime NVIDIA_ADA = Self(2)
+    """Ada-class NVIDIA: the fp8 conversions."""
+    comptime NVIDIA_HOPPER = Self(3)
+    """Hopper-class NVIDIA."""
+    comptime NVIDIA_BLACKWELL = Self(4)
+    """Blackwell-class NVIDIA datacenter parts."""
+    comptime NVIDIA_BLACKWELLRTX = Self(5)
+    """Consumer Blackwell NVIDIA."""
+    comptime NVIDIA_RUBIN = Self(6)
+    """Rubin-class NVIDIA."""
+    comptime AMD_CDNA3 = Self(7)
+    """CDNA3 AMD: gfx942, FNUZ fp8."""
+    comptime AMD_CDNA4 = Self(8)
+    """CDNA4 AMD: gfx950, OCP fp8."""
+    comptime AMD_CDNA5 = Self(9)
+    """CDNA5 AMD: gfx1250."""
+    comptime APPLE_METAL7 = Self(10)
+    """Apple7-family GPUs and every Apple GPU without a class of its own."""
+    comptime APPLE_METAL9 = Self(11)
+    """Apple9-family GPUs."""
+    comptime APPLE_METAL10 = Self(12)
+    """Apple10-family GPUs."""
 
 
 @fieldwise_init
@@ -502,7 +564,19 @@ struct NVMeClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     var code: c_int
     """The raw `usearch_nvme_class_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
-    """Derives the devices' own class."""
+    """Derives the newest engine the host and the media admit."""
+    comptime POSIX = Self(1)
+    """Blocking reads on the calling thread."""
+    comptime LINUX_AIO = Self(2)
+    """Linux AIO with direct I/O."""
+    comptime LINUX_URING = Self(3)
+    """Reads through io_uring on files and block devices."""
+    comptime LINUX_URING_PASSTHROUGH = Self(4)
+    """NVMe passthrough over io_uring on namespace character devices, such as `/dev/ng0n1`."""
+    comptime LINUX_SPDK = Self(5)
+    """The SPDK user-space driver, over namespaces named by transport identifiers."""
+    comptime WINDOWS_IORING = Self(6)
+    """I/O Rings, on Windows 11 22H2 and newer."""
 
 
 @fieldwise_init
@@ -1186,7 +1260,11 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """
 
     var devices: Optional[Pointer[Int32, Self.origin]]
-    """The CUDA ordinals to place shards on; `None` derives one free device."""
+    """The device ordinals to place shards on.
+
+    `None` puts an index on device zero and an executor on every listed device of the first vendor
+    with a known class.
+    """
     var devices_count: c_size_t
     """How many ordinals the array holds; zero derives."""
     var shard_capacity: c_size_t
@@ -1196,7 +1274,11 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     no named device loads is refused as unsupported; `UNKNOWN` means no ceiling."""
 
     def __init__(out self):
-        """Derives one free device."""
+        """Names no device.
+
+        An index then takes device zero, and an executor every listed device of the first vendor with a
+        known class.
+        """
         self.devices = None
         self.devices_count = c_size_t(0)
         self.shard_capacity = c_size_t(0)
@@ -1210,7 +1292,7 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
             devices_origin: The run's origin, inferred from the argument.
 
         Args:
-            devices: The CUDA ordinals to place one shard on apiece.
+            devices: The device ordinals to place one shard on apiece.
 
         Returns:
             Options naming exactly those devices, one shard apiece.
@@ -1495,9 +1577,11 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             vram: The same options the indexes were initialized with; copied, not viewed.
-            streams: The caller's CUDA streams, one per device in `vram` order, which answer
-                `Status.UNSUPPORTED` until they are wired; `NULL_ADDRESS` uses the one non-blocking
-                stream per device the executor opens and destroys with itself.
+            streams: The caller's streams to adopt, one per device in `vram` order, an
+                `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which
+                destroys it when freed, and a Metal queue is retained, the executor releasing its own
+                reference while the caller keeps theirs. A refused call leaves every stream the
+                caller's; `NULL_ADDRESS` opens one non-blocking stream per device.
             scratch_limit: Ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
 
         Returns:

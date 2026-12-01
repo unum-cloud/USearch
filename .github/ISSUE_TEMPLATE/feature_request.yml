@@ -1,5 +1,5 @@
 name: Request a feature
-description: Something we haven't implemented yet?
+description: A problem USearch doesn't solve yet?
 title: "Feature: "
 labels: ["enhancement"]
 assignees:
@@ -8,21 +8,23 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this feature request!
-        We have already scheduled a few features for our [next milestone](https://github.com/unum-cloud/USearch/milestones).
+        Thanks for describing it!
+        We agree on a feature's design here before anyone writes code, so please don't open a pull request for it until we do.
+        If something is broken rather than missing, please report a bug instead: those come first.
   - type: textarea
     id: what
     attributes:
-      label: Describe what you are looking for
-      placeholder: A short description of what the feature would look like, ideally with code examples.
+      label: Describe the problem you are solving
+      placeholder: What you are trying to do, what stands in the way today, and how you work around it.
     validations:
       required: true
   - type: checkboxes
     id: check
     attributes:
-      label: Can you contribute to the implementation?
+      label: Before any code
       options:
-        - label: I can contribute
+        - label: I'll wait for an agreed design before opening a pull request
+          required: true
   - type: dropdown
     id: interface
     attributes:

@@ -233,7 +233,7 @@ public final class ShapesIndex: @unchecked Sendable {
         return try adopted(index, callState)
     }
 
-    /// Initializes an empty, mutable index in device memory; an empty list derives one free device.
+    /// Initializes an empty, mutable index in device memory; an empty list takes device zero.
     public static func initVram(
         _ options: ShapesOptions = ShapesOptions(),
         devices: [Int32] = []

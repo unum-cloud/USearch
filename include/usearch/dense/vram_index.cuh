@@ -3469,7 +3469,7 @@ __device__ __forceinline__ u32_t vram_link_unreached(vram_health_t const& health
 
 /** Links every unreached or stranded island component through the root's component with no
  *  distance, in rank order, as RAM's @c heal_ does: an unreached one's entry as
- *  @ref vram_link_unreached does, a stranded one's entry to the entry of the component linking to
+ *  @c vram_link_unreached does, a stranded one's entry to the entry of the component linking to
  *  it. One thread runs it, the launch alone, writing rows with plain stores. */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_heal_islands(vram_health_t const& health) {

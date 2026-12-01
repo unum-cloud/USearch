@@ -115,7 +115,7 @@ export interface SequenceOptions {
 export interface SequenceLoadConfig {
   /** The workers the read fans out over; absent reads on the calling thread. */
   executor?: Executor;
-  /** NUMA node IDs for a RAM load, or CUDA ordinals for a VRAM one; absent derives them. */
+  /** NUMA node IDs for a RAM load, or device ordinals for a VRAM one; absent derives them. */
   placement?: number[];
   /** Entries one key may hold; absent is unbounded. */
   valuesPerKey?: number;
@@ -766,9 +766,9 @@ export class SequenceIndex implements Disposable {
   }
 
   /**
-   *  Creates an empty, mutable index in device memory, one shard per named CUDA ordinal.
+   *  Creates an empty, mutable index in device memory, one shard per named device ordinal.
    *  @param options - The scoring.
-   *  @param devices - CUDA ordinals to shard over; absent takes one free device.
+   *  @param devices - Device ordinals to shard over; absent takes device zero.
    */
   static initVram(options: SequenceOptions = {}, devices?: number[]): SequenceIndex {
     return new SequenceIndex(

@@ -6,8 +6,10 @@ Every kind is invariant to rotation and translation and symmetric bit for bit wi
 
 ## Residency
 
-- `ram_metric.hpp` + `ram_index.hpp`: the CPU baseline, NumKong shape kits per capability tier from serial through NEON, Haswell, Skylake, RVV and WASM, under the `basic::ram_index` graph with each node owning one packed cloud.
-- `vram_nvidia_index.hpp` + `vram_nvidia_metric.cuh`: the NVIDIA sibling for all four kinds, a block walking each query and a warp scoring each candidate, or all of the block's warps one transport candidate.
+- `ram_metric.hpp` + `ram_index.hpp`: the CPU baseline, NumKong shape kits per capability tier from serial through NEON, Haswell, Skylake, RVV, Power VSX and WASM, under the `basic::ram_index` graph with each node owning one packed cloud.
+- `vram_nvidia_index.hpp` + `vram_nvidia_metric.cuh`: the NVIDIA sibling for all seven kinds, a block walking each query and a warp scoring each candidate, or all of the block's warps one transport candidate.
+- `vram_amd_index.hpp` + `vram_amd_metric.hip`: the AMD sibling for all seven kinds, over the basic AMD graph and the kits `shapes_ladder` picks for each CDNA class.
+- `vram_apple_index.hpp` + `vram_apple_metric.metal`: the Apple sibling for all seven kinds over `f16` packs, its kits compiled at the first `reserve`, one library per walk family; an `f32` index refuses that `reserve` with `unsupported_k`.
 - NVMe: a saved checkpoint is served in place by `usearch_shapes_view_nvme`, through `basic/nvme_indexes.hpp`, answering every read verb a RAM handle does.
 
 Checkpoints are SafeGraphs monoliths keeping each cloud in its inserted pose, so distances after a reload agree with those before it to the storage precision.
@@ -29,48 +31,8 @@ Set `points` only when every entry has one count, like a fixed-length backbone o
 ## Construction & Search
 
 Every batch is a tape: all clouds' `x, y, z` triples end to end, and `count + 1` offsets counting points around them.
-Keys need not be unique, so the conformers of one molecule share its key under a `values_per_key` bound:
-
-```c
-#include <usearch/shapes_index.h>
-
-float const points[] = {
-    0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,       // first conformer, 4 atoms
-    0, 0, 0, 1, 0, 0, 0, 1.2f, 0, 0, 0, 0.9f, // second conformer of the same molecule
-    0, 0, 0, 1, 1, 0, 2, 3, 0, 4, 5, 1,       // another molecule
-};
-size_t const offsets[] = {0, 4, 8, 12};
-usearch_key_t const keys[] = {molecule, molecule, other_molecule};
-
-usearch_shapes_index_t index = NULL;
-usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {.index = &index,
-                                                      .outcome = &outcome,
-                                                      .metric = usearch_shapes_metric_wasserstein_procrustes_k,
-                                                      .quantization = usearch_scalar_f16_k,
-                                                      .values_per_key = 64});
-usearch_shapes_insert(&(usearch_shapes_insert_t) {.index = index,
-                                                  .executor = executor,
-                                                  .outcome = &outcome,
-                                                  .count = 3,
-                                                  .keys = {keys, sizeof(usearch_key_t)},
-                                                  .shapes = {points, offsets, usearch_scalar_f32_k}});
-usearch_shapes_refine(&(usearch_shapes_refine_t) {.index = index, .executor = executor, .outcome = &outcome});
-
-usearch_matches_view_t matches = {0};
-usearch_shapes_search(&(usearch_shapes_search_t) {.index = index,
-                                                  .executor = executor,
-                                                  .outcome = &outcome,
-                                                  .count = 1,
-                                                  .queries = {points, offsets, usearch_scalar_f32_k},
-                                                  .matches = &matches,
-                                                  .arena = arena,
-                                                  .wanted = 10});
-```
-
-Insert cheaply and spend the wide `expansion_factor` on `usearch_shapes_refine`, which pays most here, where one comparison scores a whole shape against another.
-A cancelled `usearch_shapes_refine` leaves the graph correct and the next call starts over.
-To run under a time budget and continue where a cancel stopped, pass `usearch_shapes_refine` a `usearch_shapes_refine_plan_t` in `plan`, read where it stopped from `phase`, and close it with `usearch_shapes_refine_plan_finish`.
-Searches continue throughout, while insertions and saves wait until the plan finishes.
+Keys need not be unique, so the conformers of one molecule share its key under a `values_per_key` bound, and refinement spends its breadth where one comparison scores a whole shape.
+The [C guide](../../../c/README.md#shape-indexes) builds, refines and searches such an index through the C ABI.
 
 ## Moving From Other Tools
 

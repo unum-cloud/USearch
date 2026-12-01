@@ -253,7 +253,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Creates an empty, mutable sequence index in device memory. Calls
     /// <c>usearch_sequence_init_vram</c>.</summary>
     /// <param name="options">The metric, its costs, and the graph's bounds.</param>
-    /// <param name="devices">CUDA device ordinals to place one shard on apiece; empty derives one.</param>
+    /// <param name="devices">Device ordinals to place one shard on apiece; empty derives one.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The new index.</returns>
     public static SequenceIndex InitVram(
@@ -321,7 +321,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Copies a checkpoint into a new, mutable index in device memory. Calls
     /// <c>usearch_sequence_load_vram</c>.</summary>
     /// <param name="path">The checkpoint to read.</param>
-    /// <param name="devices">Where the parts land; empty derives one free device.</param>
+    /// <param name="devices">Where the parts land; empty takes device zero.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
@@ -390,7 +390,7 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Copies a checkpoint from a buffer into a new, mutable index in device memory. Calls
     /// <c>usearch_sequence_load_vram_buffer</c>.</summary>
     /// <param name="buffer">The checkpoint's bytes.</param>
-    /// <param name="devices">Where the parts land; empty derives one free device.</param>
+    /// <param name="devices">Where the parts land; empty takes device zero.</param>
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>

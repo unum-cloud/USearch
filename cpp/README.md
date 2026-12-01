@@ -9,12 +9,15 @@ Every symbol is documented in its header under `cpp/usearch/`, and `usearch/usea
 
 ## Installation
 
+The SDK's headers call into the compiled library, so build it first from a checkout:
+
 ```sh
 cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 && cmake --build build_release
 ```
 
 That build compiles the four most common dense storage types, `bf16`, `u1x8`, `i8` and `e4m3`, and an index over any other is refused with `status_code_t::unsupported_k`.
-`-D USEARCH_DENSE_DTYPES` lists the dense types to compile, and `-D USEARCH_SHAPES_METRICS`, `-D USEARCH_SEQUENCE_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` list the members of the modalities the default leaves out.
+`-D USEARCH_DENSE_DTYPES` lists the dense types to compile, and `-D USEARCH_SHAPES_METRICS`, `-D USEARCH_SEQUENCE_METRICS` and `-D USEARCH_GEOSPATIAL_RELATIONS` list the members of the modalities the default leaves out, while `-D USEARCH_SHAPES_DTYPES` narrows the shapes storage widths from `f16` and `f32`.
+The C ABI's `usearch_*_compiled` queries report each list the linked library holds as a mask.
 `cmake --install build_release --component sdk` places `usearch/*.hpp` beside the C headers and both libraries, and `find_package(usearch)` or a `FetchContent` or `add_subdirectory` of this repository names the SDK `usearch::cpp`.
 `usearch::cpp` carries the `cpp/` include path, the C headers of `usearch::abi` and the archive `usearch::static`, and nothing of the engine's headers.
 Every SDK header refuses `USEARCH_HEADER_ONLY`, so a unit linking `usearch::header` instead fails to compile.
@@ -111,7 +114,7 @@ Calls depending on each other are ordered by waiting on the first before submitt
 
 ## Executors
 
-An executor owns host threads and their I/O queues, or orders work on device streams it never opens, and owns the traversal scratch each of them walks with, grown to a high-water mark.
+An executor owns host threads and their I/O queues, or orders work on the device streams it opens or adopts, and owns the traversal scratch each of them walks with, grown to a high-water mark.
 One executor serves any number of indexes, and its residency must match the one their handles were built for.
 There is a constructor per residency, each taking only what its own hardware has, and the placement lists are the ones the indexes were built with, which keeps compute and memory domains in agreement.
 
@@ -132,8 +135,8 @@ us::status_t const drained = threads.drain({.mood = usearch_mood_spinning_k}); /
 ```
 
 `for_ram` and `for_nvme` take a thread count, where zero derives one, and `for_nvme` gives every thread one submission ring.
-`for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys with itself.
-Your own CUDA streams in `streams` answer `status_code_t::unsupported_k` until they are wired.
+`for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys with itself, or adopts from `streams`, a CUDA or HIP stream becoming the executor's and a Metal queue retained.
+Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.
 A default `executor_t` owns nothing and runs every call handed to it on the calling thread.
 One call holds an executor at a time, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
 `drain` waits until no call holds the executor and sets the mood idle workers adopt, and destroying an executor drains it, so every arena it made is destroyed first.
@@ -214,7 +217,7 @@ Handlers are `noexcept` callables, since a fault cannot unwind through the libra
 ## Residency
 
 Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, one free device, or wherever the manifest points.
+Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
 
 ```cpp
 std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3}, key_nodes[1] = {0};
@@ -523,6 +526,8 @@ std::printf("%zu rows of %zu\n", context.written, context.view.columns);
 ```
 
 ### Introspection
+
+Read an index's size, memory and the CPU and GPU classes dispatch picked, the kernels compiled in and runnable here, how much of the graph a search reaches, and how many entries share a key:
 
 ```cpp
 auto [description, status] = index.describe();

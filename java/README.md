@@ -1,6 +1,6 @@
 # USearch for Java
 
-The Java SDK binds the flat C interface in `include/usearch/` through the FFM API, so it compiles no JNI shim and ships no native artifact of its own to cross-compile.
+The Java SDK binds the flat C interface in `c/usearch/` through the FFM API, so it compiles no JNI shim and ships no native artifact of its own to cross-compile.
 It instantiates no index template: every verb is a downcall into the pre-instantiated `libusearch_shared`, so one compiled engine serves every language binding.
 Java 25 or newer is required, and the runtime needs `--enable-native-access` for the module or class path the SDK loads from.
 It exposes dense, sequence, shape and geospatial indexes.
@@ -17,7 +17,7 @@ repositories {
 
 task downloadUSearchJar {
     doLast {
-        def usearchVersion = '3.0.0'
+        def usearchVersion = '3.0.0-rc.1'
         def usearchUrl = "https://github.com/unum-cloud/USearch/releases/download/v${usearchVersion}/usearch-${usearchVersion}.jar"
         def usearchFile = file("lib/usearch-${usearchVersion}.jar")
         usearchFile.parentFile.mkdirs()
@@ -30,7 +30,7 @@ task downloadUSearchJar {
 compileJava.dependsOn downloadUSearchJar
 
 dependencies {
-    implementation name: 'usearch', version: '3.0.0', ext: 'jar'
+    implementation name: 'usearch', version: '3.0.0-rc.1', ext: 'jar'
 }
 ```
 
@@ -42,6 +42,10 @@ gradle -PusearchPrebuilt=$PWD/build_release test      # against a library built 
 ```
 
 The SDK looks for the shared object on the system library path first, which a locally built tree offers, and otherwise extracts the platform's copy packaged inside the JAR to a temporary directory.
+
+The JAR holds the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no sequence, shapes or geospatial member, which answer `Status.UNSUPPORTED`.
+A source build compiles more when the environment names them at its first configure, as `USEARCH_SEQUENCE_METRICS="utf8-containment" gradle build` does, through the lists [the main README](../README.md#compatibility) names.
+`Types.denseDTypesCompiled()`, `shapesMetricsCompiled()`, `shapesDTypesCompiled()`, `sequenceMetricsCompiled()` and `geospatialRelationsCompiled()` report what the loaded library holds, as masks.
 
 ### Source Layout & Imports
 
@@ -68,6 +72,8 @@ import cloud.unum.usearch.Types.Scalar;
 ```
 
 ## Quickstart
+
+Build an angular `bf16` index of 3-dimensional vectors in RAM, insert two vectors, and search on the calling thread, then on an executor:
 
 ```java
 public class Main {
@@ -135,8 +141,8 @@ Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8);       // two drive
 ```
 
 `forVram` takes no thread count: one host thread keeps every device fed, so the width of that pool is the device list itself.
-It opens one CUDA stream per device, created and destroyed with the executor, answers `UNSUPPORTED` to your own streams, since it drives only its own, and caps scratch bytes per device at a non-zero `scratchLimit`.
-Naming no hardware derives it: an empty domain list spreads over every memory domain the process may allocate on, an empty device list opens one free device, and an empty path list leaves every shard where its manifest already points.
+It opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and caps scratch bytes per device at a non-zero `scratchLimit`.
+Naming no hardware derives it: an empty domain list spreads over every memory domain the process may allocate on, an empty device list takes device zero, and an empty path list leaves every shard where its manifest already points.
 
 ```java
 try (Executor pool = Executor.forRam(new int[0], null, 16)) {
@@ -243,7 +249,7 @@ try {
 ## Residency
 
 Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, one shard per memory domain, device or path, and an empty list derives the placement: every NUMA node, one free device, or wherever the manifest points.
+Each takes only the placement its own hardware has, one shard per memory domain, device or path, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
 
 ```java
 DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             // one graph per socket
@@ -462,6 +468,8 @@ The `carry` holds one `DenseSoftmaxState` per query row, in the caller's memory 
 
 ### Introspection
 
+Count and test a key, describe the index, audit how much of its graph a search reaches, and print the library's version and kernels:
+
 ```java
 long entries = index.count(Key.of(42));
 boolean present = index.contains(Key.of(42));
@@ -494,11 +502,15 @@ try (Executor pool = Executor.forRam(new int[0], null, 0);
 }
 ```
 
-| Metric | Sequences | Score | Default costs |
-| :-- | :-- | :-- | :-- |
-| `PROTEIN_ALIGNMENT` | proteins | global alignment with linear gaps | BLOSUM62, gap 7 |
-| `DNA_OVERLAP` | DNA and RNA | shifted overlap, also as the reverse complement | transition half a transversion, gap 2 |
-| `UTF8_CONTAINMENT` | UTF-8 text | share of the query's windows the stored side lacks, case-folded | none |
+| Metric              | Sequences   | Score                             | Default costs               |
+| :------------------ | :---------- | :-------------------------------- | :-------------------------- |
+| `PROTEIN_ALIGNMENT` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
+| `DNA_OVERLAP`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
+| `UTF8_CONTAINMENT`  | UTF-8 text  | missing windows³                  | none                        |
+
+> ¹ Also as the reverse complement.
+> ² A transition costs half a transversion.
+> ³ The share of the query's windows the stored side lacks, case-folded.
 
 `SequenceOptions.costs` takes a `SequenceCosts`, 256 × 256 similarities between raw bytes with a gap cost; `null` keeps the metric's own, and a containment refuses any.
 `SequenceOptions.sketchBytes` sets the bytes of the sketch in front of each stored sequence, a multiple of four, where zero takes the metric's default of 512 for protein alignment and UTF-8 containment.
@@ -601,7 +613,7 @@ The Arrow converters of `c/usearch/arrow.h` are not bound, since a `Tape` reads 
 ## Design
 
 - __A thin layer over the C ABI.__
-  Every name follows `include/usearch/`: a C verb `usearch_dense_<verb>` is a camel-cased `<verb>` here, a C type drops `usearch_` and `_t`, and enums mirror C enums, never strings.
+  Every name follows `c/usearch/`: a C verb `usearch_dense_<verb>` is a camel-cased `<verb>` here, a C type drops `usearch_` and `_t`, and enums mirror C enums, never strings.
   Every wrapper's documentation names the C symbol it calls, or says it is binding-only.
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the calling thread, `on(executor)` blocks on an executor, and `deferred(executor)` submits it, all with the same arguments.

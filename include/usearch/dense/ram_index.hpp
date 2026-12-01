@@ -3054,7 +3054,7 @@ struct ram_index {
         friend ram_index;
         friend reshard_plan_t;
 
-        /** What a @ref add_or_swap_link_ found. */
+        /** What a @c add_or_swap_link_ found. */
         enum class taken_t : u8_t { written_k, present_k, refused_k };
 
         /** Opens the health check following @p phase from the root the last one kept: the opening

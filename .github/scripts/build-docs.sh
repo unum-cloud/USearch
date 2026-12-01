@@ -22,8 +22,9 @@ cp -r "$scratch/java/xml/." "$out/doxygen-java"
     'FILE_PATTERNS = *.cs' 'EXCLUDE_PATTERNS = */obj/* */bin/*' 'WARNINGS = NO' 'WARN_AS_ERROR = NO' \
     "OUTPUT_DIRECTORY = ../$scratch/csharp"; } | doxygen -)
 cp -r "$scratch/csharp/xml/." "$out/doxygen-csharp"
-git ls-files ':(glob)c/usearch/*.h' ':(glob)cpp/usearch/*.hpp' ':(glob)java/cloud/**/*.java' \
-    ':(glob)csharp/src/Cloud.Unum.USearch/*.cs' | xargs cp --parents -t "$out/headers"
+git ls-files ':(glob)c/usearch/*.h' ':(glob)cpp/usearch/*.hpp' ':(glob)include/usearch/**/*.hpp' \
+    ':(glob)include/usearch/**/*.cuh' ':(glob)java/cloud/**/*.java' ':(glob)csharp/src/Cloud.Unum.USearch/*.cs' |
+    xargs cp --parents -t "$out/headers"
 
 griffe dump usearch --search python --no-inspection --docstyle google --full --output "$out/python/usearch.json"
 cp python/usearch/lib.pyi "$out/python/"
@@ -45,7 +46,7 @@ swiftc -emit-module -emit-module-path "$scratch/USearch.swiftmodule" -module-nam
     -emit-symbol-graph -emit-symbol-graph-dir "$out/swift" swift/Types.swift swift/DenseIndex.swift
 
 cp javascript/*.ts "$out/javascript/"
-cp golang/*.go golang/go.mod "$out/go/" && rm -f "$out"/go/*_test.go
+cp golang/*.go go.mod "$out/go/" && rm -f "$out"/go/*_test.go
 cp -r zig/usearch.zig zig/usearch "$out/zig/"
 cp wolfram/USearch.wl "$out/wolfram/"
 mojo doc -o "$out/mojo/usearch.json" mojo/usearch

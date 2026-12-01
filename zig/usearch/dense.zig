@@ -346,7 +346,7 @@ pub const DenseLoadRamConfig = struct {
 pub const DenseLoadVramConfig = struct {
     /// The executor the upload runs on; null runs on the calling thread and the default stream.
     executor: ?Executor = null,
-    /// The devices to place the parts on; empty derives one free device.
+    /// The devices to place the parts on; empty takes device zero.
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
@@ -470,7 +470,7 @@ pub const DenseSearchConfig = struct {
 pub const DenseReshardConfig = struct {
     /// NUMA node IDs of a RAM placement recut in place.
     memory_domains: ?[]const i32 = null,
-    /// CUDA ordinals of a VRAM placement recut in place.
+    /// Device ordinals of a VRAM placement recut in place.
     devices: ?[]const i32 = null,
     /// Drives of an NVMe placement recut in place.
     paths: ?[]const BytesView = null,
@@ -1088,7 +1088,7 @@ pub const DenseIndex = extern struct {
     }
 
     /// Creates an empty, mutable index in device memory, one shard per device and never a replica;
-    /// empty derives one free device. Calls `usearch_dense_init_vram`.
+    /// empty takes device zero. Calls `usearch_dense_init_vram`.
     pub fn initVram(options: DenseOptions, devices: []const i32) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};

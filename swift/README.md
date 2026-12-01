@@ -6,9 +6,11 @@ It exposes dense indexes over vectors, sequence indexes over strings, shape inde
 
 ## Installation
 
+Add the package to the `dependencies` of your `Package.swift`:
+
 ```swift
 dependencies: [
-    .package(url: "https://github.com/unum-cloud/USearch", .upToNextMajor(from: "3.0.0"))
+    .package(url: "https://github.com/unum-cloud/USearch", .upToNextMajor(from: "3.0.0-rc.1"))
 ]
 ```
 
@@ -92,7 +94,7 @@ let deviceStreams = try Executor.forVram(devices: [0, 1], streams: nil, scratchL
 ```
 
 Each factory takes every argument its C constructor has, and only those.
-`forVram` opens one stream per device, created and destroyed with the executor, answers `unsupported` to your own CUDA streams, since the executor drives only its own, and can cap per-device scratch.
+`forVram` opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and can cap per-device scratch.
 A thread count of zero derives from the hardware: 7/8 of the cores those memory domains hold, since full occupancy starves the ordered publication path, and for NVMe the devices' queue capabilities.
 `forVram` takes no thread count at all: one host thread drives one stream per device, so there is no count to name.
 
@@ -424,6 +426,8 @@ let context = try carry.withUnsafeMutableBufferPointer { carry in
 ```
 
 ### Introspection
+
+Describe an index's geometry, size and dispatched class, count and test a key, audit how much of the graph a search reaches, and print the library's version and kernels:
 
 ```swift
 let description = try index.describe()
