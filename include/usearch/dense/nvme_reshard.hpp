@@ -1660,9 +1660,10 @@ struct [[nodiscard]] nvme_reshard_plan {
     }
 
     /** Puts back what the @p count picks at @p selected dropped of the @p live links that
-     *  reachability needs, as the RAM round does: a link whose last shallower in-link @p node is,
-     *  and, when no pick stands one depth to root closer, the row's nearest live link that does. A
-     *  short row grows by each; a full one gives up its farthest pick kept by neither. */
+     *  reachability needs, as the RAM round does: when no pick stands one depth to root closer, the
+     *  row's nearest live link that does, then a link whose last shallower in-link @p node is. A
+     *  short row grows by each; a full one gives up its farthest pick kept by neither. An in-link
+     *  is taken only to be dropped for good. */
     void keep_reach_(std::size_t node, std::span<scored_node_t const> live, scored_node_t* selected,
                      std::size_t& count) noexcept {
         u8_t const depth_to_root = depth_to_root_(node), child_depth = child_depth_(depth_from_root_(node));
@@ -1671,9 +1672,14 @@ struct [[nodiscard]] nvme_reshard_plan {
             while (position != size && among[position].node_id != member) ++position;
             return position;
         };
+        // A pick the child rule has yet to check gives way untaken; the rule takes its in-link.
+        // The live way to the root never gives way; it fits beside the live children restored.
+        std::size_t first_unchecked = 0;
+        node_id_t way_to_root_id = node_id_unknown_k;
         auto releasable = [&](node_id_t member) noexcept {
+            if (member == way_to_root_id) return false;
             return child_depth == unknown_depth_k || depth_from_root_(member) != child_depth ||
-                   position_in(live.data(), live.size(), member) == live.size() ||
+                   position_in(live.data(), live.size(), member) >= first_unchecked ||
                    take_shallower_in_link_if_spare_(member);
         };
         // The kept links gather at the tail, ahead of which the farthest releasable pick gives way.
@@ -1693,23 +1699,30 @@ struct [[nodiscard]] nvme_reshard_plan {
             std::swap(selected[position], selected[tail - 1]);
             ++kept;
         };
-        if (child_depth != unknown_depth_k)
-            for (scored_node_t const member : live) {
-                if (depth_from_root_(member.node_id) != child_depth ||
-                    position_in(selected, count, member.node_id) != count)
-                    continue;
-                if (!take_shallower_in_link_if_spare_(member.node_id)) keep(member);
-            }
+        // The way to the root comes first, so it never keeps a link whose in-link the row gave up.
         if (depth_to_root != unknown_depth_k && depth_to_root != 0) {
             std::size_t standing = 0;
-            while (standing != count && depth_to_root_(selected[standing].node_id) >= depth_to_root) ++standing;
+            while (standing != count &&
+                   (position_in(live.data(), live.size(), selected[standing].node_id) == live.size() ||
+                    depth_to_root_(selected[standing].node_id) >= depth_to_root))
+                ++standing;
             scored_node_t way_to_root = standing != count ? selected[standing] : farthest_;
             for (std::size_t position = 0; position != live.size() && standing == count; ++position)
                 if (depth_to_root_(live[position].node_id) < depth_to_root &&
                     live[position].distance < way_to_root.distance)
                     way_to_root = live[position];
+            way_to_root_id = way_to_root.node_id;
             if (way_to_root.node_id != node_id_unknown_k) keep(way_to_root);
         }
+        if (child_depth != unknown_depth_k)
+            for (std::size_t position = 0; position != live.size(); ++position) {
+                first_unchecked = position + 1;
+                scored_node_t const member = live[position];
+                if (depth_from_root_(member.node_id) != child_depth ||
+                    position_in(selected, count, member.node_id) != count)
+                    continue;
+                if (!take_shallower_in_link_if_spare_(member.node_id)) keep(member);
+            }
     }
 
 #pragma endregion Reach

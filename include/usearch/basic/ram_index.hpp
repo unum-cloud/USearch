@@ -4872,10 +4872,12 @@ struct ram_index {
 
     /**
      *  @brief Puts back what @p selected dropped of the @p live neighbors that reachability needs:
-     *      a neighbor whose last shallower in-link @p node_id is, and, when no pick stands one
-     *      depth to root closer to node zero, the node's nearest live neighbor that does. A list
+     *      when no pick stands one depth to root closer to node zero, the node's nearest live
+     *      neighbor that does, then a neighbor whose last shallower in-link @p node_id is. A list
      *      short of @p connectivity grows by each; a full one gives up its farthest pick that is
-     *      kept by neither, a live neighbor only once another shallower in-link keeps it.
+     *      kept by neither, a live neighbor only once another shallower in-link keeps it. An
+     *      in-link is taken only to be dropped for good, so a round that changes no list takes
+     *      none and repeats alike.
      *
      *  By induction over the depths every node reached both ways stays so throughout the merge: a
      *  node at a depth keeps one in-link from the depth before, and one out-link to a lower depth
@@ -4893,9 +4895,14 @@ struct ram_index {
             while (position != among.size() && among[position].node_id != member) ++position;
             return position;
         };
+        // A pick the child rule has yet to check gives way untaken; the rule takes its in-link.
+        // The live way to the root never gives way; it fits beside the live children restored.
+        std::size_t first_unchecked = 0;
+        node_id_t way_to_root_id = missing_k;
         auto releasable = [&](node_id_t member) noexcept {
+            if (member == way_to_root_id) return false;
             return child_depth == unknown_depth_k || health.depth_from_root(member) != child_depth ||
-                   position_in(live, member) == live.size() || health.take_shallower_in_link_if_spare(member);
+                   position_in(live, member) >= first_unchecked || health.take_shallower_in_link_if_spare(member);
         };
         // Kept members gather at the tail, ahead of which the farthest releasable pick gives way.
         std::size_t kept = 0;
@@ -4916,17 +4923,11 @@ struct ram_index {
             std::swap(selected[position], selected[tail - 1]);
             ++kept;
         };
-        if (child_depth != unknown_depth_k)
-            for (std::size_t position = 0; position != live.size(); ++position) {
-                scored_node_t const member = live[position];
-                if (health.depth_from_root(member.node_id) != child_depth ||
-                    position_in(selected, member.node_id) != selected.size())
-                    continue;
-                if (!health.take_shallower_in_link_if_spare(member.node_id)) keep(member);
-            }
+        // The way to the root comes first, so it never keeps a link whose in-link the list gave up.
         if (depth_to_root != unknown_depth_k && depth_to_root != 0) {
             std::size_t standing = 0;
-            while (standing != selected.size() && health.depth_to_root(selected[standing].node_id) >= depth_to_root)
+            while (standing != selected.size() && (position_in(live, selected[standing].node_id) == live.size() ||
+                                                   health.depth_to_root(selected[standing].node_id) >= depth_to_root))
                 ++standing;
             scored_node_t way_to_root = standing != selected.size()
                                             ? selected[standing]
@@ -4935,8 +4936,18 @@ struct ram_index {
                 if (health.depth_to_root(live[position].node_id) < depth_to_root &&
                     live[position].distance < way_to_root.distance)
                     way_to_root = live[position];
+            way_to_root_id = way_to_root.node_id;
             if (way_to_root.node_id != missing_k) keep(way_to_root);
         }
+        if (child_depth != unknown_depth_k)
+            for (std::size_t position = 0; position != live.size(); ++position) {
+                first_unchecked = position + 1;
+                scored_node_t const member = live[position];
+                if (health.depth_from_root(member.node_id) != child_depth ||
+                    position_in(selected, member.node_id) != selected.size())
+                    continue;
+                if (!health.take_shallower_in_link_if_spare(member.node_id)) keep(member);
+            }
     }
 
     /** Adds @p node_id 's current neighbor list to the candidates a restitch picks from, so the

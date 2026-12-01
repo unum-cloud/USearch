@@ -338,6 +338,36 @@ static void test_ram_index_audit_components(make_index_type_ const& make_index, 
             expect_true(succeeded(finish_status) && reachability.depth_from_root == deepest);
         }
     }
+
+    // A full row of a mate and its only way to the root keeps that way when a child whose only
+    // shallower in-link the row holds comes back: the mate gives way instead.
+    links_t ways(entries);
+    ways[at(0)] = {at(1), at(2), at(3)};
+    ways[at(1)] = {at(4), at(2)};
+    ways[at(2)] = {at(0)};
+    ways[at(3)] = {at(0)};
+    ways[at(4)] = {at(1)};
+    {
+        std::unique_ptr<index_type_> const index = ram_index_of_links<index_type_>(make_index, ledger, ways, seed);
+        expect_true(index != nullptr);
+        if (index) {
+            auto plan = ram_index_audit(*index, ram_tasks_order_t::first_to_last_k);
+            expect_true(plan.depth_to_root(at(1)) == 2 && plan.depth_to_root(at(2)) == 1 &&
+                        plan.depth_to_root(at(4)) == 3 && plan.depth_from_root(at(4)) == 2);
+            typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+            expect_true(succeeded(context.reserve_neighbors(2)));
+            auto& live = context.refined_neighbors;
+            auto& selected = context.selected_neighbors;
+            expect_true(!nk::failed(live.resize({2})) && !nk::failed(selected.resize({2})));
+            live[0] = scored_node_t {at(4), 0.5f}, live[1] = scored_node_t {at(2), 0.9f};
+            selected[0] = scored_node_t {at(3), 0.3f}, selected[1] = scored_node_t {at(2), 0.9f};
+            keep_reach_(at(1), live, selected, 2, plan);
+            bool holds_way = false, holds_child = false;
+            for (std::size_t position = 0; position != selected.size(); ++position)
+                holds_way |= selected[position].node_id == at(2), holds_child |= selected[position].node_id == at(4);
+            expect_true(selected.size() == 2 && holds_way && holds_child);
+        }
+    }
     expect_equal(ledger.live_bytes, 0);
 }
 

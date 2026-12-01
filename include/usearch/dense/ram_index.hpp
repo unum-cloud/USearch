@@ -725,6 +725,89 @@ nk::matrix_view<scalar_type_> import_staged_rows(rows_view_t source, std::size_t
         nk::vector_span<f32_t> {reinterpret_cast<f32_t*>(staged), columns});
 }
 
+/**
+ *  @brief Puts back what @p selected dropped of the @p live members of @p node_id 's row that the
+ *      reachability @p health measured needs, the row holding at most @p connectivity links.
+ *
+ *  That is, when no pick stands one depth to root closer to a landmark, the row's nearest live
+ *  member that does, then a member whose last shallower in-link @p node_id is. A short row grows
+ *  by each; a full one gives up its farthest pick that is kept by neither, a live member only once
+ *  another shallower in-link keeps it. An in-link is taken only to be dropped for good, so a round
+ *  that changes no row takes none and repeats alike.
+ *
+ *  By induction over the depths every row reached both ways stays so throughout the merge: a row
+ *  at a depth keeps one in-link from the depth before, and one out-link to a lower reverse depth,
+ *  and the landmarks at depth zero never move.
+ */
+template <typename selection_type_, typename health_type_>
+void keep_reach_(node_id_t node_id, selection_type_ const& live, selection_type_& selected, std::size_t connectivity,
+                 health_type_& health) noexcept {
+    constexpr u8_t unknown_depth_k = health_type_::unknown_depth_k;
+    u8_t const depth = health.depth_from_root(node_id), depth_to_root = health.depth_to_root(node_id);
+    // The saturated depth counts no shallower in-links, so its children are never released.
+    u8_t const child_depth = depth < unknown_depth_k - 1 ? static_cast<u8_t>(depth + 1) : unknown_depth_k;
+    auto position_in = [&](selection_type_ const& among, node_id_t member) noexcept {
+        std::size_t position = 0;
+        while (position != among.size() && among[position].node_id != member) ++position;
+        return position;
+    };
+    // A pick the child rule has yet to check gives way untaken; the rule takes its in-link.
+    // The live way to the root never gives way; it fits beside the live children restored.
+    std::size_t first_unchecked = 0;
+    node_id_t way_to_root_id = node_id_unknown_k;
+    auto releasable = [&](node_id_t member) noexcept {
+        if (member == way_to_root_id) return false;
+        return child_depth == unknown_depth_k || health.depth_from_root(member) != child_depth ||
+               position_in(live, member) >= first_unchecked || health.take_shallower_in_link_if_spare(member);
+    };
+    // The kept members gather at the tail, ahead of which the farthest releasable pick gives way.
+    std::size_t kept = 0;
+    auto keep = [&](scored_node_t member) noexcept {
+        // A member the selection holds stays where it ranks; moving it would unsort the picks the
+        // farthest of which give way.
+        if (position_in(selected, member.node_id) != selected.size()) return;
+        if (selected.size() < connectivity) {
+            [[maybe_unused]] nk::status_t const grown = selected.resize({selected.size() + 1});
+            selected[selected.size() - 1] = member;
+            ++kept;
+            return;
+        }
+        std::size_t const tail = selected.size() - kept;
+        std::size_t position = tail;
+        while (position && !releasable(selected[position - 1].node_id)) --position;
+        if (!position--) return;
+        selected[position] = member;
+        std::swap(selected[position], selected[tail - 1]);
+        ++kept;
+    };
+    // The way to the root comes first, so it never keeps a link whose in-link the row gave up.
+    if (depth_to_root != unknown_depth_k && depth_to_root != 0) {
+        std::size_t standing = 0;
+        while (standing != selected.size() && (position_in(live, selected[standing].node_id) == live.size() ||
+                                               health.depth_to_root(selected[standing].node_id) >= depth_to_root))
+            ++standing;
+        scored_node_t way_to_root = standing != selected.size()
+                                        ? selected[standing]
+                                        : scored_node_t {node_id_unknown_k,
+                                                         std::numeric_limits<distance_t>::infinity()};
+        for (std::size_t position = 0; position != live.size() && standing == selected.size(); ++position)
+            if (health.depth_to_root(live[position].node_id) < depth_to_root &&
+                live[position].distance < way_to_root.distance)
+                way_to_root = live[position];
+        way_to_root_id = way_to_root.node_id;
+        if (way_to_root.node_id != node_id_unknown_k) keep(way_to_root);
+    }
+    if (child_depth != unknown_depth_k)
+        for (std::size_t position = 0; position != live.size(); ++position) {
+            first_unchecked = position + 1;
+            scored_node_t const member = live[position];
+            if (health.depth_from_root(member.node_id) != child_depth ||
+                position_in(selected, member.node_id) != selected.size())
+                continue;
+            if (!health.take_shallower_in_link_if_spare(member.node_id)) keep(member);
+        }
+}
+
 /** Per-thread traversal scratch: candidate queues, visited set, neighbor selection buffers and
  *  the running telemetry counters - one instance per scanning thread. */
 template <                                                    //
@@ -3389,7 +3472,7 @@ struct ram_index {
                     if (!listed) results.insert(scored_node_t {candidate}, results.size() + 1);
                 }
                 selecting += index_->select_diverse_via_quads(results, node_id, connectivity, selected, context);
-                index_->keep_reach_(node_id, live, selected, health);
+                keep_reach_(node_id, live, selected, index_->connectivity(), health);
                 std::size_t kept = 0;
                 for (std::size_t rank = 0; rank != selected.size(); ++rank)
                     for (node_id_t const link : live_ids) kept += link == selected[rank].node_id;
@@ -5799,78 +5882,6 @@ struct ram_index {
             node_id_t const member = row.load_slot(slot);
             if (member == node_id_unknown_k) return;
             callback(member);
-        }
-    }
-
-    /**
-     *  @brief Puts back what @p selected dropped of the @p live members that reachability needs.
-     *
-     *  That is a member whose last shallower in-link @p node_id is, and, when no pick stands one
-     *  depth to root closer to a landmark, the row's nearest live member that does. A short row
-     *  grows by each; a full one gives up its farthest pick that is kept by neither, a live member
-     *  only once another shallower in-link keeps it.
-     *
-     *  By induction over the depths every row reached both ways stays so throughout the merge: a
-     *  row at a depth keeps one in-link from the depth before, and one out-link to a lower reverse
-     *  depth, and the landmarks at depth zero never move.
-     */
-    void keep_reach_(node_id_t node_id, selection_t const& live, selection_t& selected,
-                     health_plan_t& health) noexcept {
-        constexpr u8_t unknown_depth_k = health_plan_t::unknown_depth_k;
-        u8_t const depth = health.depth_from_root(node_id), depth_to_root = health.depth_to_root(node_id);
-        // The saturated depth counts no shallower in-links, so its children are never released.
-        u8_t const child_depth = depth < unknown_depth_k - 1 ? static_cast<u8_t>(depth + 1) : unknown_depth_k;
-        auto position_in = [&](selection_t const& among, node_id_t member) noexcept {
-            std::size_t position = 0;
-            while (position != among.size() && among[position].node_id != member) ++position;
-            return position;
-        };
-        auto releasable = [&](node_id_t member) noexcept {
-            return child_depth == unknown_depth_k || health.depth_from_root(member) != child_depth ||
-                   position_in(live, member) == live.size() || health.take_shallower_in_link_if_spare(member);
-        };
-        // The kept members gather at the tail, ahead of which the farthest releasable
-        // pick gives way.
-        std::size_t kept = 0;
-        auto keep = [&](scored_node_t member) noexcept {
-            // A member the selection holds stays where it ranks; moving it would unsort the picks
-            // the farthest of which give way.
-            if (position_in(selected, member.node_id) != selected.size()) return;
-            if (selected.size() < connectivity()) {
-                [[maybe_unused]] nk::status_t const grown = selected.resize({selected.size() + 1});
-                selected[selected.size() - 1] = member;
-                ++kept;
-                return;
-            }
-            std::size_t const tail = selected.size() - kept;
-            std::size_t position = tail;
-            while (position && !releasable(selected[position - 1].node_id)) --position;
-            if (!position--) return;
-            selected[position] = member;
-            std::swap(selected[position], selected[tail - 1]);
-            ++kept;
-        };
-        if (child_depth != unknown_depth_k)
-            for (std::size_t position = 0; position != live.size(); ++position) {
-                scored_node_t const member = live[position];
-                if (health.depth_from_root(member.node_id) != child_depth ||
-                    position_in(selected, member.node_id) != selected.size())
-                    continue;
-                if (!health.take_shallower_in_link_if_spare(member.node_id)) keep(member);
-            }
-        if (depth_to_root != unknown_depth_k && depth_to_root != 0) {
-            std::size_t standing = 0;
-            while (standing != selected.size() && health.depth_to_root(selected[standing].node_id) >= depth_to_root)
-                ++standing;
-            scored_node_t way_to_root = standing != selected.size()
-                                            ? selected[standing]
-                                            : scored_node_t {node_id_unknown_k,
-                                                             std::numeric_limits<distance_t>::infinity()};
-            for (std::size_t position = 0; position != live.size() && standing == selected.size(); ++position)
-                if (health.depth_to_root(live[position].node_id) < depth_to_root &&
-                    live[position].distance < way_to_root.distance)
-                    way_to_root = live[position];
-            if (way_to_root.node_id != node_id_unknown_k) keep(way_to_root);
         }
     }
 

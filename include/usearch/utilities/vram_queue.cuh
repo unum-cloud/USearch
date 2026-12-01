@@ -1264,10 +1264,11 @@ __device__ __forceinline__ vram_scored_node<u32_t> vram_reduce_least(vram_scored
  *      reachability needs, exactly as RAM's @c keep_reach_ does, on one lane.
  *
  *  Picks and live links are cache positions, the live links leading them, @p candidate_ids naming
- *  each position's node and @p candidate_distances its distance. Kept back are a live member whose
- *  last shallower in-link @p node_id is and, when no pick stands closer to the root, the nearest
- *  live member that does. A short row grows by each; a full one gives up its farthest pick that is
- *  kept by neither, a live member only once another shallower in-link keeps it.
+ *  each position's node and @p candidate_distances its distance. Kept back are, when no pick stands
+ *  closer to the root, the nearest live member that does, then a live member whose last shallower
+ *  in-link @p node_id is. A short row grows by each; a full one gives up its farthest pick that is
+ *  kept by neither, a live member only once another shallower in-link keeps it. An in-link is taken
+ *  only to be dropped for good, so a round that changes no row takes none and repeats alike.
  *
  *  @return The selected count.
  */
@@ -1289,9 +1290,13 @@ __device__ __forceinline__ u32_t vram_keep_reach(vram_health_t const& health, u3
         while (at != selected_count && selected[at] != position) ++at;
         return at;
     };
+    // A pick the child rule has yet to check gives way untaken; the rule takes its in-link.
+    // The live way to the root never gives way; it fits beside the live children restored.
+    u32_t first_unchecked = 0, way_to_root = (std::numeric_limits<u32_t>::max)();
     auto releasable = [&](u32_t position) noexcept {
+        if (position == way_to_root) return false;
         u32_t const member = candidate_ids[position];
-        return child == vram_unknown_depth_k || depth_from_root(member) != child || position >= live_count ||
+        return child == vram_unknown_depth_k || depth_from_root(member) != child || position >= first_unchecked ||
                vram_take_if_spare<warp_type_>(health.shallower_in_links[member]);
     };
     // The kept members gather at the tail, ahead of which the farthest releasable pick gives way.
@@ -1311,17 +1316,13 @@ __device__ __forceinline__ u32_t vram_keep_reach(vram_health_t const& health, u3
         selected[tail - 1] = position;
         ++kept;
     };
-    if (child != vram_unknown_depth_k)
-        for (u32_t position = 0; position != live_count; ++position) {
-            u32_t const member = candidate_ids[position];
-            if (depth_from_root(member) != child || selected_at(position) != selected_count) continue;
-            if (!vram_take_if_spare<warp_type_>(health.shallower_in_links[member])) keep(position);
-        }
+    // The way to the root comes first, so it never keeps a link whose in-link the row gave up.
     if (own_depth_to_root != vram_unknown_depth_k && own_depth_to_root != 0) {
         u32_t standing = 0;
-        while (standing != selected_count && depth_to_root(candidate_ids[selected[standing]]) >= own_depth_to_root)
+        while (standing != selected_count && (selected[standing] >= live_count ||
+                                              depth_to_root(candidate_ids[selected[standing]]) >= own_depth_to_root))
             ++standing;
-        u32_t way_to_root = standing != selected_count ? selected[standing] : (std::numeric_limits<u32_t>::max)();
+        if (standing != selected_count) way_to_root = selected[standing];
         f32_t way_distance = standing != selected_count ? candidate_distances[way_to_root]
                                                         : std::numeric_limits<f32_t>::infinity();
         for (u32_t position = 0; position != live_count && standing == selected_count; ++position)
@@ -1330,6 +1331,13 @@ __device__ __forceinline__ u32_t vram_keep_reach(vram_health_t const& health, u3
                 way_to_root = position, way_distance = candidate_distances[position];
         if (way_to_root != (std::numeric_limits<u32_t>::max)()) keep(way_to_root);
     }
+    if (child != vram_unknown_depth_k)
+        for (u32_t position = 0; position != live_count; ++position) {
+            first_unchecked = position + 1;
+            u32_t const member = candidate_ids[position];
+            if (depth_from_root(member) != child || selected_at(position) != selected_count) continue;
+            if (!vram_take_if_spare<warp_type_>(health.shallower_in_links[member])) keep(position);
+        }
     return selected_count;
 }
 
