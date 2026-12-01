@@ -780,7 +780,12 @@ void test_dense_vram_indexes_cursor(u64_t seed, typename indexes_type_::executor
     auto const [before, before_status] = cursor.pull(indexes, to_writable_span(read_keys), nullptr, nullptr);
     expect_true(succeeded(before_status) && before == read_keys.size());
     expect_equal(indexes.clear(), status_code_t::success_k);
-    auto const [after, after_status] = cursor.pull(indexes, to_writable_span(read_keys), nullptr, nullptr);
+    // Gathering links past the clear still answers contended, never a lookup's failure.
+    growing_arena<forkunion_allocator_t> arena {forkunion_allocator_t {no_memory_domain_k}};
+    typename cursor_t::links_allocator_t const links_allocator {arena};
+    typename cursor_t::links_keys_t links {links_allocator};
+    typename cursor_t::links_offsets_t offsets {links_allocator};
+    auto const [after, after_status] = cursor.pull(indexes, to_writable_span(read_keys), &links, &offsets);
     expect_true(after_status == status_code_t::contended_k && after == 0);
 }
 

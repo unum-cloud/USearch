@@ -3580,30 +3580,31 @@ struct ram_indexes_cursor {
         };
         std::size_t written = 0;
         shard_node_t entry;
+        // A window can empty a shard mid-walk, so a failure past one is that window.
+        auto const refused = [&](status_t status) noexcept -> expected<std::size_t> {
+            if (indexes.still_valid(epoch_)) return {written, status};
+            return {0, {status_code_t::contended_k, "A window moved the cursor's shard"}};
+        };
         while (written != keys.size() && walk_.next(entry, shard_cursors_.size(), enter)) {
             shard_cursor_t& cursor = shard_cursors_[entry.shard];
             index_t const& shard = indexes.shard(entry.shard);
-            if (status_t const sought = cursor.seek(entry.node); failed(sought)) {
-                // A window since the open voids every entry this pull wrote, as at the tail.
-                if (!indexes.still_valid(epoch_)) return {0, status_code_t::contended_k};
-                return {written, sought};
-            }
+            if (status_t const sought = cursor.seek(entry.node); failed(sought)) return refused(sought);
             std::span<node_id_t const> const neighbors = cursor.neighbors();
             if (links_keys && (failed(links_keys->reserve(links_keys->size() + neighbors.size())) ||
                                failed(links_offsets->reserve(links_offsets->size() + 1))))
-                return {written, status_code_t::out_of_memory_k};
+                return refused(status_code_t::out_of_memory_k);
             for (node_id_t const neighbor : neighbors) {
                 // Breadth-first never refreshes, so the bits span the shard cursors' snapshots.
                 if (walk_.breadth_first() && neighbor < cursor.visible_count())
                     if (status_t const visited = walk_.visit(entry.shard, neighbor); failed(visited))
-                        return {written, visited};
+                        return refused(visited);
                 if (!links_keys) continue;
                 auto const [linked, linked_status] = shard.key_of(neighbor);
                 if (succeeded(linked_status)) links_keys->push_back_reserved(linked);
             }
             if (links_keys) links_offsets->push_back_reserved(links_keys->size());
             auto const [key, key_status] = shard.key_of(entry.node);
-            if (failed(key_status)) return {written, key_status};
+            if (failed(key_status)) return refused(key_status);
             keys[written++] = key;
         }
         // Retired shards keep their records, so a pull that ran past a window read nothing freed.

@@ -2274,17 +2274,22 @@ void expect_reshard_gather(handle<verbs_type_>& index, typename verbs_type_::val
 template <typename verbs_type_>
 void expect_cleared(handle<verbs_type_>& index, typename verbs_type_::values_t inputs) {
     usearch_traversal_stats_t stats {};
-    if (!describe(index).size) expect_success(insert_entries(index, inputs, 1, 0, cell_batch_k, 0, stats));
+    if (describe(index).size < 2) expect_success(insert_entries(index, inputs, 2, 0, cell_batch_k, 0, stats));
     usearch_outcome_t outcome {};
     typename verbs_type_::cursor_t cursor = nullptr;
     verbs_type_::cursor_init(index.get(), index.executor(), {}, &cursor, &outcome);
     expect_success(outcome);
+    if (!expect_true(cursor != nullptr)) return;
+    // The first pull stages a block, so the next reads an emptied table from it after the clear.
+    usearch_keys_view_t keys {};
+    std::size_t written = 0;
+    verbs_type_::cursor_next(index.get(), index.executor(), index.arena(), cursor, 1, &keys, nullptr, &written,
+                             &outcome);
+    expect_success(outcome);
+    expect_true(written == 1);
     verbs_type_::clear(index.get(), index.executor(), &outcome);
     expect_success(outcome);
     expect_true(describe(index).size == 0);
-    if (!cursor) return void(expect_true(false));
-    usearch_keys_view_t keys {};
-    std::size_t written = 0;
     verbs_type_::cursor_next(index.get(), index.executor(), index.arena(), cursor, cell_batch_k, &keys, nullptr,
                              &written, &outcome);
     verbs_type_::cursor_free(cursor);

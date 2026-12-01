@@ -1416,20 +1416,21 @@ struct vram_apple_indexes_cursor {
                                links_offsets_t* links_offsets) noexcept {
         std::size_t written = 0;
         shard_node_t entry;
+        // A window can empty a shard under a staged block, so a failure past one is that window.
+        auto const refused = [&](status_t status) noexcept -> expected<std::size_t> {
+            if (indexes.still_valid(epoch_)) return {written, status};
+            return {0, {status_code_t::contended_k, "A window moved the cursor's shard"}};
+        };
         while (written != keys.size() && next_(indexes, entry)) {
             shard_cursor_t& cursor = shard_cursors_[entry.shard];
             index_t const& shard = shard_(indexes, entry.shard);
-            if (status_t const sought = cursor.seek(shard, entry.node); failed(sought))
-                return indexes.still_valid(epoch_)
-                           ? expected<std::size_t> {written, sought}
-                           : expected<std::size_t> {0,
-                                                    {status_code_t::contended_k, "A window moved the cursor's shard"}};
+            if (status_t const sought = cursor.seek(shard, entry.node); failed(sought)) return refused(sought);
             std::span<node_id_t const> const neighbors = cursor.neighbors();
             if (links_keys && (failed(links_keys->reserve(links_keys->size() + neighbors.size())) ||
                                failed(links_offsets->reserve(links_offsets->size() + 1))))
-                return {written, status_code_t::out_of_memory_k};
+                return refused(status_code_t::out_of_memory_k);
             if (status_t const visited = visit_links_(entry, neighbors, cursor.visible_count()); failed(visited))
-                return {written, visited};
+                return refused(visited);
             for (node_id_t const neighbor : neighbors) {
                 // Rows come raw: a self-loop links nowhere, and sentinels fail the key lookup.
                 if (neighbor == entry.node || !links_keys) continue;
@@ -1438,7 +1439,7 @@ struct vram_apple_indexes_cursor {
             }
             if (links_keys) links_offsets->push_back_reserved(links_keys->size());
             auto const [key, key_status] = shard.key_of(entry.node);
-            if (failed(key_status)) return {written, key_status};
+            if (failed(key_status)) return refused(key_status);
             keys[written++] = key;
         }
         // Retired shards keep their storage, so a pull that ran past a window read nothing freed.
