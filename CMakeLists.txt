@@ -27,6 +27,7 @@ option(USEARCH_INSTALL "Install CMake targets" OFF)
 option(USEARCH_USE_OPENMP "Use OpenMP for a thread pool" OFF)
 option(USEARCH_USE_NUMKONG "Use NumKong hardware-accelerated metrics" OFF)
 option(USEARCH_USE_JEMALLOC "Use JeMalloc for faster memory allocations" OFF)
+option(USEARCH_USE_MALLOC_ALLOCATOR "Use aligned_alloc/free in page_allocator_t instead of mmap/munmap" OFF)
 
 option(USEARCH_BUILD_TEST_CPP "Compile a native unit test in C++" ${USEARCH_IS_MAIN_PROJECT})
 option(USEARCH_BUILD_BENCH_CPP "Compile a native benchmark in C++" ${USEARCH_IS_MAIN_PROJECT})
@@ -129,6 +130,9 @@ target_compile_definitions(${USEARCH_TARGET_NAME} INTERFACE "USEARCH_USE_OPENMP=
 
 # Supplementary compilation settings affecting "index_plugins.hpp"
 target_compile_definitions(${USEARCH_TARGET_NAME} INTERFACE "USEARCH_USE_NUMKONG=$<BOOL:${USEARCH_USE_NUMKONG}>")
+target_compile_definitions(
+    ${USEARCH_TARGET_NAME} INTERFACE "USEARCH_USE_MALLOC_ALLOCATOR=$<BOOL:${USEARCH_USE_MALLOC_ALLOCATOR}>"
+)
 
 # Define which types can be compiled
 target_compile_definitions(
@@ -386,6 +390,9 @@ function (setup_target TARGET_NAME)
 
     # Supplementary compilation settings affecting "index_plugins.hpp"
     target_compile_definitions(${TARGET_NAME} PRIVATE "USEARCH_USE_NUMKONG=$<BOOL:${USEARCH_USE_NUMKONG}>")
+    target_compile_definitions(
+        ${TARGET_NAME} PRIVATE "USEARCH_USE_MALLOC_ALLOCATOR=$<BOOL:${USEARCH_USE_MALLOC_ALLOCATOR}>"
+    )
 
     # Link NumKong: the `nk_shared` target from `add_subdirectory(numkong)` carries its own include paths, compile
     # definitions (NK_DYNAMIC_DISPATCH, NK_TARGET_*), and ISA probes.

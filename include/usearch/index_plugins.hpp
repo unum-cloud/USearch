@@ -27,6 +27,10 @@
 #define USEARCH_USE_NUMKONG 0
 #endif
 
+#if !defined(USEARCH_USE_MALLOC_ALLOCATOR)
+#define USEARCH_USE_MALLOC_ALLOCATOR 0
+#endif
+
 #if USEARCH_USE_NUMKONG
 // Propagate the `f16` settings
 #if defined(USEARCH_CAN_COMPILE_FP16) || defined(USEARCH_CAN_COMPILE_FLOAT16)
@@ -1627,6 +1631,8 @@ class page_allocator_t {
         count_bytes = rounded_bytes.value;
 #if defined(USEARCH_DEFINED_WINDOWS)
         return (byte_t*)(::VirtualAlloc(NULL, count_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+#elif USEARCH_USE_MALLOC_ALLOCATOR
+        return (byte_t*)aligned_alloc(page_size(), count_bytes);
 #else
         auto* result = mmap(NULL, count_bytes, PROT_WRITE | PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         return (result == MAP_FAILED) ? nullptr : (byte_t*)result;
@@ -1636,6 +1642,9 @@ class page_allocator_t {
     void deallocate(byte_t* page_pointer, std::size_t count_bytes) const noexcept {
 #if defined(USEARCH_DEFINED_WINDOWS)
         ::VirtualFree(page_pointer, 0, MEM_RELEASE);
+#elif USEARCH_USE_MALLOC_ALLOCATOR
+        (void)count_bytes;
+        free(page_pointer);
 #else
         checked_size_result_t rounded_bytes = checked_round_up(count_bytes, page_size());
         if (!rounded_bytes)
