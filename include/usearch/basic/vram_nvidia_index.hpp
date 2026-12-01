@@ -562,6 +562,12 @@ struct vram_ragged_graph {
     /** Whether the kits carve shared memory for every warp of a launch. */
     inline static constexpr bool warp_scratch_k = requires(kits_type_& kits) { kits.warp_scratch_bytes_(); };
 
+    /** Whether the kits' warps keep scratch to themselves for scoring values up to the longest a
+     *  launch meets against the longest stored, as the transports' do. */
+    inline static constexpr bool scratching_k = requires(kits_type_ const& kits, score_role_t role, std::size_t bytes) {
+        kits.canonical_scratch_bytes_(role, bytes, bytes);
+    };
+
     /** Pins the index to the storage allocator's device, its kits scoring under @p kernel where
      *  they cover several metrics, and keeps its host keys and key map on @p keys_allocator; the
      *  first @c reserve freezes the rest. */
@@ -1107,7 +1113,7 @@ struct vram_ragged_graph {
         if (failed(launched)) return refuse(launched);
 
         tape_bytes_ += batch_bytes;
-        longest_value_ = longest;
+        fu::standard_atomic_ref<std::size_t>(longest_value_).store(longest, std::memory_order_relaxed);
         span_bytes_ = span_bytes;
         if (status_t const drained = context.wait(); failed(drained)) return {{}, fail_(drained)};
 
@@ -1182,12 +1188,12 @@ struct vram_ragged_graph {
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
         // A search past every rung or past a 32-bit slice refuses before carving anything.
-        if (rung == kits_type_::canonical_rungs_count_k ||
-            !search_fits_(config, span_bytes, canonical_scratch_bytes_(score_role_t::search_k, longest)))
+        u32_t const canonical_scratch_bytes = canonical_scratch_bytes_(score_role_t::search_k, longest);
+        if (rung == kits_type_::canonical_rungs_count_k || !search_fits_(config, span_bytes, canonical_scratch_bytes))
             return 0;
-        walk_launch_t searching = walk_launch_(
-            rung, static_cast<u32_t>(span_bytes), canonical_scratch_bytes_(score_role_t::search_k, longest),
-            scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k, queries_count, config);
+        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), canonical_scratch_bytes,
+                                               scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k,
+                                               queries_count, config);
         // A scan reserves for the most ranges any watermark splits its nodes into.
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count,
                                                            (std::numeric_limits<std::size_t>::max)(), config.count)
@@ -1258,8 +1264,9 @@ struct vram_ragged_graph {
         // A scan keeps no candidates past its matches and seeds nothing.
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
-        if (!search_fits_(config, span_bytes, canonical_scratch_bytes_(score_role_t::search_k, longest)))
-            return {{}, status_code_t::overflow_k};
+        // An insert raising the stored longest from here on publishes nodes past this walk's reach.
+        u32_t const canonical_scratch_bytes = canonical_scratch_bytes_(score_role_t::search_k, longest);
+        if (!search_fits_(config, span_bytes, canonical_scratch_bytes)) return {{}, status_code_t::overflow_k};
         vram_kernel_t const kernel = scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k;
 
         // The staging holds the queries' bytes from a word boundary, their offsets, the outputs,
@@ -1267,8 +1274,7 @@ struct vram_ragged_graph {
         // their finished counts follow.
         std::size_t const batch_bytes = queries.offsets[queries_count] - queries.offsets[0];
         std::size_t const results_count = queries_count * config.count;
-        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes),
-                                               canonical_scratch_bytes_(score_role_t::search_k, longest), kernel,
+        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), canonical_scratch_bytes, kernel,
                                                queries_count, config);
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count, visible, config.count) : 0;
         if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.fit);
@@ -3002,7 +3008,8 @@ struct vram_ragged_graph {
             if (malformed) return status_code_t::malformed_k;
             vram_ragged_graph& index = *std::exchange(index_, nullptr);
             index.tape_bytes_ = stored_offsets_[entries];
-            index.longest_value_ = max_of(index.longest_value_, longest_);
+            fu::standard_atomic_ref<std::size_t>(index.longest_value_)
+                .store(max_of(index.longest_value_, longest_), std::memory_order_relaxed);
             index.span_bytes_ = max_of(index.span_bytes_, span_bytes_);
             index.publish_keys_({base, static_cast<node_id_t>(base + entries)});
             fu::standard_atomic_ref<std::size_t>(index.last_visible_id_)
@@ -3549,11 +3556,17 @@ struct vram_ragged_graph {
                    (std::numeric_limits<u32_t>::max)() - 15;
     }
 
-    /** Bytes each warp scoring values of @p longest bytes at most for @p role keeps to itself: the
-     *  kits' own, or none where they score without such scratch. */
+    /** Bytes each warp scoring values of @p longest bytes at most for @p role against the stored
+     *  ones keeps to itself: the kits' own, saturating at 32 bits for the fit checks to refuse, or
+     *  none where they score without such scratch. An insert raises the longest stored value before
+     *  it publishes the nodes holding it. */
     u32_t canonical_scratch_bytes_(score_role_t role, std::size_t longest) const noexcept {
-        constexpr bool scratching = requires(kits_type_ const& kits) { kits.canonical_scratch_bytes_(role, longest); };
-        if constexpr (scratching) return static_cast<u32_t>(kits_.canonical_scratch_bytes_(role, longest));
+        if constexpr (scratching_k) {
+            std::size_t const stored =
+                fu::standard_atomic_ref<std::size_t const>(longest_value_).load(std::memory_order_relaxed);
+            return static_cast<u32_t>(min_of<std::size_t>(kits_.canonical_scratch_bytes_(role, longest, stored),
+                                                          (std::numeric_limits<u32_t>::max)()));
+        }
         else return 0;
     }
 
@@ -4483,7 +4496,8 @@ struct vram_ragged_graph {
             given.forget_();
         }
         reopen_sources();
-        tape_bytes_ = tape_bytes, longest_value_ = longest, span_bytes_ = span_bytes;
+        tape_bytes_ = tape_bytes, span_bytes_ = span_bytes;
+        fu::standard_atomic_ref<std::size_t>(longest_value_).store(longest, std::memory_order_relaxed);
         publish_keys_({static_cast<node_id_t>(base), static_cast<node_id_t>(entries)});
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(entries, std::memory_order_release);
         plan.rounds_.bind_(*this);

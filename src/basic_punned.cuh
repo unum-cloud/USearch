@@ -754,7 +754,7 @@ struct shapes_traits_t {
         return status;
     }
 
-    /** Refuses the kinds the build leaves out and the kinds and scalars no CPU variant serves. */
+    /** Refuses the kinds the build leaves out and the kinds and scalars no variant serves. */
     template <typename arguments_type_>
     static bool admits(geometry_t const& geometry, arguments_type_ const&, usearch_outcome_t* outcome) noexcept {
         if (token_of(geometry.metric).empty())
@@ -762,24 +762,6 @@ struct shapes_traits_t {
         if (!shapes_metric_compiled(geometry.metric))
             return propagate_error(usearch_status_unsupported_k, outcome,
                                    "This build's USEARCH_SHAPES_METRICS leaves the metric out");
-        if (!shapes_dtype_compiled(geometry.quantization))
-            return propagate_error(usearch_status_unsupported_k, outcome,
-                                   "This build's USEARCH_SHAPES_DTYPES leaves the width out");
-        return true;
-    }
-
-    /** Refuses the kinds the build leaves out and the kinds and scalars no device kit serves, for a
-     *  call placing on a device. */
-    template <typename arguments_type_>
-        requires requires(arguments_type_ const& arguments) { arguments.vram; }
-    static bool admits(geometry_t const& geometry, arguments_type_ const&, usearch_outcome_t* outcome) noexcept {
-        if (token_of(geometry.metric).empty())
-            return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown shapes metric");
-        if (!shapes_metric_compiled(geometry.metric))
-            return propagate_error(usearch_status_unsupported_k, outcome,
-                                   "This build's USEARCH_SHAPES_METRICS leaves the metric out");
-        if (geometry.metric != usearch_shapes_metric_chamfer_k && geometry.metric != usearch_shapes_metric_hausdorff_k)
-            return propagate_error(usearch_status_unsupported_k, outcome, "Only Chamfer and Hausdorff serve a GPU yet");
         if (!shapes_dtype_compiled(geometry.quantization))
             return propagate_error(usearch_status_unsupported_k, outcome,
                                    "This build's USEARCH_SHAPES_DTYPES leaves the width out");

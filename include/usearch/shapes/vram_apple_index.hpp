@@ -16,6 +16,7 @@
 
 #include <cstddef> // `std::size_t`
 
+#include <iterator>    // `std::size` - the kit's rungs
 #include <span>        // `std::span` - a batch's offsets and a reshard's sources and targets
 #include <type_traits> // `std::is_same_v` - the one scalar Apple GPUs score
 
@@ -47,6 +48,9 @@ inline constexpr char metal_shapes_metric_source_k[] = {
 
 #pragma region Face
 
+/** The kernel kind the one rung of the kit walks by: Chamfer's, which serves Hausdorff too. */
+inline constexpr u32_t metal_shapes_rungs_k[] = {nk_kernel_chamfers_packed_k};
+
 /** The kit hooks a shapes graph on Apple GPUs reads: Chamfer and Hausdorff between packs of
  *  @p scalar_ clouds, over node IDs of @p node_id_type_. Only f16 packs score; the face refuses
  *  others before any of these runs. */
@@ -57,6 +61,11 @@ struct vram_apple_kits {
      *  compile on too. */
     inline static constexpr std::size_t canonical_rungs_count_k = 1;
     inline static constexpr std::size_t build_rungs_count_k = canonical_rungs_count_k;
+
+    /** Whether a rung of the kit walks by @p kernel , which admits the metric naming it. */
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept {
+        return shapes_rung_walking(metal_shapes_rungs_k, kernel) != std::size(metal_shapes_rungs_k);
+    }
 
     inline static constexpr char metal_kit_name_k[] = "shapes::metal_f16_shapes_kit_t";
     inline static constexpr char const* metal_sources_k[] = {nk_shapes_source_metal_, metal_shapes_metric_source_k};

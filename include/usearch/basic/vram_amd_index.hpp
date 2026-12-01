@@ -534,6 +534,12 @@ struct vram_amd_ragged_graph {
     /** Whether the kits carve shared memory for every warp of a launch. */
     inline static constexpr bool warp_scratch_k = requires(kits_type_& kits) { kits.warp_scratch_bytes_(); };
 
+    /** Whether the kits' wavefronts keep scratch to themselves for scoring values up to the longest
+     *  a launch meets. */
+    inline static constexpr bool scratching_k = requires(kits_type_ const& kits, score_role_t role, std::size_t bytes) {
+        kits.canonical_scratch_bytes_(role, bytes);
+    };
+
     /** Pins the index to the storage allocator's device, its kits scoring under @p kernel where
      *  they cover several metrics, and keeps its host keys and key map on @p keys_allocator; the
      *  first @c reserve freezes the rest. */
@@ -3485,10 +3491,12 @@ struct vram_amd_ragged_graph {
     }
 
     /** Bytes each wavefront scoring values of @p longest bytes at most for @p role keeps to itself:
-     *  the kits' own, or none where they score without such scratch. */
+     *  the kits' own, saturating at 32 bits for the fit checks to refuse, or none where they score
+     *  without such scratch. */
     u32_t canonical_scratch_bytes_(score_role_t role, std::size_t longest) const noexcept {
-        constexpr bool scratching = requires(kits_type_ const& kits) { kits.canonical_scratch_bytes_(role, longest); };
-        if constexpr (scratching) return static_cast<u32_t>(kits_.canonical_scratch_bytes_(role, longest));
+        if constexpr (scratching_k)
+            return static_cast<u32_t>(min_of<std::size_t>(kits_.canonical_scratch_bytes_(role, longest),
+                                                          (std::numeric_limits<u32_t>::max)()));
         else return 0;
     }
 

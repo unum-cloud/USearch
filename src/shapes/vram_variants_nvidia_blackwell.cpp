@@ -2,28 +2,25 @@
  *  @file src/shapes/vram_variants_nvidia_blackwell.cpp
  *  @author Ash Vardanian
  *  @date October 21, 2026
- *  @brief The nvidia_blackwell shapes variants: f16 packs scored through packed f32x2 math, so
- *      their device unit compiles for "100f" alone.
+ *  @brief The nvidia_blackwell shapes variants: f16 Chamfer and Hausdorff scored through packed
+ *      f32x2 math, so their device unit compiles for "100f" alone.
  *
- *  Clang compiles it host-only, where it defines the faces' members reading the kits and names the
- *  f16 fatbin, linked in beside it; NVCC compiles @c vram_kernels_nvidia_f16.cu device-only into
- *  that fatbin. f32 packs keep the Ampere floor's kit, and a monoversioned build compiles its one
- *  class through @c vram_variants_nvidia.cpp instead.
+ *  Clang compiles it host-only, where its tables instantiate the faces of the kept kinds and name
+ *  the f16 fatbin, linked in beside it; NVCC compiles @c vram_kernels_nvidia_f16.cu device-only
+ *  into that fatbin. f32 packs and the transports keep the Ampere floor's kits, and a monoversioned
+ *  build compiles its one class through @c vram_variants_nvidia.cpp instead.
  */
 #include "shapes_specializations.cuh"
 #include "usearch/shapes/vram_nvidia_metric.cuh"
 
 extern "C" util::byte_t const shapes_nvidia_blackwell_f16_bundle_start[], shapes_nvidia_blackwell_f16_bundle_end[];
 template <>
-util::bytes_view_t shapes_nvidia_fatbin<gpu_class_t::nvidia_blackwell_k, nk_f16_k>::bytes() noexcept {
+util::bytes_view_t
+shapes_nvidia_fatbin<gpu_class_t::nvidia_blackwell_k, nk_f16_k, nk_kernel_chamfers_packed_k>::bytes() noexcept {
     return {
         shapes_nvidia_blackwell_f16_bundle_start,
         static_cast<std::size_t>(shapes_nvidia_blackwell_f16_bundle_end - shapes_nvidia_blackwell_f16_bundle_start)};
 }
-template struct us::shapes::vram_nvidia_index<shapes_vram_kit<nk::f16_t, gpu_class_t::nvidia_blackwell_k>, util::u32_t,
-                                              shapes_nvidia_fatbin<gpu_class_t::nvidia_blackwell_k, nk_f16_k>>;
-template struct us::shapes::vram_nvidia_kits<shapes_vram_kit<nk::f16_t, gpu_class_t::nvidia_blackwell_k>, util::u32_t,
-                                             shapes_nvidia_fatbin<gpu_class_t::nvidia_blackwell_k, nk_f16_k>>;
 
 template struct basic_class_tables<shapes_traits_t, vendored_residency_t::vram_nvidia_k,
                                    gpu_class_t::nvidia_blackwell_k>;

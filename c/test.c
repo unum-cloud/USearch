@@ -3289,13 +3289,17 @@ void test_shapes_saves_and_loads_a_file(void) {
     expect_(usearch_executor_free(executor) == usearch_status_success_k);
 }
 
-/** A GPU shapes index takes Chamfer and Hausdorff alone, inserts and describes its clouds, and
- *  lands a search's matches in its executor's device arena; the verbs it lacks refuse. Skipped
- *  without a GPU. */
+/** A GPU shapes index inserts and describes its clouds, and lands a search's matches in its
+ *  executor's device arena; NVIDIA GPUs walk the transports, AMD and Apple ones refuse them, and
+ *  the verbs it lacks refuse. Skipped without a GPU. */
 char const* test_shapes_vram(void) {
     usearch_outcome_t outcome = {0};
+    usearch_gpu_device_t listed = {0};
     size_t devices_count = 0;
-    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome, .devices_count = &devices_count});
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
+                                                  .devices = &listed,
+                                                  .devices_capacity = 1,
+                                                  .devices_count = &devices_count});
     if (!devices_count) return NULL;
     int32_t const devices[1] = {0};
     usearch_vram_options_t const vram = {.devices = devices, .devices_count = 1};
@@ -3309,15 +3313,19 @@ char const* test_shapes_vram(void) {
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
 
-    usearch_shapes_index_t refused = NULL;
-    usearch_shapes_init_vram(&(usearch_shapes_init_vram_t) {.index = &refused,
+    usearch_shapes_index_t transport = NULL;
+    usearch_shapes_init_vram(&(usearch_shapes_init_vram_t) {.index = &transport,
                                                             .outcome = &outcome,
                                                             .metric = usearch_shapes_metric_wasserstein_procrustes_k,
                                                             .quantization = usearch_scalar_f16_k,
                                                             .vram = vram});
-    expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
-              "Only Chamfer and Hausdorff serve a GPU");
-    expect_at(refused == NULL, __FILE__, __LINE__, "A refused initialization returns no handle");
+    bool const walked = listed.vendor == usearch_gpu_vendor_nvidia_k &&
+                        !left_out(usearch_shapes_metrics_compiled(), usearch_shapes_metric_wasserstein_procrustes_k,
+                                  "");
+    expect_at(outcome.status == (walked ? usearch_status_success_k : usearch_status_unsupported_k), __FILE__, __LINE__,
+              "NVIDIA GPUs walk the transports a build keeps, and AMD and Apple ones refuse them");
+    expect_at((transport != NULL) == walked, __FILE__, __LINE__, "Only an admitted initialization returns a handle");
+    usearch_shapes_free(transport);
 
     usearch_executor_t executor = NULL;
     usearch_executor_for_vram(

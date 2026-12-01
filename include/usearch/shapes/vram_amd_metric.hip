@@ -25,6 +25,7 @@
 #include <cstddef> // `std::size_t`
 
 #include <iterator>    // `std::size` - every rung's kernels
+#include <span>        // `std::span` - the kits' rungs
 #include <type_traits> // `std::is_same_v` - a load's scalar
 #include <utility>     // `std::index_sequence` - every rung's kernels
 
@@ -81,6 +82,9 @@ __device__ __forceinline__ void hip_shapes_load_values(basic::vram_load<node_id_
     }
 }
 
+/** The kernel kind the one rung of the kits walks by: Chamfer's, which serves Hausdorff too. */
+inline constexpr u32_t hip_shapes_rungs_k[] = {nk_kernel_chamfers_packed_k};
+
 /** Chamfer and Hausdorff between f16 packs in f32 math on the 64-lane wavefronts of CDNA3 and
  *  CDNA4, two teams to a wavefront. */
 struct f16_cdna3_shapes_kit_t {
@@ -89,6 +93,7 @@ struct f16_cdna3_shapes_kit_t {
     /** The kit's identity in kernel symbols. */
     inline static constexpr char name_k[] = "f16_cdna3_shapes_kit_t";
     inline static constexpr u32_t canonical_lanes_per_entry_k = 32;
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = hip_shapes_rungs_k;
 
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
@@ -97,6 +102,11 @@ struct f16_cdna3_shapes_kit_t {
     using scalar_t = nk::f16_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+
+    /** Whether a rung of the kit walks by @p kernel , which admits the metric naming it. */
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept {
+        return shapes_rung_walking(canonical_rungs_k, kernel) != canonical_rungs_k.size();
+    }
 
     /** Packs a load's clouds into the tape on the device. */
     template <typename node_id_type_>
@@ -143,6 +153,7 @@ struct f16_cdna5_shapes_kit_t {
     /** The kit's identity in kernel symbols. */
     inline static constexpr char name_k[] = "f16_cdna5_shapes_kit_t";
     inline static constexpr u32_t canonical_lanes_per_entry_k = 32;
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = hip_shapes_rungs_k;
 
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
@@ -151,6 +162,11 @@ struct f16_cdna5_shapes_kit_t {
     using scalar_t = nk::f16_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+
+    /** Whether a rung of the kit walks by @p kernel , which admits the metric naming it. */
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept {
+        return shapes_rung_walking(canonical_rungs_k, kernel) != canonical_rungs_k.size();
+    }
 
     /** Packs a load's clouds into the tape on the device. */
     template <typename node_id_type_>
@@ -197,6 +213,7 @@ struct f32_cdna3_shapes_kit_t {
     /** The kit's identity in kernel symbols. */
     inline static constexpr char name_k[] = "f32_cdna3_shapes_kit_t";
     inline static constexpr u32_t canonical_lanes_per_entry_k = 32;
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = hip_shapes_rungs_k;
 
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
@@ -205,6 +222,11 @@ struct f32_cdna3_shapes_kit_t {
     using scalar_t = nk::f32_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+
+    /** Whether a rung of the kit walks by @p kernel , which admits the metric naming it. */
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept {
+        return shapes_rung_walking(canonical_rungs_k, kernel) != canonical_rungs_k.size();
+    }
 
     /** Packs a load's clouds into the tape on the device. */
     template <typename node_id_type_>
@@ -253,6 +275,7 @@ struct f32_cdna5_shapes_kit_t {
     /** The kit's identity in kernel symbols. */
     inline static constexpr char name_k[] = "f32_cdna5_shapes_kit_t";
     inline static constexpr u32_t canonical_lanes_per_entry_k = 32;
+    inline static constexpr std::span<u32_t const> canonical_rungs_k = hip_shapes_rungs_k;
 
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
@@ -261,6 +284,11 @@ struct f32_cdna5_shapes_kit_t {
     using scalar_t = nk::f32_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
+
+    /** Whether a rung of the kit walks by @p kernel , which admits the metric naming it. */
+    static constexpr bool walks(nk_kernel_kind_t kernel) noexcept {
+        return shapes_rung_walking(canonical_rungs_k, kernel) != canonical_rungs_k.size();
+    }
 
     /** Packs a load's clouds into the tape on the device. */
     template <typename node_id_type_>

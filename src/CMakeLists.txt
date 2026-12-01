@@ -898,7 +898,7 @@ if (usearch_GEOSPATIAL_RELATIONS_kept_)
     usearch_variants(geospatial cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC LIBRARIES stringzilla::header)
 endif ()
 # The GPU rows of sequence and shapes compile the kernel units of the families their selections keep; a shapes family
-# without device units, as the transport walks have yet, keeps no shapes row.
+# without device units, as the ordered ones have yet, keeps no shapes row.
 if (USEARCH_MULTIVERSIONED)
     set(usearch_basic_nvidia_classes_ nvidia_ampere)
     set(usearch_shapes_nvidia_f16_classes_ nvidia_blackwell)
@@ -914,27 +914,38 @@ if (usearch_SEQUENCE_METRICS_kept_)
         LIBRARIES stringzilla::header
     )
 endif ()
-# A shapes width `USEARCH_SHAPES_DTYPES` leaves out compiles no bundle, so a class table holds the kept widths alone,
-# f16 before f32, where the class units find them by `shapes_dtype_compiled`.
+# A width `USEARCH_SHAPES_DTYPES` leaves out compiles no bundle, so a class table holds each kept family's kept widths
+# alone, f16 before f32, where the class units find them by `shapes_dtype_compiled`. AMD and Apple kits walk the nearest
+# family alone, as multiversioned Blackwell's packed f16 kits do, so those rows compile its units alone.
 set(usearch_shapes_bundles_)
-set(usearch_shapes_f16_bundles_)
-if ("f16" IN_LIST usearch_SHAPES_DTYPES_kept_)
-    set(usearch_shapes_f16_bundles_ ${usearch_SHAPES_METRICS_f16_bundles_})
-    list(APPEND usearch_shapes_bundles_ ${usearch_SHAPES_METRICS_f16_bundles_})
-endif ()
-if ("f32" IN_LIST usearch_SHAPES_DTYPES_kept_)
-    list(APPEND usearch_shapes_bundles_ ${usearch_SHAPES_METRICS_f32_bundles_})
-endif ()
+set(usearch_shapes_nearest_bundles_)
+set(usearch_shapes_nearest_f16_bundles_)
+foreach (family_ IN LISTS usearch_SHAPES_METRICS_families_)
+    foreach (width_ IN LISTS usearch_SHAPES_DTYPES_kept_)
+        foreach (unit_ IN LISTS usearch_SHAPES_METRICS_${family_}_${width_}_bundles_)
+            if (NOT unit_ IN_LIST usearch_SHAPES_METRICS_bundles_)
+                continue()
+            endif ()
+            list(APPEND usearch_shapes_bundles_ ${unit_})
+            if (family_ STREQUAL "nearest")
+                list(APPEND usearch_shapes_nearest_bundles_ ${unit_})
+            endif ()
+            if (family_ STREQUAL "nearest" AND width_ STREQUAL "f16")
+                list(APPEND usearch_shapes_nearest_f16_bundles_ ${unit_})
+            endif ()
+        endforeach ()
+    endforeach ()
+endforeach ()
 if (usearch_shapes_bundles_)
     usearch_variants(
         shapes vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC
         KERNELS ${usearch_shapes_bundles_}
     )
 endif ()
-if (usearch_shapes_f16_bundles_ AND usearch_shapes_nvidia_f16_classes_)
+if (usearch_shapes_nearest_f16_bundles_ AND usearch_shapes_nvidia_f16_classes_)
     usearch_variants(
         shapes vram nvidia ${usearch_shapes_nvidia_f16_classes_} GATE BASIC
-        KERNELS ${usearch_shapes_f16_bundles_}
+        KERNELS ${usearch_shapes_nearest_f16_bundles_}
     )
 endif ()
 if (usearch_GEOSPATIAL_RELATIONS_kept_)
@@ -951,11 +962,8 @@ if (usearch_SEQUENCE_METRICS_kept_)
         LIBRARIES stringzilla::header
     )
 endif ()
-if (usearch_shapes_bundles_)
-    usearch_variants(
-        shapes vram amd ${usearch_amd_classes_} GATE BASIC
-        KERNELS ${usearch_shapes_bundles_}
-    )
+if (usearch_shapes_nearest_bundles_)
+    usearch_variants(shapes vram amd ${usearch_amd_classes_} GATE BASIC KERNELS ${usearch_shapes_nearest_bundles_})
 endif ()
 if (usearch_GEOSPATIAL_RELATIONS_kept_)
     usearch_variants(geospatial vram amd ${usearch_amd_classes_} GATE BASIC)
@@ -972,7 +980,7 @@ if (usearch_SEQUENCE_METRICS_kept_)
         LIBRARIES stringzilla::header
     )
 endif ()
-if (usearch_shapes_f16_bundles_)
+if (usearch_shapes_nearest_f16_bundles_)
     usearch_variants(
         shapes vram apple apple_metal7 GATE BASIC
         DEFINITIONS "NUMKONG_ARCH_METAL_=1"

@@ -37,7 +37,7 @@ harness = false
 # Each `rev` is the one `cmake/usearch_siblings.cmake` pins, so the crates and the C library hold one
 # copy of every sibling; CMake builds each crate's tree in place of downloading it again.
 forkunion = { version = "4.0.0-rc.1", git = "https://github.com/ashvardanian/ForkUnion", rev = "2797304869337c41500e8e2d1ca9bbc278c351c5", default-features = false }
-numkong = { version = "8.0.0-rc.1", git = "https://github.com/ashvardanian/NumKong", rev = "f85bdd47ca28d03c3c82716a1a1e44c465587928" }
+numkong = { version = "8.0.0-rc.1", git = "https://github.com/ashvardanian/NumKong", rev = "3a81017df54297081484fc0b870e54c5d29e6ad5" }
 smashtable = { version = "1.0.0-rc.1", git = "https://github.com/ashvardanian/SmashTable", rev = "dd4dfa9147a1957fb302c1f0e4ca89d028094d94" }
 stringzilla = { version = "6.0.0-rc.1", git = "https://github.com/ashvardanian/StringZilla", rev = "ebe1f4e0620efcb851942102bbd6ed41f5976c79", default-features = false }
 

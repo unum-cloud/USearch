@@ -425,23 +425,18 @@ util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_,
 
 #if USEARCH_ARCH_CUDA_
 
-/* The faces' members reading the kits, defined in each class unit. */
-extern template struct us::shapes::vram_nvidia_index<shapes_vram_kit<nk::f16_t, gpu_class_t::nvidia_ampere_k>,
-                                                     util::u32_t,
-                                                     shapes_nvidia_fatbin<gpu_class_t::nvidia_ampere_k, nk_f16_k>>;
-extern template struct us::shapes::vram_nvidia_index<shapes_vram_kit<nk::f32_t, gpu_class_t::nvidia_ampere_k>,
-                                                     util::u32_t,
-                                                     shapes_nvidia_fatbin<gpu_class_t::nvidia_ampere_k, nk_f32_k>>;
-extern template struct us::shapes::vram_nvidia_index<shapes_vram_kit<nk::f16_t, gpu_class_t::nvidia_blackwell_k>,
-                                                     util::u32_t,
-                                                     shapes_nvidia_fatbin<gpu_class_t::nvidia_blackwell_k, nk_f16_k>>;
+/** The NVIDIA face over packs of @p scalar_type_ for @p gpu_class_ on the fatbin of the walk family
+ *  of the kind @p metric_ . */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+using shapes_vram_nvidia_face = us::shapes::vram_nvidia_index<
+    shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+    shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype(), us::shapes::shapes_family_of(kernel_of(metric_))>>;
 
-/** Builds one shard of the shapes face over packs of @p scalar_type_ for @p gpu_class_ on a CUDA
- *  device, scoring under the kernel the variant's frozen geometry names. */
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+/** Builds one shard of the shapes face of the kind @p metric_ over packs of @p scalar_type_ for
+ *  @p gpu_class_ on a CUDA device, scoring under the kernel the variant's frozen geometry names. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_nvidia_build {
-    using face_t = us::shapes::vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
-                                                 shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype()>>;
+    using face_t = shapes_vram_nvidia_face<metric_, scalar_type_, gpu_class_>;
 
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
@@ -454,19 +449,21 @@ struct shapes_vram_nvidia_build {
 };
 
 /** The shapes alternative on NVIDIA GPUs of @p gpu_class_ or newer: the basic VRAM shards over
- *  packs of @p scalar_type_, scoring Chamfer or Hausdorff as the geometry names, with 32-bit node
- *  IDs. A batch packs its clouds on the host end to end through the CPU floor's kit, as the RAM
- *  variants pack them. */
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+ *  packs of @p scalar_type_, scoring by the kind @p metric_ on its walk family's fatbin, with
+ *  32-bit node IDs. A batch packs its clouds on the host end to end through the CPU floor's kit,
+ *  as the RAM variants pack them. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_nvidia_variant {
     using executor_t = util::cuda_executor_t;
-    using build_t = shapes_vram_nvidia_build<scalar_type_, gpu_class_>;
+    using kit_t = shapes_vram_kit<scalar_type_, gpu_class_>;
+    using build_t = shapes_vram_nvidia_build<metric_, scalar_type_, gpu_class_>;
     using face_t = typename build_t::face_t;
     using index_t = basic::vram_nvidia_indexes<face_t, util::uuid128_t, build_t>;
     using refine_plan_t = typename index_t::refine_plan_t;
     using scalar_t = scalar_type_;
     using pack_kit_t =
         typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(cpu_ladder_floor_k)>::kit_t;
+    static constexpr usearch_shapes_metric_t metric_k = metric_;
     static constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
     static constexpr gpu_class_t gpu_class_k = gpu_class_;
 
@@ -475,9 +472,7 @@ struct shapes_vram_nvidia_variant {
     /** Holds no shard until the handle places them, each scoring under the kernel @p frozen
      *  names. */
     shapes_vram_nvidia_variant(int, shapes_geometry_t const& frozen) noexcept
-        : index(util::forkunion_allocator_t {util::no_memory_domain_k},
-                build_t {frozen.metric == usearch_shapes_metric_hausdorff_k ? nk_kernel_hausdorffs_packed_k
-                                                                            : nk_kernel_chamfers_packed_k}) {}
+        : index(util::forkunion_allocator_t {util::no_memory_domain_k}, build_t {kernel_of(frozen.metric)}) {}
 
     shapes_geometry_t geometry;
 
@@ -545,8 +540,9 @@ struct shapes_vram_nvidia_variant {
         counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept;
 };
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<util::tape_view<util::byte_t const>> shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::pack_(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<util::tape_view<util::byte_t const>>
+shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::pack_(
     counted_tape_t const& tape, util::growing_arena<util::forkunion_allocator_t>& pages) const noexcept {
     using raw_t = typename scalar_type_::raw_t;
     std::size_t const count = tape.count();
@@ -588,8 +584,8 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_nvidia_variant<s
     return {{packed, {offsets, count + 1}}, util::status_code_t::success_k};
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<traversal_stats_t> shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::insert(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<traversal_stats_t> shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::insert(
     usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config, util::cuda_executor_t& executor,
     progress_ticks_t& ticks) noexcept {
     // The batch's own pages, since batches routed to disjoint shards may land at once.
@@ -606,20 +602,20 @@ util::expected<traversal_stats_t> shapes_vram_nvidia_variant<scalar_type_, gpu_c
     return {inserted, insert_status};
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::status_t shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::save(std::string_view path,
-                                                                          util::cuda_executor_t& executor,
-                                                                          progress_ticks_t& ticks) noexcept {
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::status_t shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::save(std::string_view path,
+                                                                                   util::cuda_executor_t& executor,
+                                                                                   progress_ticks_t& ticks) noexcept {
     return with_shapes_provenance(geometry, [&](util::save_config_t const& config) noexcept {
         return vram_nvidia_save(index, path, codec_t {}, config, token_of(geometry.metric), executor, ticks);
     });
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 template <typename checkpoint_type_>
-util::status_t shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
-                                                                          util::cuda_executor_t& executor,
-                                                                          progress_ticks_t& ticks) noexcept {
+util::status_t shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::load(checkpoint_type_ checkpoint,
+                                                                                   util::cuda_executor_t& executor,
+                                                                                   progress_ticks_t& ticks) noexcept {
     if (util::status_t const loaded = index.load(checkpoint, codec_t {}, executor, util::load_config_t {},
                                                  static_cast<util::connectivity_t>(geometry.connectivity), ticks);
         failed(loaded))
@@ -631,8 +627,8 @@ util::status_t shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::load(checkp
     return util::status_code_t::success_k;
 }
 
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
-util::expected<traversal_stats_t> shapes_vram_nvidia_variant<scalar_type_, gpu_class_>::search(
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+util::expected<traversal_stats_t> shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::search(
     counted_tape_t queries, matches_outputs_t& outputs, search_config_t config,
     util::growing_arena<util::forkunion_allocator_t>& pages, util::cuda_executor_t& executor,
     progress_ticks_t& ticks) noexcept {
@@ -669,6 +665,7 @@ struct shapes_vram_apple_variant {
     using executor_t = util::metal_executor_t;
     using build_t = shapes_vram_apple_build<scalar_type_>;
     using face_t = typename build_t::face_t;
+    using kit_t = typename face_t::kits_t;
     using index_t = basic::vram_apple_indexes<face_t, util::uuid128_t, build_t>;
     using refine_plan_t = typename index_t::refine_plan_t;
     using scalar_t = scalar_type_;
@@ -682,9 +679,7 @@ struct shapes_vram_apple_variant {
     /** Holds no shard until the handle places them, each scoring under the kernel @p frozen
      *  names. */
     shapes_vram_apple_variant(int, shapes_geometry_t const& frozen) noexcept
-        : index(util::forkunion_allocator_t {util::no_memory_domain_k},
-                build_t {frozen.metric == usearch_shapes_metric_hausdorff_k ? nk_kernel_hausdorffs_packed_k
-                                                                            : nk_kernel_chamfers_packed_k}) {}
+        : index(util::forkunion_allocator_t {util::no_memory_domain_k}, build_t {kernel_of(frozen.metric)}) {}
 
     shapes_geometry_t geometry;
 
@@ -857,6 +852,7 @@ struct shapes_vram_amd_build {
 template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_amd_variant {
     using executor_t = util::hip_executor_t;
+    using kit_t = shapes_vram_kit<scalar_type_, gpu_class_>;
     using build_t = shapes_vram_amd_build<scalar_type_, gpu_class_>;
     using face_t = typename build_t::face_t;
     using index_t = basic::vram_amd_indexes<face_t, util::uuid128_t, build_t>;
@@ -872,9 +868,7 @@ struct shapes_vram_amd_variant {
     /** Holds no shard until the handle places them, each scoring under the kernel @p frozen
      *  names. */
     shapes_vram_amd_variant(int, shapes_geometry_t const& frozen) noexcept
-        : index(util::forkunion_allocator_t {util::no_memory_domain_k},
-                build_t {frozen.metric == usearch_shapes_metric_hausdorff_k ? nk_kernel_hausdorffs_packed_k
-                                                                            : nk_kernel_chamfers_packed_k}) {}
+        : index(util::forkunion_allocator_t {util::no_memory_domain_k}, build_t {kernel_of(frozen.metric)}) {}
 
     shapes_geometry_t geometry;
 
@@ -1044,22 +1038,17 @@ util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_clas
 
 #pragma region Shapes Bodies
 
-/** Of @p f32_variant_ and @p f16_variant_, the ones whose scalar @c USEARCH_SHAPES_DTYPES keeps,
- *  f32 first. */
-template <typename f32_variant_, typename f16_variant_>
-using kept_shapes_widths = typename joined_type_lists<
-    std::conditional_t<shapes_dtype_compiled(usearch_scalar_f32_k), type_list<f32_variant_>, type_list<>>,
-    std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k), type_list<f16_variant_>, type_list<>>>::type;
-
-/** The variants of @p variant_template_ at @p class_, one per kept scalar of every shapes kind
- *  @p mask_ keeps that a CPU kit walks, in the order of their C values; none for an empty mask. */
+/** The variants of @p variant_template_ at @p class_, one per stored scalar of @p scalars_ for
+ *  every shapes kind @p mask_ keeps that the kits walk, in the order of their C values, and none
+ *  for an empty mask. */
 template <template <usearch_shapes_metric_t, typename, auto> typename variant_template_, auto class_,
-          std::uint64_t mask_>
+          std::uint64_t mask_, typename... scalars_>
 struct kept_shapes_variants {
     template <usearch_shapes_metric_t metric_>
     using kept = std::conditional_t<member_compiled(mask_, metric_),
-                                    kept_shapes_widths<variant_template_<metric_, nk::f32_t, class_>,
-                                                       variant_template_<metric_, nk::f16_t, class_>>,
+                                    typename joined_type_lists<std::conditional_t<
+                                        shapes_dtype_compiled(usearch_scalar_of(scalars_::dtype())),
+                                        type_list<variant_template_<metric_, scalars_, class_>>, type_list<>>...>::type,
                                     type_list<>>;
     using type =
         typename joined_type_lists<kept<usearch_shapes_metric_chamfer_k>, kept<usearch_shapes_metric_hausdorff_k>,
@@ -1068,32 +1057,47 @@ struct kept_shapes_variants {
 };
 
 /** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
- *  the host and on storage, and one per stored scalar a GPU class's kits serve. */
+ *  the host and on storage, one per kept kind and stored scalar an NVIDIA class's kits serve, which
+ *  on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one per stored
+ *  scalar an AMD or Apple class's kits serve. */
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::ram_k, class_> {
-    using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k>::type;
+    using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
+                                               nk::f16_t>::type;
 };
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::nvme_k, class_> {
-    using type = typename kept_shapes_variants<shapes_nvme_variant, class_, shapes_metrics_compiled_k>::type;
+    using type = typename kept_shapes_variants<shapes_nvme_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
+                                               nk::f16_t>::type;
 };
+#if USEARCH_ARCH_CUDA_
+
+/** The kinds whose walk families have device units; another kept kind makes no VRAM variant. */
+inline constexpr std::uint64_t shapes_device_metrics_k =
+    (std::uint64_t {1} << usearch_shapes_metric_chamfer_k) | (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k) |
+    (std::uint64_t {1} << usearch_shapes_metric_gromov_wasserstein_k) |
+    (std::uint64_t {1} << usearch_shapes_metric_wasserstein_procrustes_k);
+#endif
 #if USEARCH_ARCH_CUDA_ && USEARCH_TARGET_MONOVERSIONED
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, class_> {
-    using type = kept_shapes_widths<shapes_vram_nvidia_variant<nk::f32_t, class_>,
-                                    shapes_vram_nvidia_variant<nk::f16_t, class_>>;
+    using type =
+        typename kept_shapes_variants<shapes_vram_nvidia_variant, class_,
+                                      shapes_metrics_compiled_k & shapes_device_metrics_k, nk::f32_t, nk::f16_t>::type;
 };
 #elif USEARCH_ARCH_CUDA_
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvidia_blackwell_k> {
-    using type = std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
-                                    type_list<shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_blackwell_k>>,
-                                    type_list<>>;
+    static constexpr std::uint64_t nearest_k = (std::uint64_t {1} << usearch_shapes_metric_chamfer_k) |
+                                               (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k);
+    using type = typename kept_shapes_variants<shapes_vram_nvidia_variant, gpu_class_t::nvidia_blackwell_k,
+                                               shapes_metrics_compiled_k & nearest_k, nk::f16_t>::type;
 };
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvidia_ampere_k> {
-    using type = kept_shapes_widths<shapes_vram_nvidia_variant<nk::f32_t, gpu_class_t::nvidia_ampere_k>,
-                                    shapes_vram_nvidia_variant<nk::f16_t, gpu_class_t::nvidia_ampere_k>>;
+    using type =
+        typename kept_shapes_variants<shapes_vram_nvidia_variant, gpu_class_t::nvidia_ampere_k,
+                                      shapes_metrics_compiled_k & shapes_device_metrics_k, nk::f32_t, nk::f16_t>::type;
 };
 #endif
 #if USEARCH_ARCH_METAL_
@@ -1107,10 +1111,19 @@ struct shapes_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple
 #if USEARCH_ARCH_ROCM_
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::vram_amd_k, class_> {
-    using type =
-        kept_shapes_widths<shapes_vram_amd_variant<nk::f32_t, class_>, shapes_vram_amd_variant<nk::f16_t, class_>>;
+    using type = typename joined_type_lists<
+        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f32_k),
+                           type_list<shapes_vram_amd_variant<nk::f32_t, class_>>, type_list<>>,
+        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
+                           type_list<shapes_vram_amd_variant<nk::f16_t, class_>>, type_list<>>>::type;
 };
 #endif
+
+/** A device variant, whose kit's @c walks names the metrics its rungs walk by. */
+template <typename variant_type_>
+concept a_walking_variant = requires(nk_kernel_kind_t kernel) {
+    { variant_type_::kit_t::walks(kernel) } -> std::same_as<bool>;
+};
 
 /** What the shapes verbs do to one variant: describe it, and export and tally its clouds. */
 template <>
@@ -1128,9 +1141,13 @@ struct variant_bodies<shapes_traits_t> {
                index.points == other.points && index.connectivity == other.connectivity;
     }
 
-    /** Copies @p geometry into @p variant, a zero connectivity taking the default. */
+    /** Copies @p geometry into @p variant, a zero connectivity taking the default, unless the
+     *  variant's kit walks by other metrics than the one it names. */
     template <typename variant_type_>
     static util::status_t adopt(variant_type_& variant, geometry_t& geometry, std::monostate) noexcept {
+        if constexpr (a_walking_variant<variant_type_>)
+            if (!variant_type_::kit_t::walks(kernel_of(geometry.metric)))
+                return {util::status_code_t::unsupported_k, "This GPU's shapes kits walk by other metrics"};
         if (!geometry.connectivity) geometry.connectivity = util::connectivity_32_k;
         variant.geometry = geometry;
         return util::status_code_t::success_k;

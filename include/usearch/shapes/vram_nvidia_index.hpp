@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date October 15, 2026
  *  @brief Similarity Search over 3D point clouds on NVIDIA GPUs: the basic VRAM index under the
- *      Chamfer and Hausdorff kits @c shapes_ladder picks in @c vram_nvidia_metric.cuh.
+ *      kits @c shapes_ladder picks in @c vram_nvidia_metric.cuh.
  *
  *  Plain C++, so the host classes build with any compiler: the members reading the kits, which size
  *  a launch's spans, are defined beside the kits in the metric, which only the modality's NVIDIA
@@ -14,7 +14,8 @@
 
 #include <cstddef> // `std::size_t`
 
-#include <span> // `std::span` - a batch's offsets and a reshard's sources and targets
+#include <iterator> // `std::size` - the kit's rungs
+#include <span>     // `std::span` - a batch's offsets and a reshard's sources and targets
 
 #include <numkong/capabilities.h> // `nk_kernel_chamfers_packed_k` & kin - the metric a kit scores under
 
@@ -25,24 +26,26 @@ namespace unum::usearch::shapes {
 using namespace unum::usearch::utilities;
 
 /** The kit hooks a shapes graph on NVIDIA GPUs reads, and the fatbin @p kernels_type_ names once
- *  loaded: the Chamfer and Hausdorff kit @p kit_type_ over clouds of its @c scalar_t, and over node
- *  IDs of @p node_id_type_. */
+ *  loaded: the kit @p kit_type_ scoring clouds of its @c scalar_t over node IDs of @p node_id_type_
+ *  under the face's kernel, on the rungs whose kernel kinds the fatbin's @c rungs_k lists. */
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 struct vram_nvidia_kits {
 
-    /** Rungs of the kit's canonical kernels: one, serving every cloud, which its builders
-     *  compile on too. */
-    inline static constexpr std::size_t canonical_rungs_count_k = 1;
+    /** Rungs of the fatbin's canonical kernels: one, walking by its family's kernel kind, Chamfer's
+     *  serving Hausdorff too, which its builders compile on too. */
+    inline static constexpr std::size_t canonical_rungs_count_k = std::size(kernels_type_::rungs_k);
     inline static constexpr std::size_t build_rungs_count_k = canonical_rungs_count_k;
 
   private:
     template <typename, typename, typename, typename>
     friend struct basic::vram_ragged_graph;
+    template <typename, typename, typename>
+    friend struct vram_nvidia_index;
 
-    /** The rung serving the shapes of @p longest bytes for either role, or
+    /** The rung serving the shapes of @p longest bytes under the face's kernel for either role, or
      *  @c canonical_rungs_count_k when none does. Defined in @c vram_nvidia_metric.cuh, as are the
      *  members below reading the kit. */
-    static std::size_t rung_serving_(score_role_t role, std::size_t longest) noexcept;
+    std::size_t rung_serving_(score_role_t role, std::size_t longest) const noexcept;
 
     /** How a block of the kit's kernels of @p role splits with @p walkers walkers on @p rung, its
      *  only one. */
@@ -51,6 +54,10 @@ struct vram_nvidia_kits {
     /** Bytes the @p bytes long pack at @p data takes once prepared for either role, a multiple of
      *  16, from its length alone. */
     static std::size_t span_bytes_(score_role_t role, byte_t const* data, std::size_t bytes) noexcept;
+
+    /** Bytes each warp keeps to itself under the face's kernel, scoring packs of @p longest bytes
+     *  at most against stored ones of @p stored bytes at most, a multiple of 16. */
+    std::size_t canonical_scratch_bytes_(score_role_t role, std::size_t longest, std::size_t stored) const noexcept;
 
     /** Bytes the @p stored pack saves into: its cloud unpacked, @b [points,3] scalars, as the RAM
      *  codec saves a cloud. */
@@ -87,11 +94,14 @@ struct vram_nvidia_kits {
 
     /** The kits read no parameters on the device. */
     byte_t const* parameters_() const noexcept { return nullptr; }
+
+    /** The kernel kind the face scores under, which picks the rung. */
+    nk_kernel_kind_t kernel_ = nk_kernel_unknown_k;
 };
 
-/** Similarity Search over 3D point clouds on NVIDIA GPUs, under Chamfer or Hausdorff as the kernel
- *  kind it is built with names, scored by the kit @p kit_type_ over clouds of its @c scalar_t: a
- *  block walks each query, a warp scoring each candidate. Node IDs are @p node_id_type_, and
+/** Similarity Search over 3D point clouds on NVIDIA GPUs, under the kernel kind it is built with,
+ *  scored by the kit @p kit_type_ over clouds of its @c scalar_t: a block walks each query, a warp
+ *  scoring each candidate or the block's warps one together. Node IDs are @p node_id_type_, and
  *  @p kernels_type_ names the fatbin. It owns a @c basic::vram_ragged_graph over its kits and
  *  forwards its verbs, types and constants, which that graph documents. */
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
@@ -130,10 +140,13 @@ struct vram_nvidia_index {
     inline static constexpr synchronization_t synchronization_ceiling_k = graph_t::synchronization_ceiling_k;
 
     /** Pins the index to the storage allocator's device, scoring under @p kernel,
-     *  @c nk_kernel_chamfers_packed_k or @c nk_kernel_hausdorffs_packed_k. */
+     *  @c nk_kernel_chamfers_packed_k, @c nk_kernel_hausdorffs_packed_k,
+     *  @c nk_kernel_wassersteinprocrustes_packed_k or @c nk_kernel_gromovwassersteins_packed_k. */
     explicit vram_nvidia_index(nk_kernel_kind_t kernel,
                                cuda_virtual_memory_allocator<byte_t> const& allocator = {}) noexcept
-        : graph_(kernel, allocator) {}
+        : graph_(kernel, allocator) {
+        graph_.kits().kernel_ = kernel;
+    }
 
     std::size_t size() const noexcept { return graph_.size(); }
     status_t status() const noexcept { return graph_.status(); }

@@ -1169,7 +1169,7 @@ std::size_t vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::span_byte
 
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 std::size_t vram_nvidia_kits<kit_type_, node_id_type_, kernels_type_>::canonical_scratch_bytes_(
-    score_role_t role, std::size_t longest) const noexcept {
+    score_role_t role, std::size_t longest, std::size_t) const noexcept {
     if constexpr (basic::a_vram_sketching_kit<kit_type_>)
         if (role == score_role_t::build_k) return 0;
     if constexpr (basic::a_vram_scratch_kit<kit_type_>)

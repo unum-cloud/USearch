@@ -527,6 +527,20 @@ struct f16_v128relaxed_shapes_kit_t {
 template <nk::a_shapes_dtype scalar_, nk_capability_t caps_>
 struct shapes_ladder;
 
+/** The kernel kind the walk family scoring by @p kernel walks by: Chamfer's for Hausdorff, which
+ *  walks on Chamfer's rung, and @p kernel itself for the others. */
+constexpr u32_t shapes_family_of(nk_kernel_kind_t kernel) noexcept {
+    return kernel == nk_kernel_hausdorffs_packed_k ? nk_kernel_chamfers_packed_k : kernel;
+}
+
+/** The position among @p rungs , the kernel kinds a device kit's rungs walk by, of the rung walking
+ *  by @p kernel , or the count of @p rungs where none does. */
+constexpr std::size_t shapes_rung_walking(std::span<u32_t const> rungs, nk_kernel_kind_t kernel) noexcept {
+    std::size_t rung = 0;
+    while (rung != rungs.size() && rungs[rung] != shapes_family_of(kernel)) ++rung;
+    return rung;
+}
+
 template <nk_capability_t caps_>
     requires((caps_ & nk_cap_cpus_k) != 0)
 struct shapes_ladder<nk::f16_t, caps_> {

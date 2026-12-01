@@ -42,9 +42,21 @@ static_assert(sizeof(std::size_t) == sizeof(u64_t), "The caller's offsets cross 
 template <typename kit_, score_role_t role_, u32_t rung_>
 concept a_cuda_block_scorable_kit = vram_lanes_per_entry<kit_, role_, rung_>() >= vram_warps_per_block_k;
 
+/** What the warps of a block share to score one entry together: the round's entries other than the
+ *  sentinel, which decide whether they do, and the @p records_bytes_ bytes of records they meet
+ *  through; nothing for a kit scoring every entry on one warp. */
+template <u32_t records_bytes_>
+struct cuda_block_team {
+    u32_t live;
+    alignas(16) byte_t records[records_bytes_];
+};
+template <>
+struct cuda_block_team<0> {};
+
 /** The round warp zero of a block schedule posts for @p role_, a warp's width of entries or two,
- *  and the distances the block writes for it; alike on every rung. */
-template <a_vram_basic_kit kit_, score_role_t role_, typename node_id_type_>
+ *  and the distances the block writes for it, beside the @p records_bytes_ of records where its
+ *  warps score an entry together; alike on every rung otherwise. */
+template <a_vram_basic_kit kit_, score_role_t role_, typename node_id_type_, u32_t records_bytes_ = 0>
 struct cuda_block_round {
     vram_query<kit_, role_> query;
     node_id_type_ ids[2 * cuda_warp_t::width_k];
@@ -52,6 +64,7 @@ struct cuda_block_round {
     distance_t radius;
     u32_t entries;
     u32_t finished;
+    [[no_unique_address]] cuda_block_team<records_bytes_> team;
 };
 
 /**
@@ -74,7 +87,11 @@ struct cuda_block_schedule {
     /** Entries one warp scores per round. */
     inline static constexpr u32_t entries_per_warp_k = cuda_warp_t::width_k / lanes_per_entry_k;
 
-    using shared_t = cuda_block_round<kit_, role_, node_id_type_>;
+    /** Warps that score one entry together, sharing its work, on a rung splitting it so. */
+    inline static constexpr u32_t team_warps_k = vram_team_warps<kit_, role_, rung_>();
+    inline static constexpr node_id_type_ sentinel_k = (std::numeric_limits<node_id_type_>::max)();
+
+    using shared_t = cuda_block_round<kit_, role_, node_id_type_, vram_records_bytes<kit_, role_, rung_>()>;
 
     shared_t& round;
 
@@ -92,6 +109,10 @@ struct cuda_block_schedule {
                                                 node_id_type_ node_id, distance_t radius, u32_t lane) noexcept {
         round.ids[lane] = node_id;
         if (lane == 0) round.query = query, round.radius = radius, round.entries = cuda_warp_t::width_k;
+        if constexpr (team_warps_k > 1) {
+            u32_t const live = cuda_warp_t::count(cuda_warp_t::ballot(node_id != sentinel_k));
+            if (lane == 0) round.team.live = live;
+        }
         barrier_();
         score_share_(storage, 0, lane);
         barrier_();
@@ -107,6 +128,11 @@ struct cuda_block_schedule {
         vram_split_by_bytes<cuda_warp_t>(storage, ids, count, lane, scored);
         round.ids[lane] = scored[0].id(), round.ids[cuda_warp_t::width_k + lane] = scored[1].id();
         if (lane == 0) round.query = query, round.radius = radius, round.entries = 2 * cuda_warp_t::width_k;
+        if constexpr (team_warps_k > 1) {
+            u32_t const live = cuda_warp_t::count(cuda_warp_t::ballot(scored[0].id() != sentinel_k)) +
+                               cuda_warp_t::count(cuda_warp_t::ballot(scored[1].id() != sentinel_k));
+            if (lane == 0) round.team.live = live;
+        }
         barrier_();
         score_share_(storage, 0, lane);
         barrier_();
@@ -146,6 +172,8 @@ struct cuda_block_schedule {
             }
             return;
         }
+        if constexpr (team_warps_k > 1)
+            if (round.team.live * 2 <= warps_()) return score_together_(storage, warp, lane);
         for (u32_t first = warp * entries_per_warp_k; first < round.entries; first += entries_per_warp_k * warps_()) {
             u32_t const position = first + lane / lanes_per_entry_k;
             node_id_type_ const node_id = round.ids[position];
@@ -155,12 +183,26 @@ struct cuda_block_schedule {
         }
     }
 
+    /** Scores a round too short to keep every warp busy alone: each entry on every warp at once,
+     *  the calling warp @p warp taking its share of the entry's work. */
+    __device__ __forceinline__ void score_together_(vram_ragged_view<node_id_type_> const& storage, u32_t warp,
+                                                    u32_t lane) noexcept
+        requires(team_warps_k > 1)
+    {
+        for (u32_t position = 0; position != round.entries; ++position) {
+            distance_t const distance = vram_score_entry<kit_, role_, rung_>(storage, round.query, round.ids[position],
+                                                                             round.radius, canonical_scratch,
+                                                                             round.team.records, warp, warps_(), lane);
+            if (warp == 0 && lane == 0) round.distances[position] = distance;
+        }
+    }
+
     /** Warps the block was launched with. */
     static __device__ __forceinline__ u32_t warps_() noexcept { return blockDim.x / cuda_warp_t::width_k; }
 
     /** Barrier 1 counts every thread of the block, wherever each one reaches it from. */
     static __device__ __forceinline__ void barrier_() noexcept {
-        asm volatile("bar.sync 1, %0;" ::"r"(blockDim.x) : "memory");
+        asm volatile("barrier.sync 1, %0;" ::"r"(blockDim.x) : "memory");
     }
 };
 
@@ -177,10 +219,11 @@ using cuda_gathered_ids = node_id_type_[walkers_][3 * cuda_warp_t::width_k];
 
 /** The layout of @p kit_ 's kernels for @p role_ with @p walkers walkers per block over
  *  @p node_id_type_ IDs, @p lanes_per_entry lanes to an entry of the kit's canonical score: the
- *  walkers' gathered IDs, the schedule's state and the widest block, a warp per walker or no more
- *  warps than an entry's lanes; empty for one walker where an entry takes fewer lanes than a block
- *  of a walker per warp has warps, as every builder by sketches does. */
-template <a_vram_basic_kit kit_, score_role_t role_, typename node_id_type_>
+ *  walkers' gathered IDs, the schedule's state with its @p records_bytes_ of team records and the
+ *  widest block, a warp per walker or no more warps than an entry's lanes; empty for one walker
+ *  where an entry takes fewer lanes than a block of a walker per warp has warps, as every builder
+ *  by sketches does. */
+template <a_vram_basic_kit kit_, score_role_t role_, typename node_id_type_, u32_t records_bytes_ = 0>
 constexpr cuda_block_layout_t cuda_block_layout(u32_t walkers, u32_t lanes_per_entry) noexcept {
     if (walkers != 1)
         return {vram_warps_per_block_k,
@@ -190,7 +233,7 @@ constexpr cuda_block_layout_t cuda_block_layout(u32_t walkers, u32_t lanes_per_e
     if (vram_scores_by_sketch<kit_, role_>() || lanes_per_entry < vram_warps_per_block_k) return {};
     return {1,
             static_cast<u32_t>(sizeof(cuda_gathered_ids<1, node_id_type_>) +
-                               sizeof(cuda_block_round<kit_, role_, node_id_type_>)),
+                               sizeof(cuda_block_round<kit_, role_, node_id_type_, records_bytes_>)),
             lanes_per_entry};
 }
 

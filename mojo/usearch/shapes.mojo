@@ -1263,8 +1263,8 @@ struct ShapesIndex(Movable, ShapesVerbs):
             The new index.
 
         Raises:
-            `Error` with `UNSUPPORTED` for a kind other than Chamfer or Hausdorff, or if no device can
-            be selected or claimed.
+            `Error` with `UNSUPPORTED` for a transport kind on AMD and Apple GPUs, or if no device
+            can be selected or claimed.
         """
         var created = stack_allocation[1, Address]()
         created[unsafe_offset=0] = NULL_ADDRESS

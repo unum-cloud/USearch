@@ -166,6 +166,34 @@ concept a_vram_scratch_kit = requires(std::size_t bytes, typename kit_::canonica
     { kit_::canonical_scratch_bytes(bytes, parameters) } -> std::same_as<std::size_t>;
 };
 
+/** A kit whose rungs may split one entry over the warps of a block, as many as its
+ *  @c canonical_team_warps of a rung answers, which meet through as many bytes of records as its
+ *  @c canonical_records_bytes of the rung answers: its @c canonical_distance takes the records, the
+ *  calling warp's rank and the warps before the lane, and a warp scoring alone passes no records,
+ *  rank zero and one warp. */
+template <typename kit_>
+concept a_vram_team_kit = requires(u32_t rung) {
+    { kit_::canonical_team_warps(rung) } -> std::same_as<u32_t>;
+    { kit_::canonical_records_bytes(rung) } -> std::same_as<u32_t>;
+};
+
+/** Warps of a block that score one entry of @p kit_ on @p rung_ for @p role_ together: its
+ *  @c canonical_team_warps of the rung for a team kit scoring canonically, one otherwise. */
+template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_>
+constexpr u32_t vram_team_warps() noexcept {
+    if constexpr (vram_scores_by_sketch<kit_, role_>() || !a_vram_team_kit<kit_>) return 1;
+    else return kit_::canonical_team_warps(rung_);
+}
+
+/** Bytes of the records the warps of a block meet through while they score one entry of @p kit_ on
+ *  @p rung_ for @p role_ together: its @c canonical_records_bytes of the rung where more than one
+ *  warp does, none otherwise. */
+template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_>
+constexpr u32_t vram_records_bytes() noexcept {
+    if constexpr (vram_team_warps<kit_, role_, rung_>() > 1) return kit_::canonical_records_bytes(rung_);
+    else return 0;
+}
+
 /** The distance @p kit_ scores for @p role_ on @p rung_ under @p kernel from @p query to @p entry,
  *  exact within @p radius, and at any radius for a sketch, in @p canonical_scratch for a kit
  *  scoring with one; every lane of the group scoring the entry calls it. */
@@ -175,6 +203,9 @@ __device__ __forceinline__ distance_t vram_score(nk_kernel_kind_t kernel, vram_q
                                                  vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     if constexpr (vram_scores_by_sketch<kit_, role_>())
         return kit_::sketch_distance(query.sketch, entry.start, entry.bytes, lane);
+    else if constexpr (a_vram_team_kit<kit_>)
+        return kit_::template canonical_distance<rung_>(kernel, query, entry, radius, canonical_scratch, nullptr, 0, 1,
+                                                        lane);
     else if constexpr (a_vram_scratch_kit<kit_>)
         return kit_::template canonical_distance<rung_>(kernel, query, entry, radius, canonical_scratch, lane);
     else if constexpr (rung_ == 0) return kit_::canonical_distance(kernel, query, entry, radius, lane);
@@ -426,6 +457,25 @@ __device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_
     return lower_bound > radius
                ? lower_bound
                : vram_score<kit_, role_, rung_>(storage.kernel, query, entry, radius, canonical_scratch, lane);
+}
+
+/** The distance from @p query to the entry @p node_id names on @p rung_ of @p kit_ for @p role_, as
+ *  one warp scores it, on warp @p rank of the @p warps scoring it together instead, each in its own
+ *  @p canonical_scratch , meeting through @p records . Every lane of those warps passes the same
+ *  ID, so all take one side of each branch. */
+template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
+    requires(vram_team_warps<kit_, role_, rung_>() > 1)
+__device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_type_> const& storage,
+                                                       vram_query<kit_, role_> const& query, node_id_type_ node_id,
+                                                       distance_t radius, vram_bytes_span_u32_t canonical_scratch,
+                                                       byte_t* records, u32_t rank, u32_t warps, u32_t lane) noexcept {
+    if (node_id == (std::numeric_limits<node_id_type_>::max)()) return std::numeric_limits<distance_t>::infinity();
+    vram_bytes_view_u32_t const entry = storage.template scored<kit_, role_>(node_id);
+    distance_t const lower_bound = vram_lower_bound<kit_, role_>(storage.kernel, query, entry);
+    return lower_bound > radius
+               ? lower_bound
+               : kit_::template canonical_distance<rung_>(storage.kernel, query, entry, radius, canonical_scratch,
+                                                          records, rank, warps, lane);
 }
 
 /** The distances from @p query to the entries @p first_id and @p second_id name on @p rung_ of

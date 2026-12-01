@@ -328,7 +328,7 @@ typedef struct usearch_shapes_init_vram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_unknown_kind_k An unknown @c metric.
- *  - @c usearch_status_unsupported_k A kind other than Chamfer or Hausdorff, a @c quantization
+ *  - @c usearch_status_unsupported_k A transport kind on AMD and Apple GPUs, a @c quantization
  *    other than an @c f16 or @c f32 the build keeps, a @c values_per_key bound, devices that load
  *    no class under @c gpu_class_ceiling, or @c f32 on Apple GPUs, short of the f32 contract.
  *  - @c usearch_status_config_mismatch_k Devices of two classes.
@@ -492,7 +492,7 @@ typedef struct usearch_shapes_load_vram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns or
  *    sums do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k A checkpoint of a kind other than Chamfer or Hausdorff or
+ *  - @c usearch_status_unsupported_k A checkpoint of a transport kind on AMD or Apple GPUs or
  *    storing points other than @c f16 or @c f32, a @c values_per_key bound, devices that load no
  *    class under @c gpu_class_ceiling, or @c f32 points on Apple GPUs, short of the f32 contract.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
@@ -547,9 +547,9 @@ typedef struct usearch_shapes_load_vram_buffer_t {
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header, columns or
  *    sums do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k A @c buffer in device memory, a checkpoint of a kind other
- *    than Chamfer or Hausdorff or storing points other than @c f16 or @c f32, a @c values_per_key
- *    bound, devices that load no class under @c gpu_class_ceiling, or @c f32 points on Apple GPUs.
+ *  - @c usearch_status_unsupported_k A @c buffer in device memory, a checkpoint of a transport kind
+ *    on AMD or Apple GPUs or storing points other than @c f16 or @c f32, a @c values_per_key bound,
+ *    devices that load no class under @c gpu_class_ceiling, or @c f32 points on Apple GPUs.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a @c connectivity narrower than
  *    the checkpoint's or not a power of two, the executor driving no stream on some shard's
  *    device, or the checkpoint's columns differing from the shards' in dtype, shape or key width.

@@ -8,7 +8,7 @@
  *
  *  Shapes are eight template clouds of 24 points, each entry keeping 16 to 24 of them under a
  *  hundredth of jitter, so neighbors cluster by template while point counts vary per entry; the
- *  alignment metrics, which iterate over every pair of points, take fewer and smaller clouds. Each
+ *  transport metrics, which iterate over every pair of points, take fewer and smaller clouds. Each
  *  cell checks the verbs a caller reaches: the shapes land under their keys across the shards and
  *  each counts once, a walk keeps most of the exact scan's top ten, one RAM search's matches hint
  *  the next while other residencies refuse hints, a RAM index refines, through a plan too, and
@@ -43,9 +43,9 @@ struct shapes_sizes_t {
     std::size_t shapes = 0, packed_shapes = 0, points = 0, fewest_points = 0, connectivity = 0;
 };
 
-/** The sizes of the point-set metrics' cells, and the smaller ones of the alignments, whose every
- *  distance iterates a transport plan, so a refinement pass costs minutes at the derived degree. */
-static constexpr shapes_sizes_t shapes_sizes_k {512, 128, 24, 16, 0}, alignment_sizes_k {64, 16, 8, 6, 8};
+/** The sizes of the Chamfer and Hausdorff cells, and the smaller ones of the transports, each of
+ *  whose distances iterates a plan, so a refinement takes minutes at the derived degree. */
+static constexpr shapes_sizes_t shapes_sizes_k {512, 128, 24, 16, 0}, transport_sizes_k {64, 16, 8, 6, 8};
 
 /** The breadth every walk takes. */
 static constexpr std::size_t shapes_expansion_k = 128;
@@ -167,23 +167,32 @@ static void expect_poses_round_trip(handle<shapes_verbs_t>& index, std::string c
     }
 }
 
-/** One metric of one cell, as the file's docblock describes; GPUs serve the point-set metrics
- *  alone, the alignments refusing at open. */
+/** One metric of one cell, as the file's docblock describes; AMD and Apple GPUs walk Chamfer and
+ *  Hausdorff alone, refusing the transports at open. */
 static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes_metadata_t geometry,
                                         util::u64_t seed) {
     if (!kept_in(usearch_shapes_metrics_compiled(), geometry.metric))
         return case_result_t::skipped("built without the metric in USEARCH_SHAPES_METRICS");
     if (!kept_in(usearch_shapes_dtypes_compiled(), geometry.quantization))
         return case_result_t::skipped("built without the width in USEARCH_SHAPES_DTYPES");
-    bool const point_set = geometry.metric == usearch_shapes_metric_chamfer_k ||
-                           geometry.metric == usearch_shapes_metric_hausdorff_k;
-    if (cell.residency == usearch_residency_vram_k && !point_set)
-        return case_result_t::skipped("needs usearch_residency_ram_k");
+    bool const transport = geometry.metric == usearch_shapes_metric_gromov_wasserstein_k ||
+                           geometry.metric == usearch_shapes_metric_wasserstein_procrustes_k;
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return {};
-    bool const aligned = geometry.metric == usearch_shapes_metric_gromov_wasserstein_k ||
-                         geometry.metric == usearch_shapes_metric_wasserstein_procrustes_k;
-    shapes_sizes_t const sizes = aligned ? alignment_sizes_k : shapes_sizes_k;
+    if (cell.residency == usearch_residency_vram_k && transport) {
+        st::vector<usearch_gpu_device_t> const listed = listed_devices();
+        if (listed[session.devices[0]].vendor != usearch_gpu_vendor_nvidia_k) {
+            usearch_shapes_index_t refused = nullptr;
+            usearch_outcome_t outcome {};
+            st::vector<std::int32_t> placement;
+            shapes_verbs_t::init_vram(&refused, geometry, session.vram_options(cell.shards, placement), &outcome);
+            expect_status(outcome, usearch_status_unsupported_k);
+            expect_true(!refused);
+            shapes_verbs_t::free(refused);
+            return {};
+        }
+    }
+    shapes_sizes_t const sizes = transport ? transport_sizes_k : shapes_sizes_k;
     geometry.connectivity = sizes.connectivity;
     handle<shapes_verbs_t> index = open_index<shapes_verbs_t>(session, geometry, cell.shards);
     if (!expect_true(bool(index))) return {};
