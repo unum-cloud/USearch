@@ -902,7 +902,8 @@ struct vram_apple_indexes {
                 advancing = 0;
                 for (std::size_t shard = 0; shard != plans.size(); ++shard)
                     advancing += plans[shard].advance(traversals_[shard]);
-                if (advancing && units.total && on_visited(units.completed, units.total) == continuation_t::cancel_k)
+                if (succeeded(outcome) && units.total &&
+                    on_visited(units.completed, units.total) == continuation_t::cancel_k)
                     return status_code_t::cancelled_k;
             } while (advancing);
             return outcome;

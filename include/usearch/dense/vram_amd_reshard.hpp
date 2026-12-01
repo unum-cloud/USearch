@@ -622,8 +622,7 @@ struct [[nodiscard]] vram_amd_reshard_plan {
                 }
             }
             fold_step_ = static_cast<fold_step_t>(std::to_underlying(fold_step_) + 1);
-            if (fold_step_ != fold_step_t::reselect_k &&
-                on_visited(folded_.reselected_nodes, moved_entries_) == continuation_t::cancel_k)
+            if (on_visited(folded_.reselected_nodes, moved_entries_) == continuation_t::cancel_k)
                 return status_code_t::cancelled_k;
         }
         return status_code_t::success_k;

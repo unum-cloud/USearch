@@ -1079,7 +1079,8 @@ struct vram_apple_indexes {
             std::size_t advanced = 0;
             for (auto& plan : plans) advanced += plan.advance();
             advancing = advanced != 0;
-            if (advancing && units.total && on_visited(units.completed, units.total) == continuation_t::cancel_k)
+            if (succeeded(outcome) && units.total &&
+                on_visited(units.completed, units.total) == continuation_t::cancel_k)
                 return status_code_t::cancelled_k;
         }
         return outcome;

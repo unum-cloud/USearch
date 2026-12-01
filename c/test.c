@@ -690,9 +690,45 @@ static usearch_continuation_t cancel_progress(size_t completed, size_t total, vo
     return usearch_cancel_k;
 }
 
-/** Records the first report, then stops the call there. */
+/** Records the first report past the last one recorded, then stops the call there; a report
+ *  repeating it runs on. */
 static usearch_continuation_t record_and_cancel(size_t completed, size_t total, void* state) {
+    progress_reports_t const* const reports = (progress_reports_t const*)state;
+    if (reports->calls && completed == reports->completed && total == reports->total) return usearch_continue_k;
     record_progress(completed, total, state);
+    return usearch_cancel_k;
+}
+
+/** Where a plan's last call stopped, and how many reports repeated it. */
+typedef struct plan_stop_t {
+    size_t completed;
+    size_t total;
+    size_t repeats;
+} plan_stop_t;
+
+/** Stops a plan's call at its first report past where the last call stopped; a report repeating
+ *  it runs on. */
+static usearch_continuation_t cancel_past_stop(size_t completed, size_t total, void* state) {
+    plan_stop_t* const stop = (plan_stop_t*)state;
+    if (completed == stop->completed && total == stop->total) {
+        stop->repeats++;
+        return usearch_continue_k;
+    }
+    stop->completed = completed;
+    stop->total = total;
+    return usearch_cancel_k;
+}
+
+/** Runs on through a call's reports and stops the call at the first one repeating the report
+ *  before it. */
+static usearch_continuation_t cancel_on_repeat(size_t completed, size_t total, void* state) {
+    plan_stop_t* const heard = (plan_stop_t*)state;
+    if (completed != heard->completed || total != heard->total) {
+        heard->completed = completed;
+        heard->total = total;
+        return usearch_continue_k;
+    }
+    heard->repeats++;
     return usearch_cancel_k;
 }
 
@@ -816,6 +852,7 @@ void test_reshard(size_t const dimensions) {
     usearch_dense_reshard_plan_t plan = NULL;
     usearch_refine_report_t report = {0};
     size_t calls = 0;
+    plan_stop_t stop = {0, 0, 0};
     do {
         usearch_phase_progress_t progress = {0};
         usearch_dense_reshard(
@@ -827,7 +864,7 @@ void test_reshard(size_t const dimensions) {
                                         .outcome = &outcome,
                                         .ram = &(usearch_ram_options_t) {.shard_capacity = rows_count / 2},
                                         .report = &report,
-                                        .progress = {cancel_progress},
+                                        .progress = {cancel_past_stop, &stop},
                                         .plan = &plan,
                                         .phase = &progress});
         bool const cancelled = outcome.status == usearch_status_cancelled_k;
@@ -1087,10 +1124,12 @@ static bool same_round(usearch_refine_report_t const* first, usearch_refine_repo
 /** Rounds through a plan match the one-shot round on graphs one thread built. A round without a
  *  plan names the closing phase, a round run to its end through a plan reports what a round without
  *  one does, and a second round through the same plan opens where the first closed, from the same
- *  root. A plan whose every call cancels at its first barrier stays live and keeps its index
- *  closed, one of its calls stops in the gather, and its last call reaches the uninterrupted
- *  round's neighborhoods, links and opening health check. A plan finished while stopped in the
- *  gather reports a stopped verdict, and its index saves, loads and finds entries. */
+ *  root. A plan whose every call cancels at its first barrier past the last stop stays live and
+ *  keeps its index closed, one of its calls stops in the gather, its health check repeats reach the
+ *  handler, and its last call reaches the uninterrupted round's neighborhoods, links and opening
+ *  health check. A call with one step still stops at its first barrier, and a handler stops a call
+ *  at a barrier repeating the one before it. A plan finished while stopped in the gather reports a
+ *  stopped verdict, and its index saves, loads and answers every query with an entry. */
 void test_refine_plan(size_t const dimensions, size_t const rows_count) {
 
     usearch_outcome_t outcome = {0};
@@ -1139,16 +1178,17 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
 
     usearch_dense_index_t const resumed_index = create_index_holding(data, rows_count, dimensions, executor);
     usearch_refine_report_t resumed = {0};
-    bool gather_stopped = false;
+    bool gather_stopped = false, health_stopped = false;
     size_t calls = 0;
     plan = NULL;
+    plan_stop_t stop = {0, 0, 0};
     do {
         usearch_phase_progress_t progress = {0};
         usearch_dense_refine(&(usearch_dense_refine_t) {.index = resumed_index,
                                                         .executor = executor,
                                                         .outcome = &outcome,
                                                         .report = &resumed,
-                                                        .progress = {cancel_progress},
+                                                        .progress = {cancel_past_stop, &stop},
                                                         .plan = &plan,
                                                         .phase = &progress});
         ++calls;
@@ -1159,6 +1199,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
         expect_at(progress.phase != usearch_phase_done_k && progress.completed <= progress.total, __FILE__, __LINE__,
                   "A stopped round must stand in one of its phases");
         gather_stopped = gather_stopped || progress.phase == usearch_phase_gather_k;
+        health_stopped = health_stopped || progress.phase == usearch_phase_health_k;
         if (calls != 1) continue;
         usearch_key_t const late_key = key_of(rows_count);
         usearch_dense_insert(
@@ -1174,6 +1215,8 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(calls > 2, __FILE__, __LINE__, "Cancelling at every barrier must take several calls");
     expect_at(gather_stopped, __FILE__, __LINE__, "Cancelling at every barrier must stop in the gather");
+    expect_at(!health_stopped || stop.repeats != 0, __FILE__, __LINE__,
+              "A health check's passes must reach the handler, repeats included");
     expect_at(resumed.reselected == rows_count && resumed.neighborhoods != 0, __FILE__, __LINE__,
               "A round must re-stitch every entry in neighborhoods");
     expect_at(same_round(&reference, &resumed), __FILE__, __LINE__, "A resumed round must match the uninterrupted one");
@@ -1184,14 +1227,46 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_free(resumed_index);
 
+    // A plan's call stops at its first barrier even with one step, and, where its passes repeat a
+    // barrier, at a repeat; the stand-in sweeps one pass, so it never repeats.
+    usearch_dense_index_t const first_barrier = create_index_holding(data, rows_count, dimensions, executor);
+    usearch_phase_progress_t stopped_at = {0};
+    plan = NULL;
+    usearch_dense_refine(&(usearch_dense_refine_t) {.index = first_barrier,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .progress = {cancel_progress, NULL, 1},
+                                                    .plan = &plan,
+                                                    .phase = &stopped_at});
+    expect_at(outcome.status == usearch_status_cancelled_k && stopped_at.phase != usearch_phase_done_k, __FILE__,
+              __LINE__, "One step must still stop a plan's call at its first barrier");
+    if (stop.repeats) {
+        plan_stop_t heard = {0, 0, 0};
+        usearch_dense_refine(&(usearch_dense_refine_t) {.index = first_barrier,
+                                                        .executor = executor,
+                                                        .outcome = &outcome,
+                                                        .progress = {cancel_on_repeat, &heard},
+                                                        .plan = &plan,
+                                                        .phase = &stopped_at});
+        expect_at(outcome.status == usearch_status_cancelled_k && heard.repeats == 1 && stopped_at.total == heard.total,
+                  __FILE__, __LINE__, "A handler must stop a call at a repeated barrier, its total unchanged");
+    }
+    usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {.index = first_barrier,
+                                                                            .executor = executor,
+                                                                            .outcome = &outcome,
+                                                                            .plan = plan});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_dense_free(first_barrier);
+
     usearch_dense_index_t const stopped = create_index_holding(data, rows_count, dimensions, executor);
     usearch_phase_progress_t progress = {0};
     plan = NULL;
+    stop = (plan_stop_t) {0, 0, 0};
     do {
         usearch_dense_refine(&(usearch_dense_refine_t) {.index = stopped,
                                                         .executor = executor,
                                                         .outcome = &outcome,
-                                                        .progress = {cancel_progress},
+                                                        .progress = {cancel_past_stop, &stop},
                                                         .plan = &plan,
                                                         .phase = &progress});
         expect_at(outcome.status == usearch_status_cancelled_k, __FILE__, __LINE__,
@@ -1255,6 +1330,7 @@ void test_reshard_cut_plan(size_t const dimensions) {
     usearch_dense_reshard_plan_t plan = NULL;
     usearch_refine_report_t report = {0};
     size_t calls = 0;
+    plan_stop_t stop = {0, 0, 0};
     do {
         usearch_phase_progress_t progress = {0};
         usearch_dense_reshard(&(usearch_dense_reshard_t) {.sources_count = 1,
@@ -1264,7 +1340,7 @@ void test_reshard_cut_plan(size_t const dimensions) {
                                                           .executor = executor,
                                                           .outcome = &outcome,
                                                           .report = &report,
-                                                          .progress = {cancel_progress},
+                                                          .progress = {cancel_past_stop, &stop},
                                                           .plan = &plan,
                                                           .phase = &progress});
         bool const cancelled = outcome.status == usearch_status_cancelled_k;
@@ -3947,6 +4023,7 @@ void test_shapes_and_geospatial_reshard(void) {
         usearch_##family##_index_t const targets[2] = {first, second};                                             \
         usearch_##family##_reshard_plan_t plan = NULL;                                                             \
         size_t calls = 0;                                                                                          \
+        plan_stop_t stop = {0, 0, 0};                                                                              \
         do {                                                                                                       \
             usearch_phase_progress_t progress = {0};                                                               \
             usearch_##family##_reshard(&(usearch_##family##_reshard_t) {.sources_count = 1,                        \
@@ -3955,7 +4032,7 @@ void test_shapes_and_geospatial_reshard(void) {
                                                                         .targets = targets,                        \
                                                                         .executor = executor,                      \
                                                                         .outcome = &outcome,                       \
-                                                                        .progress = {cancel_progress},             \
+                                                                        .progress = {cancel_past_stop, &stop},     \
                                                                         .plan = &plan,                             \
                                                                         .phase = &progress});                      \
             bool const cancelled = outcome.status == usearch_status_cancelled_k;                                   \
@@ -3970,6 +4047,8 @@ void test_shapes_and_geospatial_reshard(void) {
             expect_at(progress.phase != usearch_phase_done_k && progress.completed <= progress.total, __FILE__,    \
                       __LINE__, "A stopped round must stand in one of its phases");                                \
         } while (++calls != entries);                                                                              \
+        expect_at(outcome.status == usearch_status_success_k, __FILE__, __LINE__,                                  \
+                  "A cut's rounds must end within a call per entry");                                              \
         usearch_refine_report_t report = {0};                                                                      \
         usearch_##family##_reshard_plan_finish(&(usearch_##family##_reshard_plan_finish_t) {.executor = executor,  \
                                                                                             .outcome = &outcome,   \

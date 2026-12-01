@@ -1832,14 +1832,21 @@ void expect_sample(handle<verbs_type_>& index, std::size_t count) {
                 std::equal(drawn[0].begin(), drawn[0].end(), drawn[1].begin(), same_key));
 }
 
-/** Calls @p call with a handler cancelling at its first report until a call answers other than
- *  cancelled or @p limit calls ran, each cancelled call leaving @p plan live and naming one of its
- *  phases, @p outcome keeping the last call's. */
+/** Calls @p call with a handler cancelling at its first report past where the last call stopped
+ *  until a call answers other than cancelled or @p limit calls ran, each cancelled call leaving
+ *  @p plan live and naming one of its phases, @p outcome keeping the last call's. */
 template <typename plan_type_, typename call_type_>
 void drive_cancelled_plan(plan_type_ const& plan, usearch_outcome_t const& outcome, std::size_t limit,
                           call_type_ const& call) {
-    usearch_progress_t const cancelling {[](std::size_t, std::size_t, void*) noexcept { return usearch_cancel_k; },
-                                         nullptr, 0};
+    usearch_phase_progress_t last {};
+    // Where the last call stopped: a report repeating it runs on, one past it cancels.
+    usearch_progress_t const cancelling {
+        [](std::size_t completed, std::size_t total, void* state) noexcept {
+            expect_true(completed <= total, "A report finished {} of {}", completed, total);
+            usearch_phase_progress_t const& stopped = *static_cast<usearch_phase_progress_t const*>(state);
+            return completed == stopped.completed && total == stopped.total ? usearch_continue_k : usearch_cancel_k;
+        },
+        &last, 0};
     for (std::size_t calls = 0; calls <= limit; ++calls) {
         usearch_phase_progress_t progress {};
         call(cancelling, &progress);
@@ -1849,6 +1856,12 @@ void drive_cancelled_plan(plan_type_ const& plan, usearch_outcome_t const& outco
                     "Cancelled call {} of {} left a {} plan in phase {} at {} of {}", calls, limit,
                     plan != nullptr ? "live" : "null", static_cast<int>(progress.phase), progress.completed,
                     progress.total);
+        // The handler cancels only past the last stop, so the budget bounds steps, not passes.
+        expect_true(
+            progress.phase != last.phase || progress.ordinal != last.ordinal || progress.completed != last.completed,
+            "Cancelled call {} stopped where call {} did, in phase {} at {} of {}", calls, calls - 1,
+            static_cast<int>(progress.phase), progress.completed, progress.total);
+        last = progress;
     }
 }
 

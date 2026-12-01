@@ -994,7 +994,8 @@ struct vram_amd_indexes {
                 phase_units_t const units = lead_phase_units(plans);
                 advancing = 0;
                 for (auto& plan : plans) advancing += plan.advance();
-                if (advancing && units.total && on_visited(units.completed, units.total) == continuation_t::cancel_k)
+                if (succeeded(outcome) && units.total &&
+                    on_visited(units.completed, units.total) == continuation_t::cancel_k)
                     return status_code_t::cancelled_k;
             } while (advancing);
             return outcome;

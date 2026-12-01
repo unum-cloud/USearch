@@ -339,14 +339,12 @@ struct progress_ticks_t {
     usearch_progress_t progress;
     std::size_t total;
 
-    /** Units finished as last counted or reported, under the mutex that serializes the handler. */
+    /** Units the per-unit ticks counted, under the mutex that serializes the handler. */
     std::size_t done = 0;
 
     /** The last step a forwarded per-unit tick closed. */
     std::size_t closed = 0;
 
-    /** The population the last forwarded barrier tick named. */
-    std::size_t reported_population = 0;
     fu::spin_mutex_t mutex;
 
     progress_ticks_t(usearch_progress_t progress, std::size_t total) noexcept : progress(progress), total(total) {}
@@ -370,15 +368,11 @@ struct progress_ticks_t {
     }
 
     /** The sibling for verbs that count their own units and know their own population - a
-     *  refinement ticks each barrier with its phase's units, which no counter here could derive,
-     *  and the handler hears every barrier that finished more or some of another population. */
+     *  refinement ticks each barrier with its phase's units, which no counter here could derive.
+     *  Every barrier reaches the handler, a repeat included, so a cancel lands within one. */
     util::continuation_t operator()(std::size_t finished, std::size_t population) noexcept {
         if (!progress.callback) return util::continuation_t::continue_k;
         std::lock_guard guard {mutex};
-        if (finished == done && (population == reported_population || !finished))
-            return util::continuation_t::continue_k;
-        done = finished;
-        reported_population = population;
         return forward_(finished, population);
     }
 

@@ -1849,9 +1849,14 @@ bool reject_plan_executor(arguments_ const& arguments, usearch_outcome_t* outcom
  *  one-shot round answers any cancel. */
 template <typename arguments_, typename handle_>
 void sweep_round(arguments_ const& arguments, long_verb_plan<handle_>& plan, usearch_outcome_t* outcome) {
+    // Every swept entry is a barrier of the round, so each reaches the handler whatever its steps.
+    usearch_progress_t const progress = arguments.progress;
     bool cancelled = false;
-    while (plan.swept != plan.entries && !cancelled)
-        cancelled = !keep_going(arguments.progress, ++plan.swept, plan.entries);
+    while (plan.swept != plan.entries && !cancelled) {
+        ++plan.swept;
+        cancelled = progress.callback &&
+                    progress.callback(plan.swept, plan.entries, progress.state) == usearch_cancel_k;
+    }
     bool const ended = plan.swept == plan.entries;
     if (arguments.stats)
         arguments.stats->visited_members = plan.entries, arguments.stats->computed_distances = plan.swept;
