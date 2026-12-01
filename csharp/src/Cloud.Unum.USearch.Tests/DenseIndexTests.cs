@@ -959,6 +959,48 @@ public sealed class DenseIndexTests : IDisposable
             Assert.Throws<USearchException>(
                 () => index.On(this._pool).Search(
                     Rows(queries), wanted: 1, this._arena, progress: (_, _) => false)).Status);
+
+        // The report that closes a call can cancel it too, with nothing left to stop.
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(
+                () => index.On(this._pool).Search(
+                    Rows(RowOf(1f)), wanted: 1, this._arena, progress: (_, _) => false)).Status);
+        using DenseIndex inner = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
+        inner.On(this._pool).Insert(KeysOf(1), Rows(RowOf(1f)));
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(
+                () => inner.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, progress: (_, _) => false)).Status);
+        RowsView values = RowsView.RowsOf<ushort>(new ushort[Dimensions], Dimensions, Scalar.BF16);
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(
+                () => inner.On(this._pool).Attend<F32>(
+                    Rows(RowOf(1f)), values, _ => 0, this._arena, progress: (_, _) => false)).Status);
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(
+                () => inner.On(this._pool).Maxsim(
+                    Rows(RowOf(1f)), rowsPerQuery: 1, wanted: 1, this._arena, progress: (_, _) => false)).Status);
+
+        // A checkpoint's closing report comes before it publishes, so a stop there publishes nothing.
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(
+                () => index.On(this._pool).SaveBuffer(this._arena, progress: (_, _) => false)).Status);
+        string path = Path.Combine(Path.GetTempPath(), $"usearch-{Guid.NewGuid():N}.safegraphs");
+        try
+        {
+            Assert.Equal(
+                Status.Cancelled,
+                Assert.Throws<USearchException>(
+                    () => index.On(this._pool).Save(path, progress: (_, _) => false)).Status);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     #endregion Progress

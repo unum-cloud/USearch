@@ -62,7 +62,7 @@
  *  callback is called concurrently from the executor's threads. Per-call outputs - stats, counts,
  *  the outcome - belong to their call and must not be shared between calls that are not final.
  *
- *  An insertion is all-or-nothing per call, and on a RAM handle its entries become visible at
+ *  An insertion on a RAM handle is all-or-nothing per call, and its entries become visible at
  *  once, so a concurrent search sees every entry of the call or none of them. Their keys land
  *  right after, so a key lookup only finds entries a search already sees.
  *
@@ -783,10 +783,13 @@ typedef struct usearch_geospatial_insert_t {
  *  An observation without an altitude is placed on the handle's terrain when it has one, and on
  *  the ellipsoid otherwise.
  *
- *  An insertion is all-or-nothing per call. Every fallible step runs before the first entry
- *  identity is claimed, so a rejected call publishes nothing - a cancelled one included, which
- *  reports @c usearch_status_cancelled_k - and on a RAM handle the entries of an accepted one
- *  become visible at once, their keys right after.
+ *  The handler reports progress but cannot cancel: a returned @c usearch_cancel_k is ignored. On a
+ *  RAM handle a refusal before claiming entries publishes nothing, the batch's entries become
+ *  visible at once, their keys right after, and an insertion can still return an error after
+ *  publication while completing the graph's long links.
+ *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
+ *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
+ *  counts equal to the batch length regardless of @c steps.
  *
  *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
  *  cannot help.

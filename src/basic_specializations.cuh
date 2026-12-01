@@ -941,8 +941,7 @@ util::status_t vram_nvidia_save(indexes_type_& index, std::string_view path, cod
 template <typename indexes_type_>
 util::expected<traversal_stats_t> vram_nvidia_insert(indexes_type_& index, usearch_keys_view_t keys_view,
                                                      util::tape_view<util::byte_t const> tape, std::size_t connectivity,
-                                                     std::size_t expansion, progress_ticks_t& ticks,
-                                                     util::cuda_executor_t& executor) noexcept {
+                                                     std::size_t expansion, util::cuda_executor_t& executor) noexcept {
     std::size_t const count = tape.size();
     if (!index.capacity())
         if (util::status_t const reserved = vram_nvidia_reserve(index, count, connectivity,
@@ -956,7 +955,6 @@ util::expected<traversal_stats_t> vram_nvidia_insert(indexes_type_& index, usear
     typename indexes_type_::insert_config_t const config {static_cast<util::u32_t>(expansion)};
     auto const [inserted, status] = index.insert(to_span(keys), tape, executor, config);
     if (failed(status)) return {{}, status};
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
     return {{.computed_distances = inserted.computed_distances,
              .visited_members = inserted.visited_members,
              .restarts = inserted.restarts},
@@ -1156,8 +1154,7 @@ util::status_t vram_amd_save(indexes_type_& index, std::string_view path, codec_
 template <typename indexes_type_>
 util::expected<traversal_stats_t> vram_amd_insert(indexes_type_& index, usearch_keys_view_t keys_view,
                                                   util::tape_view<util::byte_t const> tape, std::size_t connectivity,
-                                                  std::size_t expansion, progress_ticks_t& ticks,
-                                                  util::hip_executor_t& executor) noexcept {
+                                                  std::size_t expansion, util::hip_executor_t& executor) noexcept {
     std::size_t const count = tape.size();
     if (!index.capacity())
         if (util::status_t const reserved = vram_amd_reserve(index, count, connectivity,
@@ -1171,7 +1168,6 @@ util::expected<traversal_stats_t> vram_amd_insert(indexes_type_& index, usearch_
     typename indexes_type_::insert_config_t const config {static_cast<util::u32_t>(expansion)};
     auto const [inserted, status] = index.insert(to_span(keys), tape, executor, config);
     if (failed(status)) return {{}, status};
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
     return {{.computed_distances = inserted.computed_distances,
              .visited_members = inserted.visited_members,
              .restarts = inserted.restarts},
@@ -1368,8 +1364,7 @@ util::status_t vram_apple_save(indexes_type_& index, std::string_view path, code
 template <typename indexes_type_>
 util::expected<traversal_stats_t> vram_apple_insert(indexes_type_& index, usearch_keys_view_t keys_view,
                                                     util::tape_view<util::byte_t const> tape, std::size_t connectivity,
-                                                    std::size_t expansion, progress_ticks_t& ticks,
-                                                    util::metal_executor_t& executor) noexcept {
+                                                    std::size_t expansion, util::metal_executor_t& executor) noexcept {
     std::size_t const count = tape.size();
     if (!index.capacity())
         if (util::status_t const reserved = vram_apple_reserve(index, count, connectivity,
@@ -1383,7 +1378,6 @@ util::expected<traversal_stats_t> vram_apple_insert(indexes_type_& index, usearc
     typename indexes_type_::insert_config_t const config {static_cast<util::u32_t>(expansion)};
     auto const [inserted, status] = index.insert(to_span(keys), tape, executor, config);
     if (failed(status)) return {{}, status};
-    [[maybe_unused]] util::continuation_t const heard = ticks(count - 1);
     return {{.computed_distances = inserted.computed_distances,
              .visited_members = inserted.visited_members,
              .restarts = inserted.restarts},

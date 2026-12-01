@@ -599,9 +599,10 @@ util::expected<traversal_stats_t> shapes_vram_nvidia_variant<scalar_type_, gpu_c
     auto const [packs, pack_status] = pack_(entries, staging);
     if (failed(pack_status)) return {{}, pack_status};
     auto const [inserted, insert_status] = vram_nvidia_insert(index, keys, packs, geometry.connectivity,
-                                                              config.expansion_factor, ticks, executor);
+                                                              config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
     fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
+    [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
     return {inserted, insert_status};
 }
 
@@ -712,9 +713,10 @@ struct shapes_vram_apple_variant {
         auto const [packs, pack_status] = pack_(entries, staging);
         if (failed(pack_status)) return {{}, pack_status};
         auto const [inserted, insert_status] = vram_apple_insert(index, keys, packs, geometry.connectivity,
-                                                                 config.expansion_factor, ticks, executor);
+                                                                 config.expansion_factor, executor);
         if (failed(insert_status)) return {inserted, insert_status};
         fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
+        [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
         return {inserted, insert_status};
     }
 
@@ -994,9 +996,10 @@ util::expected<traversal_stats_t> shapes_vram_amd_variant<scalar_type_, gpu_clas
     auto const [packs, pack_status] = pack_(entries, staging);
     if (failed(pack_status)) return {{}, pack_status};
     auto const [inserted, insert_status] = vram_amd_insert(index, keys, packs, geometry.connectivity,
-                                                           config.expansion_factor, ticks, executor);
+                                                           config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
     fu::standard_atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);
+    [[maybe_unused]] util::continuation_t const heard = ticks(shapes.count, shapes.count);
     return {inserted, insert_status};
 }
 

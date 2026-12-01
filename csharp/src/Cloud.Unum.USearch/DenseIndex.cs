@@ -1098,7 +1098,7 @@ public readonly unsafe struct DenseIndexOn
     /// <param name="expansionFactor">The breadth of the candidates the build walk explores; zero derives
     /// it from the geometry.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
-    /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
+    /// <param name="progress">Hears the entries admitted and cannot cancel; null runs it unwatched.</param>
     public void Insert(
         ReadOnlyMemory<Key> keys, RowsView vectors, ulong expansionFactor = 0, DenseTraversalStats? stats = null,
         Progress? progress = null) =>

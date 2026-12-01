@@ -227,7 +227,7 @@ static std::size_t search_tape(shapes_index_t& index, usearch_tape_view_t querie
             stats->computed_distances += ranked.size();
             stats->restarts += 1;
         }
-        if (!keep_going(progress, query + 1, count)) return query + 1;
+        if (!keep_going(progress, query + 1, count)) return query;
     }
     return count;
 }
@@ -461,8 +461,6 @@ void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
-    if (!keep_going(arguments->progress, 0, 1))
-        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome)) return;
     usearch_shapes_index_handle_t* const index = open_parts<usearch_shapes_index_handle_t>(
@@ -471,7 +469,10 @@ void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
         outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    keep_going(arguments->progress, 1, 1);
+    if (!keep_going(arguments->progress, 1, 1)) {
+        delete index;
+        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
+    }
     *arguments->index = index;
 }
 
@@ -608,24 +609,15 @@ void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
                   "The batch could not be accommodated", outcome))
         return;
 
-    std::size_t const watermark = index.entries.size();
     shapes_payload_t payload;
-    std::size_t published = 0;
     for (std::size_t offset = 0; offset != count; ++offset) {
         read_shape(shapes, offset, payload);
         index.append(key_at(arguments->keys, offset), payload);
-        ++published;
-        if (!keep_going(arguments->progress, published, count)) break;
-    }
-    // This modality's batch is all-or-nothing, a cancellation included, so a stopped tape unwinds
-    // to the watermark rather than leaving a prefix published.
-    if (published != count) {
-        index.unwind(watermark);
-        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the batch");
+        keep_going(arguments->progress, offset + 1, count);
     }
     if (stats) {
-        stats->visited_members = published;
-        stats->computed_distances = published * index.entries.size();
+        stats->visited_members = count;
+        stats->computed_distances = count * index.entries.size();
         stats->restarts = 1;
     }
 }

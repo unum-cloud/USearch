@@ -1442,11 +1442,12 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::in
     auto const [entries, encode_status] = encode_(observations.data(), count, staging);
     if (failed(encode_status)) return {{}, encode_status};
     auto const [inserted, insert_status] = vram_nvidia_insert(index, keys, entries, geometry.connectivity,
-                                                              config.expansion_factor, ticks, executor);
+                                                              config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
     value_t const* const values = reinterpret_cast<value_t const*>(entries.elements);
     for (std::size_t entry = 0; entry != count; ++entry)
         raise_to<fu::standard_atomic_ref>(largest_deviation_metres, util::u32_t {values[entry].deviation_metres});
+    [[maybe_unused]] util::continuation_t const heard = ticks(count, count);
     return {inserted, insert_status};
 }
 
@@ -1981,11 +1982,12 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::inser
     auto const [entries, encode_status] = encode_(observations.data(), count, staging);
     if (failed(encode_status)) return {{}, encode_status};
     auto const [inserted, insert_status] = vram_amd_insert(index, keys, entries, geometry.connectivity,
-                                                           config.expansion_factor, ticks, executor);
+                                                           config.expansion_factor, executor);
     if (failed(insert_status)) return {inserted, insert_status};
     value_t const* const values = reinterpret_cast<value_t const*>(entries.elements);
     for (std::size_t entry = 0; entry != count; ++entry)
         raise_to<fu::standard_atomic_ref>(largest_deviation_metres, util::u32_t {values[entry].deviation_metres});
+    [[maybe_unused]] util::continuation_t const heard = ticks(count, count);
     return {inserted, insert_status};
 }
 

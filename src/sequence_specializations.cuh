@@ -776,8 +776,11 @@ struct sequence_vram_nvidia_variant {
         if (failed(folding_status)) return {{}, folding_status};
         auto const [stored, storing_status] = stored_tape_in(staging, folded, metric_, geometry.sketch_bytes, alphabet);
         if (failed(storing_status)) return {{}, storing_status};
-        return vram_nvidia_insert(index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor,
-                                  ticks, executor);
+        auto const [inserted, insert_status] = vram_nvidia_insert(
+            index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor, executor);
+        if (failed(insert_status)) return {inserted, insert_status};
+        [[maybe_unused]] util::continuation_t const heard = ticks(sequences.count, sequences.count);
+        return {inserted, insert_status};
     }
 
     /** A device walk takes no host predicate; the queries turn into the metric's stored form on
@@ -911,8 +914,11 @@ struct sequence_vram_apple_variant {
         if (failed(folding_status)) return {{}, folding_status};
         auto const [stored, storing_status] = stored_tape_in(staging, folded, metric_, geometry.sketch_bytes, alphabet);
         if (failed(storing_status)) return {{}, storing_status};
-        return vram_apple_insert(index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor,
-                                 ticks, executor);
+        auto const [inserted, insert_status] = vram_apple_insert(
+            index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor, executor);
+        if (failed(insert_status)) return {inserted, insert_status};
+        [[maybe_unused]] util::continuation_t const heard = ticks(sequences.count, sequences.count);
+        return {inserted, insert_status};
     }
 
     /** A device walk takes no host predicate; the queries turn into the metric's stored form on
@@ -1044,8 +1050,11 @@ struct sequence_vram_amd_variant {
         if (failed(folding_status)) return {{}, folding_status};
         auto const [stored, storing_status] = stored_tape_in(staging, folded, metric_, geometry.sketch_bytes, alphabet);
         if (failed(storing_status)) return {{}, storing_status};
-        return vram_amd_insert(index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor,
-                               ticks, executor);
+        auto const [inserted, insert_status] = vram_amd_insert(
+            index, keys, bytes_tape_of(stored), geometry.connectivity, config.expansion_factor, executor);
+        if (failed(insert_status)) return {inserted, insert_status};
+        [[maybe_unused]] util::continuation_t const heard = ticks(sequences.count, sequences.count);
+        return {inserted, insert_status};
     }
 
     /** A device walk takes no host predicate; the queries turn into the metric's stored form on

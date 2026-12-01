@@ -257,7 +257,7 @@ static std::size_t search_queries(dense_index_t& index, usearch_rows_view_t cons
             if (!scanning) stats->computed_distances += ranked.size();
             stats->restarts += 1;
         }
-        if (!keep_going(progress, query + 1, count)) return query + 1;
+        if (!keep_going(progress, query + 1, count)) return query;
     }
     return count;
 }
@@ -471,8 +471,6 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
-    if (!keep_going(arguments->progress, 0, 1))
-        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome)) return;
     usearch_dense_index_handle_t* const index = open_parts<usearch_dense_index_handle_t>(
@@ -480,7 +478,10 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
         [&](util::bytes_view_t part) { return open_checkpoint<usearch_dense_index_handle_t>(part, outcome); }, outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    keep_going(arguments->progress, 1, 1);
+    if (!keep_going(arguments->progress, 1, 1)) {
+        delete index;
+        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
+    }
     *arguments->index = index;
 }
 
@@ -945,8 +946,8 @@ void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
         }
         if (arguments->stats) arguments->stats->computed_distances += kept_matches.size() - kept_offsets.back();
         kept_offsets.push_back(kept_matches.size());
+        if (!keep_going(arguments->progress, multiplied + 1, rows_count)) break;
         ++multiplied;
-        if (!keep_going(arguments->progress, multiplied, rows_count)) break;
     }
     if (reject_cancelled(multiplied, rows_count, outcome)) return;
 
@@ -1034,8 +1035,8 @@ void usearch_dense_attend(usearch_dense_attend_t* arguments) {
             if (arguments->carry) arguments->carry[row] = {static_cast<float>(maximum), static_cast<float>(partition)};
             if (stats) stats->computed_distances += indexed;
         }
+        if (!keep_going(arguments->progress, answered + 1, tokens)) break;
         ++answered;
-        if (!keep_going(arguments->progress, answered, tokens)) break;
     }
     if (reject_cancelled(answered, tokens, outcome)) return;
     *arguments->outputs = {outputs, output_bytes, dimensions, output_scalar};
@@ -1128,8 +1129,8 @@ void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
             stats->computed_distances += documents.size() * rows;
             stats->restarts += 1;
         }
+        if (!keep_going(arguments->progress, answered + 1, queries_count)) break;
         ++answered;
-        if (!keep_going(arguments->progress, answered, queries_count)) break;
     }
     if (reject_cancelled(answered, queries_count, outcome)) return;
     std::size_t* const offsets = carve<std::size_t>(*arena, queries_count + 1, outcome);

@@ -37,9 +37,9 @@
  *  though concurrent readers keep searching throughout. Per-call outputs - counts and the
  *  outcome - belong to their call and must not be shared between calls that are not final.
  *
- *  An insertion is all-or-nothing per call, and its entries become visible at once, so a
- *  concurrent search sees every entry of the call or none of them. Their keys land right after,
- *  so a key lookup only finds entries a search already sees.
+ *  An insertion on a RAM handle is all-or-nothing per call, and its entries become visible at
+ *  once, so a concurrent search sees every entry of the call or none of them. Their keys land
+ *  right after, so a key lookup only finds entries a search already sees.
  *
  *  Entries are permanent. No verb removes one, so an index only ever grows until it is
  *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
@@ -768,10 +768,13 @@ typedef struct usearch_sequence_insert_t {
  *  @brief Adds a tape of sequences under their keys - the native batch operation; a single
  *      sequence is a tape of one.
  *
- *  An insertion is all-or-nothing per call. Every fallible step runs before the first entry
- *  identity is claimed, so a rejected call publishes nothing - a cancelled one included, which
- *  reports @c usearch_status_cancelled_k - and the entries of an accepted one become visible at
- *  once, their keys right after.
+ *  The handler reports progress but cannot cancel: a returned @c usearch_cancel_k is ignored. On a
+ *  RAM handle every fallible step runs before the first entry identity is claimed, so a rejected
+ *  call publishes nothing, and the entries of an accepted one become visible at once, their keys
+ *  right after.
+ *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
+ *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
+ *  counts equal to the batch length regardless of @c steps.
  *
  *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
  *  cannot help.

@@ -984,8 +984,27 @@ static void test_sequence_vram_get(u64_t seed, std::int32_t ordinal) {
     insert.count = entries_k;
     insert.keys = {keys.data(), sizeof(usearch_key_t)};
     insert.sequences = tools::tape_of(tape.data(), offsets.data(), usearch_scalar_u8_k);
+    struct insert_reports_t {
+        std::size_t calls = 0;
+        std::size_t completed = 0;
+        std::size_t total = 0;
+    } reports;
+    insert.progress = {
+        [](std::size_t completed, std::size_t total, void* state) noexcept {
+            insert_reports_t& report = *static_cast<insert_reports_t*>(state);
+            ++report.calls;
+            report.completed = completed;
+            report.total = total;
+            return usearch_cancel_k;
+        },
+        &reports,
+        1,
+    };
     if (held()) usearch_sequence_insert(&insert);
     expect_true(!outcome.message);
+    expect_equal(reports.calls, std::size_t {1});
+    expect_equal(reports.completed, entries_k);
+    expect_equal(reports.total, entries_k);
 
     for (std::size_t entry = 0; entry != entries_k && held(); ++entry) {
         usearch_tape_view_t got {};

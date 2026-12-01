@@ -699,7 +699,7 @@ public readonly unsafe struct SequenceIndexOn
     /// <param name="sequences">The sequences, bytes end to end around byte offsets.</param>
     /// <param name="expansionFactor">The breadth of the build walk; zero derives it.</param>
     /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
-    /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
+    /// <param name="progress">Hears the entries admitted and cannot cancel; null runs it unwatched.</param>
     public void Insert(
         ReadOnlyMemory<Key> keys, TapeView<byte> sequences, ulong expansionFactor = 0,
         DenseTraversalStats? stats = null, Progress? progress = null) =>

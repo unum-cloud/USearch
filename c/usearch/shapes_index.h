@@ -85,7 +85,7 @@
  *  throughout. Per-call outputs - counts and the outcome - belong to their call and must not
  *  be shared between calls that are not final.
  *
- *  An insertion is all-or-nothing per call, and on a RAM handle its entries become visible at
+ *  An insertion on a RAM handle is all-or-nothing per call, and its entries become visible at
  *  once, so a concurrent search sees every entry of the call or none of them.
  *
  *  Entries are permanent. No verb removes one, so an index only ever grows until it is
@@ -731,10 +731,12 @@ typedef struct usearch_shapes_insert_t {
  *      a tape of one. Point counts may differ freely between entries. Overlaps safely with
  *      concurrent searches on the same handle. @ref shapes_index_concurrency
  *
- *  An insertion is all-or-nothing per call. Every fallible step runs before the first entry
- *  identity is claimed, so a rejected call publishes nothing - a cancelled one included, which
- *  reports @c usearch_status_cancelled_k - and on a RAM handle the entries of an accepted one
- *  become visible at once.
+ *  The handler reports progress but cannot cancel: a returned @c usearch_cancel_k is ignored. On a
+ *  RAM handle every fallible step runs before the first entry identity is claimed, so a rejected
+ *  call publishes nothing, and the entries of an accepted one become visible at once.
+ *  On a VRAM handle a failure on a later shard can leave earlier shards' entries and keys visible.
+ *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
+ *  counts equal to the batch length regardless of @c steps.
  *
  *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
  *  cannot help.

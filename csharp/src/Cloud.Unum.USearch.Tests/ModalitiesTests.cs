@@ -48,12 +48,16 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
 
     protected abstract TIndex InitVram();
 
-    /// <summary>Inserts one random entry under each key, drawn from <paramref name="seed"/>.</summary>
-    protected abstract void Insert(TIndex index, Executor executor, Key[] keys, int seed);
+    /// <summary>Inserts one random entry under each key, drawn from <paramref name="seed"/>,
+    /// heard by <paramref name="progress"/> when given.</summary>
+    protected abstract void Insert(TIndex index, Executor executor, Key[] keys, int seed, Progress? progress = null);
 
     protected abstract (ulong Size, string CpuClass, string GpuClass) Describe(TIndex index);
 
     protected abstract bool Contains(TIndex index, Key key);
+
+    /// <summary>Searches one query for its nearest key, heard by <paramref name="progress"/>.</summary>
+    protected abstract Matches Search(TIndex index, Progress progress);
 
     protected abstract RefineReport Refine(TIndex index, Executor? executor, TRefinePlan? plan, Progress? progress);
 
@@ -148,6 +152,42 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
     }
 
     #endregion Construction
+
+    #region Insertion
+
+    [Fact]
+    public void InsertReportsButIgnoresACancel()
+    {
+        using TIndex index = this.Build(16);
+        Key[] keys = KeysFrom(16, 8);
+        (ulong Completed, ulong Total) lastReport = default;
+
+        this.Insert(index, this.Pool, keys, seed: 1, progress: (completed, total) =>
+        {
+            lastReport = (completed, total);
+            return false;
+        });
+
+        Assert.Equal((8UL, 8UL), lastReport);
+        Assert.Equal(24UL, this.Size(index));
+        Assert.All(keys, key => Assert.True(this.Contains(index, key)));
+    }
+
+    #endregion Insertion
+
+    #region Search
+
+    [Fact]
+    public void SearchCancelsOnItsClosingReport()
+    {
+        using TIndex index = this.Build(8);
+
+        Assert.Equal(
+            Status.Cancelled,
+            Assert.Throws<USearchException>(() => this.Search(index, (_, _) => false)).Status);
+    }
+
+    #endregion Search
 
     #region Refinement
 
@@ -336,7 +376,8 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
 
     protected override SequenceIndex InitVram() => SequenceIndex.InitVram(SequenceOptions.Default);
 
-    protected override void Insert(SequenceIndex index, Executor executor, Key[] keys, int seed)
+    protected override void Insert(
+        SequenceIndex index, Executor executor, Key[] keys, int seed, Progress? progress = null)
     {
         Random random = new(seed);
         byte[][] words = new byte[keys.Length][];
@@ -349,7 +390,7 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
             }
         }
 
-        index.On(executor).Insert(keys, Tape.Bytes(words));
+        index.On(executor).Insert(keys, Tape.Bytes(words), progress: progress);
     }
 
     protected override (ulong Size, string CpuClass, string GpuClass) Describe(SequenceIndex index)
@@ -359,6 +400,9 @@ public sealed class SequenceIndexTests : ModalityTests<SequenceIndex, SequenceRe
     }
 
     protected override bool Contains(SequenceIndex index, Key key) => index.Contains(key);
+
+    protected override Matches Search(SequenceIndex index, Progress progress) =>
+        index.On(this.Pool).Search(Tape.Utf8("sitting"), wanted: 1, this.Arena, progress: progress);
 
     protected override RefineReport Refine(
         SequenceIndex index, Executor? executor, SequenceRefinePlan? plan, Progress? progress) =>
@@ -547,11 +591,12 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     private static float[] Cloud(Random random, int points) =>
         [.. Enumerable.Range(0, points * 3).Select(_ => random.NextSingle())];
 
-    protected override void Insert(ShapesIndex index, Executor executor, Key[] keys, int seed)
+    protected override void Insert(
+        ShapesIndex index, Executor executor, Key[] keys, int seed, Progress? progress = null)
     {
         Random random = new(seed);
         float[][] clouds = [.. keys.Select(_ => Cloud(random, random.Next(4, 13)))];
-        index.On(executor).Insert(keys, Tape.Points(clouds));
+        index.On(executor).Insert(keys, Tape.Points(clouds), progress: progress);
     }
 
     protected override (ulong Size, string CpuClass, string GpuClass) Describe(ShapesIndex index)
@@ -561,6 +606,9 @@ public sealed class ShapesIndexTests : ModalityTests<ShapesIndex, ShapesRefinePl
     }
 
     protected override bool Contains(ShapesIndex index, Key key) => index.Contains(key);
+
+    protected override Matches Search(ShapesIndex index, Progress progress) =>
+        index.On(this.Pool).Search(Tape.Points(Cloud(new Random(1), 4)), wanted: 1, this.Arena, progress: progress);
 
     protected override RefineReport Refine(
         ShapesIndex index, Executor? executor, ShapesRefinePlan? plan, Progress? progress) =>
@@ -679,7 +727,8 @@ public sealed class GeospatialIndexTests
 
     protected override GeospatialIndex InitVram() => GeospatialIndex.InitVram(new GeospatialOptions());
 
-    protected override void Insert(GeospatialIndex index, Executor executor, Key[] keys, int seed)
+    protected override void Insert(
+        GeospatialIndex index, Executor executor, Key[] keys, int seed, Progress? progress = null)
     {
         Random random = new(seed);
         GeospatialObservation[] batch =
@@ -687,7 +736,7 @@ public sealed class GeospatialIndexTests
             .. keys.Select(_ => GeospatialObservation.At(
                 (random.NextDouble() * 120) - 60, (random.NextDouble() * 360) - 180)),
         ];
-        index.On(executor).Insert(keys, batch);
+        index.On(executor).Insert(keys, batch, progress: progress);
     }
 
     protected override (ulong Size, string CpuClass, string GpuClass) Describe(GeospatialIndex index)
@@ -697,6 +746,9 @@ public sealed class GeospatialIndexTests
     }
 
     protected override bool Contains(GeospatialIndex index, Key key) => index.Contains(key);
+
+    protected override Matches Search(GeospatialIndex index, Progress progress) =>
+        index.On(this.Pool).Search(Capitals.AsMemory(1, 1), wanted: 1, this.Arena, progress: progress);
 
     protected override RefineReport Refine(
         GeospatialIndex index, Executor? executor, GeospatialRefinePlan? plan, Progress? progress) =>

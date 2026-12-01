@@ -883,19 +883,6 @@ struct handle {
         for (entry<payload_> const& moved : source.entries) append(moved.key, moved.payload);
         return true;
     }
-
-    /** Drops every entry published past @p watermark, which an unwound batch reverts to. */
-    void unwind(std::size_t watermark) {
-        for (std::size_t position = entries.size(); position != watermark; --position) {
-            auto const range = by_key.equal_range(uuid_of(entries[position - 1].key));
-            for (auto slot = range.first; slot != range.second; ++slot)
-                if (slot->second == position - 1) {
-                    by_key.erase(slot);
-                    break;
-                }
-        }
-        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(watermark), entries.end());
-    }
 };
 
 /**
@@ -2272,10 +2259,9 @@ void save_parts(handle_ const& index, usearch_bytes_view_t path, usearch_progres
     if (shards == 1) {
         if (!serialize(index, blob, outcome)) return;
         // The blob is one chunk, so the handler's only say is whether it is written at all.
-        if (!keep_going(progress, 0, 1))
+        if (!keep_going(progress, 1, 1))
             return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
-        if (!write_file(path, blob, outcome)) return;
-        keep_going(progress, 1, 1);
+        write_file(path, blob, outcome);
         return;
     }
     std::string const stem = stem_of(as_text(path));
@@ -2283,8 +2269,6 @@ void save_parts(handle_ const& index, usearch_bytes_view_t path, usearch_progres
     std::size_t const per_shard = index.shard_capacity ? index.shard_capacity : util::divide_round_up(total, shards);
     std::string manifest = "{\"files\":[";
     for (std::size_t shard = 0; shard != shards; ++shard) {
-        if (!keep_going(progress, shard, shards))
-            return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
         handle_ part;
         part.options = index.options;
         std::size_t const begin = util::min_of(shard * per_shard, total), end = util::min_of(begin + per_shard, total);
@@ -2295,12 +2279,12 @@ void save_parts(handle_ const& index, usearch_bytes_view_t path, usearch_progres
         if (!write_file(as_path(name), blob, outcome)) return;
         fmt::format_to(std::back_inserter(manifest), R"({}{{"path":"{}","bytes":{},"nodes":{}}})", shard ? "," : "",
                        std::string_view(name).substr(directory_of(name).size()), blob.size(), end - begin);
+        if (!keep_going(progress, shard + 1, shards))
+            return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     }
     manifest += "]}";
-    if (!write_file(path, util::bytes_view_t {reinterpret_cast<std::byte const*>(manifest.data()), manifest.size()},
-                    outcome))
-        return;
-    keep_going(progress, shards, shards);
+    write_file(path, util::bytes_view_t {reinterpret_cast<std::byte const*>(manifest.data()), manifest.size()},
+               outcome);
 }
 
 /** The body of every modality's @c save_buffer: one monolith in the call's arena holding the image
@@ -2320,13 +2304,12 @@ void save_buffer(arguments_* arguments, serialize_ const& serialize) {
     if (reject_refining(index, outcome)) return;
     std::vector<std::byte> blob;
     if (!serialize(index, blob, outcome)) return;
-    if (!keep_going(arguments->progress, 0, 1))
+    if (!keep_going(arguments->progress, 1, 1))
         return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     std::byte* const monolith = carve<std::byte>(*arena, blob.size(), outcome);
     if (!monolith) return;
     std::memcpy(monolith, blob.data(), blob.size());
     *arguments->monolith = as_bytes(util::bytes_view_t {monolith, blob.size()});
-    keep_going(arguments->progress, 1, 1);
 }
 
 /** The body of every modality's @c load_ram_buffer: a new handle over the checkpoint in the call's
@@ -2340,12 +2323,13 @@ void load_ram_buffer(arguments_* arguments, open_ const& open) {
     if (reject_if(!arguments->buffer.length, usearch_status_invalid_argument_k, "The checkpoint must not be empty",
                   outcome))
         return;
-    if (!keep_going(arguments->progress, 0, 1))
-        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
     auto* const index = open(as_readable_bytes(arguments->buffer), outcome);
     if (!index) return;
     index->options.values_per_key = arguments->values_per_key;
-    keep_going(arguments->progress, 1, 1);
+    if (!keep_going(arguments->progress, 1, 1)) {
+        delete index;
+        return propagate_error(usearch_status_cancelled_k, outcome, "The caller's handler stopped the checkpoint");
+    }
     *arguments->index = index;
 }
 
