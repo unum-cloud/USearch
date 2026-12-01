@@ -180,7 +180,8 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return {};
     // An ordered kind sizes its cells as the transports do, each pair costing about as much
-    bool const ordered = geometry.metric == usearch_shapes_metric_protein_superposition_k ||
+    bool const ordered = geometry.metric == usearch_shapes_metric_warping_procrustes_k ||
+                         geometry.metric == usearch_shapes_metric_protein_superposition_k ||
                          geometry.metric == usearch_shapes_metric_rna_superposition_k;
     shapes_sizes_t const sizes = transport || ordered ? transport_sizes_k : shapes_sizes_k;
     geometry.connectivity = sizes.connectivity;
@@ -205,8 +206,13 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
     std::string const stem = scratch.path("checkpoint");
     if (cell.residency == usearch_residency_ram_k) expect_poses_round_trip(index, stem + "-poses");
     expect_widened(index, stem + "-widened");
+    // Warping-Procrustes sums its path's squared residuals unnormalized, over up to twice the points.
+    double const path_scale = geometry.metric == usearch_shapes_metric_warping_procrustes_k
+                                  ? std::sqrt(2.0 * sizes.points)
+                                  : 1.0;
     expect_persistence(cell, index, shapes.view(), queries, recall_samples_k, shapes_expansion_k, 0.8, stem,
-                       saved_bytes_t::differing_k, shapes_score_band(shapes, unit_roundoff_of(geometry.quantization)));
+                       saved_bytes_t::differing_k,
+                       path_scale * shapes_score_band(shapes, unit_roundoff_of(geometry.quantization)));
     if (cell.residency == usearch_residency_nvme_k) return {};
     expect_refine_plan(index, shapes.view(), sizes.shapes, usearch_status_success_k);
     expect_reshard_gather(index, second_source.view(), sizes.packed_shapes, sizes.shapes, usearch_status_success_k);
@@ -290,22 +296,28 @@ static void test_shapes_device_scan(sweep_cell_t const& cell, util::u64_t seed) 
 }
 
 void run_shapes_abi_cases() {
-    constexpr std::array<usearch_shapes_metric_t, 6> metrics_k {usearch_shapes_metric_chamfer_k,
+    constexpr std::array<usearch_shapes_metric_t, 7> metrics_k {usearch_shapes_metric_chamfer_k,
                                                                 usearch_shapes_metric_hausdorff_k,
                                                                 usearch_shapes_metric_gromov_wasserstein_k,
                                                                 usearch_shapes_metric_wasserstein_procrustes_k,
+                                                                usearch_shapes_metric_warping_procrustes_k,
                                                                 usearch_shapes_metric_protein_superposition_k,
                                                                 usearch_shapes_metric_rna_superposition_k};
-    constexpr std::array<std::string_view, 6> metric_constants_k {"usearch_shapes_metric_chamfer_k",
+    constexpr std::array<std::string_view, 7> metric_constants_k {"usearch_shapes_metric_chamfer_k",
                                                                   "usearch_shapes_metric_hausdorff_k",
                                                                   "usearch_shapes_metric_gromov_wasserstein_k",
                                                                   "usearch_shapes_metric_wasserstein_procrustes_k",
+                                                                  "usearch_shapes_metric_warping_procrustes_k",
                                                                   "usearch_shapes_metric_protein_superposition_k",
                                                                   "usearch_shapes_metric_rna_superposition_k"};
     // The streams keep the names the cells had before their labels spelled the constants.
-    constexpr std::array<std::string_view, 6> metric_names_k {
-        "chamfer",          "hausdorff", "gromov-wasserstein", "wasserstein-procrustes", "protein-superposition",
-        "rna-superposition"};
+    constexpr std::array<std::string_view, 7> metric_names_k {"chamfer",
+                                                              "hausdorff",
+                                                              "gromov-wasserstein",
+                                                              "wasserstein-procrustes",
+                                                              "warping-procrustes",
+                                                              "protein-superposition",
+                                                              "rna-superposition"};
     run_test_case("test_metric_names<shapes_verbs_t>", test_metric_names<shapes_verbs_t>);
     run_test_case("test_shapes_metrics_left_out", test_shapes_metrics_left_out);
     run_test_case("test_shapes_dtypes_left_out", test_shapes_dtypes_left_out);

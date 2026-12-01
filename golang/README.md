@@ -711,7 +711,7 @@ matches, err := index.Search(usearch.ShapesOf(probe), 1, arena, nil)
 found, _, err := matches.Query(0) // key 1
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
 `ShapesMetricProteinSuperposition` and `ShapesMetricRNASuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `Points` in `ShapesOptions` freezes every shape's point count.
 `Get` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `Count` reports a key's total and largest point counts.

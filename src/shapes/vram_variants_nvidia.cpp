@@ -52,6 +52,8 @@ template struct shapes_nvidia_fatbin<cuda_class_k, nk_f16_k, nk_kernel_wasserste
 template struct shapes_nvidia_fatbin<cuda_class_k, nk_f32_k, nk_kernel_chamfers_packed_k>;
 template struct shapes_nvidia_fatbin<cuda_class_k, nk_f32_k, nk_kernel_gromovwassersteins_packed_k>;
 template struct shapes_nvidia_fatbin<cuda_class_k, nk_f32_k, nk_kernel_wassersteinprocrustes_packed_k>;
+template struct shapes_nvidia_fatbin<cuda_class_k, nk_f16_k, nk_kernel_warpingprocrustes_packed_k>;
+template struct shapes_nvidia_fatbin<cuda_class_k, nk_f32_k, nk_kernel_warpingprocrustes_packed_k>;
 template struct shapes_nvidia_fatbin<cuda_class_k, nk_f16_k, nk_kernel_superposition_k>;
 template struct shapes_nvidia_fatbin<cuda_class_k, nk_f32_k, nk_kernel_superposition_k>;
 template struct basic_class_tables<shapes_traits_t, vendored_residency_t::vram_nvidia_k, cuda_class_k>;

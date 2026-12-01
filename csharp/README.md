@@ -435,7 +435,7 @@ Matches found = index.Search(Tape.Points(query), wanted: 1, arena);
 Key nearest = found[0].Keys[0];                   // Key 1
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
 `ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `Points` freezes every shape's point count.
 `Get<TScalar>` converts each shape to the scalar it names and returns it in its inserted pose, and `Count` reports a key's total and largest point counts.

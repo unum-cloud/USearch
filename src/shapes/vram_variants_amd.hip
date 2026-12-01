@@ -2,9 +2,9 @@
  *  @file src/shapes/vram_variants_amd.hip
  *  @author Ash Vardanian
  *  @date November 16, 2026
- *  @brief The AMD unit of the shapes kits: all four kinds need nothing past each class's wavefront
- *      and scans, so one unit serves every AMD class, compiled once per class it is kept for, under
- *      that class's ceiling.
+ *  @brief The AMD unit of the shapes kits: every kind needs nothing past each class's wavefront and
+ *      scans, so one unit serves every AMD class, compiled once per class it is kept for, under that
+ *      class's ceiling.
  *
  *  HIP-Clang compiles it host-only, where its tables instantiate the faces of the kept kinds and
  *  name each family's code object per dtype, linked in beside it; HIP-Clang compiles the
@@ -48,6 +48,8 @@ template struct shapes_amd_code_object<hip_class_k, nk_f16_k, nk_kernel_wasserst
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_chamfers_packed_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_gromovwassersteins_packed_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_wassersteinprocrustes_packed_k>;
+template struct shapes_amd_code_object<hip_class_k, nk_f16_k, nk_kernel_warpingprocrustes_packed_k>;
+template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_warpingprocrustes_packed_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f16_k, nk_kernel_superposition_k>;
 template struct shapes_amd_code_object<hip_class_k, nk_f32_k, nk_kernel_superposition_k>;
 template struct basic_class_tables<shapes_traits_t, vendored_residency_t::vram_amd_k, hip_class_k>;

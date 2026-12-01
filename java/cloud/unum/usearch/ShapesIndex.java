@@ -47,8 +47,8 @@ import cloud.unum.usearch.Types.Verb;
 
 /**
  * A Similarity Search Index over 3D point clouds of any size - molecules, conformers and protein
- * backbones - under Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, with the
- * modality's own options, metric and per-call settings as nested types.
+ * backbones - under Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and
+ * Warping-Procrustes, with the modality's own options, metric and per-call settings as nested types.
  *
  * <p>
  * Every batch is a {@link Tape}: the points of every shape end to end, {@code x}, {@code y} and
@@ -86,7 +86,7 @@ public final class ShapesIndex implements AutoCloseable {
         GROMOV_WASSERSTEIN(3),
         /** Points paired by an exact transport plan, alternated with the best rotation or reflection. */
         WASSERSTEIN_PROCRUSTES(4),
-        /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+        /** Ordered chains paired along a monotone path, alternated with a proper rotation. */
         WARPING_PROCRUSTES(5),
         /** Ordered C-alpha backbones superposed by proper rotations, scored like TM-score. */
         PROTEIN_SUPERPOSITION(6),

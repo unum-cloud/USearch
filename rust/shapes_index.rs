@@ -438,7 +438,7 @@ pub enum ShapesMetric {
     GromovWasserstein = 3,
     /// An exact transport plan between the points, alternated with the best rotation or reflection.
     WassersteinProcrustes = 4,
-    /// Residual after the best rigid motion along the best monotone alignment of two chains.
+    /// A monotone path along two ordered chains, alternated with the best proper rotation.
     WarpingProcrustes = 5,
     /// Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.
     ProteinSuperposition = 6,

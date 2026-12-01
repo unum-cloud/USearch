@@ -15,6 +15,7 @@
 template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_chamfers_packed_k>;
 template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_gromovwassersteins_packed_k>;
 template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_wassersteinprocrustes_packed_k>;
+template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_warpingprocrustes_packed_k>;
 template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_superposition_k,
                                              &us::shapes::protein_superposition_scale<util::f32_t>>;
 template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_superposition_k,
@@ -22,6 +23,7 @@ template struct us::shapes::vram_apple_index<nk::f16_t, util::u32_t, nk_kernel_s
 template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_chamfers_packed_k>;
 template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_gromovwassersteins_packed_k>;
 template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_wassersteinprocrustes_packed_k>;
+template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_warpingprocrustes_packed_k>;
 template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_superposition_k,
                                             &us::shapes::protein_superposition_scale<util::f32_t>>;
 template struct us::shapes::vram_apple_kits<nk::f16_t, util::u32_t, nk_kernel_superposition_k,

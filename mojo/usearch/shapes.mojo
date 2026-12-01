@@ -3,8 +3,8 @@
 Molecules, conformers and protein backbones arrive as a `TapeView` of points, every shape's `x`,
 `y` and `z` end to end between Apache Arrow offsets that count points, and score under Chamfer,
 Hausdorff, Gromov-Wasserstein or Wasserstein-Procrustes, invariant to rotation, reflection,
-translation and point order, or under protein and RNA superposition, which keep the order and the
-handedness.
+translation and point order, or under Warping-Procrustes or protein and RNA superposition, which keep
+the order and the handedness.
 
 The verbs mirror the dense ones, and so do the receivers: verbs on the index run on the calling
 thread, `index.on(executor)` blocks on that executor, and `index.deferred(executor)` submits there
@@ -105,7 +105,7 @@ struct ShapesMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     comptime WASSERSTEIN_PROCRUSTES = Self(4)
     """The residual after the best rigid motion and the best matching of the points."""
     comptime WARPING_PROCRUSTES = Self(5)
-    """Residual after the best rigid motion along the best monotone alignment of two chains."""
+    """The least residual found by alternating an anchored monotone path with a proper rigid fit."""
     comptime PROTEIN_SUPERPOSITION = Self(6)
     """Ordered C-alpha backbones superposed by proper rotations, scored like TM-score."""
     comptime RNA_SUPERPOSITION = Self(7)

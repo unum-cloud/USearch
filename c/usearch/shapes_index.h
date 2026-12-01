@@ -12,8 +12,11 @@
  *  interface.
  *
  *  Chamfer, Hausdorff and both transports treat points as unordered: each finds its own matching,
- *  invariant to rotation, reflection and translation, so enantiomers compare as equals. Sets of
- *  embeddings scored by late interaction belong to the dense modality's @c usearch_dense_maxsim.
+ *  invariant to rotation, reflection and translation, so enantiomers compare as equals.
+ *  Warping-Procrustes compares ordered chains, such as curves, rigs and poses: point @c i may only
+ *  match a point at or after its predecessor's match, both ends stay anchored, and the fit is a
+ *  proper rotation, which preserves handedness. Sets of embeddings scored by late interaction
+ *  belong to the dense modality's @c usearch_dense_maxsim.
  *
  *  Handles are created by a lifecycle verb naming both an action and a residency, each spelled
  *  @c usearch_shapes_ and the suffix below:
@@ -55,16 +58,22 @@
  *  points - and never the coordinates, so it needs no superposition at all. It starts from the
  *  best Wasserstein-Procrustes plans and ranks shapes best of the four, at the highest cost.
  *
- *  Every kind is symmetric bit for bit within a backend, which is what lets it weigh a graph edge.
+ *  Warping-Procrustes keeps the order: dynamic time warping pairs the points monotonically with both
+ *  ends anchored, the proper rotation that best superposes those pairs follows from them, and the
+ *  two alternate from each of the four proper flips. It suits CAD curves and rigs in any pose.
+ *
+ *  Every kind is symmetric bit for bit within a backend, which is what lets it weigh a graph edge;
+ *  the ordered kind canonicalizes the pair, by point count then pack order, before aligning.
  *
  *  @section shapes_index_determinism Determinism
  *
  *  The transport and ordered kinds iterate, so the modality pins every source of variation a graph
  *  index cannot tolerate: fixed starts from the eight flips, a Wasserstein-Procrustes descent that
  *  stops only when its cost stops falling, a fixed Gromov-Wasserstein step budget rather than a
- *  convergence-tolerance early exit, and a canonical ordering of each unordered pair before it is
- *  solved. Without that last step a solver can settle in two different local optima depending on
- *  argument order, and the graph would disagree with itself about an edge it had already inserted.
+ *  convergence-tolerance early exit, three Warping-Procrustes rounds from each of its four proper
+ *  flips, and a canonical ordering of each unordered pair before it is solved. Without that last
+ *  step a solver can settle in two different local optima depending on argument order, and the
+ *  graph would disagree with itself about an edge it had already inserted.
  *
  *  A checkpoint keeps every shape in the pose it was inserted in, and loading turns it onto its
  *  principal axes again, so distances after a reload agree with those before it to the precision
@@ -227,7 +236,32 @@ typedef enum usearch_shapes_metric_t {
      */
     usearch_shapes_metric_wasserstein_procrustes_k = 4,
 
-    /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+    /**
+     *  @brief The least residual found by alternating an anchored monotone path with a proper
+     *      rigid fit - Warping-Procrustes, for CAD curves, rigs and poses.
+     *
+     *  Point order holds meaning: dynamic time warping pairs the points with both ends anchored, so
+     *  point @c i may only match a point at or after its predecessor's match, and the proper
+     *  rotation that best superposes those pairs comes out of their @b [3,3] covariance. The two
+     *  alternate three times from each of the four proper flips, and the distance is the least
+     *  residual among those twelve fits - a fixed schedule, not a global optimum over every
+     *  rotation and path. The fit preserves handedness and anchors both ends. Two empty chains
+     *  score zero, an empty chain against any other positive infinity, and a NaN or infinite
+     *  coordinate on either side NaN. Twelve passes over the @b [|A|,|B|] pairs, unordered pairs
+     *  canonicalized first.
+     *
+     *  DP(A,B) = min over the 4 flips × 3 rounds of √( Σ_{(i,j) ∈ W} ‖aᵢ − R × bⱼ − t‖² )
+     *
+     *  @code{.py}
+     *  for S in proper_flips:                            # the four flips of determinant +1
+     *      R, t = S, 0
+     *      for _ in range(3):
+     *          W = dtw(cdist(A, B @ R.T + t) ** 2)       # monotone path, both ends anchored
+     *          R, t = kabsch(A[W.rows], B[W.columns])    # proper rotation over the path's pairs
+     *          best = min(best, ((A[W.rows] - B[W.columns] @ R.T - t) ** 2).sum())
+     *  warping_procrustes = sqrt(best)
+     *  @endcode
+     */
     usearch_shapes_metric_warping_procrustes_k = 5,
 
     /**

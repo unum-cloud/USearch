@@ -830,6 +830,7 @@ Chamfer and Hausdorff pair every point with its nearest partner after aligning t
 Wasserstein-Procrustes pairs points by an exact transport plan, alternated with the best rotation or reflection.
 Gromov-Wasserstein compares each side's internal distances.
 These four are invariant to rotation, reflection, translation and point order.
+Warping-Procrustes pairs the points of two ordered chains along a monotone path, alternated with the best proper rotation; the fit preserves handedness and anchors both ends.
 `protein-superposition` and `rna-superposition` score one minus the TM-score of ordered C-alpha backbones and C3' traces, telling mirror images and reversed chains apart.
 A non-zero `points` freezes the count, rejecting insertions of any other with `usearch_status_shape_mismatch_k`.
 The verbs are the sequence ones, where `get` converts to an `outputs_scalar` and returns each shape in its inserted pose, and `count` reports a key's total and largest point counts.

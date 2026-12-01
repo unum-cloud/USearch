@@ -84,8 +84,8 @@ const (
 	// ShapesMetricWassersteinProcrustes pairs the points by an exact transport plan and superposes
 	// the shapes by the rotation or reflection that plan implies.
 	ShapesMetricWassersteinProcrustes ShapesMetric = C.usearch_shapes_metric_wasserstein_procrustes_k
-	// ShapesMetricWarpingProcrustes is the residual after the best rigid motion along the best
-	// monotone alignment of two chains.
+	// ShapesMetricWarpingProcrustes pairs the points of two ordered chains along a monotone path and
+	// superposes them by the proper rotation that path implies.
 	ShapesMetricWarpingProcrustes ShapesMetric = C.usearch_shapes_metric_warping_procrustes_k
 	// ShapesMetricProteinSuperposition superposes ordered C-alpha backbones by proper rotations,
 	// scored like TM-score.

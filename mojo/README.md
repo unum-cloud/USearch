@@ -490,7 +490,7 @@ probe.append([Float32(0), 0, 0, 1, 0, 0])
 print(index.search(probe.view(), 1, arena).query_keys(0)[0])  # 1
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in.
 `PROTEIN_SUPERPOSITION` and `RNA_SUPERPOSITION` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count.
 `get[DType.float32]` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.

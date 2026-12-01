@@ -33,7 +33,7 @@ public enum ShapesMetric : int
     GromovWasserstein = 3,
     /// <summary>An exact transport plan pairing the points, alternated with the best superposition.</summary>
     WassersteinProcrustes = 4,
-    /// <summary>Residual after the best rigid motion along the best monotone alignment of two chains.</summary>
+    /// <summary>A monotone path along two ordered chains, alternated with the best proper rotation.</summary>
     WarpingProcrustes = 5,
     /// <summary>Ordered C-alpha backbones superposed by proper rotations, scored like TM-score.</summary>
     ProteinSuperposition = 6,

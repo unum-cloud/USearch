@@ -67,7 +67,7 @@ export enum ShapesMetric {
   GromovWasserstein = "gromov-wasserstein",
   /** Transport after the best rotation or reflection superposes the clouds. */
   WassersteinProcrustes = "wasserstein-procrustes",
-  /** Residual after the best rigid motion along the best monotone alignment of two chains. */
+  /** A monotone path along two ordered chains, alternated with the best proper rotation. */
   WarpingProcrustes = "warping-procrustes",
   /** Ordered C-alpha backbones superposed by proper rotations, scored like TM-score. */
   ProteinSuperposition = "protein-superposition",

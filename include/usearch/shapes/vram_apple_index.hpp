@@ -24,7 +24,7 @@
 
 #include <numkong/capabilities.h> // `nk_kernel_chamfers_packed_k` & kin - the metric the kit scores under
 #include <numkong/packed.hpp>     // `nk::a_shapes_dtype` - the scalars a kit stores
-#include <numkong/shapes/metal.h> // `nk_shapes_source_metal_`, `nk_wassersteinprocrustes_simdgroup_scratch_bytes_f16_metal_`
+#include <numkong/shapes/metal.h> // `nk_shapes_source_metal_` and every family's simdgroup scratch bytes
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/shapes/ram_metric.hpp"          // `shapes_ladder` - the serial kit packing a load's clouds
@@ -56,6 +56,7 @@ inline constexpr char metal_shapes_metric_source_k[] = {
 constexpr char const* metal_shapes_kit_name(u32_t family, superposition_scale_t<f32_t> scale = nullptr) noexcept {
     return family == nk_kernel_wassersteinprocrustes_packed_k ? "shapes::metal_f16_wasserstein_procrustes_kit_t"
            : family == nk_kernel_gromovwassersteins_packed_k  ? "shapes::metal_f16_gromov_wasserstein_kit_t"
+           : family == nk_kernel_warpingprocrustes_packed_k   ? "shapes::metal_f16_warping_procrustes_kit_t"
            : family != nk_kernel_superposition_k              ? "shapes::metal_f16_chamfer_kit_t"
            : scale == &rna_superposition_scale<f32_t>         ? "shapes::metal_f16_rna_superposition_kit_t"
                                                               : "shapes::metal_f16_protein_superposition_kit_t";
@@ -76,6 +77,8 @@ inline std::size_t metal_shapes_scratch_bytes(std::size_t bytes, u32_t family) n
                                   ? nk_wassersteinprocrustes_simdgroup_scratch_bytes_f16_metal_(points)
                               : family == nk_kernel_gromovwassersteins_packed_k
                                   ? nk_gromovwassersteins_simdgroup_scratch_bytes_f16_metal_(points)
+                              : family == nk_kernel_warpingprocrustes_packed_k
+                                  ? nk_warpingprocrustes_simdgroup_scratch_bytes_f16_metal_(points)
                               : family == nk_kernel_superposition_k
                                   ? std::size_t {metal_superposition_scratch_bytes(points)}
                                   : 0;
@@ -250,8 +253,8 @@ struct vram_apple_index {
 
     /** Pins the index to the allocator's device, scoring under @p kernel, which the family walks
      *  by: @c nk_kernel_chamfers_packed_k or @c nk_kernel_hausdorffs_packed_k for Chamfer's, else
-     *  @c nk_kernel_wassersteinprocrustes_packed_k or @c nk_kernel_gromovwassersteins_packed_k, or
-     *  @c nk_kernel_superposition_k under a scale. */
+     *  @c nk_kernel_wassersteinprocrustes_packed_k, @c nk_kernel_gromovwassersteins_packed_k or
+     *  @c nk_kernel_warpingprocrustes_packed_k, or @c nk_kernel_superposition_k under a scale. */
     explicit vram_apple_index(nk_kernel_kind_t kernel, metal_shared_allocator_t const& allocator = {}) noexcept
         : graph_(kernel, allocator) {
         graph_.kits().kernel_ = kernel;

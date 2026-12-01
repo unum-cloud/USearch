@@ -30,7 +30,7 @@ int modality_insert(shapes_verbs_t, world_t& world, int argc, char const* const*
     std::array<flag_t, 2> const flags {{
         {"--counts", "path", "required: points per cloud, an .ibin of 1 column", &counts_path},
         {"--metric", "name",
-         "defaults to chamfer: chamfer, hausdorff, gromov-wasserstein, wasserstein-procrustes, " //
+         "defaults to chamfer: chamfer, hausdorff, gromov-wasserstein, wasserstein-procrustes, warping-procrustes, " //
          "protein-superposition or rna-superposition",
          &metric_name},
     }};

@@ -363,7 +363,7 @@ ShapesInsert[index, {1, 2}, {pair, triple}];
 ShapesSearch[index, {{{0., 0., 0.}, {1., 0., 0.}}}, 1, ArenaInit[]]["Keys"]    (* {{1}} *)
 ```
 
-Metrics are `chamfer`, the default, `hausdorff`, `gromov-wasserstein` and `wasserstein-procrustes`, over `f32`, the default, or `f16` storage.
+Metrics are `chamfer`, the default, `hausdorff`, `gromov-wasserstein`, `wasserstein-procrustes` and `warping-procrustes`, over `f32`, the default, or `f16` storage.
 `protein-superposition` and `rna-superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `"Points"` freezes every shape's point count, and `ShapesReserve[receiver, entries, points]` reserves the entries and the points they hold in all.
 `ShapesGet[receiver, key, arena]` answers each shape under a key in its inserted pose, `ShapesCount[receiver, key]` its `"Entries"` with their `"TotalPoints"` and `"LargestPoints"`, and `ShapesDescribe` adds the `"TotalPoints"` stored.

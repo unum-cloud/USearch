@@ -91,17 +91,19 @@ __device__ __forceinline__ void hip_shapes_load_values(basic::vram_load<node_id_
     }
 }
 
-/** The kernel kind each rung of the kits walks by: Chamfer's, which serves Hausdorff too, then each
- *  transport's. */
+/** The kernel kind each rung of the kits walks by: Chamfer's, which serves Hausdorff too, each
+ *  transport's, then Warping-Procrustes'. */
 inline constexpr u32_t hip_shapes_rungs_k[] = {nk_kernel_chamfers_packed_k, nk_kernel_wassersteinprocrustes_packed_k,
-                                               nk_kernel_gromovwassersteins_packed_k};
+                                               nk_kernel_gromovwassersteins_packed_k,
+                                               nk_kernel_warpingprocrustes_packed_k};
 
 /** Wavefronts of @p warp_type_ in a block that score one pair together on the rung walking by
- *  @p rung : one for Chamfer and Hausdorff, and for a transport as many as hold a team of 32
- *  lanes for each of its sign flips. */
+ *  @p rung : one for Chamfer, Hausdorff and Warping-Procrustes, and for a transport as many as
+ *  hold a team of 32 lanes for each of its sign flips. */
 template <typename warp_type_>
 constexpr u32_t hip_shapes_team_warps(u32_t rung) noexcept {
-    return rung == nk_kernel_chamfers_packed_k ? 1 : nk_shapes_pair_threads_simt_k / warp_type_::width_k;
+    bool const alone = rung == nk_kernel_chamfers_packed_k || rung == nk_kernel_warpingprocrustes_packed_k;
+    return alone ? 1 : nk_shapes_pair_threads_simt_k / warp_type_::width_k;
 }
 
 /** Bytes of the records a block's teams meet through while they score one pair of packs of
@@ -121,7 +123,8 @@ constexpr u32_t hip_shapes_records_bytes(u32_t rung) noexcept {
 
 /** Bytes a wavefront of @p warp_type_ keeps to itself scoring packs of @p scalar_type_ points of
  *  @p bytes at most under @p kernel, a multiple of 16: for each of its teams of 32 lanes, the
- *  transport's state for as many points as the pack's axes hold, none for Chamfer and Hausdorff. */
+ *  transport's or Warping-Procrustes' state for as many points as the pack's axes hold, none for
+ *  Chamfer and Hausdorff. */
 template <typename scalar_type_, typename warp_type_>
 constexpr std::size_t hip_shapes_scratch_bytes(std::size_t bytes, nk_kernel_kind_t kernel) noexcept {
     std::size_t const points = bytes / (3 * sizeof(typename scalar_type_::raw_t));
@@ -133,6 +136,9 @@ constexpr std::size_t hip_shapes_scratch_bytes(std::size_t bytes, nk_kernel_kind
                               : kernel == nk_kernel_gromovwassersteins_packed_k
                                   ? (f32_k ? nk_gromovwassersteins_warp_scratch_bytes_f32_simt_(points)
                                            : nk_gromovwassersteins_warp_scratch_bytes_f16_simt_(points))
+                              : kernel == nk_kernel_warpingprocrustes_packed_k
+                                  ? (f32_k ? nk_warpingprocrustes_warp_scratch_bytes_f32_simt_(points)
+                                           : nk_warpingprocrustes_warp_scratch_bytes_f16_simt_(points))
                                   : 0;
     return teams_k * round_up_to_multiple<std::size_t>(state, 16);
 }
@@ -184,8 +190,22 @@ __device__ __noinline__ distance_t hip_gromov_wasserstein(byte_t const* query, b
             query, shape, team_scratch, reinterpret_cast<nk_f32_t*>(records), team_rank, teams, team_lane);
 }
 
-/** Chamfer, Hausdorff and both transports between f16 packs in f32 math on the 64-lane wavefronts
- *  of CDNA3 and CDNA4, two teams to a wavefront. */
+/** The Warping-Procrustes distance between the packs @p query and @p shape of @p scalar_type_
+ *  points on the team of 32 lanes holding @p lane , alone in its share of the wavefront's
+ *  @p scratch ; out of line, as @ref hip_wasserstein_procrustes . */
+template <typename scalar_type_, typename warp_type_>
+__device__ __noinline__ distance_t hip_warping_procrustes(byte_t const* query, byte_t const* shape,
+                                                          vram_bytes_span_u32_t scratch, u32_t lane) noexcept {
+    constexpr u32_t teams_k = warp_type_::width_k / nk_shapes_lanes_simt_k;
+    u32_t const team = lane / nk_shapes_lanes_simt_k, team_lane = lane % nk_shapes_lanes_simt_k;
+    byte_t* const team_scratch = scratch.start + team * (scratch.bytes / teams_k);
+    if constexpr (std::is_same_v<scalar_type_, nk::f32_t>)
+        return hip_shapes_narrowed(nk_warpingprocrustes_warp_packed_f32_rocm_(query, shape, team_scratch, team_lane));
+    else return nk_warpingprocrustes_warp_packed_f16_rocm_(query, shape, team_scratch, team_lane);
+}
+
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f16 packs in f32 math on
+ *  the 64-lane wavefronts of CDNA3 and CDNA4, two teams to a wavefront. */
 struct f16_cdna3_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
 
@@ -251,6 +271,8 @@ struct f16_cdna3_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return hip_gromov_wasserstein<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, records, rank,
                                                             warps, lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return hip_warping_procrustes<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, lane);
         else {
             u32_t const team_lane = lane % nk_shapes_lanes_simt_k;
             return kernel == nk_kernel_hausdorffs_packed_k
@@ -260,8 +282,8 @@ struct f16_cdna3_shapes_kit_t {
     }
 };
 
-/** Chamfer, Hausdorff and both transports between f16 packs in f32 math on the 32-lane wavefronts
- *  of CDNA5, a team to a wavefront. */
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f16 packs in f32 math on
+ *  the 32-lane wavefronts of CDNA5, a team to a wavefront. */
 struct f16_cdna5_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
 
@@ -327,6 +349,8 @@ struct f16_cdna5_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return hip_gromov_wasserstein<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, records, rank,
                                                             warps, lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return hip_warping_procrustes<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, lane);
         else {
             u32_t const team_lane = lane % nk_shapes_lanes_simt_k;
             return kernel == nk_kernel_hausdorffs_packed_k
@@ -336,8 +360,8 @@ struct f16_cdna5_shapes_kit_t {
     }
 };
 
-/** Chamfer, Hausdorff and both transports between f32 packs in f64 math on the 64-lane wavefronts
- *  of CDNA3 and CDNA4, two teams to a wavefront. */
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f32 packs in f64 math on
+ *  the 64-lane wavefronts of CDNA3 and CDNA4, two teams to a wavefront. */
 struct f32_cdna3_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
 
@@ -404,6 +428,8 @@ struct f32_cdna3_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return hip_gromov_wasserstein<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, records, rank,
                                                             warps, lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return hip_warping_procrustes<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, lane);
         else {
             u32_t const team_lane = lane % nk_shapes_lanes_simt_k;
             return static_cast<distance_t>(
@@ -414,8 +440,8 @@ struct f32_cdna3_shapes_kit_t {
     }
 };
 
-/** Chamfer, Hausdorff and both transports between f32 packs in f64 math on the 32-lane wavefronts
- *  of CDNA5, a team to a wavefront. */
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f32 packs in f64 math on
+ *  the 32-lane wavefronts of CDNA5, a team to a wavefront. */
 struct f32_cdna5_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
 
@@ -482,6 +508,8 @@ struct f32_cdna5_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return hip_gromov_wasserstein<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, records, rank,
                                                             warps, lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return hip_warping_procrustes<scalar_t, warp_t>(query.pack, shape.start, canonical_scratch, lane);
         else {
             u32_t const team_lane = lane % nk_shapes_lanes_simt_k;
             return static_cast<distance_t>(

@@ -562,6 +562,11 @@ using chamfer_fixture_t = shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>:
 using procrustes_fixture_t =
     shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_wassersteinprocrustes_packed_k>;
 
+using warping_procrustes_f32_fixture_t =
+    shapes_fixture<shapes_ladder<nk::f32_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
+using warping_procrustes_f16_fixture_t =
+    shapes_fixture<shapes_ladder<nk::f16_t, nk_cap_any_k>::kit_t, nk_kernel_warpingprocrustes_packed_k>;
+
 static_assert(us::basic::a_value<chamfer_fixture_t::value_t>);
 static_assert(a_metric<chamfer_fixture_t::metric_t, chamfer_fixture_t::value_t, chamfer_fixture_t::distance_t>);
 static_assert(
@@ -631,6 +636,109 @@ void test_shapes_kernels(u64_t seed) {
         });
         expect_errors("shapes kernels", comparison_family_t::approximate_k, comparison_verdict_t::assert_k,
                       kernel_errors, 0);
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
+/** The distance of @p metric from @p query to @p candidate, at an unbounded radius. */
+template <typename fixture_type_>
+typename fixture_type_::distance_t score_pair(typename fixture_type_::metric_t& metric,
+                                              typename fixture_type_::value_t const& query,
+                                              typename fixture_type_::value_t const& candidate) {
+    std::array<typename fixture_type_::distance_t, 1> distances {};
+    metric.reset(query);
+    expect_true(metric.push(candidate) == metric_staging_t::staged_k);
+    metric.drain(distances, unbounded_radius<typename fixture_type_::distance_t>());
+    expect_equal(metric.status(), status_code_t::success_k);
+    return distances[0];
+}
+
+/** Warping-Procrustes through the fixture's kit: finite and symmetric bit for bit, zero against itself
+ *  and a rigidly moved copy to the storage precision of every matched pair, clearly not against its
+ *  mirror image or its reversal, L/√2 between segments of lengths L and 2L near the scalar's range,
+ *  NaN once either side holds a NaN or an infinite coordinate, zero between two empty chains and +∞
+ *  between an empty chain and any other. */
+template <typename fixture_type_>
+void test_shapes_warping_procrustes(u64_t seed) {
+    using scalar_t = typename fixture_type_::scalar_t;
+    using value_t = typename fixture_type_::value_t;
+    using distance_t = typename fixture_type_::distance_t;
+    constexpr std::size_t chains_k = 4;
+    allocation_ledger_t ledger;
+    {
+        counting_allocator_t const allocator {ledger};
+        typename fixture_type_::metric_t metric = fixture_type_::make_metric();
+        std::vector<std::vector<scalar_t>> const chains = make_clouds<scalar_t>(chains_k,
+                                                                                stream_key(seed, "warping-procrustes"));
+        std::vector<value_t> packs;
+        for (std::vector<scalar_t> const& chain : chains) packs.push_back(fixture_type_::pack(chain, allocator));
+
+        // The kit's tier scores every candidate as the serial kit does, within the tier bound
+        using serial_kit_t = typename shapes_ladder<scalar_t, nk_cap_serial_k>::kit_t;
+        shapes_metric<serial_kit_t, nk_kernel_warpingprocrustes_packed_k> serial_metric(forkunion_allocator_t {});
+        std::array<distance_t, chains_k - 1> batched {}, serial {};
+        score_round<fixture_type_>(metric, packs, batched, unbounded_radius<distance_t>());
+        score_round<fixture_type_>(serial_metric, packs, serial, unbounded_radius<distance_t>());
+        error_stats_t tier_errors;
+        for (std::size_t candidate = 0; candidate != chains_k - 1; ++candidate)
+            tier_errors.add(batched[candidate], serial[candidate]);
+        expect_errors("warping-procrustes tiers", comparison_family_t::approximate_k, comparison_verdict_t::assert_k,
+                      tier_errors, 0);
+
+        for (std::size_t first = 0; first != chains_k; ++first)
+            for (std::size_t second = 0; second != chains_k; ++second) {
+                distance_t const forward = score_pair<fixture_type_>(metric, packs[first], packs[second]);
+                distance_t const backward = score_pair<fixture_type_>(metric, packs[second], packs[first]);
+                expect_true(std::isfinite(forward) && forward >= 0);
+                expect_true(std::memcmp(&forward, &backward, sizeof(distance_t)) == 0);
+                if (first == second)
+                    expect_true(forward <= shapes_storage_bound<scalar_t>(chains[first], chains[first]));
+            }
+
+        // A quarter turn about z and a shift, (x, y, z) to (24 - y, x, z), keeps every coordinate
+        // in [8, 16], where each scalar holds it exactly; negating x mirrors the chain.
+        std::vector<scalar_t> const& chain = chains[0];
+        std::size_t const points = chain.size() / 3;
+        std::vector<scalar_t> moved = chain, mirrored = chain, reversed(chain.size());
+        for (std::size_t point = 0; point != points; ++point) {
+            moved[point * 3 + 0] = narrowed_value<scalar_t>(24 - widened_value<scalar_t>(chain[point * 3 + 1]));
+            moved[point * 3 + 1] = chain[point * 3 + 0];
+            mirrored[point * 3 + 0] = narrowed_value<scalar_t>(-widened_value<scalar_t>(chain[point * 3 + 0]));
+            for (std::size_t axis = 0; axis != 3; ++axis)
+                reversed[(points - 1 - point) * 3 + axis] = chain[point * 3 + axis];
+        }
+        f64_t const rigid_bound = std::sqrt(2.0 * shapes_max_points_k) * shapes_storage_bound<scalar_t>(chain, moved);
+        f64_t const rigid = score_pair<fixture_type_>(metric, packs[0], fixture_type_::pack(moved, allocator));
+        f64_t const mirror = score_pair<fixture_type_>(metric, packs[0], fixture_type_::pack(mirrored, allocator));
+        f64_t const backwards = score_pair<fixture_type_>(metric, packs[0], fixture_type_::pack(reversed, allocator));
+        expect_true(rigid >= 0 && rigid <= rigid_bound);
+        expect_true(std::isfinite(mirror) && mirror > 16 * rigid_bound);
+        expect_true(std::isfinite(backwards) && backwards > 16 * rigid_bound);
+
+        // Three-point segments of lengths L and 2L align midpoints and pair ends, each L/2 apart.
+        f64_t const length = std::ldexp(1.0, std::is_same_v<scalar_t, nk::f16_t> ? 14 : 126);
+        std::array<scalar_t, 9> shorter {}, longer {};
+        shorter[3] = narrowed_value<scalar_t>(0.5 * length), shorter[6] = narrowed_value<scalar_t>(length);
+        longer[3] = narrowed_value<scalar_t>(length), longer[6] = narrowed_value<scalar_t>(2 * length);
+        f64_t const stretched = score_pair<fixture_type_>(metric, fixture_type_::pack(shorter, allocator),
+                                                          fixture_type_::pack(longer, allocator));
+        expect_true(std::isfinite(stretched) &&
+                    std::fabs(stretched - length / std::sqrt(2.0)) <= shapes_storage_bound<scalar_t>(shorter, longer));
+
+        value_t const empty = fixture_type_::pack({}, allocator);
+        expect_equal(score_pair<fixture_type_>(metric, empty, empty), distance_t {0});
+        expect_equal(score_pair<fixture_type_>(metric, empty, packs[0]), std::numeric_limits<distance_t>::infinity());
+        expect_equal(score_pair<fixture_type_>(metric, packs[0], empty), std::numeric_limits<distance_t>::infinity());
+        for (f64_t const special : {std::numeric_limits<f64_t>::quiet_NaN(), std::numeric_limits<f64_t>::infinity(),
+                                    -std::numeric_limits<f64_t>::infinity()}) {
+            std::vector<scalar_t> poisoned = chain;
+            poisoned[4] = narrowed_value<scalar_t>(special);
+            value_t const poisoned_pack = fixture_type_::pack(poisoned, allocator);
+            expect_true(std::isnan(score_pair<fixture_type_>(metric, poisoned_pack, packs[1])));
+            expect_true(std::isnan(score_pair<fixture_type_>(metric, packs[1], poisoned_pack)));
+            expect_true(std::isnan(score_pair<fixture_type_>(metric, poisoned_pack, empty)));
+            expect_true(std::isnan(score_pair<fixture_type_>(metric, empty, poisoned_pack)));
+        }
     }
     expect_equal(ledger.live_bytes, 0);
 }
@@ -1023,6 +1131,10 @@ void run_shapes_cases() {
     run_test_case("test_shapes_codec<procrustes_fixture_t>", test_shapes_codec<procrustes_fixture_t>, seed);
     run_test_case("test_shapes_packing<chamfer_fixture_t>", test_shapes_packing<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_packing<procrustes_fixture_t>", test_shapes_packing<procrustes_fixture_t>, seed);
+    run_test_case("test_shapes_warping_procrustes<warping_procrustes_f32_fixture_t>",
+                  test_shapes_warping_procrustes<warping_procrustes_f32_fixture_t>, seed);
+    run_test_case("test_shapes_warping_procrustes<warping_procrustes_f16_fixture_t>",
+                  test_shapes_warping_procrustes<warping_procrustes_f16_fixture_t>, seed);
     run_test_case("test_shapes_sharded", test_shapes_sharded, seed);
     run_test_case("test_shapes_sharded_cut", test_shapes_sharded_cut, seed);
     run_test_case("test_shapes_sample", test_shapes_sample, seed);

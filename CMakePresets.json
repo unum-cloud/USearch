@@ -158,6 +158,14 @@
       }
     },
     {
+      "name": "shapes_design",
+      "hidden": true,
+      "description": "The shapes metrics for CAD curves, rigs and poses: Chamfer and Warping-Procrustes.",
+      "cacheVariables": {
+        "USEARCH_SHAPES_METRICS": "chamfer;warping-procrustes"
+      }
+    },
+    {
       "name": "debug",
       "inherits": [
         "base",

@@ -527,7 +527,7 @@ try (Executor pool = Executor.forRam(new int[0], null, 0);
 }
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in, and `ShapesMetric.fromName` reads one back from its spelling.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `F16` or `F32` storage, whatever scalar the points arrive in, and `ShapesMetric.fromName` reads one back from its spelling.
 `PROTEIN_SUPERPOSITION` and `RNA_SUPERPOSITION` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` freezes every shape's point count.
 `get` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.

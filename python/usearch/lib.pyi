@@ -3595,7 +3595,7 @@ class ShapesMetric(IntEnum):
     WASSERSTEIN_PROCRUSTES = 4
     """Residual after the best rigid motion and the best matching."""
     WARPING_PROCRUSTES = 5
-    """Residual after the best rigid motion along the best monotone alignment of two chains."""
+    """The least residual found by alternating an anchored monotone path with a proper rigid fit."""
     PROTEIN_SUPERPOSITION = 6
     """Ordered C-alpha backbones superposed by proper rotations, scored like TM-score."""
     RNA_SUPERPOSITION = 7

@@ -626,7 +626,7 @@ let matches = index.search(Tape::of([&probe[..]]), 1, &mut arena)?;
 assert_eq!(matches.query(0)?.keys, [Key::from(1u64)]);
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
 `ProteinSuperposition` and `RnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count.
 `get::<Value>` converts each shape to the scalar it is asked for and returns it in its inserted pose, and `count` reports a key's total and largest point counts.

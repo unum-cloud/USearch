@@ -91,15 +91,17 @@ __device__ __forceinline__ void cuda_shapes_load_values(basic::vram_load<node_id
     }
 }
 
-/** The kernel kind each rung of the kits walks by: Chamfer's, which serves Hausdorff too, then each
- *  transport's. */
+/** The kernel kind each rung of the kits walks by: Chamfer's, which serves Hausdorff too, each
+ *  transport's, then Warping-Procrustes'. */
 inline constexpr u32_t cuda_shapes_rungs_k[] = {nk_kernel_chamfers_packed_k, nk_kernel_wassersteinprocrustes_packed_k,
-                                                nk_kernel_gromovwassersteins_packed_k};
+                                                nk_kernel_gromovwassersteins_packed_k,
+                                                nk_kernel_warpingprocrustes_packed_k};
 
 /** Warps of a block that score one pair together on the rung walking by @p rung : a warp per sign
- *  flip of a transport, one for Chamfer and Hausdorff. */
+ *  flip of a transport, one for Chamfer, Hausdorff and Warping-Procrustes. */
 constexpr u32_t cuda_shapes_team_warps(u32_t rung) noexcept {
-    return rung == nk_kernel_chamfers_packed_k ? 1 : nk_shapes_pair_threads_simt_k / cuda_warp_t::width_k;
+    bool const alone = rung == nk_kernel_chamfers_packed_k || rung == nk_kernel_warpingprocrustes_packed_k;
+    return alone ? 1 : nk_shapes_pair_threads_simt_k / cuda_warp_t::width_k;
 }
 
 /** Bytes of the records a block's warps meet through while they score one pair of packs of
@@ -130,6 +132,9 @@ constexpr std::size_t cuda_shapes_scratch_bytes(std::size_t bytes, nk_kernel_kin
                               : kernel == nk_kernel_gromovwassersteins_packed_k
                                   ? (f32_k ? nk_gromovwassersteins_warp_scratch_bytes_f32_simt_(points)
                                            : nk_gromovwassersteins_warp_scratch_bytes_f16_simt_(points))
+                              : kernel == nk_kernel_warpingprocrustes_packed_k
+                                  ? (f32_k ? nk_warpingprocrustes_warp_scratch_bytes_f32_simt_(points)
+                                           : nk_warpingprocrustes_warp_scratch_bytes_f16_simt_(points))
                                   : 0;
     return round_up_to_multiple<std::size_t>(state, 16);
 }
@@ -155,6 +160,16 @@ __device__ __noinline__ distance_t cuda_wasserstein_procrustes(byte_t const* que
     else
         return nk_wassersteinprocrustes_warp_packed_f16_cuda_(query, shape, scratch.start,
                                                               reinterpret_cast<nk_f32_t*>(records), rank, warps, lane);
+}
+
+/** The Warping-Procrustes distance between the packs @p query and @p shape of @p scalar_type_ points
+ *  on one warp in its own @p scratch ; out of line, so only its walks carry its frame. */
+template <typename scalar_type_>
+__device__ __noinline__ distance_t cuda_warping_procrustes(byte_t const* query, byte_t const* shape,
+                                                           vram_bytes_span_u32_t scratch, u32_t lane) noexcept {
+    if constexpr (std::is_same_v<scalar_type_, nk::f32_t>)
+        return cuda_shapes_narrowed(nk_warpingprocrustes_warp_packed_f32_cuda_(query, shape, scratch.start, lane));
+    else return nk_warpingprocrustes_warp_packed_f16_cuda_(query, shape, scratch.start, lane);
 }
 
 /** The Gromov-Wasserstein distance between two packs, as @ref cuda_wasserstein_procrustes scores
@@ -235,6 +250,8 @@ struct f16_ampere_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return cuda_gromov_wasserstein<scalar_t>(query.pack, shape.start, canonical_scratch, records, rank, warps,
                                                      lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return cuda_warping_procrustes<scalar_t>(query.pack, shape.start, canonical_scratch, lane);
         else
             return kernel == nk_kernel_hausdorffs_packed_k
                        ? nk_hausdorff_warp_packed_f16_cuda_(query.pack, shape.start, radius, lane)
@@ -303,6 +320,8 @@ struct f16_blackwell_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return cuda_gromov_wasserstein<scalar_t>(query.pack, shape.start, canonical_scratch, records, rank, warps,
                                                      lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return cuda_warping_procrustes<scalar_t>(query.pack, shape.start, canonical_scratch, lane);
         else
             return kernel == nk_kernel_hausdorffs_packed_k
                        ? nk_hausdorff_warp_packed_f16_blackwell_(query.pack, shape.start, radius, lane)
@@ -370,6 +389,8 @@ struct f32_ampere_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_gromovwassersteins_packed_k)
             return cuda_gromov_wasserstein<scalar_t>(query.pack, shape.start, canonical_scratch, records, rank, warps,
                                                      lane);
+        else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
+            return cuda_warping_procrustes<scalar_t>(query.pack, shape.start, canonical_scratch, lane);
         else
             return static_cast<distance_t>(
                 kernel == nk_kernel_hausdorffs_packed_k

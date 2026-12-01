@@ -465,7 +465,7 @@ The verbs, receivers and plans are the dense ones: `refine` and `reshard` take a
 
 ## Shape Indexes
 
-A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, under Chamfer, Hausdorff, Gromov-Wasserstein or Wasserstein-Procrustes, each blind to rotation, reflection, translation and point order.
+A `ShapesIndex` searches 3D point clouds of any size, like molecules, conformers and protein backbones, under Chamfer, Hausdorff, Gromov-Wasserstein or Wasserstein-Procrustes, each blind to rotation, reflection, translation and point order, or under Warping-Procrustes, which keeps the order and the handedness of curves and poses.
 `.proteinSuperposition` and `.rnaSuperposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A shape is its coordinates, `x`, `y` and `z` of each point in turn, in any `ScalarValue`, and point counts may differ between shapes:
 

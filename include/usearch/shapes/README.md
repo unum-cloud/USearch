@@ -20,6 +20,7 @@ Each shape is centred and turned onto its principal axes once, when stored; ever
 - `hausdorff`: the worst such distance; the same cost, and one stray point decides.
 - `wasserstein-procrustes`: Kabsch without a known correspondence, alternating an exact transport plan with the best rotation or reflection; the default for conformers and pockets.
 - `gromov-wasserstein`: compares each side's internal distances and never the coordinates; the best ranker and the costliest, sized for molecules rather than thousands of points.
+- `warping-procrustes`: for ordered chains, like CAD curves and rigs in any pose, alternating a monotone dynamic-time-warping path with the best proper rotation from the four proper flips; the fit preserves handedness and anchors both ends.
 - `protein-superposition` and `rna-superposition`: one minus a TM-score of ordered Cα backbones or RNA C3′ traces over the mean of both lengths, telling mirror images and reversed chains apart.
 
 Store points as `f16` to halve memory, or `f32` for clouds spanning hundreds of ångströms, where `f16` steps grow past a tenth of one.

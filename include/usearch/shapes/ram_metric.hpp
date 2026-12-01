@@ -12,10 +12,10 @@
  *
  *  @section shapes_ram_metric_kits Kits
  *
- *  A kit binds one ISA's four kernels, Chamfer, Hausdorff, Wasserstein-Procrustes and
- *  Gromov-Wasserstein, with their three workspace sizes, its pack kernel, the unpack and
- *  pack-reading kernels, which every ISA shares, the superposition the ordered kinds fit with, and
- *  the cast that brings a caller's coordinates into the stored scalar and back out.
+ *  A kit binds one ISA's five kernels, Chamfer, Hausdorff, Wasserstein-Procrustes,
+ *  Gromov-Wasserstein and Warping-Procrustes, with their four workspace sizes, its pack kernel, the
+ *  unpack and pack-reading kernels, which every ISA shares, the superposition the ordered kinds fit
+ *  with, and the cast that brings a caller's coordinates into the stored scalar and back out.
  *  @c shapes_ladder picks the widest kit this build compiled in under the requested capability
  *  mask, at compile time, so no capability is tested at run time.
  *
@@ -114,8 +114,10 @@ struct f32_serial_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_serial;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_serial;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_serial;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_serial;
 };
 
@@ -136,8 +138,10 @@ struct f32_neon_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_neon;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_neon;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_neon;
 };
 #else
@@ -167,8 +171,10 @@ struct f32_haswell_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_haswell;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_haswell;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_haswell;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_haswell;
 };
 #else
@@ -198,8 +204,10 @@ struct f32_skylake_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_skylake;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_skylake;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_skylake;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_skylake;
 };
 #else
@@ -229,8 +237,10 @@ struct f32_rvv_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_rvv;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_rvv;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_rvv;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_rvv;
 };
 #else
@@ -260,8 +270,10 @@ struct f32_powervsx_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_powervsx;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_powervsx;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_powervsx;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_powervsx;
 };
 #else
@@ -291,8 +303,10 @@ struct f32_v128relaxed_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f32_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f32_v128relaxed;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f32_v128relaxed;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f32_v128relaxed;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f32_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f32_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f32_serial;
     static constexpr auto superposition = nk_superposition_f64_v128relaxed;
 };
 #else
@@ -320,8 +334,10 @@ struct f16_serial_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_serial;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_serial;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_serial;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_serial;
 };
 
@@ -342,8 +358,10 @@ struct f16_neon_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_neon;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
@@ -374,8 +392,10 @@ struct f16_neonfhm_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_neon;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_neon;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_neon;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
@@ -405,8 +425,10 @@ struct f16_haswell_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_haswell;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_haswell;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_haswell;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_haswell;
 };
 #else
@@ -436,8 +458,10 @@ struct f16_skylake_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_skylake;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_skylake;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_skylake;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_skylake;
 };
 #else
@@ -467,8 +491,10 @@ struct f16_rvv_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_rvv;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_rvv;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_rvv;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_rvv;
 };
 #else
@@ -498,8 +524,10 @@ struct f16_powervsx_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_powervsx;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_powervsx;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_powervsx;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_powervsx;
 };
 #else
@@ -529,8 +557,10 @@ struct f16_v128relaxed_shapes_kit_t {
     static constexpr auto chamfers_workspace = nk_chamfers_packed_workspace_f16_serial;
     static constexpr auto wassersteinprocrustes = nk_wassersteinprocrustes_packed_f16_v128relaxed;
     static constexpr auto gromovwassersteins = nk_gromovwassersteins_packed_f16_v128relaxed;
+    static constexpr auto warpingprocrustes = nk_warpingprocrustes_packed_f16_v128relaxed;
     static constexpr auto wassersteinprocrustes_workspace = nk_wassersteinprocrustes_packed_workspace_f16_serial;
     static constexpr auto gromovwassersteins_workspace = nk_gromovwassersteins_packed_workspace_f16_serial;
+    static constexpr auto warpingprocrustes_workspace = nk_warpingprocrustes_packed_workspace_f16_serial;
     static constexpr auto superposition = nk_superposition_f32_v128relaxed;
 };
 #else
@@ -1388,9 +1418,11 @@ class shapes_metric {
             return kit_t::chamfers_workspace(widest_points_, widest_points_, needs, nullptr);
         else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
             return kit_t::wassersteinprocrustes_workspace(widest_points_, widest_points_, needs, nullptr);
-        else {
-            static_assert(kernel_ == nk_kernel_gromovwassersteins_packed_k, "a shapes metric scores one of four kinds");
+        else if constexpr (kernel_ == nk_kernel_gromovwassersteins_packed_k)
             return kit_t::gromovwassersteins_workspace(widest_points_, widest_points_, needs, nullptr);
+        else {
+            static_assert(kernel_ == nk_kernel_warpingprocrustes_packed_k, "a shapes metric scores one of five kinds");
+            return kit_t::warpingprocrustes_workspace(widest_points_, widest_points_, needs, nullptr);
         }
     }
 
@@ -1461,9 +1493,12 @@ class shapes_metric {
         else if constexpr (kernel_ == nk_kernel_wassersteinprocrustes_packed_k)
             return status_of(kit_t::wassersteinprocrustes(queries, queries_count, candidates, count, widest, widest,
                                                           results, stride, nullptr, workspace, bytes, nullptr));
-        else
+        else if constexpr (kernel_ == nk_kernel_gromovwassersteins_packed_k)
             return status_of(kit_t::gromovwassersteins(queries, queries_count, candidates, count, widest, widest,
                                                        results, stride, nullptr, workspace, bytes, nullptr));
+        else
+            return status_of(kit_t::warpingprocrustes(queries, queries_count, candidates, count, widest, widest,
+                                                      results, stride, nullptr, workspace, bytes, nullptr));
     }
 };
 

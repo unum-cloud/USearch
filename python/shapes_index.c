@@ -7,9 +7,9 @@
  *  Entries are point clouds rather than vectors, so the geometry is an optionally frozen point
  *  count, and the metrics score whole shapes against each other: Chamfer, Hausdorff,
  *  Wasserstein-Procrustes, and Gromov-Wasserstein over molecules, conformers, and protein
- *  backbones, and protein and RNA superposition over ordered backbones. Point counts vary per
- *  entry, so a batch arrives as a list of (points, 3) matrices, gathered once into a single tape of
- *  points.
+ *  backbones, Warping-Procrustes over ordered chains, like CAD curves and poses, and protein and RNA
+ *  superposition over ordered backbones. Point counts vary per entry, so a batch arrives as a list
+ *  of (points, 3) matrices, gathered once into a single tape of points.
  *
  *  Every verb is written once and reached through three receivers, as in @c dense_index.c: the
  *  index runs it on the calling thread, an @c On blocks on its executor, and a @c DeferredOn
@@ -191,8 +191,8 @@ static char const doc_ShapesIndex[] =                                           
     "Similarity search over 3D point clouds of any size, such as molecules, conformers, and\n"     //
     "protein backbones, under Chamfer, Hausdorff, Wasserstein-Procrustes, and\n"                   //
     "Gromov-Wasserstein, every kind invariant to rotation, reflection and translation, or\n"       //
-    "under protein and RNA superposition, which keep the order and the handedness of ordered\n"    //
-    "chains.\n"                                                                                    //
+    "under Warping-Procrustes or protein and RNA superposition, which keep the order and the\n"    //
+    "handedness of ordered chains.\n"                                                              //
     "\n"                                                                                           //
     "Every verb is a batch, and one shape is a batch of one. A shape is a `(points, 3)` matrix\n"  //
     "of x, y and z, and a batch is a list of them, each with its own point count.\n"               //

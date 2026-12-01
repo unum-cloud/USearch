@@ -3,8 +3,9 @@
  *  @author Ash Vardanian
  *  @date November 16, 2026
  *  @brief The Metal kits for the shapes Apple index, the MSL twin of @c vram_nvidia_metric.cuh:
- *      Chamfer, Hausdorff, both transports and the protein and RNA superposition of
- *      @c vram_superposition.cuh between f16 packs in f32 math, a simdgroup a shape.
+ *      Chamfer, Hausdorff, both transports, Warping-Procrustes and the protein and RNA
+ *      superposition of @c vram_superposition.cuh between f16 packs in f32 math, a simdgroup a
+ *      shape.
  *
  *  A stored shape is its pack byte for byte, and the simdgroup bodies score two packs where they
  *  lie, so a query is the address of its own pack and prepares into no span: packs are whole
@@ -18,7 +19,9 @@
  *  which solve a pair's eight sign flips in a simdgroup's own canonical scratch, and out of line,
  *  so a kernel holds each once. When a round holds too few candidates to keep a threadgroup's
  *  simdgroups busy, they split each candidate's flips and meet through records the threadgroup
- *  shares. The face refuses f32 packs, which no Metal body here scores to CUDA's f32 guarantee.
+ *  shares. Warping-Procrustes walks in a kit of its own too, exact at any radius and out of line,
+ *  each simdgroup scoring a pair alone in its own canonical scratch. The face refuses f32 packs,
+ *  which no Metal body here scores to CUDA's f32 guarantee.
  *
  *  The superposition kits, one per distance scale, run the CUDA and HIP body step for step in f32
  *  math, fitting through NumKong's f32 SVD. Each simdgroup scores a pair alone in its own canonical
@@ -96,12 +99,13 @@ namespace unum::usearch::shapes {
 
 /** The walk families of the kits, by the kernel kinds the host stores and a launch scores under:
  *  NumKong's @c nk_kernel_chamfers_packed_k and kin, and a letter of its own for a family whose
- *  kind kits of two scales share. */
+ *  kind spells no character, as Warping-Procrustes', or whose kind kits of two scales share. */
 enum metal_shapes_kernel_t : uint {
     metal_chamfer_kernel_k = '8',
     metal_hausdorff_kernel_k = '9',
     metal_wasserstein_procrustes_kernel_k = 't',
     metal_gromov_wasserstein_kernel_k = 'c',
+    metal_warping_procrustes_kernel_k = 'w',
     metal_protein_superposition_kernel_k = 'p',
     metal_rna_superposition_kernel_k = 'r',
 };
@@ -822,8 +826,9 @@ struct metal_pack_query_t {
     device uchar const* pack;
 };
 
-/** Chamfer and Hausdorff, or the transport or the superposition @p family_ names, between f16
- *  packs in f32 math, a simdgroup to a shape, on the one rung walking by @p family_ . */
+/** Chamfer and Hausdorff, or the transport, the Warping-Procrustes or the superposition @p family_
+ *  names, between f16 packs in f32 math, a simdgroup to a shape, on the one rung walking by
+ *  @p family_ . */
 template <uint family_>
 struct metal_f16_shapes_kit {
     using canonical_query_t = metal_pack_query_t;
@@ -856,7 +861,8 @@ struct metal_f16_shapes_kit {
     }
 
     /** The gap between the two clouds' largest radii, from their headers alone, bounds Hausdorff,
-     *  and the shorter chain's count bounds superposition; nothing bounds Chamfer or a transport. */
+     *  and the shorter chain's count bounds superposition; nothing bounds Chamfer, a transport or
+     *  Warping-Procrustes. */
     static float canonical_lower_bound(uint metric, thread canonical_query_t const& query, device uchar const* data,
                                        uint) {
         if constexpr (family_ == metal_protein_superposition_kernel_k || family_ == metal_rna_superposition_kernel_k)
@@ -872,6 +878,8 @@ struct metal_f16_shapes_kit {
             return wasserstein_procrustes_(query.pack, data, canonical_scratch, records, rank, simdgroups, lane);
         else if constexpr (rung_ == metal_gromov_wasserstein_kernel_k)
             return gromov_wasserstein_(query.pack, data, canonical_scratch, records, rank, simdgroups, lane);
+        else if constexpr (rung_ == metal_warping_procrustes_kernel_k)
+            return warping_procrustes_(query.pack, data, canonical_scratch, lane);
         else if constexpr (rung_ == metal_protein_superposition_kernel_k)
             return superposition_<metal_protein_superposition_scale_t>(query.pack, data, canonical_scratch, lane);
         else if constexpr (rung_ == metal_rna_superposition_kernel_k)
@@ -901,6 +909,13 @@ struct metal_f16_shapes_kit {
                                                                  lane);
     }
 
+    /** The Warping-Procrustes distance between two packs on one simdgroup, in its own @p scratch
+     *  carved for the longer chain; out of line, as @ref wasserstein_procrustes_ . */
+    __attribute__((noinline)) static float warping_procrustes_(device uchar const* query, device uchar const* shape,
+                                                               device uchar* scratch, uint lane) {
+        return nk_warpingprocrustes_simdgroup_packed_f16_metal_(query, shape, scratch, lane);
+    }
+
     /** The superposition distance between two packs at the scale of @p scale_type_ on one
      *  simdgroup, in its own @p scratch carved for the longer chain, NaN past the widest; out of
      *  line, as @ref wasserstein_procrustes_ . */
@@ -915,6 +930,7 @@ struct metal_f16_shapes_kit {
 using metal_f16_chamfer_kit_t = metal_f16_shapes_kit<metal_chamfer_kernel_k>;
 using metal_f16_wasserstein_procrustes_kit_t = metal_f16_shapes_kit<metal_wasserstein_procrustes_kernel_k>;
 using metal_f16_gromov_wasserstein_kit_t = metal_f16_shapes_kit<metal_gromov_wasserstein_kernel_k>;
+using metal_f16_warping_procrustes_kit_t = metal_f16_shapes_kit<metal_warping_procrustes_kernel_k>;
 using metal_f16_protein_superposition_kit_t = metal_f16_shapes_kit<metal_protein_superposition_kernel_k>;
 using metal_f16_rna_superposition_kit_t = metal_f16_shapes_kit<metal_rna_superposition_kernel_k>;
 

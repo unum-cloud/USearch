@@ -581,7 +581,7 @@ auto [arena, arena_status] = us::arena_t::make();
 auto [matches, status] = index.search<float>({&probe[0][0], probe_offsets}, 1, arena);
 ```
 
-The metrics are Chamfer, Hausdorff, Gromov-Wasserstein and Wasserstein-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
+The metrics are Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and Warping-Procrustes, over `f16` or `f32` storage, whatever scalar the points arrive in.
 `protein-superposition` and `rna-superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `usearch_shapes_init_ram_t` freezes every shape's point count.
 `get<T>` converts each shape to the scalar it is asked for and answers it in its inserted pose, and `count` reports a key's total and largest point counts.

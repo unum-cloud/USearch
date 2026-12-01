@@ -134,19 +134,18 @@ usearch_family(DENSE_DTYPES u4 BUNDLE u4)
 usearch_family(DENSE_DTYPES e3m2 BUNDLE e3m2)
 usearch_family(DENSE_DTYPES e2m3 BUNDLE e2m3)
 
-# Shapes metrics, at their `usearch_shapes_metric_t` values, by walk family; a member listed without a value has no
-# walks yet, so it sets no bit.
+# Shapes metrics, at their `usearch_shapes_metric_t` values, by walk family.
 usearch_member(SHAPES_METRICS chamfer VALUE 1 FAMILY nearest)
 usearch_member(SHAPES_METRICS hausdorff VALUE 2 FAMILY nearest)
 usearch_member(SHAPES_METRICS gromov-wasserstein VALUE 3 FAMILY gromov_wasserstein)
 usearch_member(SHAPES_METRICS wasserstein-procrustes VALUE 4 FAMILY wasserstein_procrustes)
-usearch_member(SHAPES_METRICS warping-procrustes FAMILY warping_procrustes)
+usearch_member(SHAPES_METRICS warping-procrustes VALUE 5 FAMILY warping_procrustes)
 usearch_member(SHAPES_METRICS protein-superposition VALUE 6 FAMILY superposition)
 usearch_member(SHAPES_METRICS rna-superposition VALUE 7 FAMILY superposition)
 usearch_family(SHAPES_METRICS nearest F16 f16 F32 f32)
 usearch_family(SHAPES_METRICS gromov_wasserstein F16 gromov_wasserstein_f16 F32 gromov_wasserstein_f32)
 usearch_family(SHAPES_METRICS wasserstein_procrustes F16 wasserstein_procrustes_f16 F32 wasserstein_procrustes_f32)
-usearch_family(SHAPES_METRICS warping_procrustes)
+usearch_family(SHAPES_METRICS warping_procrustes F16 warping_procrustes_f16 F32 warping_procrustes_f32)
 usearch_family(SHAPES_METRICS superposition F16 superposition_f16 F32 superposition_f32)
 
 # Shapes storage widths, at their `usearch_scalar_t` values; a kept width keeps its own units of every kept walk family.

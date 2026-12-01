@@ -549,7 +549,7 @@ const matches = try index.search(try .of([3]f32, u64, &probe, &.{ 0, 2 }), 1, &a
 const pair = try index.get(f32, matches.query(0).keys[0], &arena); // `TapeEntries([3]f32)`
 ```
 
-The metrics are `.chamfer`, `.hausdorff`, `.gromov_wasserstein` and `.wasserstein_procrustes`, over `.f16` or `.f32` storage, whatever scalar the points arrive in.
+The metrics are `.chamfer`, `.hausdorff`, `.gromov_wasserstein`, `.wasserstein_procrustes` and `.warping_procrustes`, over `.f16` or `.f32` storage, whatever scalar the points arrive in.
 `.protein_superposition` and `.rna_superposition` compare ordered backbones, tell mirror images and reversed chains apart.
 A non-zero `points` in `ShapesOptions` freezes every shape's point count, and `reserve` takes the points to expect beside the entries.
 `get` converts each shape to the element type it names and returns it in its inserted pose, within the stored rounding, and `count` reports a key's total and largest point counts.

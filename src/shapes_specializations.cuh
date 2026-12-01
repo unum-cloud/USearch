@@ -47,6 +47,7 @@ constexpr nk_kernel_kind_t kernel_of(usearch_shapes_metric_t metric) noexcept {
     case usearch_shapes_metric_hausdorff_k: return nk_kernel_hausdorffs_packed_k;
     case usearch_shapes_metric_gromov_wasserstein_k: return nk_kernel_gromovwassersteins_packed_k;
     case usearch_shapes_metric_wasserstein_procrustes_k: return nk_kernel_wassersteinprocrustes_packed_k;
+    case usearch_shapes_metric_warping_procrustes_k: return nk_kernel_warpingprocrustes_packed_k;
     case usearch_shapes_metric_protein_superposition_k:
     case usearch_shapes_metric_rna_superposition_k: return nk_kernel_superposition_k;
     default: return nk_kernel_unknown_k; // refused by `admits`
@@ -1091,7 +1092,8 @@ struct kept_shapes_variants {
     using type = typename joined_type_lists<
         kept<usearch_shapes_metric_chamfer_k>, kept<usearch_shapes_metric_hausdorff_k>,
         kept<usearch_shapes_metric_gromov_wasserstein_k>, kept<usearch_shapes_metric_wasserstein_procrustes_k>,
-        kept<usearch_shapes_metric_protein_superposition_k>, kept<usearch_shapes_metric_rna_superposition_k>>::type;
+        kept<usearch_shapes_metric_warping_procrustes_k>, kept<usearch_shapes_metric_protein_superposition_k>,
+        kept<usearch_shapes_metric_rna_superposition_k>>::type;
 };
 
 /** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
@@ -1115,6 +1117,7 @@ inline constexpr std::uint64_t shapes_device_metrics_k =
     (std::uint64_t {1} << usearch_shapes_metric_chamfer_k) | (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k) |
     (std::uint64_t {1} << usearch_shapes_metric_gromov_wasserstein_k) |
     (std::uint64_t {1} << usearch_shapes_metric_wasserstein_procrustes_k) |
+    (std::uint64_t {1} << usearch_shapes_metric_warping_procrustes_k) |
     (std::uint64_t {1} << usearch_shapes_metric_protein_superposition_k) |
     (std::uint64_t {1} << usearch_shapes_metric_rna_superposition_k);
 #endif
