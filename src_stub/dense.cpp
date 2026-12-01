@@ -53,6 +53,7 @@
 #include <algorithm>     // `std::stable_sort`, `std::find`, `std::copy`
 #include <bit>           // `std::has_single_bit` - the connectivity init accepts
 #include <limits>        // `std::numeric_limits`
+#include <numbers>       // `std::numbers::ln2_v` - the engine's empty softmax state
 #include <optional>      // `std::optional`
 #include <span>          // `std::span`
 #include <unordered_map> // `std::unordered_map`
@@ -994,18 +995,14 @@ void usearch_dense_attend(usearch_dense_attend_t* arguments) {
     std::byte* const outputs = carve<std::byte>(*arena, queries_count * output_bytes, outcome);
     if (!outputs) return;
 
-    // Exact attention weighs every entry, so every value row resolves once, up front.
+    // Exact attention weighs every admitted entry; a rejected key resolves no value row.
     std::shared_lock readers(index.mutex);
     std::size_t const indexed = index.entries.size();
-    std::vector<usearch_key_t> keys(indexed);
-    std::vector<void const*> value_rows(indexed);
+    std::vector<usearch_key_t> keys(indexed), admitted_keys;
     for (std::size_t entry = 0; entry != indexed; ++entry) keys[entry] = index.entries[entry].key;
-    if (indexed)
-        arguments->value_lookup(arguments->value_lookup_state, keys.data(), indexed, index.options.quantization,
-                                dimensions, value_rows.data());
-    if (reject_if(std::find(value_rows.begin(), value_rows.end(), nullptr) != value_rows.end(),
-                  usearch_status_shape_mismatch_k, "A scored key resolved to no value row", outcome))
-        return;
+    std::vector<usearch_admission_t> admissions;
+    std::vector<std::size_t> admitted;
+    std::vector<void const*> value_rows;
 
     std::size_t const query_bytes = row_extent(queries.scalar, dimensions);
     std::size_t const value_bytes = row_extent(index.options.quantization, dimensions);
@@ -1015,17 +1012,30 @@ void usearch_dense_attend(usearch_dense_attend_t* arguments) {
     std::size_t const tokens = queries_count / head_count;
     std::size_t answered = 0;
     for (std::size_t token = 0; token != tokens; ++token) {
+        // One admission and one value lookup per token, shared by its heads, as the engine's walk.
+        ask_predicate(arguments->predicate, keys, admissions);
+        admitted.clear(), admitted_keys.clear();
+        for (std::size_t entry = 0; entry != indexed; ++entry)
+            if (admissions[entry] == usearch_admit_k) admitted.push_back(entry), admitted_keys.push_back(keys[entry]);
+        value_rows.assign(admitted.size(), nullptr);
+        if (!admitted.empty())
+            arguments->value_lookup(arguments->value_lookup_state, admitted_keys.data(), admitted.size(),
+                                    index.options.quantization, dimensions, value_rows.data());
+        if (reject_if(std::find(value_rows.begin(), value_rows.end(), nullptr) != value_rows.end(),
+                      usearch_status_shape_mismatch_k, "A scored key resolved to no value row", outcome))
+            return;
         for (std::size_t row = token * head_count; row != (token + 1) * head_count; ++row) {
             read_row(row_at<std::byte>(queries.data, row, queries.stride, query_bytes), queries.scalar, query_row);
-            double maximum = std::numeric_limits<double>::lowest(), partition = 0;
-            for (std::size_t entry = 0; entry != indexed; ++entry) {
-                logits[entry] = scale * dot_product(query_row, index.entries[entry].payload);
-                maximum = util::max_of(maximum, logits[entry]);
+            // The engine's empty state: a float floor turned from base 2 to natural log.
+            double maximum = std::numeric_limits<float>::lowest() * std::numbers::ln2_v<float>, partition = 0;
+            for (std::size_t column = 0; column != admitted.size(); ++column) {
+                logits[column] = scale * dot_product(query_row, index.entries[admitted[column]].payload);
+                maximum = util::max_of(maximum, logits[column]);
             }
             std::fill(accumulated.begin(), accumulated.end(), 0.0);
-            for (std::size_t entry = 0; entry != indexed; ++entry) {
-                double const weight = std::exp(logits[entry] - maximum);
-                read_row(row_at<std::byte>(value_rows[entry], 0, 0, value_bytes), index.options.quantization, value);
+            for (std::size_t column = 0; column != admitted.size(); ++column) {
+                double const weight = std::exp(logits[column] - maximum);
+                read_row(row_at<std::byte>(value_rows[column], 0, 0, value_bytes), index.options.quantization, value);
                 partition += weight;
                 for (std::size_t position = 0; position != dimensions; ++position)
                     accumulated[position] += weight * value[position];
@@ -1033,7 +1043,7 @@ void usearch_dense_attend(usearch_dense_attend_t* arguments) {
             for (double& position : accumulated) position = partition > 0 ? position / partition : 0.0;
             write_row(row_at<std::byte>(outputs, row, output_bytes, output_bytes), output_scalar, accumulated);
             if (arguments->carry) arguments->carry[row] = {static_cast<float>(maximum), static_cast<float>(partition)};
-            if (stats) stats->computed_distances += indexed;
+            if (stats) stats->computed_distances += admitted.size();
         }
         if (!keep_going(arguments->progress, answered + 1, tokens)) break;
         ++answered;
