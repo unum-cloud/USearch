@@ -156,7 +156,8 @@ enum metal_graph_buffer_index_t : unsigned int {
  *  counts into them: the entries a depth reached and marked; the island labels a components pass
  *  lowered or settled; the population counts a check reports; the islands it ordered; the links the
  *  heal wrote; the rows whose link set changed; the next item or neighborhood a threadgroup claims;
- *  and the links a restitch added and dropped, each carrying into its high word. */
+ *  the links a restitch added and dropped, each carrying into its high word; and the depths to root
+ *  a recheck lowered. */
 enum metal_round_counter_t : unsigned int {
     metal_round_reached_k = 0,
     metal_round_marked_k = 1,
@@ -172,7 +173,8 @@ enum metal_round_counter_t : unsigned int {
     metal_round_claimed_k = 11,
     metal_round_added_k = 12,
     metal_round_dropped_k = 14,
-    metal_round_counter_words_k = 16,
+    metal_round_lowered_k = 16,
+    metal_round_counter_words_k = 17,
 };
 
 /** The depths a health check records in a byte: 255 for an entry no sweep reached, and the deepest
@@ -391,14 +393,20 @@ struct metal_health_t {
      *  byte. */
     uint in_links_of(uint node) { return min(metal_warp_t::load_relaxed(in_links + node), 255u); }
 
-    /** Marks @p node 's way to the root one past @p lowest, and its two ways when two links met it;
-     *  answers whether it marked. */
-    uint mark_reaches_root(uint node, uint lowest, uint at_lowest) {
-        if (lowest == metal_unknown_depth_k) return 0;
+    /** Lowers @p node 's depth to root to one past @p lowest, marking its way to the root the first
+     *  time, and answers whether it lowered; passes repeated until none lowers leave every entry's
+     *  shortest depth, whatever order the simdgroups run in. */
+    uint mark_reaches_root(uint node, uint lowest) {
         uint const depth = min(lowest + 1u, uint(metal_deepest_depth_k));
-        depths_to_root[node] = uchar(depth);
+        if (lowest == metal_unknown_depth_k) return 0;
+        // Other simdgroups load the word holding this byte atomically, so it is swapped whole.
+        device uint* const word = (device uint*)depths_to_root + (node >> 2);
+        uint const shift = (node & 3u) * 8u, mask = 0xFFu << shift;
+        for (uint observed = metal_warp_t::load_relaxed(word);; observed = metal_warp_t::load_relaxed(word)) {
+            if (depth >= ((observed & mask) >> shift)) return 0;
+            if (metal_warp_t::compare_exchange_relaxed(word, observed, (observed & ~mask) | (depth << shift))) break;
+        }
         metal_bitset_claim(reaches_root, node);
-        if (at_lowest > 1 && lowest < depth) metal_bitset_claim(two_ways_to_root, node);
         return 1;
     }
 
@@ -610,16 +618,15 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
             way.note(health.depth_to_root(target));
         });
         way = way.reduced();
-        if (lane == 0 && health.depth_to_root(node) == metal_unknown_depth_k)
-            marked_count += health.mark_reaches_root(node, way.lowest, way.at_lowest);
+        if (lane == 0) marked_count += health.mark_reaches_root(node, way.lowest);
     }
     reached_count = metal_warp_t::reduce_add(reached_count);
     if (lane == 0 && reached_count) metal_warp_t::fetch_add_relaxed(counters + metal_round_reached_k, reached_count);
     if (lane == 0 && marked_count) metal_warp_t::fetch_add_relaxed(counters + metal_round_marked_k, marked_count);
 }
 
-/** Re-reads the reached entries not yet marked, one simdgroup an entry, marking each that now links
- *  to an entry reaching the root, as the RAM audit's @c recheck_reaches_root_ does. */
+/** Re-reads the reached entries, one simdgroup an entry, lowering the depth to root of each that
+ *  now links to an entry nearer to the root, as the RAM audit's @c recheck_reaches_root_ does. */
 [[host_name("metal_health_recheck_kernel")]] kernel void metal_health_recheck_kernel(
     constant metal_graph_arguments_t& arguments [[buffer(metal_graph_arguments_buffer_k)]],
     device uint* neighbors [[buffer(metal_graph_neighbors_buffer_k)]],
@@ -636,17 +643,20 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
     metal_health_t health = metal_health(arguments.end_id, arguments.connectivity, neighbors, counters,
                                          depths_from_root, depths_to_root, in_links, shallower_in_links, reached,
                                          reaches_root, two_ways_to_root);
-    uint marked_count = 0;
+    uint marked_count = 0, lowered_count = 0;
     for (uint node = group * metal_simdgroups_k + simdgroup; node < health.rows_count;
          node += groups * metal_simdgroups_k) {
-        bool const rechecks = lane == 0 && metal_bit(reached, node) && !metal_bit(reaches_root, node);
+        bool const rechecks = lane == 0 && metal_bit(reached, node);
         if (!metal_warp_t::shuffle(uint(rechecks), 0)) continue;
         metal_way_to_root_t way;
         metal_for_each_link(health, node, lane, [&](uint target) { way.note(health.depth_to_root(target)); });
         way = way.reduced();
-        if (lane == 0) marked_count += health.mark_reaches_root(node, way.lowest, way.at_lowest);
+        bool const unmarked = lane == 0 && health.depth_to_root(node) == metal_unknown_depth_k;
+        uint const lowered = lane == 0 ? health.mark_reaches_root(node, way.lowest) : 0u;
+        lowered_count += lowered, marked_count += lowered && unmarked;
     }
     if (lane == 0 && marked_count) metal_warp_t::fetch_add_relaxed(counters + metal_round_marked_k, marked_count);
+    if (lane == 0 && lowered_count) metal_warp_t::fetch_add_relaxed(counters + metal_round_lowered_k, lowered_count);
 }
 
 /** Writes the entries outside the root's component in ascending order on one threadgroup, a word of
@@ -729,14 +739,14 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
         // The members a component counts while labeled, until the labels pass files its entry here.
         island_entries[2 * rank] = island_entries[2 * rank + 1] = 0;
         // A reached island never links into the component, or a recheck marked it.
-        health.mark_reaches_root(node, way.lowest, way.at_lowest);
+        health.mark_reaches_root(node, way.lowest);
     }
 }
 
 /** One pass of the island components, the strong components among the islands, each named by its
  *  least rank as the RAM audit's Tarjan walk names it. Pass zero lowers, one simdgroup an island,
  *  the forward label of every unlabeled island it links to and its own backward label to theirs,
- *  and marks its way to the root through the islands it links to; pass one settles, a thread an
+ *  and lowers its depth to root through the islands it links to; pass one settles, a thread an
  *  island, every one whose labels meet, as both name the least rank it reaches and is reached
  *  from, counting its members, and restarts the rest from their own ranks. */
 [[host_name("metal_island_components_kernel")]] kernel void metal_island_components_kernel(
@@ -776,24 +786,22 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
     }
     else
         for (uint rank = group * metal_simdgroups_k + simdgroup; rank < islands; rank += groups * metal_simdgroups_k) {
+            // Every island's depth settled before the first settle, when every island was open.
+            if (island_components[rank] != metal_unknown_k) continue;
             uint const node = island_nodes[rank];
-            bool const open = island_components[rank] == metal_unknown_k;
-            bool const unmarked = metal_warp_t::shuffle(
-                uint(lane == 0 && health.depth_to_root(node) == metal_unknown_depth_k), 0);
-            if (!open && !unmarked) continue;
-            uint const forward = open ? metal_warp_t::load_relaxed(island_labels + 2 * rank) : 0u;
+            uint const forward = metal_warp_t::load_relaxed(island_labels + 2 * rank);
             uint lowered = 0;
             metal_way_to_root_t way;
             metal_for_each_island_link(health, island_nodes, islands, node, lane, [&](uint next) {
-                if (unmarked) way.note(health.depth_to_root(island_nodes[next]));
-                if (!open || island_components[next] != metal_unknown_k) return;
+                way.note(health.depth_to_root(island_nodes[next]));
+                if (island_components[next] != metal_unknown_k) return;
                 lowered += metal_warp_t::fetch_min_relaxed(island_labels + 2 * next, forward) > forward;
                 uint const backward = metal_warp_t::load_relaxed(island_labels + 2 * next + 1);
                 lowered += metal_warp_t::fetch_min_relaxed(island_labels + 2 * rank + 1, backward) > backward;
             });
             way = way.reduced();
             lowered = metal_warp_t::reduce_add(lowered);
-            if (lane == 0 && unmarked) lowered += health.mark_reaches_root(node, way.lowest, way.at_lowest);
+            if (lane == 0) lowered += health.mark_reaches_root(node, way.lowest);
             if (lane == 0) changed += lowered;
         }
     changed = metal_warp_t::reduce_add(changed);
@@ -801,7 +809,8 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
 }
 
 /** Counts the entries no reached entry links to and those linked to by fewer entries than they link
- *  to, one simdgroup an entry, and files the least entry of the root's component linking to each
+ *  to, one simdgroup an entry, marks the two ways to the root of those with two links one depth
+ *  nearer, from the final depths, and files the least entry of the root's component linking to each
  *  island as its parent, as the RAM audit's @c count_in_and_out_links_ does. */
 [[host_name("metal_health_count_links_kernel")]] kernel void metal_health_count_links_kernel(
     constant metal_graph_arguments_t& arguments [[buffer(metal_graph_arguments_buffer_k)]],
@@ -826,13 +835,18 @@ inline metal_health_t metal_health(uint rows_count, uint connectivity, device ui
          node += groups * metal_simdgroups_k) {
         bool const member = metal_warp_t::shuffle(uint(lane == 0 && health.in_component(node)), 0);
         uint out_links = 0;
+        metal_way_to_root_t way;
         metal_for_each_link(health, node, lane, [&](uint target) {
             ++out_links;
+            way.note(health.depth_to_root(target));
             if (!member || health.in_component(target)) return;
             uint const rank = metal_island_rank(island_nodes, arguments.islands, target);
             if (rank != arguments.islands) metal_warp_t::fetch_min_relaxed(island_parents + rank, node);
         });
         out_links = metal_warp_t::reduce_add(out_links);
+        way = way.reduced();
+        if (lane == 0 && way.at_lowest > 1 && way.lowest < health.depth_to_root(node))
+            metal_bitset_claim(two_ways_to_root, node);
         uint const linked_by = health.in_links_of(node);
         unlinked += linked_by == 0, underlinked += linked_by < out_links;
     }

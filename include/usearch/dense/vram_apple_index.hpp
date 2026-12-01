@@ -915,7 +915,7 @@ struct vram_apple_index {
                 words[metal_round_reached_k] = words[metal_round_marked_k] = 0;
                 return index.launch_round_(vram_kernel_t::health_expand_k, arguments, layout, visible, context);
             case step_t::recheck_k:
-                words[metal_round_marked_k] = 0;
+                words[metal_round_marked_k] = words[metal_round_lowered_k] = 0;
                 return index.launch_round_(vram_kernel_t::health_recheck_k, arguments, layout, visible, context);
             case step_t::order_islands_k:
                 return index.launch_round_(vram_kernel_t::order_islands_k, arguments, layout, 0, context);
@@ -937,7 +937,7 @@ struct vram_apple_index {
 
         /** The barrier between passes, once the last one finished: files the entries a depth
          *  reached, turns to the rechecks once a depth reaches nothing, orders and labels the
-         *  islands once a recheck marks nothing, re-roots once to the largest island when it
+         *  islands once a recheck lowers nothing, re-roots once to the largest island when it
          *  outgrows the drawn root's component, then counts the links and labels the islands'
          *  roles; answers whether another pass follows. */
         bool advance() noexcept {
@@ -955,8 +955,9 @@ struct vram_apple_index {
                 return true;
             }
             case step_t::recheck_k:
-                if (std::size_t const marked = words[metal_round_marked_k]; marked) {
-                    swept_ += marked, ++depth_to_root_;
+                swept_ += words[metal_round_marked_k];
+                if (words[metal_round_lowered_k]) {
+                    ++depth_to_root_;
                     return true;
                 }
                 component_ = component_entries_();

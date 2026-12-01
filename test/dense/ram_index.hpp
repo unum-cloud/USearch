@@ -331,8 +331,14 @@ static void test_ram_index_audit_components(make_index_type_ const& make_index, 
             if (!index) break;
             auto plan = ram_index_audit(*index, order);
             std::size_t wrong = 0;
-            for (node_id_t entry = 0; entry != entries; ++entry)
-                wrong += plan.depth_from_root(entry) != depths[entry] || plan.in_links(entry) != in_links[entry];
+            for (node_id_t entry = 0; entry != entries; ++entry) {
+                // The root stands at zero, and every other entry one past its links' least.
+                std::size_t depth_to_root = entry == root ? 0 : (std::numeric_limits<u8_t>::max)();
+                for (node_id_t const target : chained[entry])
+                    depth_to_root = min_of<std::size_t>(depth_to_root, plan.depth_to_root(target) + 1u);
+                wrong += plan.depth_from_root(entry) != depths[entry] || plan.in_links(entry) != in_links[entry] ||
+                         plan.depth_to_root(entry) != depth_to_root;
+            }
             expect_equal(wrong, 0u);
             auto const [reachability, finish_status] = plan.finish();
             expect_true(succeeded(finish_status) && reachability.depth_from_root == deepest);

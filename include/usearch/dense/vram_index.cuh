@@ -2960,26 +2960,28 @@ struct vram_way_to_root_t {
     }
 };
 
-/** Marks @p node 's way to the root one past @p way 's lowest depth, and its two ways when two
- *  links met it; answers whether it marked. Called by one lane. */
+/** Lowers @p node 's depth to root to one past @p way 's lowest, marking its way to the root the
+ *  first time, so passes repeated until none lowers leave every entry at its shortest depth,
+ *  whatever order the warps run in. Called by one lane, which counts the write in @p lowered and a
+ *  first mark in @p marked. */
 template <typename warp_type_>
-__device__ __forceinline__ u32_t vram_mark_reaches_root(vram_health_t const& health, u32_t node,
-                                                        vram_way_to_root_t way) noexcept {
-    if (way.lowest == vram_unknown_depth_k) return 0;
+__device__ __forceinline__ void vram_mark_reaches_root(vram_health_t const& health, u32_t node, vram_way_to_root_t way,
+                                                       u32_t& lowered, u32_t& marked) noexcept {
     u32_t const depth = min_of(way.lowest + 1u, vram_unknown_depth_k - 1u);
+    if (way.lowest == vram_unknown_depth_k || depth >= warp_type_::load_relaxed(health.depths_to_root[node])) return;
     warp_type_::store_relaxed(health.depths_to_root[node], static_cast<u8_t>(depth));
-    vram_bitset_insert<warp_type_>(health.reaches_root, node);
-    if (way.at_lowest > 1 && way.lowest < depth) vram_bitset_insert<warp_type_>(health.two_ways_to_root, node);
-    return 1;
+    ++lowered;
+    marked += vram_bitset_insert<warp_type_>(health.reaches_root, node);
 }
 
-/** Adds the counts one warp's lane zero gathered into @p counter, and the swept entries beside. */
+/** Adds the depths one warp's lane zero @p lowered into @p counter, and the entries it @p marked
+ *  first to the swept ones. */
 template <typename warp_type_>
-__device__ __forceinline__ void vram_count_marks(vram_health_t const& health, u32_t& counter, u32_t marks,
-                                                 u32_t lane) noexcept {
-    if (lane != 0 || !marks) return;
-    warp_type_::fetch_add_relaxed(counter, marks);
-    warp_type_::fetch_add_relaxed(health.counters->swept, u64_t {marks});
+__device__ __forceinline__ void vram_count_marks(vram_health_t const& health, u32_t& counter, u32_t lowered,
+                                                 u32_t marked, u32_t lane) noexcept {
+    if (lane != 0) return;
+    if (lowered) warp_type_::fetch_add_relaxed(counter, lowered);
+    if (marked) warp_type_::fetch_add_relaxed(health.counters->swept, u64_t {marked});
 }
 
 /** One depth of a health check from its root, one warp an entry: every entry at @c health.depth
@@ -2995,7 +2997,7 @@ __device__ __forceinline__ void vram_health_expand(vram_health_t const& health) 
     u8_t const own = static_cast<u8_t>(min_of(health.depth, vram_unknown_depth_k - 1u));
     u8_t const child = static_cast<u8_t>(min_of(health.depth + 1u, vram_unknown_depth_k - 1u));
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
-    u32_t reached = 0, marked = 0;
+    u32_t reached = 0, lowered = 0, marked = 0;
     for (u32_t row = warp.index; row < health.rows_count; row += warp.count) {
         if (!vram_bitset_contains<warp_type_>(health.reached, row) ||
             warp_type_::load_relaxed(health.depths_from_root[row]) != own)
@@ -3022,8 +3024,7 @@ __device__ __forceinline__ void vram_health_expand(vram_health_t const& health) 
                 way.note(warp_type_::load_relaxed(health.depths_to_root[target]));
             });
         way = way.template reduced<warp_type_>();
-        if (warp.lane == 0 && warp_type_::load_relaxed(health.depths_to_root[row]) == vram_unknown_depth_k)
-            marked += vram_mark_reaches_root<warp_type_>(health, row, way);
+        if (warp.lane == 0) vram_mark_reaches_root<warp_type_>(health, row, way, lowered, marked);
     }
     reached = vram_reduce_sum<warp_type_>(reached);
     if (warp.lane == 0 && reached) {
@@ -3033,30 +3034,28 @@ __device__ __forceinline__ void vram_health_expand(vram_health_t const& health) 
         // Every warp reaching anything at this depth stores the same count of depths.
         warp_type_::store_relaxed(health.counters->depth_from_root, health.depth + 1u);
     }
-    vram_count_marks<warp_type_>(health, health.counters->marked[parity], marked, warp.lane);
+    vram_count_marks<warp_type_>(health, health.counters->marked[parity], lowered, marked, warp.lane);
 }
 
-/** One recheck of a health check, one warp an entry: every entry reached but not yet reaching the
- *  root marks its way when a link now leads to an entry reaching it. */
+/** One recheck of a health check, one warp an entry: every reached entry lowers its depth to root
+ *  when a link now leads to an entry nearer to the root. */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_health_recheck(vram_health_t const& health) {
     u32_t const parity = health.depth & 1u;
     if (health.depth && !warp_type_::load_relaxed(health.counters->marked[parity ^ 1u])) return;
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
-    u32_t marked = 0;
+    u32_t lowered = 0, marked = 0;
     for (u32_t row = warp.index; row < health.rows_count; row += warp.count) {
-        if (!vram_bitset_contains<warp_type_>(health.reached, row) ||
-            vram_bitset_contains<warp_type_>(health.reaches_root, row))
-            continue;
+        if (!vram_bitset_contains<warp_type_>(health.reached, row)) continue;
         vram_way_to_root_t way;
         vram_for_each_link<warp_type_>(
             health.neighbors, health.connectivity, health.rows_count, row, warp.lane,
             [&](u32_t target) noexcept { way.note(warp_type_::load_relaxed(health.depths_to_root[target])); });
         way = way.template reduced<warp_type_>();
-        if (warp.lane == 0) marked += vram_mark_reaches_root<warp_type_>(health, row, way);
+        if (warp.lane == 0) vram_mark_reaches_root<warp_type_>(health, row, way, lowered, marked);
     }
-    if (warp.lane == 0 && marked) warp_type_::store_relaxed(health.counters->depth_to_root, health.depth + 1u);
-    vram_count_marks<warp_type_>(health, health.counters->marked[parity], marked, warp.lane);
+    if (warp.lane == 0 && lowered) warp_type_::store_relaxed(health.counters->depth_to_root, health.depth + 1u);
+    vram_count_marks<warp_type_>(health, health.counters->marked[parity], lowered, marked, warp.lane);
 }
 
 /** Writes the islands, the entries outside the root's component, in ascending order from one block
@@ -3101,20 +3100,18 @@ __device__ __forceinline__ void vram_order_islands(vram_health_t const& health) 
 }
 
 /** One pass over the islands, one warp an island: the first marks those linking into the root's
- *  component, and every pass marks the way to the root of those whose links now lead to an entry
- *  reaching it, as RAM's gather and components mark them; a pass after one that marked nothing
- *  leaves at entry. */
+ *  component, and every pass lowers the depth to root of those whose links now lead to an entry
+ *  nearer to the root, as RAM's gather and components mark them; a pass after one that lowered
+ *  nothing leaves at entry. */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_health_islands(vram_health_t const& health) {
     u32_t const parity = health.depth & 1u;
     if (health.depth && !warp_type_::load_relaxed(health.counters->marked[parity ^ 1u])) return;
     u32_t const islands = warp_type_::load_relaxed(health.counters->islands);
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
-    u32_t marked = 0;
+    u32_t lowered = 0, marked = 0;
     for (u32_t rank = warp.index; rank < islands; rank += warp.count) {
         u32_t const node = health.island_nodes[rank];
-        bool const unmarked = warp_type_::load_relaxed(health.depths_to_root[node]) == vram_unknown_depth_k;
-        if (health.depth && !unmarked) continue;
         bool links_to_component = false;
         vram_way_to_root_t way;
         vram_for_each_link<warp_type_>(health.neighbors, health.connectivity, health.rows_count, node, warp.lane,
@@ -3126,9 +3123,9 @@ __device__ __forceinline__ void vram_health_islands(vram_health_t const& health)
         way = way.template reduced<warp_type_>();
         if (warp.lane != 0) continue;
         if (!health.depth && linking) health.island_roles[rank] |= vram_links_to_component_k;
-        if (unmarked) marked += vram_mark_reaches_root<warp_type_>(health, node, way);
+        vram_mark_reaches_root<warp_type_>(health, node, way, lowered, marked);
     }
-    vram_count_marks<warp_type_>(health, health.counters->marked[parity], marked, warp.lane);
+    vram_count_marks<warp_type_>(health, health.counters->marked[parity], lowered, marked, warp.lane);
 }
 
 /**
@@ -3203,10 +3200,11 @@ __device__ __forceinline__ void vram_island_components(vram_health_t const& heal
     if (warp.lane == 0 && changed) warp_type_::fetch_add_relaxed(health.counters->relabeled[parity], changed);
 }
 
-/** Counts the entries no reached entry links to and those linked to by fewer entries than they
- *  link to, one warp an entry, in-links read saturated at 255 as RAM keeps them, and files the
- *  least entry of the root's component linking to each island as its parent; one thread then sums
- *  the entries past the depth holding the most. */
+/** Counts the entries no reached entry links to and those linked to by fewer entries than they link
+ *  to, one warp an entry, in-links read saturated at 255 as RAM keeps them, marks from the final
+ *  depths the two ways to the root of those with two links one depth nearer, and files the least
+ *  entry of the root's component linking to each island as its parent; one thread then sums the
+ *  entries past the depth holding the most. */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_health_count_links(vram_health_t const& health) {
     u32_t const islands = warp_type_::load_relaxed(health.counters->islands);
@@ -3215,14 +3213,19 @@ __device__ __forceinline__ void vram_health_count_links(vram_health_t const& hea
     for (u32_t row = warp.index; row < health.rows_count; row += warp.count) {
         bool const member = vram_in_component<warp_type_>(health, row);
         u32_t out_links = 0;
+        vram_way_to_root_t way;
         vram_for_each_link<warp_type_>(health.neighbors, health.connectivity, health.rows_count, row, warp.lane,
                                        [&](u32_t target) noexcept {
                                            ++out_links;
+                                           way.note(warp_type_::load_relaxed(health.depths_to_root[target]));
                                            if (!member || vram_in_component<warp_type_>(health, target)) return;
                                            u32_t const rank = vram_island_rank(health, islands, target);
                                            vram_fetch_min<warp_type_>(health.island_parents[rank], row);
                                        });
         out_links = vram_reduce_sum<warp_type_>(out_links);
+        way = way.template reduced<warp_type_>();
+        if (warp.lane == 0 && way.at_lowest > 1 && way.lowest < warp_type_::load_relaxed(health.depths_to_root[row]))
+            vram_bitset_insert<warp_type_>(health.two_ways_to_root, row);
         u32_t const in_links = min_of(warp_type_::load_relaxed(health.in_links[row]), 255u);
         unlinked += in_links == 0, underlinked += in_links < out_links;
     }

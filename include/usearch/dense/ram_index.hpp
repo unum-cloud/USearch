@@ -1815,12 +1815,13 @@ struct ram_index {
      *  caller. A depth expands only the entries the depth before it reached, so depths count from
      *  the root and in-link and shallower in-link counts are exact, whatever order the tasks run
      *  in; the same read marks an entry's way to the root when one of its links leads to an entry
-     *  already reaching the root. Once a depth reaches nothing, rechecks re-read the entries
-     *  reached but not yet marked. One thread then gathers the islands, the entries outside the
-     *  root's component, into a compact adjacency of their links and finds their strong components;
-     *  a drawn root whose component is smaller than one of them gives way once to that island's
-     *  first entry. A count pass then reads every row once more for the in-link counts, and the
-     *  islands' roles and weak components follow.
+     *  already reaching the root. Once a depth reaches nothing, rechecks re-read every reached
+     *  entry and lower its depth to root until none lowers, so those depths too are exact, whatever
+     *  order the tasks run in. One thread then gathers the islands, the entries outside the root's
+     *  component, into a compact adjacency of their links and finds their strong components; a
+     *  drawn root whose component is smaller than one of them gives way once to that island's first
+     *  entry. A count pass then reads every row once more for the in-link counts, and the islands'
+     *  roles and weak components follow.
      */
     struct health_plan_t {
 
@@ -1913,8 +1914,8 @@ struct ram_index {
               island_roles_(std::move(other.island_roles_)), island_walk_(std::move(other.island_walk_)),
               root_(other.root_), drawn_root_(other.drawn_root_), largest_island_(other.largest_island_),
               largest_island_entries_(other.largest_island_entries_), reached_in_depth_(other.reached_in_depth_),
-              marked_in_depth_(other.marked_in_depth_), swept_entries_(other.swept_entries_),
-              unlinked_(other.unlinked_), underlinked_(other.underlinked_),
+              marked_in_depth_(other.marked_in_depth_), lowered_in_depth_(other.lowered_in_depth_),
+              swept_entries_(other.swept_entries_), unlinked_(other.unlinked_), underlinked_(other.underlinked_),
               unreached_islands_(other.unreached_islands_), stranded_islands_(other.stranded_islands_),
               components_(other.components_), depth_from_root_(other.depth_from_root_),
               depth_to_root_(other.depth_to_root_), depth_(other.depth_), step_(other.step_),
@@ -1940,6 +1941,7 @@ struct ram_index {
             largest_island_entries_ = other.largest_island_entries_;
             reached_in_depth_ = other.reached_in_depth_;
             marked_in_depth_ = other.marked_in_depth_;
+            lowered_in_depth_ = other.lowered_in_depth_;
             swept_entries_ = other.swept_entries_;
             unlinked_ = other.unlinked_;
             underlinked_ = other.underlinked_;
@@ -2033,12 +2035,12 @@ struct ram_index {
 
         /**
          *  @brief Runs @p task of the current pass: expands the entries of this depth, marking
-         *      their way to the root in the same read; re-reads the entries reached but not yet
-         *      marked; or counts every entry's links.
+         *      their way to the root in the same read; re-reads the reached entries, lowering
+         *      their depths to root; or counts every entry's links.
          *
          *  Safe on any thread for disjoint tasks: the reached bits, depths, depths to root and
-         *  counts other tasks read are written through relaxed atomics, and a task marks only its
-         *  own nodes, each once.
+         *  counts other tasks read are written through relaxed atomics, and a task lowers the
+         *  depths to root of its own nodes alone.
          *
          *  @return The nodes this call reached, marked or counted.
          */
@@ -2052,7 +2054,7 @@ struct ram_index {
 
         /** The boundary between passes, one caller after every task ran: files the entries a
          *  depth reached, turns to the rechecks once a depth reaches nothing, gathers the
-         *  islands and keeps the root or re-roots once a recheck marks nothing, and labels the
+         *  islands and keeps the root or re-roots once a recheck lowers nothing, and labels the
          *  islands after the count; zero means the audit converged or could not gather them. */
         std::size_t advance_depth() noexcept {
             if (step_ == step_t::expand_k) {
@@ -2067,9 +2069,8 @@ struct ram_index {
                 return reached;
             }
             if (step_ == step_t::recheck_k) {
-                std::size_t const marked = std::exchange(marked_in_depth_, 0);
-                if (!marked) return choose_root_();
-                swept_entries_ += marked;
+                swept_entries_ += std::exchange(marked_in_depth_, 0);
+                if (!std::exchange(lowered_in_depth_, 0)) return choose_root_();
                 ++depth_to_root_;
                 return 1;
             }
@@ -2370,7 +2371,7 @@ struct ram_index {
             largest_island_ = node_id_unknown_k;
             largest_island_entries_ = 0;
             unlinked_ = underlinked_ = unreached_islands_ = stranded_islands_ = components_ = 0;
-            reached_in_depth_ = marked_in_depth_ = 0;
+            reached_in_depth_ = marked_in_depth_ = lowered_in_depth_ = 0;
             swept_entries_ = root == node_id_unknown_k ? 0 : 2;
             depth_from_root_ = depth_to_root_ = depth_ = 0;
             islands_status_ = status_code_t::success_k;
@@ -2384,16 +2385,17 @@ struct ram_index {
             depth_entries_[0] = 1;
         }
 
-        /** Certifies @p node_id 's way to the root one past the lowest depth to root it links
-         *  to, answering whether it links to any entry reaching back; two links at that depth
-         *  spare one link for a reconnection to take. */
+        /** Lowers @p node_id 's depth to root to one past the lowest depth to root it links to,
+         *  certifying its way to the root the first time, and answers whether it lowered; rechecks
+         *  repeated until none lowers leave every entry at its shortest depth, whichever order
+         *  their tasks ran in. */
         bool mark_reaches_root_(node_id_t node_id, way_to_root_t const& way_to_root) noexcept {
-            if (way_to_root.lowest == unknown_depth_k) return false;
             u8_t const depth_to_root = static_cast<u8_t>(
                 min_of<unsigned>(way_to_root.lowest + 1u, unknown_depth_k - 1u));
+            if (way_to_root.lowest == unknown_depth_k || depth_to_root >= depth_of_(depths_to_root_, node_id))
+                return false;
             atomic_ref<u8_t>(depths_to_root_[node_id]).store(depth_to_root, std::memory_order_relaxed);
             insert_(reaches_root_k, node_id);
-            if (way_to_root.at_lowest > 1 && way_to_root.lowest < depth_to_root) insert_(two_ways_to_root_k, node_id);
             return true;
         }
 
@@ -2424,40 +2426,46 @@ struct ram_index {
                         count_shallower_in_link_(target);
                     way_to_root.note(depth_of_(depths_to_root_, target));
                 });
-                marked_count += depth_to_root(node_id) == unknown_depth_k && mark_reaches_root_(node_id, way_to_root);
+                marked_count += mark_reaches_root_(node_id, way_to_root);
             }
             add_(reached_in_depth_, reached_count);
             add_(marked_in_depth_, marked_count);
             return reached_count + marked_count;
         }
 
-        /** Re-reads the entries of @p task reached but not yet marked, marking each that now
-         *  links to an entry reaching back. */
+        /** Re-reads the reached entries of @p task, lowering the depth to root of each that now
+         *  links to an entry nearer to the root; answers those it marked the first time. */
         std::size_t recheck_reaches_root_(task_t const& task) noexcept {
-            std::size_t marked_count = 0;
-            for (u1x64_t lanes = word_(reached_k, task.position) & ~word_(reaches_root_k, task.position); lanes;
-                 lanes &= lanes - 1) {
+            std::size_t marked_count = 0, lowered_count = 0;
+            for (u1x64_t lanes = word_(reached_k, task.position); lanes; lanes &= lanes - 1) {
                 node_id_t const node_id = static_cast<node_id_t>(task.position * lanes_k + std::countr_zero(lanes));
                 way_to_root_t way_to_root;
                 for_each_link_(
                     node_id, [&](node_id_t target) noexcept { way_to_root.note(depth_of_(depths_to_root_, target)); });
-                marked_count += mark_reaches_root_(node_id, way_to_root);
+                bool const unmarked = depth_of_(depths_to_root_, node_id) == unknown_depth_k;
+                if (!mark_reaches_root_(node_id, way_to_root)) continue;
+                ++lowered_count;
+                marked_count += unmarked;
             }
             add_(marked_in_depth_, marked_count);
+            add_(lowered_in_depth_, lowered_count);
             return marked_count;
         }
 
         /** Counts the entries of @p task no reached entry links to and those linked to by fewer
-         *  entries than they link to, and files the least entry of the root's component linking to
-         *  each island node as its parent. */
+         *  entries than they link to, marks from the final depths the two ways to the root of those
+         *  with two links one depth nearer, which spare one for a reconnection to take, and files
+         *  the least entry of the root's component linking to each island node as its parent. */
         std::size_t count_in_and_out_links_(task_t const& task) noexcept {
             std::span<node_id_t const> const islands = to_span(island_nodes_);
             std::size_t unlinked = 0, underlinked = 0;
             for (node_id_t node_id = task.nodes.first; node_id < task.nodes.bound; ++node_id) {
                 bool const member = in_component(node_id);
                 std::size_t out_links = 0;
+                way_to_root_t way_to_root;
                 for_each_link_(node_id, [&](node_id_t target) noexcept {
                     ++out_links;
+                    way_to_root.note(depth_to_root(target));
                     if (!member || in_component(target)) return;
                     std::size_t const rank = static_cast<std::size_t>(lower_bound(islands, target) - islands.data());
                     if (rank != islands.size() && islands[rank] == target)
@@ -2466,13 +2474,15 @@ struct ram_index {
                 });
                 unlinked += in_links_[node_id] == 0;
                 underlinked += in_links_[node_id] < out_links;
+                if (way_to_root.at_lowest > 1 && way_to_root.lowest < depth_to_root(node_id))
+                    insert_(two_ways_to_root_k, node_id);
             }
             add_(unlinked_, unlinked);
             add_(underlinked_, underlinked);
             return task.nodes.size();
         }
 
-        /** Closes one root's sweep once a recheck marked nothing: gathers the islands and their
+        /** Closes one root's sweep once a recheck lowered nothing: gathers the islands and their
          *  strong components, then sweeps once more from the first entry of the largest island
          *  when it outgrows the drawn root's component, or turns to the count; an island
          *  adjacency that cannot be placed ends the audit with its status. */
@@ -2568,9 +2578,9 @@ struct ram_index {
             return island_nodes_.size();
         }
 
-        /** Pops the strong component Tarjan's walk closed at @p rank off @p stack, names it by
-         *  the rank of its first node, marks its nodes done in @p lowest, and marks the way to
-         *  the root of its nodes, its successors' being final. */
+        /** Pops the strong component Tarjan's walk closed at @p rank off @p stack, names it by the
+         *  rank of its first node, marks its nodes done in @p lowest, and lowers the depths to root
+         *  of its nodes until none lowers, its successors' being final. */
         void close_component_(node_id_t* stack, std::size_t& stacked, std::size_t rank, node_id_t* lowest) noexcept {
             std::size_t from = stacked;
             while (stack[--from] != rank) {}
@@ -2587,7 +2597,6 @@ struct ram_index {
             for (bool marked = true; marked;) {
                 marked = false;
                 for (node_id_t const member : members) {
-                    if (depth_to_root(island_nodes_[member]) != unknown_depth_k) continue;
                     way_to_root_t way_to_root;
                     for_each_island_link_(member, [&](std::size_t next) noexcept {
                         way_to_root.note(depth_to_root(island_nodes_[next]));
@@ -2766,9 +2775,11 @@ struct ram_index {
         node_id_t largest_island_ = node_id_unknown_k;
         std::size_t largest_island_entries_ = 0;
 
-        /** Nodes the current depth reached and marked so far, summed through @c atomic_ref. */
+        /** Nodes the current depth reached and marked so far, and depths to root it lowered,
+         *  summed through @c atomic_ref. */
         std::size_t reached_in_depth_ = 0;
         std::size_t marked_in_depth_ = 0;
+        std::size_t lowered_in_depth_ = 0;
 
         /** Entries the sweeps reached plus entries they marked a way to the root for, so far. */
         std::size_t swept_entries_ = 0;

@@ -1883,11 +1883,12 @@ struct audit_islands {
  *  fits a staging buffer of @p buffer_bytes. A forward depth reads the entries the depth before
  *  reached: each link counts an in-link and a shallower in-link and reaches its target one depth
  *  deeper, and the same read marks the entry's way to the root when a link leads to an entry
- *  already reaching the root. Rechecks then re-read only the entries reached and not yet marked.
- *  One more pass reads the islands and every entry with fewer links than a neighbor list holds,
- *  counting unlinked and underlinked entries and keeping the islands' links among themselves, which
- *  Tarjan's walk and a union-find label on the calling thread. A drawn root whose component is
- *  smaller than the largest island gives way once to that island's first entry.
+ *  already reaching the root. Rechecks then lower depths to root until none lowers, each re-reading
+ *  the reached entries deeper than the least depth the one before lowered to. One more pass reads
+ *  the islands and every entry with fewer links than a neighbor list holds, counting unlinked and
+ *  underlinked entries and keeping the islands' links among themselves, which Tarjan's walk and a
+ *  union-find label on the calling thread. A drawn root whose component is smaller than the largest
+ *  island gives way once to that island's first entry.
  *
  *  @p neighbors_extent answers the @c nvme_extent_t on @p media holding an entry's links, at most
  *  @p connectivity of them. @p columns spans @p nodes entries, and @p islands_found, on thread
@@ -1937,7 +1938,7 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
     /** What one pass's visits found, summed over its reads. */
     struct counts_t {
         std::size_t reached = 0;
-        std::size_t marked = 0;
+        u8_t lowest_lowered = unknown_depth_k;
         std::size_t unlinked = 0;
         std::size_t underlinked = 0;
     };
@@ -1953,6 +1954,10 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
     auto insert = [&](bitset_t bitset, std::size_t node) noexcept {
         return bits_ref_t(columns.bitset_words[bitset * words + node / lanes_k])
             .fetch_test_and_set_bit(static_cast<unsigned>(node % lanes_k), std::memory_order_relaxed);
+    };
+    auto release = [&](bitset_t bitset, std::size_t node) noexcept {
+        return bits_ref_t(columns.bitset_words[bitset * words + node / lanes_k])
+            .fetch_test_and_reset_bit(static_cast<unsigned>(node % lanes_k), std::memory_order_relaxed);
     };
     auto component_lanes = [&](std::size_t word) noexcept {
         return word_of(reached_k, word) & word_of(reaches_root_k, word);
@@ -1979,11 +1984,12 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
                                                std::memory_order_relaxed);
     };
     auto mark_reaches_root = [&](std::size_t node, way_to_root_t const& way_to_root) noexcept {
-        if (way_to_root.lowest == unknown_depth_k) return false;
+        // Only lowering, so rechecks repeated until none lowers leave every entry's shortest depth.
         u8_t const depth_to_root = static_cast<u8_t>(min_of<unsigned>(way_to_root.lowest + 1u, unknown_depth_k - 1u));
+        if (way_to_root.lowest == unknown_depth_k || depth_to_root >= depth_of(columns.depths_to_root, node))
+            return false;
         byte_ref_t(columns.depths_to_root[node]).store(depth_to_root, std::memory_order_relaxed);
         insert(reaches_root_k, node);
-        if (way_to_root.at_lowest > 1 && way_to_root.lowest < depth_to_root) insert(two_ways_to_root_k, node);
         return true;
     };
     auto for_each_link = [&](std::size_t node, bytes_view_t neighbor_list, auto&& visit) noexcept {
@@ -2014,9 +2020,10 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
             return bound;
         };
         auto fold = [&](counts_t const& counts) noexcept {
-            for (std::size_t counts_t::* field :
-                 {&counts_t::reached, &counts_t::marked, &counts_t::unlinked, &counts_t::underlinked})
+            for (std::size_t counts_t::* field : {&counts_t::reached, &counts_t::unlinked, &counts_t::underlinked})
                 if (counts.*field) size_ref_t(total.*field).store_add(counts.*field, std::memory_order_relaxed);
+            if (counts.lowest_lowered != unknown_depth_k)
+                fu::atomic_min(byte_ref_t(total.lowest_lowered), counts.lowest_lowered, std::memory_order_relaxed);
         };
         auto describe = [&](std::size_t task, u64_t& progress) noexcept -> std::array<nvme_extent_t, 1> {
             std::size_t const task_first = task * run_nodes, bound = min_of(task_first + run_nodes, nodes);
@@ -2093,7 +2100,7 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
                         count_parent(target);
                     way_to_root.note(depth_of(columns.depths_to_root, target));
                 });
-                if (depth_of(columns.depths_to_root, node) == unknown_depth_k) mark_reaches_root(node, way_to_root);
+                mark_reaches_root(node, way_to_root);
             };
             auto const [swept, status] = sweep(
                 [&](std::size_t word) noexcept { return word_of(reached_k, word); },
@@ -2105,19 +2112,28 @@ expected<reachability_t> nvme_audit_reachability(executor_type_& executor,
             ++audited.depth_from_root;
         }
 
+        // A recheck re-reads only the entries deeper than the least depth the last one lowered to,
+        // since no shallower one can find a nearer link or a second one a depth nearer; so the two
+        // ways to the root, which a count pass skipping well-linked entries cannot keep, end final.
         auto recheck_reaches_root = [&](std::size_t node, bytes_view_t neighbor_list, counts_t& counts) noexcept {
             way_to_root_t way_to_root;
             for_each_link(node, neighbor_list, [&](std::size_t target) noexcept {
                 way_to_root.note(depth_of(columns.depths_to_root, target));
             });
-            counts.marked += mark_reaches_root(node, way_to_root);
+            if (mark_reaches_root(node, way_to_root))
+                counts.lowest_lowered = min_of(counts.lowest_lowered, depth_of(columns.depths_to_root, node));
+            if (way_to_root.at_lowest > 1 && way_to_root.lowest < depth_of(columns.depths_to_root, node))
+                insert(two_ways_to_root_k, node);
+            else release(two_ways_to_root_k, node);
         };
-        for (;;) {
+        for (u8_t lowest_lowered = 0;;) {
             auto const [swept, status] = sweep(
-                [&](std::size_t word) noexcept { return word_of(reached_k, word) & ~word_of(reaches_root_k, word); },
-                [](std::size_t) noexcept { return true; }, recheck_reaches_root);
+                [&](std::size_t word) noexcept { return word_of(reached_k, word); },
+                [&](std::size_t node) noexcept { return depth_of(columns.depths_to_root, node) > lowest_lowered; },
+                recheck_reaches_root);
             if (failed(status)) return {{}, status};
-            if (!swept.marked) break;
+            if (swept.lowest_lowered == unknown_depth_k) break;
+            lowest_lowered = swept.lowest_lowered;
             ++audited.depth_to_root;
         }
 

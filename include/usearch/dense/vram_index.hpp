@@ -1359,13 +1359,14 @@ struct vram_shard_core {
      *
      *  It starts from one root, a seeded draw or the one an earlier check kept, and expands depth
      *  by depth, every depth counting in-links and shallower in-links and marking ways to the root
-     *  in the same read; rechecks then mark the entries reached but not yet reaching the root. The
-     *  entries outside the root's component, the islands, are written in ascending order and their
-     *  ways to the root closed; their strong components are named by their least rank as colors run
-     *  forward along the islands' links, marks run back to each color's least rank and the marked
-     *  members settle, until every island belongs to one. A drawn root whose component is smaller
-     *  than the largest island gives way once to that island's least entry. A count pass then reads
-     *  every row once more, and the islands' roles, entries and weak components follow.
+     *  in the same read; rechecks then lower every reached entry's depth to root until none lowers,
+     *  so the depths are the shortest whatever order the warps run in. The entries outside the
+     *  root's component, the islands, are written in ascending order and their ways to the root
+     *  closed; their strong components are named by their least rank as colors run forward along
+     *  the islands' links, marks run back to each color's least rank and the marked members settle,
+     *  until every island belongs to one. A drawn root whose component is smaller than the largest
+     *  island gives way once to that island's least entry. A count pass then reads every row once
+     *  more, and the islands' roles, entries and weak components follow.
      *
      *  Each step queues its passes in batches that double, a pass queued past convergence leaving
      *  at entry, then the copy of the counters into a page-locked slot. Nothing waits and nothing

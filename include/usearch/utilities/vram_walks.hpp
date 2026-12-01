@@ -113,14 +113,14 @@ struct vram_bitset_t {
  *  zeroes; and the claim counter of the launch in flight. */
 struct vram_round_counters_t {
 
-    /** Entries the last two depths reached and the last two depths or rechecks marked a way to the
-     *  root for, by parity; a pass whose predecessor counted zero was queued past convergence. */
+    /** Entries the last two depths reached and the last two passes lowered a depth to root for, by
+     *  parity; a pass whose predecessor counted zero was queued past convergence. */
     u32_t reached[2], marked[2];
 
     /** Island labels the last two passes over the islands lowered or marked, by parity. */
     u32_t relabeled[2];
 
-    /** Depths from the root that reached an entry, and rechecks that marked one. */
+    /** Depths from the root that reached an entry, and rechecks that lowered a depth to root. */
     u32_t depth_from_root, depth_to_root;
 
     /** Entries outside the root's component, and those no component claims yet after a settle. */

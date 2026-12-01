@@ -111,7 +111,8 @@ enum metal_buffer_index_t : unsigned int {
  *  counts into them: the entries a depth reached and marked; the island labels a components pass
  *  lowered or settled; the population counts a check reports; the islands it ordered; the links the
  *  heal wrote; the rows whose link set changed; the next item or neighborhood a threadgroup claims;
- *  and the links a restitch added and dropped, each carrying into its high word. */
+ *  the links a restitch added and dropped, each carrying into its high word; and the depths to root
+ *  a recheck lowered. */
 enum metal_round_counter_t : unsigned int {
     metal_round_reached_k = 0,
     metal_round_marked_k = 1,
@@ -127,7 +128,8 @@ enum metal_round_counter_t : unsigned int {
     metal_round_claimed_k = 11,
     metal_round_added_k = 12,
     metal_round_dropped_k = 14,
-    metal_round_counter_words_k = 16,
+    metal_round_lowered_k = 16,
+    metal_round_counter_words_k = 17,
 };
 
 /** The depths a health check records in a byte: 255 for an entry no sweep reached, and the deepest
