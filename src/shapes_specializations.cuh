@@ -640,11 +640,13 @@ util::expected<traversal_stats_t> shapes_vram_nvidia_variant<metric_, scalar_typ
 #endif
 #if USEARCH_ARCH_METAL_
 
-/** Builds one shard of the shapes face over packs of @p scalar_type_ on an Apple device, scoring
- *  under the kernel the variant's frozen geometry names. */
-template <nk::a_shapes_dtype scalar_type_>
+/** Builds one shard of the shapes face over packs of @p scalar_type_ on an Apple device, walking by
+ *  the family of the kind @p metric_ , each shard scoring under the kernel the frozen geometry of
+ *  its variant names. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_>
 struct shapes_vram_apple_build {
-    using face_t = us::shapes::vram_apple_index<scalar_type_, util::u32_t>;
+    using face_t =
+        us::shapes::vram_apple_index<scalar_type_, util::u32_t, us::shapes::shapes_family_of(kernel_of(metric_))>;
 
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
@@ -658,12 +660,13 @@ struct shapes_vram_apple_build {
 };
 
 /** The shapes alternative on Apple GPUs of @p gpu_class_ or newer: the basic Apple shards over
- *  packs of @p scalar_type_, scoring Chamfer or Hausdorff as the geometry names, with 32-bit node
- *  IDs, as @c shapes_vram_nvidia_variant. Only f16 packs score here, so only they have one. */
-template <nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
+ *  packs of @p scalar_type_, scoring by the kind @p metric_ in its walk family's library, with
+ *  32-bit node IDs, as @c shapes_vram_nvidia_variant. Only f16 packs score here, so only they have
+ *  a variant of their own. */
+template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, gpu_class_t gpu_class_>
 struct shapes_vram_apple_variant {
     using executor_t = util::metal_executor_t;
-    using build_t = shapes_vram_apple_build<scalar_type_>;
+    using build_t = shapes_vram_apple_build<metric_, scalar_type_>;
     using face_t = typename build_t::face_t;
     using kit_t = typename face_t::kits_t;
     using index_t = basic::vram_apple_indexes<face_t, util::uuid128_t, build_t>;
@@ -671,6 +674,7 @@ struct shapes_vram_apple_variant {
     using scalar_t = scalar_type_;
     using pack_kit_t =
         typename us::shapes::shapes_ladder<scalar_type_, numkong_capabilities_of(cpu_ladder_floor_k)>::kit_t;
+    static constexpr usearch_shapes_metric_t metric_k = metric_;
     static constexpr nk_dtype_t dtype_k = scalar_type_::dtype();
     static constexpr gpu_class_t gpu_class_k = gpu_class_;
 
@@ -1060,7 +1064,7 @@ struct kept_shapes_variants {
 /** The shapes variants each class unit compiles: one per CPU class, kept kind and stored scalar on
  *  the host and on storage, one per kept kind and stored scalar an NVIDIA or AMD class's kits
  *  serve, which on multiversioned Blackwell are its packed f16 Chamfer and Hausdorff alone, and one
- *  per stored scalar an Apple class's kits serve. */
+ *  per kept kind of f16 packs an Apple class's kits serve. */
 template <auto class_>
 struct shapes_variants_of<vendored_residency_t::ram_k, class_> {
     using type = typename kept_shapes_variants<shapes_ram_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
@@ -1071,9 +1075,9 @@ struct shapes_variants_of<vendored_residency_t::nvme_k, class_> {
     using type = typename kept_shapes_variants<shapes_nvme_variant, class_, shapes_metrics_compiled_k, nk::f32_t,
                                                nk::f16_t>::type;
 };
-#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
 
-/** The kinds whose walk families have device units; another kept kind makes no VRAM variant. */
+/** The kinds whose walk families have device kits; another kept kind makes no VRAM variant. */
 inline constexpr std::uint64_t shapes_device_metrics_k =
     (std::uint64_t {1} << usearch_shapes_metric_chamfer_k) | (std::uint64_t {1} << usearch_shapes_metric_hausdorff_k) |
     (std::uint64_t {1} << usearch_shapes_metric_gromov_wasserstein_k) |
@@ -1104,9 +1108,11 @@ struct shapes_variants_of<vendored_residency_t::vram_nvidia_k, gpu_class_t::nvid
 #if USEARCH_ARCH_METAL_
 template <>
 struct shapes_variants_of<vendored_residency_t::vram_apple_k, gpu_class_t::apple_metal7_k> {
-    using type =
-        std::conditional_t<shapes_dtype_compiled(usearch_scalar_f16_k),
-                           type_list<shapes_vram_apple_variant<nk::f16_t, gpu_class_t::apple_metal7_k>>, type_list<>>;
+    using type = std::conditional_t<
+        shapes_dtype_compiled(usearch_scalar_f16_k),
+        typename kept_shapes_variants<shapes_vram_apple_variant, gpu_class_t::apple_metal7_k,
+                                      shapes_metrics_compiled_k & shapes_device_metrics_k, nk::f16_t>::type,
+        type_list<>>;
 };
 #endif
 #if USEARCH_ARCH_ROCM_

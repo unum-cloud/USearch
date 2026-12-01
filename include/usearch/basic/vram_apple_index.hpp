@@ -475,6 +475,14 @@ struct vram_apple_graph {
     /** Whether the kits carve shared memory for every warp of a launch. */
     inline static constexpr bool warp_scratch_k = requires(kits_type_& kits) { kits.warp_scratch_bytes_(); };
 
+    /** Whether the kits' simdgroups keep scratch to themselves for scoring values up to the longest
+     *  a launch meets against the longest stored, as the transports' do, in threadgroups their
+     *  @c block_warps_k caps. */
+    inline static constexpr bool scratching_k = a_kit_set_with_block_warps<kits_type_> &&
+                                                requires(kits_type_ const& kits, score_role_t role, std::size_t bytes) {
+                                                    kits.canonical_scratch_bytes_(role, bytes, bytes);
+                                                };
+
     /** Pins the graph to the storage allocator's device, its kits scoring under @p kernel where
      *  they cover several metrics, and keeps its host keys and key map on @p keys_allocator; the
      *  first @c reserve freezes the rest. */
@@ -867,7 +875,8 @@ struct vram_apple_graph {
     /** Empties a graph whose nodes moved out under its closed claim word: the tape's extent, the
      *  fills and the key map restart, and the watermark drops to zero. Nothing may search it. */
     void forget_() noexcept {
-        tape_bytes_ = 0, longest_value_ = 0, span_bytes_ = 0, filled_nodes_ = 0;
+        tape_bytes_ = 0, span_bytes_ = 0, filled_nodes_ = 0;
+        fu::standard_atomic_ref<std::size_t>(longest_value_).store(0, std::memory_order_relaxed);
         fu::standard_atomic_ref<std::size_t>(last_visible_id_).store(0, std::memory_order_release);
         keyed_.forget();
     }
@@ -887,17 +896,20 @@ struct vram_apple_graph {
         if (status_t const kept = status(); failed(kept)) return refuse(kept);
 
         // Walks prepare stored nodes as much as the batch's, so the rung and spans cover both.
-        std::size_t longest = longest_value_;
+        std::size_t longest =
+            fu::standard_atomic_ref<std::size_t const>(longest_value_).load(std::memory_order_relaxed);
         std::size_t const span_bytes = max_of(span_bytes_, span_bytes_of_(score_role_t::build_k, tape, longest));
         std::size_t const rung = kits_.rung_serving_(score_role_t::build_k, longest);
         if (rung == kits_type_::canonical_rungs_count_k) return refuse(status_code_t::unsupported_k);
-        if (!build_fits_(config.expansion_factor, span_bytes)) return refuse(status_code_t::overflow_k);
+        u32_t const canonical_scratch_bytes = canonical_scratch_bytes_(score_role_t::build_k, longest);
+        if (!build_fits_(config.expansion_factor, span_bytes, canonical_scratch_bytes))
+            return refuse(status_code_t::overflow_k);
         std::size_t const batch_bytes = tape.offsets[entries] - tape.offsets[0];
         std::size_t const total_nodes = first_id + entries;
 
         // Every carve and growth precedes the first commit, so a refusal publishes nothing.
-        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes), rung,
-                                                 entries);
+        build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes),
+                                                 canonical_scratch_bytes, rung, entries);
         std::size_t const waves = insert_waves_(first_id, total_nodes);
         std::size_t const links_bytes = (total_nodes + 2 * entries * connectivity()) * sizeof(node_id_t);
         std::size_t const touched_at = round_up_to_multiple<std::size_t>(links_bytes, sizeof(u64_t));
@@ -950,7 +962,7 @@ struct vram_apple_graph {
         if (failed(launched)) return failed(status()) ? expected<insert_result_t> {{}, launched} : refuse(launched);
 
         tape_bytes_ += batch_bytes;
-        longest_value_ = longest;
+        fu::standard_atomic_ref<std::size_t>(longest_value_).store(longest, std::memory_order_relaxed);
         span_bytes_ = span_bytes;
         if (status_t const drained = context.wait(); failed(drained)) return {{}, fail_(drained)};
         fold_counters_(context, staging + counters_at, launches);
@@ -1060,7 +1072,9 @@ struct vram_apple_graph {
         // A scan keeps no candidates past its matches and seeds nothing.
         bool const scanning = config.traversal == traversal_t::scan_k;
         if (scanning) config.expansion_factor = config.count;
-        if (!search_fits_(config, span_bytes)) return {{}, status_code_t::overflow_k};
+        // An insert raising the stored longest from here on publishes nodes past this walk's reach.
+        u32_t const canonical_scratch_bytes = canonical_scratch_bytes_(score_role_t::search_k, longest);
+        if (!search_fits_(config, span_bytes, canonical_scratch_bytes)) return {{}, status_code_t::overflow_k};
         vram_kernel_t const ranking_kernel = scanning ? vram_kernel_t::scan_k : vram_kernel_t::search_k;
 
         // The staging holds the queries' bytes from a word boundary, their offsets, the outputs,
@@ -1080,8 +1094,8 @@ struct vram_apple_graph {
             seeds_at + queries_count * seeds_count * sizeof(node_id_t), sizeof(u64_t));
         std::size_t const seed_counters_at = round_up_to_multiple<std::size_t>(
             sketches_at + queries_count * search_arguments.sketch_bytes, sizeof(u64_t));
-        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), ranking_kernel, queries_count,
-                                               config);
+        walk_launch_t searching = walk_launch_(rung, static_cast<u32_t>(span_bytes), canonical_scratch_bytes,
+                                               ranking_kernel, queries_count, config);
         std::size_t const ranges = scanning ? scan_ranges_(searching, queries_count, visible, config.count) : 0;
         if (scanning) searching.blocks = walk_blocks_(queries_count * ranges, searching.fit);
         std::size_t const range_matches_at = round_up_to_multiple<std::size_t>(
@@ -1095,7 +1109,7 @@ struct vram_apple_graph {
         // Seeding walks score sketches, which kits building by them compile on their first rung.
         walk_launch_t seeding;
         if constexpr (sketching_k)
-            if (!scanning) seeding = walk_launch_(0, 0, vram_kernel_t::seed_k, queries_count, config);
+            if (!scanning) seeding = walk_launch_(0, 0, 0, vram_kernel_t::seed_k, queries_count, config);
         // Both walks fit the arena before either takes its epochs, so the second never moves it.
         if (status_t const sized = context.ensure_(context.arena_,
                                                    max_of(searching.arena_bytes(), seeding.arena_bytes()), fresh);
@@ -1137,6 +1151,7 @@ struct vram_apple_graph {
             launched.selection_nodes = walk_selection_nodes_(launched.expansion, walk.slots);
             launched.concurrent_walks = device_.multiprocessor_count * walk.fit.resident_blocks() * walk.fit.walkers;
             launched.simdgroups = walk.fit.warps;
+            launched.canonical_scratch_bytes = walk.canonical_scratch_bytes;
             launched.filling_nodes = filling_nodes<u32_t>(launched.expansion, static_cast<u32_t>(connectivity()));
             launched.count = config.count;
             launched.seeds_count = static_cast<u32_t>(seeds_count);
@@ -1281,7 +1296,7 @@ struct vram_apple_graph {
         walkers_fit_t fit {};
         u32_t span_bytes = 0;
         u32_t expansion = 0, candidate_slots = 0, walk_selection_nodes = 0, reselection_nodes = 0;
-        u32_t scratch_bytes = 0;
+        u32_t canonical_scratch_bytes = 0, scratch_bytes = 0;
         gpu_arena_shape_t arena_shape {};
     };
 
@@ -1398,10 +1413,19 @@ struct vram_apple_graph {
             }
         }
 
-        /** Sleeps until the committed pass finished on @p context; a no-op unless @ref running. */
+        /** Sleeps until the committed pass finished on @p context, then advances and commits the
+         *  next pass until the barrier's batch ran: one pass at the check's start, and twice the
+         *  last barrier's after, as the NVIDIA graph's batches double; none unless running. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!running()) return status_code_t::success_k;
-            return context.wait();
+            for (u32_t passes = 1;; ++passes) {
+                if (status_t const waited = context.wait(); failed(waited)) return waited;
+                // The caller's advance reads the batch's last pass, or finds the check converged.
+                if (passes == batch_passes_ || !advance()) break;
+                if (status_t const queued = queue(context); failed(queued)) return queued;
+            }
+            batch_passes_ *= 2;
+            return status_code_t::success_k;
         }
 
         /** The barrier between passes, once the last one finished, as dense Apple's: files the
@@ -1521,6 +1545,7 @@ struct vram_apple_graph {
         /** Clears every column and starts from the root an earlier sweep kept, or else from a
          *  seeded draw, marked both ways at depth zero. */
         void restart_sweep() noexcept {
+            batch_passes_ = 1;
             // Opening and closing checks share their root, so a fresh draw cannot read as progress.
             bool const kept = root_ < visible;
             node_id_t const root = kept      ? root_
@@ -1640,8 +1665,9 @@ struct vram_apple_graph {
         /** The population counts the report holds, as @c reachability_t names them. */
         std::size_t unlinked_ = 0, underlinked_ = 0, unreached_islands_ = 0, stranded_islands_ = 0, components_ = 0;
 
-        /** The pass within the components or labels the next commit takes. */
-        u32_t pass_ = 0;
+        /** The pass within the components or labels the next commit takes, and the passes the next
+         *  barrier's batch runs. */
+        u32_t pass_ = 0, batch_passes_ = 1;
         step_t step_ = step_t::done_k;
     };
 
@@ -1720,7 +1746,8 @@ struct vram_apple_graph {
         /** Sleeps until the committed phase finished on @p context; after the reach, folds its
          *  launches' counters into the context's and takes the rows it changed. */
         status_t wait(traversal_context_t& context) noexcept {
-            if (index_ && succeeded(status_) && phase_ != phase_t::done_k) status_ = context.wait();
+            if (index_ && succeeded(status_) && phase_ != phase_t::done_k)
+                status_ = phase_ == phase_t::health_k ? health.wait(context) : context.wait();
             if (index_ && succeeded(status_) && phase_ == phase_t::reach_k)
                 tally_.changed_nodes += index_->fold_reach_(*this, context);
             return status_;
@@ -2178,7 +2205,8 @@ struct vram_apple_graph {
             }
             vram_apple_graph& target = *targets_[refined_targets_];
             round_layout_t const layout = target.round_layout_(target.size(), rounds_.shape_,
-                                                               target.lay_out_reach_(rounds_.shape_.entries).bytes);
+                                                               target.lay_out_reach_(rounds_.shape_.entries).bytes,
+                                                               target.longest_value_);
             rounds_.bind_(target, layout, round_columns_);
             if (folded_targets_ && targets_tally_.verdict == refine_verdict_t::stopped_k)
                 rounds_.tally_.verdict = refine_verdict_t::stopped_k;
@@ -2218,7 +2246,9 @@ struct vram_apple_graph {
             for (std::size_t index = 0; index != targets_.size(); ++index) {
                 split_part_t const& part = split_.parts[index];
                 vram_apple_graph& target = *targets_[index];
-                target.tape_bytes_ = part.bytes, target.longest_value_ = part.longest;
+                target.tape_bytes_ = part.bytes;
+                fu::standard_atomic_ref<std::size_t>(target.longest_value_)
+                    .store(part.longest, std::memory_order_relaxed);
                 target.span_bytes_ = source.span_bytes_;
                 target.publish_keys_({0, static_cast<node_id_t>(part.entries)});
                 target.publish_(part.entries);
@@ -2277,9 +2307,11 @@ struct vram_apple_graph {
         plan.index_ = this, plan.claim_ = claim_t::plan_reopens_k;
         std::size_t const entries = size();
         plan.shape_ = round_shape_(entries, mean_value_bytes_(), config.cache_bytes);
-        round_layout_t const layout = round_layout_(entries, plan.shape_, lay_out_reach_(entries).bytes);
+        round_layout_t const layout = round_layout_(entries, plan.shape_, lay_out_reach_(entries).bytes,
+                                                    longest_value_);
         // A refused plan keeps the claim word to reopen it, and its status to refuse every phase.
-        status_t carved = build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_)
+        status_t carved = build_fits_(static_cast<u32_t>(config.expansion_factor), span_bytes_,
+                                      canonical_scratch_bytes_(score_role_t::build_k, longest_value_))
                               ? carve_round_(context, layout.bytes)
                               : status_t {status_code_t::overflow_k};
         if (succeeded(carved))
@@ -2393,7 +2425,7 @@ struct vram_apple_graph {
         if (!entries) return {{}, status_code_t::success_k};
         if (!connectivity()) return {{}, status_code_t::uninitialized_k};
         if (context.device() != device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
-        round_layout_t const layout = round_layout_(entries, {});
+        round_layout_t const layout = round_layout_(entries, {}, 0, 0);
         if (status_t const carved = carve_round_(context, layout.bytes); failed(carved)) return {{}, carved};
         health_plan_t plan;
         plan.rebind(*this, static_cast<node_id_t>(entries), layout, context.round_.host);
@@ -2694,7 +2726,8 @@ struct vram_apple_graph {
             if (failed(widened_)) return widened_;
             vram_apple_graph& index = *std::exchange(index_, nullptr);
             index.tape_bytes_ = stored_offsets_[entries];
-            index.longest_value_ = max_of(index.longest_value_, longest_);
+            fu::standard_atomic_ref<std::size_t>(index.longest_value_)
+                .store(max_of(index.longest_value_, longest_), std::memory_order_relaxed);
             index.span_bytes_ = max_of(index.span_bytes_, span_bytes_);
             index.publish_keys_({base, static_cast<node_id_t>(base + entries)});
             index.publish_(base + entries);
@@ -2809,7 +2842,9 @@ struct vram_apple_graph {
             return {std::move(plan), status_code_t::unsupported_k};
         // The walks and rounds the loaded values feed address every slice in 32 bits.
         plan.span_bytes_ = kits_.span_bytes_(score_role_t::build_k, nullptr, plan.longest_);
-        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_))) return {std::move(plan), status_code_t::overflow_k};
+        if (!build_fits_(0, max_of(plan.span_bytes_, span_bytes_),
+                         canonical_scratch_bytes_(score_role_t::build_k, plan.longest_)))
+            return {std::move(plan), status_code_t::overflow_k};
 
         auto const [base, claim_status] = claim_(entries);
         if (failed(claim_status)) return {std::move(plan), claim_status};
@@ -2984,7 +3019,7 @@ struct vram_apple_graph {
     struct walk_launch_t {
         gpu_arena_shape_t arena_shape {};
         walkers_fit_t fit {};
-        u32_t slots = 0, blocks = 0;
+        u32_t slots = 0, blocks = 0, canonical_scratch_bytes = 0;
 
         /** Bytes of the arena its grid carves, a slice per simdgroup, as @ref shape_arena_ carves
          *  it. */
@@ -2994,11 +3029,13 @@ struct vram_apple_graph {
     };
 
     /** How a walk of @p kernel over @p queries queries under @p config runs on kit rung @p rung,
-     *  each query preparing into @p span_bytes. */
-    walk_launch_t walk_launch_(std::size_t rung, u32_t span_bytes, vram_kernel_t kernel, std::size_t queries,
-                               search_config_t config) const noexcept {
+     *  each query preparing into @p span_bytes and each simdgroup scoring in
+     *  @p canonical_scratch_bytes . */
+    walk_launch_t walk_launch_(std::size_t rung, u32_t span_bytes, u32_t canonical_scratch_bytes, vram_kernel_t kernel,
+                               std::size_t queries, search_config_t config) const noexcept {
         walk_launch_t launch;
-        launch.arena_shape = walk_arena_shape_(config, span_bytes);
+        launch.arena_shape = walk_arena_shape_(config, span_bytes, canonical_scratch_bytes);
+        launch.canonical_scratch_bytes = canonical_scratch_bytes;
         launch.slots = walk_slots_(config);
         // A scan splits its nodes into ranges until every resident walker holds one.
         std::size_t const items = kernel == vram_kernel_t::scan_k ? (std::numeric_limits<std::size_t>::max)() : queries;
@@ -3047,34 +3084,47 @@ struct vram_apple_graph {
      *  appended nodes. */
     u32_t reselection_nodes_() const noexcept { return 2 * static_cast<u32_t>(connectivity()); }
 
+    /** Simdgroups a threadgroup of the kits runs at most, as @ref walkers_fit_ caps them, each
+     *  keeping its own canonical scratch in the slice of the walker it serves. */
+    static constexpr u32_t canonical_simdgroups_() noexcept {
+        if constexpr (a_kit_set_with_block_warps<kits_type_>)
+            return max_of<u32_t>(kits_type_::block_warps_k, metal_simdgroups_k);
+        else return metal_simdgroup_width_k;
+    }
+
     /** Bytes of one walker's scratch over @p selection_nodes candidates, as the walks carve it: the
-     *  query span and the pivot span of @p span_bytes each, a simdgroup's three ID spans, then per
-     *  candidate its score, its selected and candidate IDs, its kept position and its distance, in
-     *  whole 16-byte words. A count past what @c u32_t holds saturates at its largest value. */
-    static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes) noexcept {
+     *  @p canonical_scratch_bytes of each simdgroup it may span, the query span and the pivot span
+     *  of @p span_bytes each, a simdgroup's three ID spans, then per candidate its score, its
+     *  selected and candidate IDs, its kept position and its distance, in whole 16-byte words. A
+     *  count past what @c u32_t holds saturates at its largest value. */
+    static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes, u32_t canonical_scratch_bytes) noexcept {
         std::size_t const ids_bytes = round_up_to_multiple<std::size_t>(3 * metal_simdgroup_width_k * sizeof(u32_t),
                                                                         16);
         std::size_t const candidate_bytes = gpu_scored_node_bytes<u32_t> + 3 * sizeof(u32_t) + sizeof(f32_t);
+        std::size_t const canonical_bytes = std::size_t {canonical_simdgroups_()} * canonical_scratch_bytes;
         return static_cast<u32_t>(min_of<std::size_t>(
-            round_up_to_multiple<std::size_t>(std::size_t {2} * span_bytes + ids_bytes + selection_nodes * candidate_bytes, 16),
+            canonical_bytes + round_up_to_multiple<std::size_t>(
+                                  std::size_t {2} * span_bytes + ids_bytes + selection_nodes * candidate_bytes, 16),
             (std::numeric_limits<u32_t>::max)()));
     }
 
     /** The shape of a building pass requesting @p expansion_factor over nodes preparing into
-     *  @p span_bytes on the kit rung @p rung for @p items walks at most; the scratch always rides
-     *  the arena, since threadgroup memory would bound how wide a value may grow. */
-    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, std::size_t rung,
-                               std::size_t items) const noexcept {
+     *  @p span_bytes, each simdgroup scoring in @p canonical_scratch_bytes , on the kit rung
+     *  @p rung for @p items walks at most; the scratch always rides the arena, since threadgroup
+     *  memory would bound how wide a value may grow. */
+    build_shape_t build_shape_(u32_t expansion_factor, u32_t span_bytes, u32_t canonical_scratch_bytes,
+                               std::size_t rung, std::size_t items) const noexcept {
         build_shape_t shape;
         shape.rung = rung;
         shape.fit = walkers_fit_(rung, vram_kernel_t::insert_k, 0, items);
         shape.span_bytes = span_bytes;
+        shape.canonical_scratch_bytes = canonical_scratch_bytes;
         shape.expansion = build_expansion_(expansion_factor);
         shape.candidate_slots = gpu_candidate_slots(shape.expansion, wave_lanes());
         shape.walk_selection_nodes = walk_selection_nodes_(shape.expansion, shape.candidate_slots);
         shape.reselection_nodes = reselection_nodes_();
-        shape.scratch_bytes = build_scratch_bytes_(span_bytes,
-                                                   max_of(shape.walk_selection_nodes, shape.reselection_nodes));
+        shape.scratch_bytes = build_scratch_bytes_(
+            span_bytes, max_of(shape.walk_selection_nodes, shape.reselection_nodes), canonical_scratch_bytes);
         shape.arena_shape = arena_shape_for_(
             shape.walk_selection_nodes,
             shape.candidate_slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
@@ -3107,22 +3157,25 @@ struct vram_apple_graph {
 
     /** One walker's slice: the register rung's visited set, or the arena frontier's with its tail
      *  past the ladder, then its scratch. */
-    gpu_arena_shape_t walk_arena_shape_(search_config_t config, u32_t span_bytes) const noexcept {
+    gpu_arena_shape_t walk_arena_shape_(search_config_t config, u32_t span_bytes,
+                                        u32_t canonical_scratch_bytes) const noexcept {
         u32_t const expansion = walk_expansion_(config), slots = walk_slots_(config);
         u32_t const selection_nodes = walk_selection_nodes_(expansion, slots);
         return arena_shape_for_(selection_nodes,
                                 slots ? frontier_kind_t::register_ladder_k : frontier_kind_t::wide_arena_k,
-                                build_scratch_bytes_(span_bytes, selection_nodes));
+                                build_scratch_bytes_(span_bytes, selection_nodes, canonical_scratch_bytes));
     }
 
     /** Whether every slice a building pass requesting @p expansion_factor carves over values
-     *  prepared into @p span_bytes, and a round's over the same spans, stays within the 32 bits a
-     *  kernel addresses a slice in, with its scratch and both spans whole in the arena. */
-    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes) const noexcept {
-        build_shape_t const spanless = build_shape_(expansion_factor, 0, 0, 0);
+     *  prepared into @p span_bytes, each simdgroup scoring in @p canonical_scratch_bytes , and a
+     *  round's over the same spans, stays within the 32 bits a kernel addresses a slice in, with
+     *  its scratch and both spans whole in the arena. */
+    bool build_fits_(u32_t expansion_factor, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
+        build_shape_t const spanless = build_shape_(expansion_factor, 0, canonical_scratch_bytes, 0, 0);
         gpu_arena_shape_t widest = spanless.arena_shape;
         widest.scratch_bytes = build_scratch_bytes_(
-            0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()));
+            0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()),
+            canonical_scratch_bytes);
         u32_t const slice_bytes = widest.template slice_bytes<u32_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
@@ -3130,12 +3183,27 @@ struct vram_apple_graph {
     }
 
     /** Whether a search walker's slice under @p config, its two spans over a query prepared into
-     *  @p span_bytes included, stays within the 32 bits a kernel addresses a slice in. */
-    bool search_fits_(search_config_t config, std::size_t span_bytes) const noexcept {
-        u32_t const slice_bytes = walk_arena_shape_(config, 0).template slice_bytes<u32_t>();
+     *  @p span_bytes and each simdgroup's @p canonical_scratch_bytes included, stays within the 32
+     *  bits a kernel addresses a slice in. */
+    bool search_fits_(search_config_t config, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
+        u32_t const slice_bytes = walk_arena_shape_(config, 0, canonical_scratch_bytes).template slice_bytes<u32_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
                    (std::numeric_limits<u32_t>::max)() - 15;
+    }
+
+    /** Bytes each simdgroup scoring values of @p longest bytes at most for @p role against the
+     *  stored ones keeps to itself: the kits' own, saturating at 32 bits for the fit checks to
+     *  refuse, or none where they score without such scratch. An insert raises the longest stored
+     *  value before it publishes the nodes holding it. */
+    u32_t canonical_scratch_bytes_(score_role_t role, std::size_t longest) const noexcept {
+        if constexpr (scratching_k) {
+            std::size_t const stored =
+                fu::standard_atomic_ref<std::size_t const>(longest_value_).load(std::memory_order_relaxed);
+            return static_cast<u32_t>(min_of<std::size_t>(kits_.canonical_scratch_bytes_(role, longest, stored),
+                                                          (std::numeric_limits<u32_t>::max)()));
+        }
+        else return 0;
     }
 
     /** The widest span any node of @p tape prepares into for @p role, raising @p longest to the
@@ -3269,6 +3337,7 @@ struct vram_apple_graph {
         launched.selection_nodes = walks ? shape.walk_selection_nodes : shape.reselection_nodes;
         // The fit read the insert's pipeline without a ladder, and this one may hold fewer threads.
         launched.simdgroups = min_of(shape.fit.warps, std::bit_floor(state.max_threads / metal_simdgroup_width_k));
+        launched.canonical_scratch_bytes = shape.canonical_scratch_bytes;
         metal_launch_t launch {context.api(), context.stream(), state.pipeline};
         if (!launch) return status_code_t::device_k;
         bind_kit_storage_(launch, launched, context);
@@ -3502,10 +3571,11 @@ struct vram_apple_graph {
     /** Candidates a restitch's selection caches: a live row and a row of mates, twice over. */
     u32_t round_selection_nodes_() const noexcept { return 2 * reselection_nodes_(); }
 
-    /** Bytes of one gather's or restitch's scratch slice: its spans and its selection, no visited
-     *  set. */
-    std::size_t round_slice_bytes_() const noexcept {
-        u32_t const scratch = build_scratch_bytes_(static_cast<u32_t>(span_bytes_), round_selection_nodes_());
+    /** Bytes of one gather's or restitch's scratch slice over stored values of @p longest bytes at
+     *  most: its simdgroups' canonical scratch, its spans and its selection, no visited set. */
+    std::size_t round_slice_bytes_(std::size_t longest) const noexcept {
+        u32_t const scratch = build_scratch_bytes_(static_cast<u32_t>(span_bytes_), round_selection_nodes_(),
+                                                   canonical_scratch_bytes_(score_role_t::build_k, longest));
         return gpu_arena_shape(0, 0, scratch).template slice_bytes<u32_t>();
     }
 
@@ -3563,11 +3633,12 @@ struct vram_apple_graph {
         return layout;
     }
 
-    /** The round buffer's layout over @p entries entries for a round of @p shape, or for a lone
-     *  check's zeros, every column on a 16-byte boundary, as dense Apple carves it, with room for
-     *  @p reach_bytes of a reach's chains past the island nodes. */
-    round_layout_t round_layout_(std::size_t entries, round_shape_t const& shape,
-                                 std::size_t reach_bytes = 0) const noexcept {
+    /** The round buffer's layout over @p entries entries for a round of @p shape over stored
+     *  values of @p longest bytes at most, or for a lone check's zeros, as dense Apple carves it:
+     *  every column on a 16-byte boundary, and room past the island nodes for @p reach_bytes of
+     *  a reach's chains. */
+    round_layout_t round_layout_(std::size_t entries, round_shape_t const& shape, std::size_t reach_bytes,
+                                 std::size_t longest) const noexcept {
         std::size_t offset = 0;
         auto carve = [&](std::size_t bytes) noexcept {
             std::size_t const at = offset;
@@ -3604,7 +3675,11 @@ struct vram_apple_graph {
         layout.hub_nodes = carve(shape.hubs * sizeof(u32_t));
         layout.runs = carve(shape.runs * sizeof(vram_neighborhood_run_t));
         layout.run_items = carve((shape.runs + 1) * sizeof(u32_t));
-        layout.stitch = carve(shape.groups * metal_simdgroups_k * round_slice_bytes_());
+        // A threadgroup carves a slice per walker of the widest build rung, not per simdgroup
+        u32_t walkers_per_group = 1;
+        for (std::size_t rung = 0; rung != kits_type_::canonical_rungs_count_k; ++rung)
+            walkers_per_group = max_of(walkers_per_group, walkers_per_block_(score_role_t::build_k, rung));
+        layout.stitch = carve(shape.groups * walkers_per_group * round_slice_bytes_(longest));
         layout.bytes = max_of(max_of(offset, islands_bytes), layout.reach + reach_bytes);
         return layout;
     }
@@ -3624,7 +3699,8 @@ struct vram_apple_graph {
                                std::size_t entries) const noexcept {
         std::size_t const rung = min_of(kits_.rung_serving_(score_role_t::build_k, longest),
                                         kits_type_::canonical_rungs_count_k - 1);
-        return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes), rung, entries);
+        return build_shape_(static_cast<u32_t>(config.expansion_factor), static_cast<u32_t>(span_bytes),
+                            canonical_scratch_bytes_(score_role_t::build_k, longest), rung, entries);
     }
 
     /** Threadgroups a building pass of @p shape over at most @p items walks or back-links a launch
@@ -3750,8 +3826,10 @@ struct vram_apple_graph {
         arguments.end_id = plan.health.visible;
         arguments.span_bytes = static_cast<u32_t>(span_bytes_);
         arguments.selection_nodes = round_selection_nodes_();
-        arguments.scratch_bytes_per_warp = build_scratch_bytes_(arguments.span_bytes, arguments.selection_nodes);
-        arguments.slice_bytes = static_cast<u32_t>(round_slice_bytes_());
+        arguments.canonical_scratch_bytes = canonical_scratch_bytes_(score_role_t::build_k, longest_value_);
+        arguments.scratch_bytes_per_warp = build_scratch_bytes_(arguments.span_bytes, arguments.selection_nodes,
+                                                                arguments.canonical_scratch_bytes);
+        arguments.slice_bytes = static_cast<u32_t>(round_slice_bytes_(longest_value_));
         arguments.simdgroups = walkers_fit_(round_rung_(), vram_kernel_t::restitch_k, 0, plan.shape_.entries).warps;
         return arguments;
     }
@@ -3867,7 +3945,8 @@ struct vram_apple_graph {
         if (failed(plan.targets_.reserve_exactly(1))) return status_code_t::out_of_memory_k;
         std::size_t const base = size();
         if (moved_nodes > ceiling_nodes_ - base) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes))
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes,
+                         canonical_scratch_bytes_(score_role_t::build_k, longest)))
             return status_code_t::overflow_k;
         if (status_t const closed = close_(); failed(closed)) return closed;
         plan.targets_.push_back_reserved(this);
@@ -3891,7 +3970,8 @@ struct vram_apple_graph {
             entries, entries ? max_of<std::size_t>(divide_round_up(tape_bytes_ + moved_bytes, entries), 1) : 1,
             config.refine.cache_bytes);
         span_bytes_ = span_bytes;
-        round_layout_t const layout = round_layout_(entries, shape, lay_out_reach_(entries).bytes);
+        // The moved values raise the stored longest only once moved, so the round sizes by them.
+        round_layout_t const layout = round_layout_(entries, shape, lay_out_reach_(entries).bytes, longest);
         status_t packed = carve_round_(context, layout.bytes);
         if (succeeded(packed))
             packed = carve_reach_(plan.rounds_, context, reach_walks_(config.refine, longest, span_bytes, entries),
@@ -3923,7 +4003,8 @@ struct vram_apple_graph {
             given.forget_();
         }
         reopen_sources();
-        tape_bytes_ = tape_bytes, longest_value_ = longest;
+        tape_bytes_ = tape_bytes;
+        fu::standard_atomic_ref<std::size_t>(longest_value_).store(longest, std::memory_order_relaxed);
         publish_keys_({static_cast<node_id_t>(base), static_cast<node_id_t>(entries)});
         publish_(entries);
         plan.rounds_.shape_ = shape;
@@ -3969,7 +4050,8 @@ struct vram_apple_graph {
         split.entries = size();
         split.part_capacity = divide_round_up<std::size_t>(split.entries, parts);
         if (parts * split.part_capacity >= (std::numeric_limits<u32_t>::max)()) return status_code_t::overflow_k;
-        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_))
+        if (!build_fits_(static_cast<u32_t>(config.refine.expansion_factor), span_bytes_,
+                         canonical_scratch_bytes_(score_role_t::build_k, longest_value_)))
             return status_code_t::overflow_k;
         for (vram_apple_graph* const part : plan.targets_) {
             if (status_t const closed = part->close_(); failed(closed)) return closed;
@@ -3990,7 +4072,7 @@ struct vram_apple_graph {
         }
         round_shape_t const shape = round_shape_(split.part_capacity, mean_value_bytes_(), config.refine.cache_bytes);
         round_layout_t const layout = round_layout_(split.part_capacity, shape,
-                                                    lay_out_reach_(split.part_capacity).bytes);
+                                                    lay_out_reach_(split.part_capacity).bytes, longest_value_);
         if (status_t const carved = carve_round_(context, layout.bytes); failed(carved)) return carved;
         if (status_t const carved = carve_reach_(
                 plan.rounds_, context, reach_walks_(config.refine, longest_value_, span_bytes_, split.part_capacity),

@@ -694,7 +694,7 @@ struct vram_apple_indexes {
                 std::size_t const entries = graph.size();
                 if (!entries) continue;
                 if (!graph.connectivity()) return {{}, status_code_t::uninitialized_k};
-                auto const layout = graph.round_layout_(entries, {});
+                auto const layout = graph.round_layout_(entries, {}, 0, 0);
                 if (status_t const carved = graph_t::carve_round_(traversals[shard], layout.bytes); failed(carved))
                     return {{}, carved};
                 checks.back().rebind(graph, static_cast<node_id_t>(entries), layout, traversals[shard].round_.host);

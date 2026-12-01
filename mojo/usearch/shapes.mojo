@@ -1263,7 +1263,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
             The new index.
 
         Raises:
-            `Error` with `UNSUPPORTED` for a transport kind on Apple GPUs, or if no device can be
+            `Error` with `UNSUPPORTED` if no device can be
             selected or claimed.
         """
         var created = stack_allocation[1, Address]()

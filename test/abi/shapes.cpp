@@ -167,8 +167,8 @@ static void expect_poses_round_trip(handle<shapes_verbs_t>& index, std::string c
     }
 }
 
-/** One metric of one cell, as the file's docblock describes; Apple GPUs walk Chamfer and Hausdorff
- *  alone, refusing the transports at open. */
+/** One metric of one cell, as the file's docblock describes; every GPU walks every kind its build
+ *  keeps. */
 static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes_metadata_t geometry,
                                         util::u64_t seed) {
     if (!kept_in(usearch_shapes_metrics_compiled(), geometry.metric))
@@ -179,19 +179,6 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
                            geometry.metric == usearch_shapes_metric_wasserstein_procrustes_k;
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return {};
-    if (cell.residency == usearch_residency_vram_k && transport) {
-        st::vector<usearch_gpu_device_t> const listed = listed_devices();
-        if (listed[session.devices[0]].vendor == usearch_gpu_vendor_apple_k) {
-            usearch_shapes_index_t refused = nullptr;
-            usearch_outcome_t outcome {};
-            st::vector<std::int32_t> placement;
-            shapes_verbs_t::init_vram(&refused, geometry, session.vram_options(cell.shards, placement), &outcome);
-            expect_status(outcome, usearch_status_unsupported_k);
-            expect_true(!refused);
-            shapes_verbs_t::free(refused);
-            return {};
-        }
-    }
     shapes_sizes_t const sizes = transport ? transport_sizes_k : shapes_sizes_k;
     geometry.connectivity = sizes.connectivity;
     handle<shapes_verbs_t> index = open_index<shapes_verbs_t>(session, geometry, cell.shards);

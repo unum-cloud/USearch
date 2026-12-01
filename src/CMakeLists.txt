@@ -915,8 +915,8 @@ if (usearch_SEQUENCE_METRICS_kept_)
     )
 endif ()
 # A width `USEARCH_SHAPES_DTYPES` leaves out compiles no bundle, so a class table holds each kept family's kept widths
-# alone, f16 before f32, where the class units find them by `shapes_dtype_compiled`. Apple kits walk the nearest family
-# alone, as multiversioned Blackwell's packed f16 kits do, so those rows compile its units alone.
+# alone, f16 before f32, where the class units find them by `shapes_dtype_compiled`. Multiversioned Blackwell's packed
+# f16 kits walk the nearest family alone, so its row compiles those units alone.
 set(usearch_shapes_bundles_)
 set(usearch_shapes_nearest_bundles_)
 set(usearch_shapes_nearest_f16_bundles_)
@@ -974,8 +974,8 @@ endif ()
 usearch_variants(basic vram amd ${usearch_amd_classes_})
 # On Apple GPUs the sequence and f16 shapes kits need nothing past the Apple7 floor, so both compile for it alone, and a
 # monoversioned build keeping a newer Apple class holds none; geospatial and f32 shapes have no Apple kernel meeting
-# their numerics contract. The units splice StringZilla's and NumKong's Metal sources, which those headers embed by their
-# include paths.
+# their numerics contract. Every kept shapes family walks there, each compiling its own library at its first use. The
+# units splice StringZilla's and NumKong's Metal sources, which those headers embed by their include paths.
 if (usearch_SEQUENCE_METRICS_kept_)
     usearch_variants(
         sequence vram apple apple_metal7 GATE BASIC
@@ -983,7 +983,7 @@ if (usearch_SEQUENCE_METRICS_kept_)
         LIBRARIES stringzilla::header
     )
 endif ()
-if (usearch_shapes_nearest_f16_bundles_)
+if (usearch_SHAPES_METRICS_bundles_ AND "f16" IN_LIST usearch_SHAPES_DTYPES_kept_)
     usearch_variants(
         shapes vram apple apple_metal7 GATE BASIC
         DEFINITIONS "NUMKONG_ARCH_METAL_=1"

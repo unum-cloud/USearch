@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date October 15, 2026
  *  @brief The shapes VRAM cell: Chamfer and Hausdorff on an NVIDIA, AMD or Apple GPU, and both
- *      transports on an NVIDIA or AMD one, beside the RAM index on the same clouds.
+ *      transports on an NVIDIA, AMD or Apple one, beside the RAM index on the same clouds.
  *
  *  Each cell is judged by recall against the serial ranking, and every distance it reports by the
  *  serial kernels' error bound, but a transport's on collinear layouts, which may settle elsewhere
@@ -431,8 +431,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
  *  A query with a NaN or an infinite coordinate must report NaN for every match. On f32, the index
  *  also holds a box whose corners lie near the largest finite f32, which a singleton at its center
  *  lies a finite distance from past that f32 in f64: the walk must keep it finite, at the largest
- *  finite f32, never an infinity. A cloud whose Gromov-Wasserstein scratch passes what a warp's 32
- *  bits address must be refused.
+ *  finite f32, never an infinity. Gathered into an empty index, every stored cloud must find a
+ *  finite match there. A cloud whose Gromov-Wasserstein scratch passes what a warp's 32 bits
+ *  address must be refused.
  */
 template <typename scalar_type_, typename vram_index_type_>
 static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& executor, nk_kernel_kind_t kernel) {
@@ -560,6 +561,32 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
                     "the box lies {} from its center serially", serial);
         expect_true(box_distance != 0, "the walk reports no distance to the box");
     }
+
+    // A gather into an empty index raises its longest stored cloud past the one it held, which its
+    // round must size every walker's scratch by.
+    if (!held()) return;
+    vram_index_t gathered {kernel, cell_vendor_t::storage(executor, device)};
+    expect_equal(gathered.reserve({count, connectivity_32_k, offsets[count] - offsets[0]}).status,
+                 status_code_t::success_k);
+    expect_equal(reserve_scratch(executor.stream(0),
+                                 vram_index.traversal_memory_usage(typename vram_index_t::refine_config_t {}, count)),
+                 status_code_t::success_k);
+    vram_index_t* const sources[] = {&vram_index};
+    vram_index_t* const targets[] = {&gathered};
+    expect_equal(gathered.reshard(sources, targets, {}, context).status, status_code_t::success_k);
+    expect_equal(gathered.size(), count);
+    nk::matrix<u32_t> nearest_ids = make_matrix<u32_t>(count, 1);
+    nk::matrix<f32_t> nearest_distances = make_matrix<f32_t>(count, 1);
+    expect_equal(gathered
+                     .search({tape.data(), stored_offsets}, nearest_ids.span(), nearest_distances.span(),
+                             {expansion_k, 1}, context)
+                     .status,
+                 status_code_t::success_k);
+    std::size_t unfound = 0;
+    for (std::size_t query = 0; query != count; ++query)
+        unfound += nearest_ids[query, 0] == (std::numeric_limits<u32_t>::max)() ||
+                   !std::isfinite(nearest_distances[query, 0]);
+    expect_true(unfound == 0, "{} of {} stored clouds find no finite match once gathered", unfound, count);
 
     if (kernel != nk_kernel_gromovwassersteins_packed_k || !held()) return;
     constexpr std::size_t vast_points_k = 12000;
@@ -767,8 +794,24 @@ void run_shapes_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& device
 
 #elif USEARCH_ARCH_METAL_
 
-/** The Apple cells: the F16 collections the NVIDIA floor checks, on the same clouds, judged the
- *  same, and the refusal of F32 clouds, which no Metal kernel scores to the F32 contract. */
+/** Hands @p check the Apple face over F16 packs walking by the family of @p kernel , or skips where
+ *  the build leaves that family out. */
+template <typename check_type_>
+static case_result_t on_shapes_family(nk_kernel_kind_t kernel, check_type_&& check) {
+    u32_t const family = shapes_family_of(kernel);
+    if (!shapes_family_kept(family))
+        return case_result_t::skipped("built without the metric in USEARCH_SHAPES_METRICS");
+    if (family == nk_kernel_gromovwassersteins_packed_k)
+        check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_gromovwassersteins_packed_k>> {});
+    else if (family == nk_kernel_wassersteinprocrustes_packed_k)
+        check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_wassersteinprocrustes_packed_k>> {});
+    else check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_chamfers_packed_k>> {});
+    return {};
+}
+
+/** The Apple cells: the F16 collections and the F16 transports at the edges of the range the
+ *  NVIDIA floor checks, on the same clouds, judged the same, and the refusal of F32 clouds, which
+ *  no Metal kernel scores to the F32 contract. */
 template <>
 void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
     if (device.vendor != gpu_vendor_t::apple_k) return;
@@ -776,25 +819,58 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
     auto [executor, spawn_status] = spawn_harness_executor<metal_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "Metal device #{} opens no stream", ordinal)) return;
     constexpr nk_kernel_kind_t chamfer_k = nk_kernel_chamfers_packed_k, hausdorff_k = nk_kernel_hausdorffs_packed_k;
+    constexpr nk_kernel_kind_t procrustes_k = nk_kernel_wassersteinprocrustes_packed_k;
+    constexpr nk_kernel_kind_t gromov_k = nk_kernel_gromovwassersteins_packed_k;
     struct cell_t {
         char const* name;
-        char const* kind_constant;
+        char const* label;
         nk_kernel_kind_t kernel;
         cloud_kind_t kind;
         std::size_t count;
     };
-    cell_t const cells[] = {{"random", "cloud_kind_t::random_k", chamfer_k, cloud_kind_t::random_k, 1024},
-                            {"coincident", "cloud_kind_t::coincident_k", hausdorff_k, cloud_kind_t::coincident_k, 256},
-                            {"collinear", "cloud_kind_t::collinear_k", chamfer_k, cloud_kind_t::collinear_k, 1024},
-                            {"molecular", "cloud_kind_t::molecular_k", hausdorff_k, cloud_kind_t::molecular_k, 1024}};
+    cell_t const cells[] = {
+        {"random", "nk_kernel_chamfers_packed_k, cloud_kind_t::random_k", chamfer_k, cloud_kind_t::random_k, 1024},
+        {"coincident", "nk_kernel_hausdorffs_packed_k, cloud_kind_t::coincident_k", hausdorff_k,
+         cloud_kind_t::coincident_k, 256},
+        {"collinear", "nk_kernel_chamfers_packed_k, cloud_kind_t::collinear_k", chamfer_k, cloud_kind_t::collinear_k,
+         1024},
+        {"molecular", "nk_kernel_hausdorffs_packed_k, cloud_kind_t::molecular_k", hausdorff_k,
+         cloud_kind_t::molecular_k, 1024},
+        {"procrustes", "nk_kernel_wassersteinprocrustes_packed_k, cloud_kind_t::molecular_k", procrustes_k,
+         cloud_kind_t::molecular_k, 24},
+        {"gromov", "nk_kernel_gromovwassersteins_packed_k, cloud_kind_t::molecular_k", gromov_k,
+         cloud_kind_t::molecular_k, 24},
+        {"procrustes-coincident", "nk_kernel_wassersteinprocrustes_packed_k, cloud_kind_t::coincident_k", procrustes_k,
+         cloud_kind_t::coincident_k, 32},
+        {"gromov-coincident", "nk_kernel_gromovwassersteins_packed_k, cloud_kind_t::coincident_k", gromov_k,
+         cloud_kind_t::coincident_k, 32},
+        {"procrustes-collinear", "nk_kernel_wassersteinprocrustes_packed_k, cloud_kind_t::collinear_k", procrustes_k,
+         cloud_kind_t::collinear_k, 32},
+        {"gromov-collinear", "nk_kernel_gromovwassersteins_packed_k, cloud_kind_t::collinear_k", gromov_k,
+         cloud_kind_t::collinear_k, 32}};
     u64_t const seed = test_run.settings.seed;
-    if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k))
+    if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k)) {
         for (cell_t const& cell : cells)
             run_test_case(
-                fmt::format("test_shapes_vram_collection<nk::f16_t>(gpu_vendor_t::apple_k, {})", cell.kind_constant)
-                    .c_str(),
-                test_shapes_vram_collection<nk::f16_t, vram_apple_index<nk::f16_t, u32_t>>, stream_key(seed, cell.name),
-                executor, cell.kernel, cell.kind, cell.count);
+                fmt::format("test_shapes_vram_collection<nk::f16_t>(gpu_vendor_t::apple_k, {})", cell.label).c_str(),
+                [&] {
+                    return on_shapes_family(cell.kernel, [&]<typename face_type_>(std::type_identity<face_type_>) {
+                        test_shapes_vram_collection<nk::f16_t, face_type_>(stream_key(seed, cell.name), executor,
+                                                                           cell.kernel, cell.kind, cell.count);
+                    });
+                });
+        for (nk_kernel_kind_t const kernel : {procrustes_k, gromov_k}) {
+            char const* const label = kernel == procrustes_k ? "nk_kernel_wassersteinprocrustes_packed_k"
+                                                             : "nk_kernel_gromovwassersteins_packed_k";
+            run_test_case(fmt::format("test_shapes_vram_extremes<nk::f16_t>(gpu_vendor_t::apple_k, {})", label).c_str(),
+                          [&] {
+                              return on_shapes_family(kernel, [&]<typename face_type_>(std::type_identity<face_type_>) {
+                                  test_shapes_vram_extremes<nk::f16_t, face_type_>(stream_key(seed, "extremes"),
+                                                                                   executor, kernel);
+                              });
+                          });
+        }
+    }
     // Only a kept f32 reaches the Metal precision rule rather than the selection's refusal
     if constexpr (!shapes_dtype_compiled(usearch_scalar_f32_k)) return;
     // The C interface names devices by their place in the listing, which `device` belongs to.
@@ -806,9 +882,12 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
         init.index = &index;
         init.outcome = &outcome;
         // A kept metric, so the refusal is the f32 precision rule and not an omitted kind.
-        init.metric = kept_in(usearch_shapes_metrics_compiled(), usearch_shapes_metric_chamfer_k)
-                          ? usearch_shapes_metric_chamfer_k
-                          : usearch_shapes_metric_hausdorff_k;
+        std::uint64_t const compiled = usearch_shapes_metrics_compiled();
+        init.metric = kept_in(compiled, usearch_shapes_metric_chamfer_k)     ? usearch_shapes_metric_chamfer_k
+                      : kept_in(compiled, usearch_shapes_metric_hausdorff_k) ? usearch_shapes_metric_hausdorff_k
+                      : kept_in(compiled, usearch_shapes_metric_gromov_wasserstein_k)
+                          ? usearch_shapes_metric_gromov_wasserstein_k
+                          : usearch_shapes_metric_wasserstein_procrustes_k;
         init.quantization = usearch_scalar_f32_k;
         init.vram = {devices, 1};
         usearch_shapes_init_vram(&init);
