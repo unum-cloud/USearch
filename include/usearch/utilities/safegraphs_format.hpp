@@ -35,10 +35,6 @@
 #include <utility>     // `std::forward`, `std::move`
 #include <variant>     // `std::variant` - the interchange's three row shapes
 
-#if !USEARCH_OS_WINDOWS_ && !USEARCH_OS_WASI_
-#include <sys/file.h> // `flock` - a manifest writer's advisory lock
-#endif
-
 #include <yyjson.h> // The JSON reader & writer - exceptions-free C
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the shared outcome
@@ -46,6 +42,10 @@
 #include "usearch/utilities/blocking_files.hpp" // `mapped_file_t`, `file_span_t`, `copy_bytes`, `replace_file_durably`
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_buffer` - path formatting & header images
 #include "usearch/utilities/types.hpp"
+
+#if !USEARCH_OS_WINDOWS_ && !USEARCH_OS_WASI_
+#include <sys/file.h> // `flock` - a manifest writer's advisory lock
+#endif
 
 namespace unum::usearch::utilities {
 
