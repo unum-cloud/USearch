@@ -121,7 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(directory) => {
             let directory = PathBuf::from(directory);
             let archive = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
-                "msvc" => format!("{}.lib", chosen.library),
+                "msvc" => format!("lib{}.lib", chosen.library),
                 _ => format!("lib{}.a", chosen.library),
             };
             println!("cargo:rerun-if-changed={}", directory.join(archive).display());
@@ -129,12 +129,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => build_library(&manifest, chosen, &target_os)?,
     }
-    println!("cargo:rustc-link-lib=static={}", chosen.library);
+    let prefix = if env::var("CARGO_CFG_TARGET_ENV")? == "msvc" { "lib" } else { "" };
+    println!("cargo:rustc-link-lib=static={prefix}{}", chosen.library);
 
     // The archive is C++, so the standard library it was compiled against has to come along; the
     // `numkong` crate emits its own directives for the SIMD kernels.
     match target_os.as_str() {
-        "windows" => {}
+        "windows" => println!("cargo:rustc-link-lib=bcrypt"), // `BCryptGenRandom` - the NVMe layer's entropy
         "macos" | "ios" => println!("cargo:rustc-link-lib=dylib=c++"),
         // wasi-sdk ships libc++ and libc++abi as archives under its sysroot, in the `noeh` multilib the
         // toolchain file compiles against.
