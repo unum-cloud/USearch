@@ -638,7 +638,30 @@ template <typename allocator_at = std::allocator<byte_t>> class bitset_gt {
         __atomic_fetch_and(&slots_[i / bits_per_slot()], ~mask, __ATOMIC_RELEASE);
     }
 
+    inline bool atomic_test(std::size_t i) const noexcept {
+        compressed_slot_t mask{1ul << (i & bits_mask())};
+        return __atomic_load_n(&slots_[i / bits_per_slot()], __ATOMIC_RELAXED) & mask;
+    }
+
 #endif
+
+    /**
+     *  @brief  Acquires the bit @b i, yielding while it is taken.
+     *
+     *  A failed probe must not synchronize: ThreadSanitizer takes one internal lock per atomic word,
+     *  shared for an acquiring RMW and exclusive for a releasing one, and prefers readers, so
+     *  back-to-back acquiring probes can keep the holder from ever releasing the bit.
+     */
+    inline void atomic_spin_set(std::size_t i) noexcept {
+#if defined(USEARCH_DEFINED_WINDOWS)
+        while (atomic_set(i))
+            ;
+#else
+        while (atomic_set(i))
+            while (atomic_test(i))
+                std::this_thread::yield();
+#endif
+    }
 
     class lock_t {
         bitset_gt& bitset_;
@@ -647,8 +670,7 @@ template <typename allocator_at = std::allocator<byte_t>> class bitset_gt {
       public:
         inline ~lock_t() noexcept { bitset_.atomic_reset(bit_offset_); }
         inline lock_t(bitset_gt& bitset, std::size_t bit_offset) noexcept : bitset_(bitset), bit_offset_(bit_offset) {
-            while (bitset_.atomic_set(bit_offset_))
-                ;
+            bitset_.atomic_spin_set(bit_offset_);
         }
     };
 
@@ -783,9 +805,15 @@ class striped_locks_gt {
         stripes_[stripe_for_(i)].flag.store(0, std::memory_order_release);
     }
 
+    inline bool atomic_test(std::size_t i) const noexcept {
+        return stripes_[stripe_for_(i)].flag.load(std::memory_order_relaxed);
+    }
+
+    /** @brief  Probes with a relaxed load before retrying the exchange, see `bitset_gt::atomic_spin_set`. */
     inline void lock(std::size_t i) noexcept {
         while (atomic_set(i))
-            std::this_thread::yield();
+            while (atomic_test(i))
+                std::this_thread::yield();
     }
 
     inline void unlock(std::size_t i) noexcept { atomic_reset(i); }
@@ -5036,8 +5064,7 @@ static join_result_t join(               //
                 atomic_error.store("Terminated by user");
                 break;
             }
-            while (men_locks.atomic_set(free_man_slot))
-                ;
+            men_locks.atomic_spin_set(free_man_slot);
 
             proposals_count_t& free_man_proposals = proposal_counts[free_man_slot];
             if (free_man_proposals >= config.max_proposals)
@@ -5055,8 +5082,7 @@ static join_result_t join(               //
 
             auto match = candidates.back();
             auto woman = match.member;
-            while (women_locks.atomic_set(woman.slot))
-                ;
+            women_locks.atomic_spin_set(woman.slot);
 
             compressed_slot_t husband_slot = woman_to_man_slots[woman.slot];
             bool woman_is_free = husband_slot == missing_slot;
@@ -5071,8 +5097,7 @@ static join_result_t join(               //
                 distance_t distance_from_candidate = match.distance;
                 if (distance_from_husband > distance_from_candidate) {
                     // Break-up
-                    while (men_locks.atomic_set(husband_slot))
-                        ;
+                    men_locks.atomic_spin_set(husband_slot);
                     man_to_woman_slots[husband_slot] = missing_slot;
                     men_locks.atomic_reset(husband_slot);
 
