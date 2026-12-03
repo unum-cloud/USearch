@@ -35,6 +35,8 @@
 #include <utility>     // `std::forward`, `std::move`
 #include <variant>     // `std::variant` - the interchange's three row shapes
 
+#include "usearch/types.h" // `USEARCH_OS_WINDOWS_`, `USEARCH_OS_WASI_` - must precede the guard below
+
 #if !USEARCH_OS_WINDOWS_ && !USEARCH_OS_WASI_
 #include <sys/file.h> // `flock` - a manifest writer's advisory lock
 #endif
