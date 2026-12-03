@@ -1950,7 +1950,8 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
         return -1;
     }
     for (Py_ssize_t position = 0; position != length; ++position) {
-        long const ordinal = PyLong_AsLong(PySequence_Fast_GET_ITEM(sequence, position));
+        // `long` is 32 bits on Windows, so a wide ordinal would fail there as a non-integer.
+        long long const ordinal = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(sequence, position));
         if (ordinal == -1 && PyErr_Occurred()) {
             PyMem_Free(claimed);
             Py_DECREF(sequence);
@@ -1961,7 +1962,7 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
             PyMem_Free(claimed);
             Py_DECREF(sequence);
             return usearch_py_raise(usearch_status_invalid_argument_k,
-                                    "the '%s' option holds %ld, outside the 32-bit range", field, ordinal);
+                                    "the '%s' option holds %lld, outside the 32-bit range", field, ordinal);
         }
         claimed[position] = (int32_t)ordinal;
     }
