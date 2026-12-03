@@ -21,7 +21,7 @@ import (
 #cgo LDFLAGS: -lusearch_static
 #cgo linux LDFLAGS: -lstdc++ -lm
 #cgo darwin LDFLAGS: -lc++
-#cgo windows LDFLAGS: -lstdc++
+#cgo windows LDFLAGS: -lstdc++ -lbcrypt
 
 // A function is noescape when C keeps none of its Go pointers past the call, and nocallback when
 // its argument structure carries no callback field: an executor runs only the callbacks of the call

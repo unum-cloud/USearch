@@ -114,27 +114,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     let chosen = selected()?;
     let target_os = env::var("CARGO_CFG_TARGET_OS")?;
 
+    // CMake gives every archive the `lib` prefix, Windows included, so it is linked by its verbatim name.
+    let archive = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
+        "msvc" => format!("lib{}.lib", chosen.library),
+        _ => format!("lib{}.a", chosen.library),
+    };
+
     // A directory holding `usearch_static` that CMake already built, like the `lib/` of a prefix
     // `cmake --install` filled, skips the build here. Pass the archive's exact directory.
     println!("cargo:rerun-if-env-changed=USEARCH_LIBRARY_DIR");
     match env::var_os("USEARCH_LIBRARY_DIR") {
         Some(directory) => {
             let directory = PathBuf::from(directory);
-            let archive = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
-                "msvc" => format!("{}.lib", chosen.library),
-                _ => format!("lib{}.a", chosen.library),
-            };
-            println!("cargo:rerun-if-changed={}", directory.join(archive).display());
+            println!("cargo:rerun-if-changed={}", directory.join(&archive).display());
             println!("cargo:rustc-link-search=native={}", directory.display());
         }
         None => build_library(&manifest, chosen, &target_os)?,
     }
-    println!("cargo:rustc-link-lib=static={}", chosen.library);
+    println!("cargo:rustc-link-lib=static:+verbatim={archive}");
 
     // The archive is C++, so the standard library it was compiled against has to come along; the
     // `numkong` crate emits its own directives for the SIMD kernels.
     match target_os.as_str() {
-        "windows" => {}
+        "windows" => println!("cargo:rustc-link-lib=bcrypt"), // `BCryptGenRandom` - the NVMe layer's entropy
         "macos" | "ios" => println!("cargo:rustc-link-lib=dylib=c++"),
         // wasi-sdk ships libc++ and libc++abi as archives under its sysroot, in the `noeh` multilib the
         // toolchain file compiles against.
