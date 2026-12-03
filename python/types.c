@@ -27,46 +27,55 @@ PyObject* ErrorType = NULL;
 /** The class each failing status raises, indexed by status; success and deferred never raise. */
 static PyObject* status_error_types[usearch_status_invalid_argument_k + 1];
 
+/** Python's built-in exceptions live in @c python3xx.dll on Windows, where their addresses are not
+ *  compile-time constants a static table can hold, so the table holds these getters instead. */
+static PyObject* builtin_MemoryError(void) { return PyExc_MemoryError; }
+static PyObject* builtin_ValueError(void) { return PyExc_ValueError; }
+static PyObject* builtin_OSError(void) { return PyExc_OSError; }
+static PyObject* builtin_OverflowError(void) { return PyExc_OverflowError; }
+static PyObject* builtin_BufferError(void) { return PyExc_BufferError; }
+static PyObject* builtin_NotImplementedError(void) { return PyExc_NotImplementedError; }
+
 /** One failing status, the dotted name of the class it raises, the built-in it also subclasses, and its doc. */
 static struct {
     usearch_status_t status;
     char const* name;
 
     /** NULL when no built-in names the fault. */
-    PyObject** builtin;
+    PyObject* (*builtin)(void);
     char const* doc;
 } const status_errors[] = {
-    {usearch_status_out_of_memory_k, "usearch.OutOfMemoryError", &PyExc_MemoryError,
+    {usearch_status_out_of_memory_k, "usearch.OutOfMemoryError", builtin_MemoryError,
      "An allocation or reservation could not be satisfied."},
-    {usearch_status_shape_mismatch_k, "usearch.ShapeMismatchError", &PyExc_ValueError,
+    {usearch_status_shape_mismatch_k, "usearch.ShapeMismatchError", builtin_ValueError,
      "Dimensionality or row counts disagree."},
-    {usearch_status_unsupported_layout_k, "usearch.UnsupportedLayoutError", &PyExc_ValueError,
+    {usearch_status_unsupported_layout_k, "usearch.UnsupportedLayoutError", builtin_ValueError,
      "A stride or packing the engine cannot traverse."},
-    {usearch_status_unknown_kind_k, "usearch.UnknownKindError", &PyExc_ValueError,
+    {usearch_status_unknown_kind_k, "usearch.UnknownKindError", builtin_ValueError,
      "A scalar, metric, or residency this build does not know."},
     {usearch_status_read_only_k, "usearch.ReadOnlyError", NULL,
      "A mutating verb on a handle that serves its checkpoint in place."},
-    {usearch_status_io_k, "usearch.InputOutputError", &PyExc_OSError,
+    {usearch_status_io_k, "usearch.InputOutputError", builtin_OSError,
      "A file could not be opened, read, written, or parsed."},
     {usearch_status_device_k, "usearch.DeviceError", NULL,
      "A device could not be selected, or its memory could not be claimed."},
-    {usearch_status_malformed_k, "usearch.MalformedError", &PyExc_ValueError,
+    {usearch_status_malformed_k, "usearch.MalformedError", builtin_ValueError,
      "A representation could not be decoded - a key, a buffer, a checkpoint."},
     {usearch_status_internal_k, "usearch.InternalError", NULL,
      "The library reported neither success nor a failure - a defect."},
-    {usearch_status_overflow_k, "usearch.CapacityOverflowError", &PyExc_OverflowError,
+    {usearch_status_overflow_k, "usearch.CapacityOverflowError", builtin_OverflowError,
      "A hard design ceiling was reached; a smaller request cannot help."},
     {usearch_status_uninitialized_k, "usearch.UninitializedError", NULL,
      "The verb needs a prior successful reservation that never happened."},
-    {usearch_status_config_mismatch_k, "usearch.ConfigMismatchError", &PyExc_ValueError,
+    {usearch_status_config_mismatch_k, "usearch.ConfigMismatchError", builtin_ValueError,
      "The request contradicts an already-frozen configuration."},
-    {usearch_status_contended_k, "usearch.ContendedError", &PyExc_BufferError,
+    {usearch_status_contended_k, "usearch.ContendedError", builtin_BufferError,
      "An executor, an arena, or a walk is serving another call, or an arena's output is still exported."},
     {usearch_status_cancelled_k, "usearch.CancelledError", NULL,
      "A progress handler stopped the call, which published nothing."},
-    {usearch_status_unsupported_k, "usearch.UnsupportedError", &PyExc_NotImplementedError,
+    {usearch_status_unsupported_k, "usearch.UnsupportedError", builtin_NotImplementedError,
      "This residency does not implement the verb; pick another residency."},
-    {usearch_status_invalid_argument_k, "usearch.InvalidArgumentError", &PyExc_ValueError,
+    {usearch_status_invalid_argument_k, "usearch.InvalidArgumentError", builtin_ValueError,
      "An argument breaks the verb's contract."},
 };
 
@@ -151,7 +160,7 @@ int usearch_py_register_error_types(PyObject* module) {
     ErrorType = PyErr_NewExceptionWithDoc("usearch.Error", (char*)doc_Error, PyExc_RuntimeError, NULL);
     if (!ErrorType || PyModule_AddObjectRef(module, "Error", ErrorType) < 0) return -1;
     for (size_t row = 0; row != usearch_py_table_size_(status_errors); ++row) {
-        PyObject* const bases = status_errors[row].builtin ? PyTuple_Pack(2, ErrorType, *status_errors[row].builtin)
+        PyObject* const bases = status_errors[row].builtin ? PyTuple_Pack(2, ErrorType, status_errors[row].builtin())
                                                            : Py_NewRef(ErrorType);
         if (!bases) return -1;
         PyObject* const type = PyErr_NewExceptionWithDoc(status_errors[row].name, (char*)status_errors[row].doc, bases,
@@ -1941,7 +1950,8 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
         return -1;
     }
     for (Py_ssize_t position = 0; position != length; ++position) {
-        long const ordinal = PyLong_AsLong(PySequence_Fast_GET_ITEM(sequence, position));
+        // `long` is 32 bits on Windows, so a wide ordinal would fail there as a non-integer.
+        long long const ordinal = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(sequence, position));
         if (ordinal == -1 && PyErr_Occurred()) {
             PyMem_Free(claimed);
             Py_DECREF(sequence);
@@ -1952,7 +1962,7 @@ int usearch_py_ordinals_from_object(PyObject* object, char const* field, int32_t
             PyMem_Free(claimed);
             Py_DECREF(sequence);
             return usearch_py_raise(usearch_status_invalid_argument_k,
-                                    "the '%s' option holds %ld, outside the 32-bit range", field, ordinal);
+                                    "the '%s' option holds %lld, outside the 32-bit range", field, ordinal);
         }
         claimed[position] = (int32_t)ordinal;
     }
