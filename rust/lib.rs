@@ -427,7 +427,7 @@ pub mod ffi {
         /// argument is the `metric_state` propagated from the Rust layer.
         pub fn change_metric(self: &NativeIndex, metric: usize, metric_state: usize) -> Result<()>;
 
-        pub fn new_native_index(options: &IndexOptions) -> Result<UniquePtr<NativeIndex>>;
+        pub fn new_native_index(options: &IndexOptions, tape_min_capacity: usize) -> Result<UniquePtr<NativeIndex>>;
 
         /// Reads only the index header from a serialized file, returning enough
         /// metadata to reconstruct an `IndexOptions` without loading the full index.
@@ -449,6 +449,7 @@ pub mod ffi {
         pub fn multi(self: &NativeIndex) -> bool;
         pub fn size(self: &NativeIndex) -> usize;
         pub fn capacity(self: &NativeIndex) -> usize;
+        pub fn thread_slots(self: &NativeIndex) -> usize;
         pub fn serialized_length(self: &NativeIndex) -> usize;
 
         pub fn add_f64(self: &NativeIndex, key: u64, vector: &[f64]) -> Result<()>;
@@ -1338,7 +1339,18 @@ impl<'index> ExactSizeIterator for Neighbors<'index> {}
 
 impl Index {
     pub fn new(options: &ffi::IndexOptions) -> Result<Self, cxx::Exception> {
-        match ffi::new_native_index(options) {
+        Self::new_with_tape_min_capacity(options, 0)
+    }
+
+    /// Creates an index whose two tape allocators (the graph and the vectors) start with an
+    /// arena of `2 * tape_min_capacity` bytes, where `Index::new` starts with 8 MiB (a
+    /// `tape_min_capacity` of 0, upstream's 4 MiB). The next arenas double. The serialized form
+    /// does not change.
+    pub fn new_with_tape_min_capacity(
+        options: &ffi::IndexOptions,
+        tape_min_capacity: usize,
+    ) -> Result<Self, cxx::Exception> {
+        match ffi::new_native_index(options, tape_min_capacity) {
             Ok(inner) => Result::Ok(Self {
                 inner,
                 metric_fn: None,
@@ -1598,6 +1610,13 @@ impl Index {
     /// Retrieves the total capacity of the index, including reserved space.
     pub fn capacity(self: &Index) -> usize {
         self.inner.capacity()
+    }
+
+    /// Retrieves the number of thread slots of the index: the callers that can add or search at
+    /// once. A call fails, and does not wait, when no slot is free. A reserve never lowers it,
+    /// and a new index starts at the hardware thread count of the C++ library.
+    pub fn thread_slots(self: &Index) -> usize {
+        self.inner.thread_slots()
     }
 
     /// Reports expected file size after serialization.

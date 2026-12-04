@@ -1655,17 +1655,20 @@ class page_allocator_t {
  */
 template <std::size_t alignment_ak = 1> class memory_mapping_allocator_gt {
 
-    static constexpr std::size_t min_capacity() { return 1024 * 1024 * 4; }
+    /// @brief  The size of the arena before the first one, which the first allocation doubles. Upstream's 4 MiB.
+    static constexpr std::size_t default_min_capacity() { return 1024 * 1024 * 4; }
     static constexpr std::size_t capacity_multiplier() { return 2; }
     static constexpr std::size_t head_size() {
         /// Pointer to the the previous arena and the size of the current one.
         return divide_round_up<alignment_ak>(sizeof(byte_t*) + sizeof(std::size_t)) * alignment_ak;
     }
 
+    /// @brief  Set per allocator, so a small index can start with a small first arena.
+    std::size_t min_capacity_ = default_min_capacity();
     std::mutex mutex_;
     byte_t* last_arena_ = nullptr;
     std::size_t last_usage_ = head_size();
-    std::size_t last_capacity_ = min_capacity();
+    std::size_t last_capacity_ = default_min_capacity();
     std::size_t wasted_space_ = 0;
     std::size_t total_allocated_ = 0;
 
@@ -1676,12 +1679,20 @@ template <std::size_t alignment_ak = 1> class memory_mapping_allocator_gt {
     using const_pointer = byte_t const*;
 
     memory_mapping_allocator_gt() = default;
+
+    /// @brief  An allocator whose first arena is `2 * min_capacity` bytes (at least), not 8 MiB.
+    explicit memory_mapping_allocator_gt(std::size_t min_capacity) noexcept
+        : min_capacity_(min_capacity ? min_capacity : default_min_capacity()), last_capacity_(min_capacity_) {}
+
+    std::size_t min_capacity() const noexcept { return min_capacity_; }
+
     memory_mapping_allocator_gt(memory_mapping_allocator_gt&& other) noexcept
-        : last_arena_(exchange(other.last_arena_, nullptr)), last_usage_(exchange(other.last_usage_, 0)),
+        : min_capacity_(other.min_capacity_), last_arena_(exchange(other.last_arena_, nullptr)), last_usage_(exchange(other.last_usage_, 0)),
           last_capacity_(exchange(other.last_capacity_, 0)), wasted_space_(exchange(other.wasted_space_, 0)),
           total_allocated_(exchange(other.total_allocated_, 0)) {}
 
     memory_mapping_allocator_gt& operator=(memory_mapping_allocator_gt&& other) noexcept {
+        std::swap(min_capacity_, other.min_capacity_);
         std::swap(last_arena_, other.last_arena_);
         std::swap(last_usage_, other.last_usage_);
         std::swap(last_capacity_, other.last_capacity_);
@@ -1709,7 +1720,7 @@ template <std::size_t alignment_ak = 1> class memory_mapping_allocator_gt {
         // Clear the references:
         last_arena_ = nullptr;
         last_usage_ = head_size();
-        last_capacity_ = min_capacity();
+        last_capacity_ = min_capacity_;
         wasted_space_ = 0;
         total_allocated_ = 0;
     }
@@ -1718,7 +1729,8 @@ template <std::size_t alignment_ak = 1> class memory_mapping_allocator_gt {
      *  @brief Copy constructor.
      *  @note This is a no-op copy constructor since the allocator is not copyable.
      */
-    memory_mapping_allocator_gt(memory_mapping_allocator_gt const&) noexcept {}
+    memory_mapping_allocator_gt(memory_mapping_allocator_gt const& other) noexcept
+        : min_capacity_(other.min_capacity_), last_capacity_(other.min_capacity_) {}
 
     /**
      *  @brief Copy assignment operator.
