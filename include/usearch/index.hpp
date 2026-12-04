@@ -2571,13 +2571,26 @@ class index_gt {
 
     /// @brief  Controls access to `max_level_` and `entry_slot_`.
     ///         If any thread is updating those values, no other threads can `add()` or `search()`.
-    std::mutex global_mutex_{};
+    mutable std::mutex global_mutex_{};
 
     /// @brief  The level of the top-most graph in the index. Grows as the logarithm of size, starts from zero.
     level_t max_level_{};
 
     /// @brief  The slot in which the only node of the top-level graph is stored.
     std::size_t entry_slot_{};
+
+    /// @brief  The entry point of a search: the entry slot and the top level, copied together under
+    ///         `global_mutex_`. An `add()` that raises the top level stores both under the same lock, so a
+    ///         search that read the two fields with no lock could pair the old slot with the new level.
+    struct entry_point_t {
+        compressed_slot_t slot;
+        level_t level;
+    };
+
+    entry_point_t entry_point_() const noexcept {
+        std::unique_lock<std::mutex> lock(global_mutex_);
+        return {static_cast<compressed_slot_t>(entry_slot_), max_level_};
+    }
 
     using nodes_allocator_t = typename dynamic_allocator_traits_t::template rebind_alloc<node_t>;
 
@@ -2886,7 +2899,9 @@ class index_gt {
         limits_ = index_limits_t{0, 0};
         nodes_capacity_ = 0;
         viewed_file_ = memory_mapped_file_t{};
-        tape_allocator_ = {};
+        // A fresh allocator of the same settings (the copy of a tape allocator is empty).
+        tape_allocator_t fresh_tape(tape_allocator_);
+        tape_allocator_ = std::move(fresh_tape);
     }
 
     /**
@@ -3508,8 +3523,9 @@ class index_gt {
             if (!top.reserve(expansion))
                 return result.failed("Out of memory!");
 
-            compressed_slot_t closest_slot = search_for_one_(
-                query, metric, prefetch, static_cast<compressed_slot_t>(entry_slot_), max_level_, 0, context);
+            entry_point_t const entry = entry_point_();
+            compressed_slot_t closest_slot =
+                search_for_one_(query, metric, prefetch, entry.slot, entry.level, 0, context);
 
             // For bottom layer we need a more optimized procedure
             if (!search_to_find_in_base_(query, metric, predicate, prefetch, closest_slot, expansion, context))
@@ -3566,9 +3582,9 @@ class index_gt {
         if (!next.reserve(expansion))
             return result.failed("Out of memory!");
 
-        result.cluster.member =
-            at(search_for_one_(query, metric, prefetch, static_cast<compressed_slot_t>(entry_slot_), max_level_,
-                               static_cast<level_t>(level <= 0 ? 0 : level - 1), context));
+        entry_point_t const entry = entry_point_();
+        result.cluster.member = at(search_for_one_(query, metric, prefetch, entry.slot, entry.level,
+                                                   static_cast<level_t>(level <= 0 ? 0 : level - 1), context));
         result.cluster.distance = context.measure(query, result.cluster.member, metric);
 
         // Normalize stats
@@ -4125,13 +4141,14 @@ class index_gt {
             return;
 
         // For every bottom level node, determine its parent cluster
+        entry_point_t const entry = entry_point_();
         executor.dynamic(slots_and_levels.size(), [&](std::size_t thread_idx, std::size_t old_slot_as_uint) {
             context_t& context = contexts_[thread_idx];
             compressed_slot_t old_slot = static_cast<compressed_slot_t>(old_slot_as_uint);
             compressed_slot_t cluster = search_for_one_( //
                 values[citerator_at(old_slot)],          //
                 metric, prefetch,                        //
-                static_cast<compressed_slot_t>(entry_slot_), max_level_, 0, context);
+                entry.slot, entry.level, 0, context);
             slots_and_levels[old_slot] = {old_slot, cluster, node_at_(old_slot).level()};
             ++processed;
             if (thread_idx == 0)
@@ -4153,7 +4170,7 @@ class index_gt {
 
         // Erase all the incoming links
         buffer_gt<node_t, nodes_allocator_t> reordered_nodes(slots_and_levels.size());
-        tape_allocator_t reordered_tape;
+        tape_allocator_t reordered_tape(tape_allocator_);
 
         for (std::size_t new_slot = 0; new_slot != slots_and_levels.size(); ++new_slot) {
             std::size_t old_slot = slots_and_levels[new_slot].old_slot;

@@ -137,6 +137,15 @@ struct index_dense_config_t : public index_config_t {
      */
     bool enable_key_lookups = true;
 
+    /**
+     *  @brief  Half of the first arena of each tape allocator (the graph and the vectors), in bytes.
+     *          The first allocation of a tape maps an arena of twice this size, and the next arenas double.
+     *          Zero is the default, 4 MiB, so a first arena is 8 MiB.
+     *
+     *  ! This configuration parameter doesn't affect the serialized file.
+     */
+    std::size_t tape_min_capacity = 0;
+
     inline index_dense_config_t(index_config_t base) noexcept : index_config_t(base) {}
 
     inline index_dense_config_t(std::size_t c = 0, std::size_t ea = 0, std::size_t es = 0) noexcept
@@ -681,8 +690,9 @@ class index_dense_gt {
         index.casts_ = casts_punned_t::make(metric.scalar_kind());
         index.metric_ = metric;
 
-        new (raw) index_t(config);
+        new (raw) index_t(config, dynamic_allocator_t{}, tape_allocator_t(config.tape_min_capacity));
         index.typed_ = raw;
+        index.vectors_tape_allocator_ = vectors_tape_allocator_t(config.tape_min_capacity);
 
         if (!index.try_reserve(limits))
             return state_result_t{}.failed("Failed to reserve memory for the index!");
@@ -1851,8 +1861,9 @@ class index_dense_gt {
         other.metric_ = metric_;
         other.available_threads_ = std::move(available_threads);
         other.free_key_ = free_key_;
+        other.vectors_tape_allocator_ = vectors_tape_allocator_t(config_.tape_min_capacity);
 
-        new (raw) index_t(config());
+        new (raw) index_t(config(), dynamic_allocator_t{}, tape_allocator_t(config_.tape_min_capacity));
         raw->try_reserve(other_limits);
         other.typed_ = raw;
         return result;
@@ -1916,7 +1927,7 @@ class index_dense_gt {
         if (!new_vectors_lookup)
             return result.failed("Out of memory!");
 
-        vectors_tape_allocator_t new_vectors_allocator;
+        vectors_tape_allocator_t new_vectors_allocator(vectors_tape_allocator_);
 
         auto track_slot_change = [&](vector_key_t, compressed_slot_t old_slot, compressed_slot_t new_slot) {
             byte_t* new_vector = new_vectors_allocator.allocate(metric_.bytes_per_vector());

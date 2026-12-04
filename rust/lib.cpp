@@ -204,6 +204,7 @@ ScalarKind NativeIndex::scalar_kind() const { return cpp_to_rust_scalar(index_->
 bool NativeIndex::multi() const { return index_->multi(); }
 size_t NativeIndex::size() const { return index_->size(); }
 size_t NativeIndex::capacity() const { return index_->capacity(); }
+size_t NativeIndex::thread_slots() const { return index_->limits().threads(); }
 size_t NativeIndex::serialized_length() const { return index_->serialized_length(); }
 
 size_t NativeIndex::count(vector_key_t key) const { return index_->count(key); }
@@ -316,7 +317,7 @@ std::unique_ptr<NativeIndex> wrap(index_t&& index) {
     return result;
 }
 
-std::unique_ptr<NativeIndex> new_native_index(IndexOptions const& options) {
+std::unique_ptr<NativeIndex> new_native_index(IndexOptions const& options, size_t tape_min_capacity) {
     metric_kind_t metric_kind = rust_to_cpp_metric(options.metric);
     scalar_kind_t scalar_kind = rust_to_cpp_scalar(options.quantization);
     metric_punned_t metric(options.dimensions, metric_kind, scalar_kind);
@@ -324,6 +325,7 @@ std::unique_ptr<NativeIndex> new_native_index(IndexOptions const& options) {
         throw std::invalid_argument("Unsupported metric or scalar type");
     index_dense_config_t config(options.connectivity, options.expansion_add, options.expansion_search);
     config.multi = options.multi;
+    config.tape_min_capacity = tape_min_capacity;
     index_t index = index_t::make(metric, config);
     return wrap(std::move(index));
 }
@@ -356,3 +358,4 @@ IndexMetadata read_metadata_from_buffer(rust::Slice<uint8_t const> buffer) {
         result.error.raise();
     return head_to_metadata(result.head);
 }
+

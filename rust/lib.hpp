@@ -106,6 +106,7 @@ class NativeIndex {
     bool multi() const;
     size_t size() const;
     size_t capacity() const;
+    size_t thread_slots() const;
     size_t serialized_length() const;
 
     size_t count(vector_key_t key) const;
@@ -136,7 +137,7 @@ class NativeIndex {
     std::unique_ptr<index_dense_t> index_;
 };
 
-std::unique_ptr<NativeIndex> new_native_index(IndexOptions const& options);
+std::unique_ptr<NativeIndex> new_native_index(IndexOptions const& options, size_t tape_min_capacity);
 
 IndexMetadata read_metadata(rust::Str path);
 IndexMetadata read_metadata_from_buffer(rust::Slice<uint8_t const> buffer);
