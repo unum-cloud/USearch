@@ -231,7 +231,7 @@ struct bf16_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_bf16x16_init_haswell;
     static constexpr auto update_accumulator = nk_dot_bf16x16_update_haswell;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b16x16_serial_;
+    static constexpr auto load_tail = nk_partial_load_b16x16_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_bf16x16_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -688,7 +688,7 @@ struct e5m2_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_through_f32_init_haswell_;
     static constexpr auto update_accumulator = nk_dot_e5m2x32_update_haswell_;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_haswell_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -914,7 +914,7 @@ struct e4m3_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_through_f32_init_haswell_;
     static constexpr auto update_accumulator = nk_dot_e4m3x32_update_haswell_;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_through_f32_finalize_haswell_;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -1309,7 +1309,7 @@ struct e2m3_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_e2m3x32_init_haswell;
     static constexpr auto update_accumulator = nk_dot_e2m3x32_update_haswell;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -1367,7 +1367,7 @@ struct e2m3_alder_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_e2m3x32_init_alder;
     static constexpr auto update_accumulator = nk_dot_e2m3x32_update_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_alder;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -1396,7 +1396,7 @@ struct e2m3_sierra_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_e2m3x32_init_sierra;
     static constexpr auto update_accumulator = nk_dot_e2m3x32_update_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_e2m3x32_finalize_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
@@ -1530,7 +1530,7 @@ struct u8_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u8x16_init_haswell;
     static constexpr auto update_accumulator = nk_dot_u8x16_update_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x16_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -1588,7 +1588,7 @@ struct u8_alder_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u8x32_init_alder;
     static constexpr auto update_accumulator = nk_dot_u8x32_update_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_alder;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -1617,7 +1617,7 @@ struct u8_sierra_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u8x32_init_sierra;
     static constexpr auto update_accumulator = nk_dot_u8x32_update_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -1780,7 +1780,7 @@ struct i8_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_i8x16_init_haswell;
     static constexpr auto update_accumulator = nk_dot_i8x16_update_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x16_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_i8x16_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -1840,7 +1840,7 @@ struct i8_alder_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_i8x32_init_alder;
     static constexpr auto update_accumulator = nk_dot_i8x32_update_alder;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_i8x32_finalize_alder;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -1869,7 +1869,7 @@ struct i8_sierra_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_i8x32_init_sierra;
     static constexpr auto update_accumulator = nk_dot_i8x32_update_sierra;
     static constexpr auto load_step = nk_load_b256_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b8x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_i8x32_finalize_sierra;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -2034,7 +2034,7 @@ struct u4x2_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u4x32_init_haswell;
     static constexpr auto update_accumulator = nk_dot_u4x32_update_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b4x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -2092,7 +2092,7 @@ struct u4x2_neonsdot_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u4x32_init_neonsdot;
     static constexpr auto update_accumulator = nk_dot_u4x32_update_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
-    static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b4x32_neon_;
     static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
@@ -2168,7 +2168,7 @@ struct i4x2_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_i4x32_init_haswell;
     static constexpr auto update_accumulator = nk_dot_i4x32_update_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b4x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_i4x32_finalize_haswell;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
@@ -2226,7 +2226,7 @@ struct i4x2_neonsdot_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_i4x32_init_neonsdot;
     static constexpr auto update_accumulator = nk_dot_i4x32_update_neonsdot;
     static constexpr auto load_step = nk_load_b128_neon_;
-    static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
+    static constexpr auto load_tail = nk_partial_load_b4x32_neon_;
     static constexpr auto reduce_accumulators = nk_dot_i4x32_finalize_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
@@ -2303,7 +2303,7 @@ struct u1x8_haswell_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u1x128_init_haswell;
     static constexpr auto update_accumulator = nk_dot_u1x128_update_haswell;
     static constexpr auto load_step = nk_load_b128_haswell_;
-    static constexpr auto load_tail = nk_partial_load_b1x128_serial_;
+    static constexpr auto load_tail = nk_partial_load_b1x128_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_haswell;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_haswell_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_haswell_;
@@ -2361,7 +2361,7 @@ struct u1x8_neon_quads_kit_t {
     static constexpr auto init_accumulator = nk_dot_u1x128_init_neon;
     static constexpr auto update_accumulator = nk_dot_u1x128_update_neon;
     static constexpr auto load_step = nk_load_b128_neon_;
-    static constexpr auto load_tail = nk_partial_load_b1x128_serial_;
+    static constexpr auto load_tail = nk_partial_load_b1x128_neon_;
     static constexpr auto reduce_accumulators = nk_dot_u1x128_finalize_neon;
     static constexpr auto hamming_from_dot = nk_hamming_u32x4_from_dot_neon_;
     static constexpr auto jaccard_from_dot = nk_jaccard_f32x4_from_dot_neon_;
