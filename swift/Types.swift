@@ -1073,11 +1073,13 @@ public final class Executor: @unchecked Sendable {
     ///
     /// Zero `threads` takes 7/8 of the cores those domains hold, since full occupancy starves the
     /// ordered publication path. A `cpuClassCeiling` intersects with what the machine runs, so a
-    /// class the machine lacks narrows rather than refuses; nil means no ceiling.
+    /// class the machine lacks narrows rather than refuses; nil means no ceiling. A nonzero
+    /// `scratchLimit` caps each thread's scratch, past which a call answers out of memory.
     public static func forRam(
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
-        threads: Int = 0
+        threads: Int = 0,
+        scratchLimit: Int = 0
     ) throws(USearchError) -> Executor {
         let callState = CallState()
         let executor = callState.slots(usearch_executor_t?.none)
@@ -1085,15 +1087,10 @@ public final class Executor: @unchecked Sendable {
             var arguments = usearch_executor_for_ram_t(
                 executor: executor,
                 outcome: callState.outcome,
-                ram: usearch_ram_options_t(
-                    memory_domains: domains,
-                    memory_domains_count: memoryDomains.count,
-                    shard_capacity: 0,
-                    cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                    memory_limit: 0
-                ),
+                ram: ramOptions(domains, memoryDomains.count),
+                cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
                 threads: threads,
-                scratch_limit: 0
+                scratch_limit: scratchLimit
             )
             usearch_executor_for_ram(&arguments)
         }
@@ -1106,26 +1103,32 @@ public final class Executor: @unchecked Sendable {
     ///
     /// Zero `threads` derives from those devices' queue capabilities. Every ring submits through
     /// `nvmeClass`, opened exactly or refused, while nil tries io_uring, then AIO, then blocking
-    /// reads.
+    /// reads. `memoryDomains` places the threads' scratch, and a nonzero `scratchLimit` caps it as
+    /// `forRam` does.
     public static func forNvme(
         paths: [String] = [],
         cpuClassCeiling: CPUClass? = nil,
         threads: Int = 0,
-        nvmeClass: NVMeClass? = nil
+        nvmeClass: NVMeClass? = nil,
+        memoryDomains: [Int32] = [],
+        scratchLimit: Int = 0
     ) throws(USearchError) -> Executor {
         let callState = CallState()
         let executor = callState.slots(usearch_executor_t?.none)
-        withPaths(paths, cpuClassCeiling) { nvme in
-            var arguments = usearch_executor_for_nvme_t(
-                executor: executor,
-                outcome: callState.outcome,
-                nvme: nvme,
-                ram: usearch_ram_options_t(),
-                threads: threads,
-                nvme_class: nvmeClass?.raw ?? usearch_nvme_class_unknown_k,
-                scratch_limit: 0
-            )
-            usearch_executor_for_nvme(&arguments)
+        try callState.pass(memoryDomains) { (domains) throws(USearchError) in
+            withPaths(paths) { nvme in
+                var arguments = usearch_executor_for_nvme_t(
+                    executor: executor,
+                    outcome: callState.outcome,
+                    nvme: nvme,
+                    ram: ramOptions(domains, memoryDomains.count),
+                    cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    threads: threads,
+                    nvme_class: nvmeClass?.raw ?? usearch_nvme_class_unknown_k,
+                    scratch_limit: scratchLimit
+                )
+                usearch_executor_for_nvme(&arguments)
+            }
         }
         try callState.wait()
         return Executor(raw: try created(executor))
@@ -1158,12 +1161,8 @@ public final class Executor: @unchecked Sendable {
                 var arguments = usearch_executor_for_vram_t(
                     executor: executor,
                     outcome: callState.outcome,
-                    vram: usearch_vram_options_t(
-                        devices: passedDevices,
-                        devices_count: devices.count,
-                        shard_capacity: 0,
-                        gpu_class_ceiling: gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k
-                    ),
+                    vram: vramOptions(passedDevices, devices.count),
+                    gpu_class_ceiling: gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
                     streams: streams == nil ? nil : passedStreams,
                     scratch_limit: scratchLimit
                 )
@@ -1187,11 +1186,9 @@ public final class Executor: @unchecked Sendable {
     }
 }
 
-/// Passes NVMe paths as the byte views the engine's NVMe options point at, beside the class
-/// ceiling, for one blocking call.
+/// Passes NVMe paths as the byte views the engine's NVMe options point at, for one blocking call.
 func withPaths<Value>(
     _ paths: [String],
-    _ cpuClassCeiling: CPUClass?,
     _ body: (usearch_nvme_options_t) -> Value
 ) -> Value {
     let bytes = paths.flatMap(\.utf8)
@@ -1203,11 +1200,7 @@ func withPaths<Value>(
         }
         return views.withUnsafeBufferPointer { views in
             body(
-                usearch_nvme_options_t(
-                    paths: views.baseAddress,
-                    paths_count: views.count,
-                    cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k
-                )
+                usearch_nvme_options_t(paths: views.baseAddress, paths_count: views.count)
             )
         }
     }

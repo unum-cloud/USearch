@@ -161,6 +161,7 @@ public final class DenseIndex implements AutoCloseable {
         private long dimensions = 0;
         private long connectivity = 0;
         private long valuesPerKey = 0;
+        private long shardCapacity = 0;
         private @Nullable CPUClass cpuClassCeiling = null;
         private @Nullable GPUClass gpuClassCeiling = null;
 
@@ -197,6 +198,15 @@ public final class DenseIndex implements AutoCloseable {
          */
         public DenseOptions valuesPerKey(long valuesPerKey) {
             this.valuesPerKey = valuesPerKey;
+            return this;
+        }
+
+        /**
+         * The entries one shard may hold before the index opens another on the same domains or
+         * devices; zero holds 2^32 - 2.
+         */
+        public DenseOptions shardCapacity(long shardCapacity) {
+            this.shardCapacity = shardCapacity;
             return this;
         }
 
@@ -2530,7 +2540,11 @@ public final class DenseIndex implements AutoCloseable {
     public static DenseIndex initRam(DenseOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, call -> {
             options.fill(call);
-            call.ram(call.arguments, INIT_RAM_RAM, memoryDomains, options.cpuClassCeiling);
+            call.ram(call.arguments, INIT_RAM_RAM, memoryDomains);
+            if (options.cpuClassCeiling != null) {
+                call.enumeration(INIT_RAM_CPU_CLASS_CEILING, options.cpuClassCeiling.code());
+            }
+            call.size(INIT_RAM_SHARD_CAPACITY, options.shardCapacity);
         });
     }
 
@@ -2545,7 +2559,11 @@ public final class DenseIndex implements AutoCloseable {
     public static DenseIndex initVram(DenseOptions options, int[] devices) {
         return create(INIT_VRAM, null, call -> {
             options.fill(call);
-            call.vram(call.arguments, INIT_VRAM_VRAM, devices, options.gpuClassCeiling);
+            call.vram(call.arguments, INIT_VRAM_VRAM, devices);
+            if (options.gpuClassCeiling != null) {
+                call.enumeration(INIT_VRAM_GPU_CLASS_CEILING, options.gpuClassCeiling.code());
+            }
+            call.size(INIT_VRAM_SHARD_CAPACITY, options.shardCapacity);
         });
     }
 
@@ -2553,11 +2571,11 @@ public final class DenseIndex implements AutoCloseable {
      * Copies a checkpoint into a new index in host memory on the caller's thread, over every memory
      * domain, with no bound on entries per key.
      *
-     * @throws USearchException the statuses {@link #loadRam(String, Executor, int[], CPUClass, long, Progress)}
-     *     names.
+     * @throws USearchException the statuses
+     *     {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)} names.
      */
     public static DenseIndex loadRam(String path) {
-        return loadRam(path, null, new int[0], null, 0, null);
+        return loadRam(path, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
@@ -2572,6 +2590,10 @@ public final class DenseIndex implements AutoCloseable {
      *     ceiling.
      * @param valuesPerKey the upper bound on entries sharing one key, which no checkpoint records;
      *     zero is unbounded.
+     * @param shardCapacity the entries one shard may hold before another opens on the same domains;
+     *     zero holds 2^32 - 2.
+     * @param connectivity the neighbor IDs per node, at least the checkpoint's, whose wider rows a
+     *     refine fills; zero keeps the checkpoint's.
      * @param progress hears each part read and may cancel the load, or {@code null} for none.
      * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when the file cannot
      *     be read.
@@ -2582,10 +2604,17 @@ public final class DenseIndex implements AutoCloseable {
             int[] memoryDomains,
             @Nullable CPUClass cpuClassCeiling,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable Progress progress) {
         return create(LOAD_RAM, executor, call -> {
             call.path(LOAD_RAM_SOURCE, path);
-            call.ram(call.arguments, LOAD_RAM_RAM, memoryDomains, cpuClassCeiling);
+            call.ram(call.arguments, LOAD_RAM_RAM, memoryDomains);
+            if (cpuClassCeiling != null) {
+                call.enumeration(LOAD_RAM_CPU_CLASS_CEILING, cpuClassCeiling.code());
+            }
+            call.size(LOAD_RAM_SHARD_CAPACITY, shardCapacity);
+            call.size(LOAD_RAM_CONNECTIVITY, connectivity);
             call.size(LOAD_RAM_VALUES_PER_KEY, valuesPerKey);
             call.progress(LOAD_RAM_PROGRESS, progress);
         });
@@ -2595,16 +2624,17 @@ public final class DenseIndex implements AutoCloseable {
      * Uploads a checkpoint into a new index in device memory on the default stream of one free
      * device, with no bound on entries per key.
      *
-     * @throws USearchException the statuses {@link #loadVram(String, Executor, int[], GPUClass, long, Progress)}
-     *     names.
+     * @throws USearchException the statuses
+     *     {@link #loadVram(String, Executor, int[], GPUClass, long, long, long, Progress)} names.
      */
     public static DenseIndex loadVram(String path) {
-        return loadVram(path, null, new int[0], null, 0, null);
+        return loadVram(path, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
      * Copies a checkpoint into a new, mutable index in device memory, with the placement rules of
-     * {@link #loadRam(String, Executor, int[], CPUClass, long, Progress)}. Calls {@code usearch_dense_load_vram}.
+     * {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)}. Calls
+     * {@code usearch_dense_load_vram}.
      *
      * @param executor the executor the upload runs on, or {@code null} for each device's default
      *     stream.
@@ -2613,6 +2643,10 @@ public final class DenseIndex implements AutoCloseable {
      *     named device loads; a ceiling no named device loads is refused as UNSUPPORTED; {@code
      *     null} means no ceiling.
      * @param valuesPerKey the upper bound on entries sharing one key; zero is unbounded.
+     * @param shardCapacity the entries one shard may hold before another opens on the same devices;
+     *     zero holds 2^32 - 2.
+     * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the
+     *     checkpoint's.
      * @param progress hears each part uploaded and may cancel the load, or {@code null} for none.
      * @throws USearchException DEVICE when no device answers, and the statuses a RAM load names.
      */
@@ -2622,10 +2656,17 @@ public final class DenseIndex implements AutoCloseable {
             int[] devices,
             @Nullable GPUClass gpuClassCeiling,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable Progress progress) {
         return create(LOAD_VRAM, executor, call -> {
             call.path(LOAD_VRAM_SOURCE, path);
-            call.vram(call.arguments, LOAD_VRAM_VRAM, devices, gpuClassCeiling);
+            call.vram(call.arguments, LOAD_VRAM_VRAM, devices);
+            if (gpuClassCeiling != null) {
+                call.enumeration(LOAD_VRAM_GPU_CLASS_CEILING, gpuClassCeiling.code());
+            }
+            call.size(LOAD_VRAM_SHARD_CAPACITY, shardCapacity);
+            call.size(LOAD_VRAM_CONNECTIVITY, connectivity);
             call.size(LOAD_VRAM_VALUES_PER_KEY, valuesPerKey);
             call.progress(LOAD_VRAM_PROGRESS, progress);
         });
@@ -2636,17 +2677,17 @@ public final class DenseIndex implements AutoCloseable {
      * no bound on entries per key.
      *
      * @throws USearchException the statuses
-     *     {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, Progress)} names.
+     *     {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} names.
      */
     public static DenseIndex loadRamBuffer(MemorySegment buffer) {
-        return loadRamBuffer(buffer, null, new int[0], null, 0, null);
+        return loadRamBuffer(buffer, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
      * Copies a monolith from a buffer into a new, mutable index in host memory, as
-     * {@link #loadRam(String, Executor, int[], CPUClass, long, Progress)} reads a path; the monolith lands
-     * whole on the first shard. A native buffer is read in place, a heap one is copied first. Calls
-     * {@code usearch_dense_load_ram_buffer}.
+     * {@link #loadRam(String, Executor, int[], CPUClass, long, long, long, Progress)} reads a path; the
+     * monolith lands whole on the first shard. A native buffer is read in place, a heap one is copied
+     * first. Calls {@code usearch_dense_load_ram_buffer}.
      *
      * @throws USearchException MALFORMED on a monolith that ends early.
      */
@@ -2656,10 +2697,17 @@ public final class DenseIndex implements AutoCloseable {
             int[] memoryDomains,
             @Nullable CPUClass cpuClassCeiling,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable Progress progress) {
         return create(LOAD_RAM_BUFFER, executor, call -> {
             call.bytes(LOAD_RAM_SOURCE, buffer);
-            call.ram(call.arguments, LOAD_RAM_RAM, memoryDomains, cpuClassCeiling);
+            call.ram(call.arguments, LOAD_RAM_RAM, memoryDomains);
+            if (cpuClassCeiling != null) {
+                call.enumeration(LOAD_RAM_CPU_CLASS_CEILING, cpuClassCeiling.code());
+            }
+            call.size(LOAD_RAM_SHARD_CAPACITY, shardCapacity);
+            call.size(LOAD_RAM_CONNECTIVITY, connectivity);
             call.size(LOAD_RAM_VALUES_PER_KEY, valuesPerKey);
             call.progress(LOAD_RAM_PROGRESS, progress);
         });
@@ -2670,16 +2718,16 @@ public final class DenseIndex implements AutoCloseable {
      * zero, with no bound on entries per key.
      *
      * @throws USearchException the statuses
-     *     {@link #loadVramBuffer(MemorySegment, Executor, int[], GPUClass, long, Progress)} names.
+     *     {@link #loadVramBuffer(MemorySegment, Executor, int[], GPUClass, long, long, long, Progress)} names.
      */
     public static DenseIndex loadVramBuffer(MemorySegment buffer) {
-        return loadVramBuffer(buffer, null, new int[0], null, 0, null);
+        return loadVramBuffer(buffer, null, new int[0], null, 0, 0, 0, null);
     }
 
     /**
      * Copies a monolith from a buffer into a new, mutable index in device memory, as
-     * {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, Progress)} does in host memory.
-     * Calls {@code usearch_dense_load_vram_buffer}.
+     * {@link #loadRamBuffer(MemorySegment, Executor, int[], CPUClass, long, long, long, Progress)} does in
+     * host memory. Calls {@code usearch_dense_load_vram_buffer}.
      *
      * @throws USearchException DEVICE when no device answers, and MALFORMED on a monolith that ends
      *     early.
@@ -2690,10 +2738,17 @@ public final class DenseIndex implements AutoCloseable {
             int[] devices,
             @Nullable GPUClass gpuClassCeiling,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable Progress progress) {
         return create(LOAD_VRAM_BUFFER, executor, call -> {
             call.bytes(LOAD_VRAM_SOURCE, buffer);
-            call.vram(call.arguments, LOAD_VRAM_VRAM, devices, gpuClassCeiling);
+            call.vram(call.arguments, LOAD_VRAM_VRAM, devices);
+            if (gpuClassCeiling != null) {
+                call.enumeration(LOAD_VRAM_GPU_CLASS_CEILING, gpuClassCeiling.code());
+            }
+            call.size(LOAD_VRAM_SHARD_CAPACITY, shardCapacity);
+            call.size(LOAD_VRAM_CONNECTIVITY, connectivity);
             call.size(LOAD_VRAM_VALUES_PER_KEY, valuesPerKey);
             call.progress(LOAD_VRAM_PROGRESS, progress);
         });
@@ -2715,10 +2770,10 @@ public final class DenseIndex implements AutoCloseable {
      * Serves a checkpoint in place from NVMe drives on the caller's thread, each part where its
      * manifest points.
      *
-     * @throws USearchException the statuses {@link #viewNvme(String, Executor, String[], CPUClass, int[])} names.
+     * @throws USearchException the statuses {@link #viewNvme(String, Executor, String[], CPUClass, long)} names.
      */
     public static DenseIndex viewNvme(String path) {
-        return viewNvme(path, null, new String[0], null, null);
+        return viewNvme(path, null, new String[0], null, 0);
     }
 
     /**
@@ -2732,8 +2787,8 @@ public final class DenseIndex implements AutoCloseable {
      * @param cpuClassCeiling the newest class dispatch may pick, intersected with what the machine
      *     runs, so a class the machine lacks narrows rather than refuses; {@code null} means no
      *     ceiling.
-     * @param keyTableDomains NUMA node IDs of a key table held in RAM, which counts, reads, samples,
-     *     MaxSim and hinted searches need; an empty list derives them, and {@code null} holds none.
+     * @param keyTableLimit bytes of a key table held on the executor's memory domain, which counts,
+     *     reads, samples, MaxSim and hinted searches need; zero holds none.
      * @throws USearchException IO when the checkpoint cannot be opened.
      */
     public static DenseIndex viewNvme(
@@ -2741,14 +2796,14 @@ public final class DenseIndex implements AutoCloseable {
             @Nullable Executor executor,
             String[] paths,
             @Nullable CPUClass cpuClassCeiling,
-            int @Nullable [] keyTableDomains) {
-        return create(VIEW_NVME, executor, call -> serving(call, path, paths, cpuClassCeiling, keyTableDomains));
+            long keyTableLimit) {
+        return create(VIEW_NVME, executor, call -> serving(call, path, paths, cpuClassCeiling, keyTableLimit));
     }
 
     /**
      * Opens a checkpoint's manifest from NVMe drives as a writable index: it answers every read a view
      * answers, and {@link DenseIndex#refine} rewrites its parts one at a time. Takes what
-     * {@link #viewNvme(String, Executor, String[], CPUClass, int[])} takes, with {@code paths} naming
+     * {@link #viewNvme(String, Executor, String[], CPUClass, long)} takes, with {@code paths} naming
      * none. Calls {@code usearch_dense_load_nvme}.
      *
      * @throws USearchException UNSUPPORTED on a lone monolith, which has no manifest to replace, or on
@@ -2759,8 +2814,8 @@ public final class DenseIndex implements AutoCloseable {
             @Nullable Executor executor,
             String[] paths,
             @Nullable CPUClass cpuClassCeiling,
-            int @Nullable [] keyTableDomains) {
-        return create(LOAD_NVME, executor, call -> serving(call, path, paths, cpuClassCeiling, keyTableDomains));
+            long keyTableLimit) {
+        return create(LOAD_NVME, executor, call -> serving(call, path, paths, cpuClassCeiling, keyTableLimit));
     }
 
     /**
@@ -2830,18 +2885,15 @@ public final class DenseIndex implements AutoCloseable {
         });
     }
 
-    /** Fills a view or a load of an NVMe checkpoint, with a key table in RAM unless its domains are {@code null}. */
+    /** Fills a view or a load of an NVMe checkpoint, with a key table unless {@code keyTableLimit} is zero. */
     private static void serving(
-            Call call,
-            String path,
-            String[] paths,
-            @Nullable CPUClass cpuClassCeiling,
-            int @Nullable [] keyTableDomains) {
+            Call call, String path, String[] paths, @Nullable CPUClass cpuClassCeiling, long keyTableLimit) {
         call.path(SERVE_NVME_PATH, path);
-        call.nvme(call.arguments, SERVE_NVME_NVME, paths, cpuClassCeiling);
-        if (keyTableDomains != null) {
-            call.ram(call.output(SERVE_NVME_RAM, Library.RAM_OPTIONS), 0, keyTableDomains, cpuClassCeiling);
+        call.nvme(call.arguments, SERVE_NVME_NVME, paths);
+        if (cpuClassCeiling != null) {
+            call.enumeration(SERVE_NVME_CPU_CLASS_CEILING, cpuClassCeiling.code());
         }
+        call.size(SERVE_NVME_KEY_TABLE_LIMIT, keyTableLimit);
     }
 
     private static DenseMetadata metadata(Verb verb, @Nullable Executor executor, Consumer<Call> fill) {
@@ -2964,30 +3016,51 @@ public final class DenseIndex implements AutoCloseable {
             Library.SIZE.withName("connectivity"),
             Library.SIZE.withName("values_per_key"));
 
-    /** {@code usearch_dense_init_ram_t} or its VRAM twin, whose placement field is named {@code placement}. */
-    private static StructLayout initializing(String placement) {
+    /** {@code usearch_dense_init_ram_t} or its VRAM twin: the shared fields, then {@code placement}. */
+    private static StructLayout initializing(MemoryLayout... placement) {
         MemoryLayout[] members = INIT_SHARED
                 .memberLayouts()
-                .toArray(new MemoryLayout[INIT_SHARED.memberLayouts().size() + 1]);
-        members[members.length - 1] = Library.placement(placement);
+                .toArray(new MemoryLayout[INIT_SHARED.memberLayouts().size() + placement.length]);
+        System.arraycopy(placement, 0, members, INIT_SHARED.memberLayouts().size(), placement.length);
         return MemoryLayout.structLayout(members);
     }
 
-    static final Verb INIT_RAM = new Verb("usearch_dense_init_ram", initializing("ram"));
-    static final Verb INIT_VRAM = new Verb("usearch_dense_init_vram", initializing("vram"));
+    static final Verb INIT_RAM = new Verb(
+            "usearch_dense_init_ram",
+            initializing(
+                    Library.placement("ram"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding(),
+                    Library.SIZE.withName("shard_capacity"),
+                    Library.SIZE.withName("memory_limit")));
+    static final Verb INIT_VRAM = new Verb(
+            "usearch_dense_init_vram",
+            initializing(
+                    Library.placement("vram"),
+                    Library.ENUM.withName("gpu_class_ceiling"),
+                    Library.padding(),
+                    Library.SIZE.withName("shard_capacity")));
     static final VarHandle INIT_METRIC = Library.field(INIT_SHARED, "metric");
     static final VarHandle INIT_QUANTIZATION = Library.field(INIT_SHARED, "quantization");
     static final VarHandle INIT_DIMENSIONS = Library.field(INIT_SHARED, "dimensions");
     static final VarHandle INIT_CONNECTIVITY = Library.field(INIT_SHARED, "connectivity");
     static final VarHandle INIT_VALUES_PER_KEY = Library.field(INIT_SHARED, "values_per_key");
     static final long INIT_RAM_RAM = INIT_RAM.at("ram");
+    static final VarHandle INIT_RAM_CPU_CLASS_CEILING = INIT_RAM.field("cpu_class_ceiling");
+    static final VarHandle INIT_RAM_SHARD_CAPACITY = INIT_RAM.field("shard_capacity");
     static final long INIT_VRAM_VRAM = INIT_VRAM.at("vram");
+    static final VarHandle INIT_VRAM_GPU_CLASS_CEILING = INIT_VRAM.field("gpu_class_ceiling");
+    static final VarHandle INIT_VRAM_SHARD_CAPACITY = INIT_VRAM.field("shard_capacity");
 
     /** {@code usearch_dense_load_ram_t} and its buffer twin, reading {@code source}. */
     private static final StructLayout LOADING_RAM = Library.opening(
             Library.padding(),
             Library.BYTES_VIEW.withName("source"),
             Library.placement("ram"),
+            Library.ENUM.withName("cpu_class_ceiling"),
+            Library.padding(),
+            Library.SIZE.withName("shard_capacity"),
+            Library.SIZE.withName("memory_limit"),
             Library.SIZE.withName("connectivity"),
             Library.SIZE.withName("values_per_key"),
             Library.PROGRESS);
@@ -2996,6 +3069,9 @@ public final class DenseIndex implements AutoCloseable {
     static final Verb LOAD_RAM_BUFFER = new Verb("usearch_dense_load_ram_buffer", LOADING_RAM);
     static final long LOAD_RAM_SOURCE = LOAD_RAM.at("source");
     static final long LOAD_RAM_RAM = LOAD_RAM.at("ram");
+    static final VarHandle LOAD_RAM_CPU_CLASS_CEILING = LOAD_RAM.field("cpu_class_ceiling");
+    static final VarHandle LOAD_RAM_SHARD_CAPACITY = LOAD_RAM.field("shard_capacity");
+    static final VarHandle LOAD_RAM_CONNECTIVITY = LOAD_RAM.field("connectivity");
     static final VarHandle LOAD_RAM_VALUES_PER_KEY = LOAD_RAM.field("values_per_key");
     static final long LOAD_RAM_PROGRESS = LOAD_RAM.at("progress");
 
@@ -3004,6 +3080,9 @@ public final class DenseIndex implements AutoCloseable {
             Library.padding(),
             Library.BYTES_VIEW.withName("source"),
             Library.placement("vram"),
+            Library.ENUM.withName("gpu_class_ceiling"),
+            Library.padding(),
+            Library.SIZE.withName("shard_capacity"),
             Library.SIZE.withName("connectivity"),
             Library.SIZE.withName("values_per_key"),
             Library.PROGRESS);
@@ -3012,6 +3091,9 @@ public final class DenseIndex implements AutoCloseable {
     static final Verb LOAD_VRAM_BUFFER = new Verb("usearch_dense_load_vram_buffer", LOADING_VRAM);
     static final long LOAD_VRAM_SOURCE = LOAD_VRAM.at("source");
     static final long LOAD_VRAM_VRAM = LOAD_VRAM.at("vram");
+    static final VarHandle LOAD_VRAM_GPU_CLASS_CEILING = LOAD_VRAM.field("gpu_class_ceiling");
+    static final VarHandle LOAD_VRAM_SHARD_CAPACITY = LOAD_VRAM.field("shard_capacity");
+    static final VarHandle LOAD_VRAM_CONNECTIVITY = LOAD_VRAM.field("connectivity");
     static final VarHandle LOAD_VRAM_VALUES_PER_KEY = LOAD_VRAM.field("values_per_key");
     static final long LOAD_VRAM_PROGRESS = LOAD_VRAM.at("progress");
 
@@ -3020,7 +3102,9 @@ public final class DenseIndex implements AutoCloseable {
             MemoryLayout.structLayout(
                     Library.POINTER.withName("index"),
                     Library.POINTER.withName("outcome"),
-                    Library.BYTES_VIEW.withName("path")));
+                    Library.BYTES_VIEW.withName("path"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding()));
 
     static final long VIEW_RAM_PATH = VIEW_RAM.at("path");
 
@@ -3029,13 +3113,16 @@ public final class DenseIndex implements AutoCloseable {
             Library.padding(),
             Library.BYTES_VIEW.withName("path"),
             Library.placement("nvme"),
-            Library.POINTER.withName("ram"));
+            Library.ENUM.withName("cpu_class_ceiling"),
+            Library.padding(),
+            Library.SIZE.withName("key_table_limit"));
 
     static final Verb VIEW_NVME = new Verb("usearch_dense_view_nvme", SERVING_NVME);
     static final Verb LOAD_NVME = new Verb("usearch_dense_load_nvme", SERVING_NVME);
     static final long SERVE_NVME_PATH = VIEW_NVME.at("path");
     static final long SERVE_NVME_NVME = VIEW_NVME.at("nvme");
-    static final VarHandle SERVE_NVME_RAM = VIEW_NVME.field("ram");
+    static final VarHandle SERVE_NVME_CPU_CLASS_CEILING = VIEW_NVME.field("cpu_class_ceiling");
+    static final VarHandle SERVE_NVME_KEY_TABLE_LIMIT = VIEW_NVME.field("key_table_limit");
 
     static final Verb RESERVE =
             new Verb("usearch_dense_reserve", Library.opening(Library.padding(), Library.SIZE.withName("capacity")));
@@ -3165,6 +3252,9 @@ public final class DenseIndex implements AutoCloseable {
                     Library.POINTER.withName("ram"),
                     Library.POINTER.withName("vram"),
                     Library.POINTER.withName("nvme"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.ENUM.withName("gpu_class_ceiling"),
+                    Library.SIZE.withName("shard_capacity"),
                     Library.POINTER.withName("report"),
                     REFINE_OPTIONS,
                     ValueLayout.JAVA_LONG.withName("seed"),
@@ -3180,6 +3270,7 @@ public final class DenseIndex implements AutoCloseable {
     static final VarHandle RESHARD_RAM = RESHARD.field("ram");
     static final VarHandle RESHARD_VRAM = RESHARD.field("vram");
     static final VarHandle RESHARD_NVME = RESHARD.field("nvme");
+    static final VarHandle RESHARD_SHARD_CAPACITY = RESHARD.field("shard_capacity");
     static final VarHandle RESHARD_REPORT = RESHARD.field("report");
     static final VarHandle RESHARD_EXPANSION_FACTOR = RESHARD.field("refine", "expansion_factor");
     static final VarHandle RESHARD_MEMORY_LIMIT = RESHARD.field("refine", "memory_limit");

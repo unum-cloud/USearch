@@ -103,6 +103,10 @@ class nvme_parts_catalog {
     /** Where an entry lives among the parts: its part and its node there. */
     using shard_node_t = shard_node<node_id_t>;
 
+    /** The key table a view may hold in RAM, which every key lookup probes; its nodes pack into 32
+     *  bits beside their fingerprints whatever the parts' node IDs. */
+    using resident_keys_t = nvme_resident_keys<key_t, u32_t, atomic_ref_template_>;
+
     /** What a scan hands an aggregating predicate beside each key: the entry within its run. */
     using scan_payload_t = u32_t;
 
@@ -472,8 +476,52 @@ class nvme_parts_catalog {
     }
 
     /**
-     *  @brief The entries stored under every key of @p keys: one scan over every part's key column,
-     *      matched against an exact table of the batch.
+     *  @brief Files every part's keys into @p resident_keys, reserved for them first, through one
+     *      scan of every part's key column; a failure leaves it empty.
+     *
+     *  @par Statuses:
+     *  - @c out_of_memory_k A table could not be allocated.
+     *  - @c uninitialized_k @p executor holds no threads or pool workers.
+     *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
+     *  - @c config_mismatch_k A medium the queues cannot read.
+     *  - @c overflow_k A part holds more entries than 32-bit nodes reach, a staging region's byte
+     *    count overflows, or a read finds its queue full.
+     */
+    status_t hold_keys(resident_keys_t& resident_keys, executor_t& executor) const noexcept {
+        if constexpr (!std::same_as<node_id_t, u32_t>)
+            for (part_t const& part : parts_)
+                if (part.nodes > (std::numeric_limits<u32_t>::max)()) return status_code_t::overflow_k;
+        if (status_t const reserved = resident_keys.reserve(parts_); failed(reserved)) return reserved;
+        auto [call, call_status] = begin_scans_(executor);
+        status_t failure = call_status;
+        std::size_t tasks = 0;
+        for (part_t const& part : parts_) tasks += divide_round_up<std::size_t>(part.nodes, run_rows_(part));
+        auto scan_run = [&](std::size_t task, std::size_t thread, std::size_t) noexcept {
+            if (failed(atomic_ref<status_code_t>(failure.code).load(std::memory_order_relaxed))) return;
+            u32_t shard = 0;
+            while (task >= divide_round_up<std::size_t>(parts_[shard].nodes, run_rows_(parts_[shard])))
+                task -= divide_round_up<std::size_t>(parts_[shard].nodes, run_rows_(parts_[shard])), ++shard;
+            part_t const& part = parts_[shard];
+            std::size_t const first = task * run_rows_(part),
+                              rows = min_of<std::size_t>(run_rows_(part), part.nodes - first);
+            auto const [bytes, read_status] = read_(
+                executor, thread, shard, row_offset_(part, nvme_purpose_t::key_k, static_cast<node_id_t>(first)),
+                u64_t(rows) * part.key_row_bytes);
+            if (failed(read_status)) return keep_first_failure<atomic_ref>(failure, read_status);
+            for (std::size_t row = 0; row != rows; ++row)
+                resident_keys.insert(shard,
+                                     safegraphs_widened_key<key_t>(bytes + row * part.key_row_bytes, part.key_dtype),
+                                     static_cast<u32_t>(first + row));
+        };
+        if (succeeded(failure))
+            if (status_t const fanned = executor.for_tasks(tasks, scan_run); failed(fanned)) failure = fanned;
+        if (failed(failure)) resident_keys.reset();
+        return failure;
+    }
+
+    /**
+     *  @brief The entries stored under every key of @p keys, probed in the key table and confirmed
+     *      by one key read apiece.
      *
      *  @param[in] keys The keys to count, repeats and absent ones included.
      *  @param[out] entries The entries under each key, parallel to @p keys; zero means absent.
@@ -482,6 +530,7 @@ class nvme_parts_catalog {
      *  @par Statuses:
      *  - @c config_mismatch_k @p entries and @p keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k No part is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -492,9 +541,9 @@ class nvme_parts_catalog {
         if (parts_.empty()) return status_code_t::uninitialized_k;
         std::memset(entries.data(), 0, entries.size_bytes());
         if (keys.empty()) return status_code_t::success_k;
-        auto [call, call_status] = begin_scans_(executor);
+        auto [call, call_status] = begin_located_reads_(executor);
         if (failed(call_status)) return call_status;
-        return scan_keys_(keys, executor, [&](std::size_t, std::size_t position, shard_node_t) noexcept {
+        return lookup_keys_(keys, executor, [&](std::size_t, std::size_t position, shard_node_t) noexcept {
             atomic_ref<std::size_t>(entries[position]).store_add(1, std::memory_order_relaxed);
         });
     }
@@ -506,6 +555,7 @@ class nvme_parts_catalog {
      *  @par Statuses:
      *  - @c config_mismatch_k @p entries and @p keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k No part is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -519,8 +569,8 @@ class nvme_parts_catalog {
     }
 
     /**
-     *  @brief Up to @p wanted values of every key of @p keys, and every key's true total: one scan
-     *      of the key columns, then one value-row read per kept entry.
+     *  @brief Up to @p wanted values of every key of @p keys, and every key's true total: one
+     *      lookup as @ref count takes it, then one value-row read per kept entry.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted when
@@ -535,6 +585,7 @@ class nvme_parts_catalog {
      *  @par Statuses:
      *  - @c config_mismatch_k @p entries and @p keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k No part is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -547,7 +598,7 @@ class nvme_parts_catalog {
         if (parts_.empty()) return status_code_t::uninitialized_k;
         std::memset(entries.data(), 0, entries.size_bytes());
         if (keys.empty()) return status_code_t::success_k;
-        auto [call, call_status] = begin_scans_(executor);
+        auto [call, call_status] = begin_located_reads_(executor);
         if (failed(call_status)) return call_status;
 
         // The entries of every key, listed in part and node order, so the earliest come first.
@@ -557,7 +608,7 @@ class nvme_parts_catalog {
         if (failed(starts.resize(keys.size() + 1))) return status_code_t::out_of_memory_k;
         if (status_t const scanned = nvme_list_entries(keys, to_writable_span(starts), listed, executor,
                                                        [&](std::span<key_t const> scanned, auto&& on_hit) noexcept {
-                                                           return scan_keys_(scanned, executor, on_hit);
+                                                           return lookup_keys_(scanned, executor, on_hit);
                                                        });
             failed(scanned))
             return scanned;
@@ -647,7 +698,7 @@ class nvme_parts_catalog {
 
     /**
      *  @brief The earliest entry of every key of @p keys, in part then node order as @ref get
-     *      orders them, through one scan of the key columns.
+     *      orders them, through one lookup as @ref count takes it.
      *
      *  @param[in] keys The keys to locate, repeats and absent ones included.
      *  @param[out] locators The earliest entry under each key, parallel to @p keys; a key held
@@ -657,6 +708,7 @@ class nvme_parts_catalog {
      *  @par Statuses:
      *  - @c config_mismatch_k @p locators and @p keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k No part is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read overfills its queue's
@@ -667,11 +719,11 @@ class nvme_parts_catalog {
         if (locators.size() != keys.size()) return status_code_t::config_mismatch_k;
         if (parts_.empty()) return status_code_t::uninitialized_k;
         if (keys.empty()) return status_code_t::success_k;
-        auto [call, call_status] = begin_scans_(executor);
+        auto [call, call_status] = begin_located_reads_(executor);
         if (failed(call_status)) return call_status;
         return nvme_find_first<atomic_ref>(keys, locators, parts_, executor,
                                            [&](std::span<key_t const> scanned, auto&& on_hit) noexcept {
-                                               return scan_keys_(scanned, executor, on_hit);
+                                               return lookup_keys_(scanned, executor, on_hit);
                                            });
     }
 
@@ -818,10 +870,10 @@ class nvme_parts_catalog {
      *
      *  The plan draws and places on executor thread zero, the pool thread its queue answers,
      *  inside one call holding the media, and every verb of its source blocks until its round
-     *  lands. One scan of the key columns lists the entries of the shown and focus keys before the
-     *  plan, and one more counts each draw's ordinal after it. Scoring reads one round per
-     *  @ref connectivity nodes: the query's value, then a value and a key per node, so most keys a
-     *  later draw wants arrive with its distance.
+     *  lands. One key lookup lists the entries of the shown and focus keys before the plan, and one
+     *  more counts each draw's ordinal after it. Scoring reads one round per @ref connectivity
+     *  nodes: the query's value, then a value and a key per node, so most keys a later draw wants
+     *  arrive with its distance.
      *
      *  @param[in] inputs The shown points, their coordinates and the focus keys.
      *  @param[out] outputs The draws, as many as its keys hold.
@@ -841,6 +893,7 @@ class nvme_parts_catalog {
      *  - @c out_of_memory_k The arenas cannot hold the scratch.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c config_mismatch_k A medium the queues cannot read.
+     *  - @c unsupported_k Shown or focus keys, or draws, while no key table is held.
      *  - @c io_k A read came back short; the draws written stand, their later reads unscored.
      */
     template <typename make_metric_type_, typename query_of_type_, typename coordinates_type_ = no_fixed_coordinates_t,
@@ -873,7 +926,7 @@ class nvme_parts_catalog {
         return nvme_sample<key_t, node_id_t>(
             executor, media_, media_list_key_, parts_, width, scan_buffer_bytes_(), inputs, outputs.keys.size(), config,
             [&](std::span<key_t const> scanned, auto&& on_hit) noexcept {
-                return scan_keys_(scanned, executor, on_hit);
+                return lookup_keys_(scanned, executor, on_hit);
             },
             draw);
     }
@@ -1673,58 +1726,39 @@ class nvme_parts_catalog {
     }
 
     /**
-     *  @brief Scans every part's key column in runs, matching every key against an exact table of
-     *      @p keys, and calls @p on_hit with the thread that read it, the batch position and the
-     *      entry's locator for every match, repeats included.
+     *  @brief Every entry under every key of @p keys, repeats included, as
+     *      <tt>on_hit(thread, position, locator)</tt>, probed in the key table and confirmed by
+     *      one key read apiece.
      *
-     *  The table holds each distinct key's first batch position, the positions sharing it chained
-     *  behind, in thread zero's arena; runs are read one at a time per thread, inside a call
-     *  @c begin_scans_ began.
+     *  Runs inside a call that began located reads, its candidates in thread zero's arena.
+     *
+     *  @par Statuses:
+     *  - @c unsupported_k No key table is held.
+     *  - @c out_of_memory_k Thread zero's arena could not hold the candidates.
+     *  - @c io_k A key read came back short.
      */
     template <typename on_hit_type_>
-    status_t scan_keys_(std::span<key_t const> keys, executor_t& executor, on_hit_type_&& on_hit) const noexcept {
-        constexpr std::size_t empty_k = ~std::size_t {0};
-        std::size_t const slots_count = ceil2(max_of<std::size_t>(keys.size() * 2, 16)), mask = slots_count - 1;
+    status_t lookup_keys_(std::span<key_t const> keys, executor_t& executor, on_hit_type_&& on_hit) const noexcept {
+        if (!resident_keys_ || resident_keys_->empty()) return status_code_t::unsupported_k;
         scratch_allocator_t const scratch {executor.arena(0)};
-        growing_buffer<std::size_t, scratch_allocator_t> heads {scratch}, chains {scratch};
-        if (failed(heads.resize_uninitialized(slots_count)) || failed(chains.resize_uninitialized(keys.size())))
-            return status_code_t::out_of_memory_k;
-        for (std::size_t& head : heads) head = empty_k;
-        auto slot_of = [&](key_t const& key) noexcept {
-            std::size_t slot = mix_bits(std::hash<key_t> {}(key)) & mask;
-            while (heads[slot] != empty_k && !same_key_(keys[heads[slot]], key)) slot = (slot + 1) & mask;
-            return slot;
-        };
-        for (std::size_t position = 0; position != keys.size(); ++position) {
-            std::size_t const slot = slot_of(keys[position]);
-            if (heads[slot] == empty_k) heads[slot] = position, chains[position] = empty_k;
-            else chains[position] = chains[heads[slot]], chains[heads[slot]] = position;
-        }
-
-        std::size_t tasks = 0;
-        for (part_t const& part : parts_) tasks += divide_round_up<std::size_t>(part.nodes, run_rows_(part));
-        status_t failure = status_code_t::success_k;
-        auto scan_run = [&](std::size_t task, std::size_t thread, std::size_t) noexcept {
-            if (failed(atomic_ref<status_code_t>(failure.code).load(std::memory_order_relaxed))) return;
-            u32_t shard = 0;
-            while (task >= divide_round_up<std::size_t>(parts_[shard].nodes, run_rows_(parts_[shard])))
-                task -= divide_round_up<std::size_t>(parts_[shard].nodes, run_rows_(parts_[shard])), ++shard;
-            part_t const& part = parts_[shard];
-            std::size_t const first = task * run_rows_(part),
-                              rows = min_of<std::size_t>(run_rows_(part), part.nodes - first);
-            auto const [bytes, read_status] = read_(
-                executor, thread, shard, row_offset_(part, nvme_purpose_t::key_k, static_cast<node_id_t>(first)),
-                u64_t(rows) * part.key_row_bytes);
-            if (failed(read_status)) return keep_first_failure<atomic_ref>(failure, read_status);
-            for (std::size_t row = 0; row != rows; ++row) {
-                key_t const key = safegraphs_widened_key<key_t>(bytes + row * part.key_row_bytes, part.key_dtype);
-                std::size_t const slot = slot_of(key);
-                for (std::size_t position = heads[slot]; position != empty_k; position = chains[position])
-                    on_hit(thread, position, shard_node_t {shard, static_cast<node_id_t>(first + row)});
-            }
-        };
-        if (status_t const fanned = executor.for_tasks(tasks, scan_run); failed(fanned)) return fanned;
-        return failure;
+        growing_buffer<shard_node_t, scratch_allocator_t> candidates {scratch};
+        growing_buffer<std::size_t, scratch_allocator_t> positions {scratch};
+        bool refused = false;
+        for (std::size_t position = 0; position != keys.size(); ++position)
+            for (u32_t part = 0; part != parts_.size(); ++part)
+                resident_keys_->find_each(part, keys[position], [&](node_id_t node) noexcept {
+                    refused = refused || failed(candidates.push_back(shard_node_t {part, node})) ||
+                              failed(positions.push_back(position));
+                });
+        if (refused) return status_code_t::out_of_memory_k;
+        return nvme_read_located<atomic_ref>(
+            executor, media_, staging_bytes_(media_, parts_), to_span(candidates),
+            [&](std::size_t candidate) noexcept { return row_extent_(candidates[candidate], nvme_purpose_t::key_k); },
+            [&](std::size_t thread, std::size_t candidate, bytes_view_t row) noexcept {
+                shard_node_t const locator = candidates[candidate];
+                key_t const stored = safegraphs_widened_key<key_t>(row.data(), parts_[locator.shard].key_dtype);
+                if (same_key_(stored, keys[positions[candidate]])) on_hit(thread, positions[candidate], locator);
+            });
     }
 
 #pragma endregion Scans
@@ -1843,12 +1877,12 @@ class nvme_parts_catalog {
             else xyz[0] = xyz[1] = xyz[2] = 0;
         }
 
-        /** Counts, for every draw, its key's entries before it in @ref get order, in one scan. */
+        /** Counts, for every draw, its key's entries before it in @ref get order, in one lookup. */
         status_t ordinals_of(std::span<key_t const> keys, std::span<shard_node_t const> nodes,
                              std::span<std::size_t> ordinals) const noexcept {
             std::memset(ordinals.data(), 0, ordinals.size_bytes());
             if (keys.empty()) return *rows.failure;
-            status_t const scanned = catalog.scan_keys_(
+            status_t const scanned = catalog.lookup_keys_(
                 keys, executor, [&](std::size_t, std::size_t position, shard_node_t locator) noexcept {
                     if (locator < nodes[position])
                         atomic_ref<std::size_t>(ordinals[position]).store_add(1, std::memory_order_relaxed);
@@ -1992,10 +2026,10 @@ class nvme_parts_catalog {
 #pragma endregion Opening
 
     /** A catalog walking the parts @p parts locates on the media @p media, the list of
-     *  @p media_list_key, in part order. */
-    nvme_parts_catalog(std::span<medium_t const> media, media_list_key_t media_list_key,
-                       std::span<part_t const> parts) noexcept
-        : media_(media), media_list_key_(media_list_key), parts_(parts) {}
+     *  @p media_list_key, in part order, its key lookups probing @p resident_keys. */
+    nvme_parts_catalog(std::span<medium_t const> media, media_list_key_t media_list_key, std::span<part_t const> parts,
+                       resident_keys_t const* resident_keys) noexcept
+        : media_(media), media_list_key_(media_list_key), parts_(parts), resident_keys_(resident_keys) {}
 
   private:
 
@@ -2007,6 +2041,9 @@ class nvme_parts_catalog {
 
     /** Where every part keeps its columns and its row directories, parallel to @c media_. */
     std::span<part_t const> parts_;
+
+    /** The key table the key lookups probe; @c nullptr or an empty one refuses them. */
+    resident_keys_t const* resident_keys_;
 };
 
 /**

@@ -115,7 +115,7 @@ pub(crate) fn block_on<F: core::future::Future>(future: F) -> F::Output {
 
 /// One executor per test, since an executor runs one call at a time.
 pub(crate) fn executor() -> Executor {
-    Executor::for_ram(&[], None, 0).expect("the executor must spawn")
+    Executor::for_ram(&[], None, 0, 0).expect("the executor must spawn")
 }
 
 /// `count` consecutive keys from `first`.

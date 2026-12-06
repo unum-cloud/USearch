@@ -153,7 +153,7 @@ Expect["an unknown CPU class ceiling", ExecutorForNvme["CPUClassCeiling" -> "unr
 Expect["a lone monolith has no manifest to load writable",
     DenseLoadNvme[$checkpoint, "Executor" -> $drives][[1]], "unsupported"]
 Expect["an NVMe view counts through its key table", DenseCount[DenseIndexOn[
-    DenseViewNvme[$checkpoint, "Executor" -> $drives, "KeyTableDomains" -> {}], $drives], $uuid], 1]
+    DenseViewNvme[$checkpoint, "Executor" -> $drives, "KeyTableLimit" -> 2^62], $drives], $uuid], 1]
 Expect["a value cache also serves NVMe attention", Max[Abs[Flatten[
     DenseAttend[$nvme, $typed, $values, $local, "HeadCount" -> 2, "ScoreScale" -> 0.01]["Outputs"] - $oracle]]] < 0.00005,
     True]

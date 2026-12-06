@@ -283,6 +283,7 @@ export interface CompiledIndexConstructor {
     valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledIndex;
   initVram(
     dimensions: number,
@@ -292,49 +293,26 @@ export interface CompiledIndexConstructor {
     valuesPerKey: number | undefined,
     devices: number[] | undefined,
     gpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledIndex;
-  loadRam(
-    path: string,
-    executor: CompiledExecutor | undefined,
-    memoryDomains: number[] | undefined,
-    valuesPerKey: number | undefined,
-    cpuClassCeiling: string | undefined,
-  ): CompiledIndex;
-  loadVram(
-    path: string,
-    executor: CompiledExecutor | undefined,
-    devices: number[] | undefined,
-    valuesPerKey: number | undefined,
-    gpuClassCeiling: string | undefined,
-  ): CompiledIndex;
-  loadRamBuffer(
-    buffer: ArrayBufferView,
-    executor: CompiledExecutor | undefined,
-    memoryDomains: number[] | undefined,
-    valuesPerKey: number | undefined,
-    cpuClassCeiling: string | undefined,
-  ): CompiledIndex;
-  loadVramBuffer(
-    buffer: ArrayBufferView,
-    executor: CompiledExecutor | undefined,
-    devices: number[] | undefined,
-    valuesPerKey: number | undefined,
-    gpuClassCeiling: string | undefined,
-  ): CompiledIndex;
-  viewRam(path: string): CompiledIndex;
+  loadRam(path: string, ...load: CompiledLoad): CompiledIndex;
+  loadVram(path: string, ...load: CompiledLoad): CompiledIndex;
+  loadRamBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
+  loadVramBuffer(buffer: ArrayBufferView, ...load: CompiledLoad): CompiledIndex;
+  viewRam(path: string, cpuClassCeiling: string | undefined): CompiledIndex;
   viewNvme(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
     cpuClassCeiling: string | undefined,
-    keyTableDomains: number[] | undefined,
+    keyTableLimit: number | undefined,
   ): CompiledIndex;
   loadNvme(
     path: string,
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
     cpuClassCeiling: string | undefined,
-    keyTableDomains: number[] | undefined,
+    keyTableLimit: number | undefined,
   ): CompiledIndex;
   metadataRead(path: string, executor: CompiledExecutor | undefined): CompiledMetadata;
   metadataReadBuffer(buffer: ArrayBufferView, executor: CompiledExecutor | undefined): CompiledMetadata;
@@ -488,6 +466,7 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       valuesPerKey: number | undefined,
       memoryDomains: number[] | undefined,
       cpuClassCeiling: string | undefined,
+      shardCapacity: number | undefined,
     ]
   ): CompiledSequenceIndex;
   initVram(
@@ -499,12 +478,17 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       valuesPerKey: number | undefined,
       devices: number[] | undefined,
       gpuClassCeiling: string | undefined,
+      shardCapacity: number | undefined,
     ]
   ): CompiledSequenceIndex;
-  loadRam(...arguments_: [path: string, ...CompiledLoad]): CompiledSequenceIndex;
-  loadVram(...arguments_: [path: string, ...CompiledLoad]): CompiledSequenceIndex;
-  loadRamBuffer(...arguments_: [buffer: ArrayBufferView, ...CompiledLoad]): CompiledSequenceIndex;
-  loadVramBuffer(...arguments_: [buffer: ArrayBufferView, ...CompiledLoad]): CompiledSequenceIndex;
+  loadRam(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
+  loadVram(...arguments_: [path: string, ...CompiledLoad, sketchBytes: number | undefined]): CompiledSequenceIndex;
+  loadRamBuffer(
+    ...arguments_: [buffer: ArrayBufferView, ...CompiledLoad, sketchBytes: number | undefined]
+  ): CompiledSequenceIndex;
+  loadVramBuffer(
+    ...arguments_: [buffer: ArrayBufferView, ...CompiledLoad, sketchBytes: number | undefined]
+  ): CompiledSequenceIndex;
   viewRam(path: string, cpuClassCeiling: string | undefined): CompiledSequenceIndex;
   viewNvme(
     ...arguments_: [
@@ -512,16 +496,21 @@ export interface CompiledSequenceIndexConstructor extends CompiledBasicIndexCons
       executor: CompiledExecutor | undefined,
       paths: string[] | undefined,
       cpuClassCeiling: string | undefined,
+      keyTableLimit: number | undefined,
+      sketchBytes: number | undefined,
     ]
   ): CompiledSequenceIndex;
 }
 
-/** What every basic load takes last: executor, placement, key bound and class ceiling. */
+/** What every load takes after its source: executor, placement, key bound, class ceiling, the
+ *  entries per shard and the neighbors per node. */
 type CompiledLoad = [
   executor: CompiledExecutor | undefined,
   placement: number[] | undefined,
   valuesPerKey: number | undefined,
   classCeiling: string | undefined,
+  shardCapacity: number | undefined,
+  connectivity: number | undefined,
 ];
 
 /** The geometry and metric a shapes checkpoint froze. */
@@ -584,6 +573,7 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledShapesIndex;
   initVram(
     metric: string,
@@ -593,6 +583,7 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     valuesPerKey: number | undefined,
     devices: number[] | undefined,
     gpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledShapesIndex;
   loadRam(path: string, ...load: CompiledLoad): CompiledShapesIndex;
   loadVram(path: string, ...load: CompiledLoad): CompiledShapesIndex;
@@ -604,6 +595,7 @@ export interface CompiledShapesIndexConstructor extends CompiledBasicIndexConstr
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
     cpuClassCeiling: string | undefined,
+    keyTableLimit: number | undefined,
   ): CompiledShapesIndex;
 }
 
@@ -675,12 +667,14 @@ export interface CompiledGeospatialIndexConstructor extends CompiledBasicIndexCo
     valuesPerKey: number | undefined,
     memoryDomains: number[] | undefined,
     cpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledGeospatialIndex;
   initVram(
     connectivity: number | undefined,
     valuesPerKey: number | undefined,
     devices: number[] | undefined,
     gpuClassCeiling: string | undefined,
+    shardCapacity: number | undefined,
   ): CompiledGeospatialIndex;
   loadRam(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
   loadVram(path: string, ...load: CompiledLoad): CompiledGeospatialIndex;
@@ -692,6 +686,7 @@ export interface CompiledGeospatialIndexConstructor extends CompiledBasicIndexCo
     executor: CompiledExecutor | undefined,
     paths: string[] | undefined,
     cpuClassCeiling: string | undefined,
+    keyTableLimit: number | undefined,
   ): CompiledGeospatialIndex;
 }
 

@@ -340,26 +340,27 @@ struct specialized_index {
         }
     }
     static util::status_t view(void* index, std::string_view path, std::span<std::string_view const> paths,
-                               usearch_ram_options_t const* ram, usearch_executor_t executor) noexcept {
+                               std::size_t key_table_limit, usearch_executor_t executor) noexcept {
         if constexpr (viewed_k) {
             executor_t* const engines = executor ? std::get_if<executor_t>(&executor->residency) : nullptr;
-            if (ram && !engines) return util::status_code_t::invalid_argument_k;
-            if (util::status_t const viewed = of(index).view(path, paths); failed(viewed) || !ram) return viewed;
-            return of(index).hold_keys(util::forkunion_allocator_t {tables_domain(*ram)}, ram->memory_limit, *engines);
+            if (key_table_limit && !engines) return util::status_code_t::invalid_argument_k;
+            if (util::status_t const viewed = of(index).view(path, paths); failed(viewed) || !key_table_limit)
+                return viewed;
+            return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor)}, key_table_limit,
+                                       *engines);
         }
         else return util::status_code_t::unsupported_k;
     }
-    static util::status_t load_nvme(void* index, std::string_view path, usearch_ram_options_t const* ram,
+    static util::status_t load_nvme(void* index, std::string_view path, std::size_t key_table_limit,
                                     usearch_executor_t executor) noexcept
         requires is_nvme_index<index_type_>
     {
         executor_t* const engines = executor ? std::get_if<executor_t>(&executor->residency) : nullptr;
-        if (ram && !engines) return util::status_code_t::invalid_argument_k;
-        if (util::status_t const loaded = of(index).load(path); failed(loaded) || !ram) return loaded;
-        return of(index).hold_keys(util::forkunion_allocator_t {tables_domain(*ram)}, ram->memory_limit, *engines);
+        if (key_table_limit && !engines) return util::status_code_t::invalid_argument_k;
+        if (util::status_t const loaded = of(index).load(path); failed(loaded) || !key_table_limit) return loaded;
+        return of(index).hold_keys(util::forkunion_allocator_t {memory_domain_of(executor)}, key_table_limit, *engines);
     }
-    static util::status_t load_nvme(void*, std::string_view, usearch_ram_options_t const*,
-                                    usearch_executor_t) noexcept {
+    static util::status_t load_nvme(void*, std::string_view, std::size_t, usearch_executor_t) noexcept {
         return util::status_code_t::unsupported_k;
     }
 
@@ -464,13 +465,11 @@ struct specialized_index {
     }
 
     /** What a reshard refuses of @p options: another residency's placement, which names nothing the
-     *  handles hold, or named domains, devices or drives, which would place shards anew, or a
-     *  memory limit, which a reshard cannot honour; a class ceiling the glue resolved passes. */
+     *  handles hold, or named domains, devices or drives, which would place shards anew. */
     static util::status_t refuses_placements(reshard_options_t options) noexcept {
         if constexpr (is_ram_index<index_type_>) {
             if (options.vram || options.nvme) return util::status_code_t::config_mismatch_k;
-            if (options.ram && (options.ram->memory_domains_count || options.ram->memory_limit))
-                return util::status_code_t::unsupported_k;
+            if (options.ram && options.ram->memory_domains_count) return util::status_code_t::unsupported_k;
         }
         else if constexpr (is_nvme_index<index_type_>) {
             if (options.ram || options.vram) return util::status_code_t::config_mismatch_k;
@@ -488,9 +487,8 @@ struct specialized_index {
     static dense::reshard_config_t reshard_config_of(reshard_options_t options) noexcept {
         dense::reshard_config_t config;
         config.refine = refine_config_of(options.refine);
-        if constexpr (is_ram_index<index_type_>) config.shard_capacity = options.ram ? options.ram->shard_capacity : 0;
-        else if constexpr (is_vram_index<index_type_>)
-            config.shard_capacity = options.vram ? options.vram->shard_capacity : 0;
+        if constexpr (is_ram_index<index_type_> || is_vram_index<index_type_>)
+            config.shard_capacity = options.shard_capacity;
         config.seed = options.seed;
         return config;
     }

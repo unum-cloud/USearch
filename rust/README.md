@@ -49,7 +49,7 @@ let keys = [Key::from(42u64), Key::from(43u64)];
 let slab: [f32; 8] = [0.2, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.2];
 index.insert(&keys, &rows(&slab, 4)?)?;
 
-let executor = Executor::for_ram(&[], None, 0)?;
+let executor = Executor::for_ram(&[], None, 0, 0)?;
 let mut arena = Arena::new_in(&executor)?;
 let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
 let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;   // on an executor, into its arena
@@ -135,19 +135,20 @@ One executor serves any number of indexes, and its residency must match the one 
 There is a constructor per residency, each taking only what its own hardware has, and the placement lists are the ones the indexes were built with, which keeps compute and memory domains in agreement.
 
 ```rust
-let threads = Executor::for_ram(&[], None, 8)?;                        // eight workers, where zero takes 7/8 of the cores
-let domains = Executor::for_ram(&[0, 1], None, 0)?;                    // threads interleaved across two NUMA nodes
-let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0)?; // waiters and atomics no newer than Haswell
-let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None)?;       // one submission ring apiece
-let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring))?; // io_uring or refused
-let streams = Executor::for_vram(&[0, 1], None, 0)?;                   // one stream per device, scratch grown as asked
-let local = Executor::default();                                       // owns nothing, runs on the calling thread
+let threads = Executor::for_ram(&[], None, 8, 0)?;                        // eight workers, where zero takes 7/8 of the cores
+let domains = Executor::for_ram(&[0, 1], None, 0, 0)?;                    // threads interleaved across two NUMA nodes
+let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0, 0)?; // waiters and atomics no newer than Haswell
+let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None, &[], 0)?;  // one submission ring apiece
+let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring), &[], 0)?; // io_uring or refused
+let streams = Executor::for_vram(&[0, 1], None, 0)?;                      // one stream per device, scratch grown as asked
+let local = Executor::default();                                          // owns nothing, runs on the calling thread
 
-threads.drain(Mood::Spinning)?;                                        // waits out the holding call, then keeps spinning
+threads.drain(Mood::Spinning)?;                                           // waits out the holding call, then keeps spinning
 ```
 
 `for_ram` and `for_nvme` take a thread count, where zero derives one.
-`for_nvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
+`for_nvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and the memory domains its threads sit on, where empty takes the devices' domain.
+Each takes a `scratch_limit`, past which a call on one thread reports `Status::OutOfMemory`, where zero takes 1 GiB.
 `for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
 `for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, instead: a stream becomes the executor's, which destroys it when dropped, and a queue is retained.
 It stays `unsafe`, since every stream must be live on its device.
@@ -181,7 +182,7 @@ for &key in index.search(&query, 10, &mut found)?.query(0)?.keys {
 
 let (mut executors, mut arenas) = (Vec::new(), Vec::new());          // one executor and one arena per submitted call
 for _ in &shards {
-    executors.push(Executor::for_ram(&[], None, 8)?);
+    executors.push(Executor::for_ram(&[], None, 8, 0)?);
 }
 for executor in &executors {
     arenas.push(Arena::new_in(executor)?);
@@ -244,13 +245,13 @@ let in_ram = DenseIndex::init_ram(&options, &[0, 1])?;               // one grap
 let in_vram = DenseIndex::init_vram(&options, &[0, 1, 2, 3])?;       // sharded, never replicated
 let on_nvme = DenseIndex::view_nvme(DenseViewNvmeConfig {
     paths: &[Path::new("/mnt/nvme0")],                               // striped across the drives named
-    key_table_domains: Some(&[0]),                                   // keys resolved through RAM on node 0
+    key_table_limit: 1 << 30,                                        // keys resolved through RAM by the executor
     ..DenseViewNvmeConfig::from("index.safegraphs")
 })?;
 ```
 
 An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `Status::ReadOnly`.
-Without `key_table_domains`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `Status::Unsupported`.
+With a zero `key_table_limit`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `Status::Unsupported`.
 `load_nvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith fails with `Status::Unsupported`.
 Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
 

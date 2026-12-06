@@ -14,7 +14,7 @@
 //! let index = DenseIndex::init_ram(&options, &[])?;
 //! index.reserve(1_000_000)?; // Optional capacity hint; inserts grow on demand
 //!
-//! let executor = Executor::for_ram(&[], None, 0)?;
+//! let executor = Executor::for_ram(&[], None, 0, 0)?;
 //! let mut arena = Arena::new_in(&executor)?;
 //! let slab = vec![0.0f32; 768];
 //! index.on(&executor).insert([Key::from(42u64)], &rows(&slab, 768)?)?;
@@ -80,8 +80,8 @@ pub use shapes_index::{
 pub use types::{
     Admission, Arena, ArenaDescription, ArrowArray, ArrowColumn, ArrowDeviceArray, ArrowExport, ArrowRows, ArrowSchema,
     Blocking, CPUClass, Deferred, Deferring, Distance, Element, Error, Executor, GPUClass, GPUVendor, HostAccess, Key,
-    Matches, Mood, NVMeClass, On, Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency, Result,
-    Scalar, Status, Tape, TapeEntries, TapeOffset, Traversal, capabilities_available, capabilities_compiled,
+    Matches, Mood, NVMeClass, On, Phase, PhaseProgress, Predicate, PredicateCost, Progress, QueryMatches, Residency,
+    Result, Scalar, Status, Tape, TapeEntries, TapeOffset, Traversal, capabilities_available, capabilities_compiled,
     dense_dtypes_compiled, geospatial_relations_compiled, keys_from_arrow, rows, sequence_metrics_compiled,
     shapes_dtypes_compiled, shapes_metrics_compiled, version,
 };

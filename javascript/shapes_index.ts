@@ -91,6 +91,8 @@ export interface ShapesOptions {
   cpuClassCeiling?: string;
   /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
   gpuClassCeiling?: string;
+  /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
+  shardCapacity?: number;
 }
 
 /** Optional settings of a load from a path or a buffer. */
@@ -103,6 +105,10 @@ export interface ShapesLoadConfig {
   valuesPerKey?: number;
   /** The newest CPU or GPU class dispatch may pick, by canonical name; absent means no ceiling. */
   classCeiling?: string;
+  /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's; absent keeps the checkpoint's. */
+  connectivity?: number;
 }
 
 /** Optional settings of a view from NVMe drives. */
@@ -113,6 +119,9 @@ export interface ShapesViewNvmeConfig {
   paths?: string[];
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
+  /** Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample` and
+   *  a cursor's start keys read; absent or zero holds none. */
+  keyTableLimit?: number;
 }
 
 /** The geometry and metric a checkpoint froze. */
@@ -747,6 +756,7 @@ export class ShapesIndex implements Disposable {
         options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -767,6 +777,7 @@ export class ShapesIndex implements Disposable {
         options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -781,6 +792,8 @@ export class ShapesIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -795,6 +808,8 @@ export class ShapesIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -809,6 +824,8 @@ export class ShapesIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -823,6 +840,8 @@ export class ShapesIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -836,7 +855,13 @@ export class ShapesIndex implements Disposable {
   static viewNvme(path: string, config: ShapesViewNvmeConfig = {}): ShapesIndex {
     return new ShapesIndex(
       indexSeal,
-      compiled.CompiledShapesIndex.viewNvme(path, config.executor, config.paths, config.cpuClassCeiling),
+      compiled.CompiledShapesIndex.viewNvme(
+        path,
+        config.executor,
+        config.paths,
+        config.cpuClassCeiling,
+        config.keyTableLimit,
+      ),
     );
   }
 

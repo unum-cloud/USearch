@@ -591,13 +591,6 @@ const usearch_ram_options_t = extern struct {
     memory_domains: ?[*]const i32 = null,
     /// Entries in `memory_domains`; zero derives.
     memory_domains_count: usize = 0,
-    /// Entries one shard holds before the index opens another shard generation; zero derives.
-    shard_capacity: usize = 0,
-    /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
-    /// machine lacks narrows rather than refuses; zero means no ceiling.
-    cpu_class_ceiling: usearch_cpu_class_t = 0,
-    /// Bytes an NVMe view's key tables may take on each named domain; zero sets no ceiling.
-    memory_limit: usize = 0,
 
     pub fn of(memory_domains: []const i32) usearch_ram_options_t {
         return .{ .memory_domains = memory_domains.ptr, .memory_domains_count = memory_domains.len };
@@ -611,11 +604,6 @@ const usearch_vram_options_t = extern struct {
     devices: ?[*]const i32 = null,
     /// Entries in `devices`; zero derives.
     devices_count: usize = 0,
-    /// Entries one shard holds before the index opens another shard generation; zero derives.
-    shard_capacity: usize = 0,
-    /// The newest class dispatch may pick, capped below the best class every named device loads; a
-    /// ceiling no named device loads is refused as unsupported; zero means no ceiling.
-    gpu_class_ceiling: usearch_gpu_class_t = 0,
 
     pub fn of(devices: []const i32) usearch_vram_options_t {
         return .{ .devices = devices.ptr, .devices_count = devices.len };
@@ -628,9 +616,6 @@ const usearch_nvme_options_t = extern struct {
     paths: ?[*]const BytesView = null,
     /// Entries in `paths`; zero derives.
     paths_count: usize = 0,
-    /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
-    /// machine lacks narrows rather than refuses; zero means no ceiling.
-    cpu_class_ceiling: usearch_cpu_class_t = 0,
 
     pub fn of(paths: []const BytesView) usearch_nvme_options_t {
         return .{ .paths = paths.ptr, .paths_count = paths.len };
@@ -892,6 +877,7 @@ const usearch_executor_for_ram_t = extern struct {
     executor: *?*anyopaque,
     outcome: *Outcome,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
     threads: usize,
     scratch_limit: usize = 0,
 };
@@ -900,6 +886,7 @@ const usearch_executor_for_vram_t = extern struct {
     executor: *?*anyopaque,
     outcome: *Outcome,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: usearch_gpu_class_t = 0,
     streams: ?[*]const ?*anyopaque,
     scratch_limit: usize,
 };
@@ -909,6 +896,7 @@ const usearch_executor_for_nvme_t = extern struct {
     outcome: *Outcome,
     nvme: usearch_nvme_options_t,
     ram: usearch_ram_options_t = .{},
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
     threads: usize,
     nvme_class: NVMeClass = .unknown,
     scratch_limit: usize = 0,
@@ -981,6 +969,8 @@ pub const ExecutorForNvmeConfig = struct {
     /// The I/O engine every ring submits through, opened exactly or refused; `.unknown` tries
     /// io_uring, then AIO, then blocking reads.
     nvme_class: NVMeClass = .unknown,
+    /// The memory domains the threads and their scratch sit on; empty takes the devices' domain.
+    memory_domains: []const i32 = &.{},
     /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
     scratch_limit: usize = 0,
     /// Where the call's final outcome, its static message included, is copied; null copies nothing.
@@ -1029,11 +1019,9 @@ pub const Executor = struct {
         var arguments: usearch_executor_for_nvme_t = .{
             .executor = &handle,
             .outcome = &outcome,
-            .nvme = .{
-                .paths = config.paths.ptr,
-                .paths_count = config.paths.len,
-                .cpu_class_ceiling = config.cpu_class_ceiling,
-            },
+            .nvme = .of(config.paths),
+            .ram = .of(config.memory_domains),
+            .cpu_class_ceiling = config.cpu_class_ceiling,
             .threads = config.threads,
             .nvme_class = config.nvme_class,
             .scratch_limit = config.scratch_limit,

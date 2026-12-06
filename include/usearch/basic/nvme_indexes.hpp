@@ -82,7 +82,7 @@ class nvme_indexes {
 
     nvme_indexes() = delete;
     explicit nvme_indexes(forkunion_allocator_t allocator) noexcept
-        : media_(allocator), parts_(allocator), allocator_(allocator) {}
+        : media_(allocator), parts_(allocator), allocator_(allocator), resident_keys_(allocator) {}
     nvme_indexes(nvme_indexes&&) noexcept = default;
     nvme_indexes& operator=(nvme_indexes&&) noexcept = default;
     nvme_indexes(nvme_indexes const&) = delete;
@@ -131,12 +131,36 @@ class nvme_indexes {
                   executor_t& executor) noexcept {
         media_.clear();
         parts_.clear();
+        resident_keys_.reset();
         auto const [identity, identity_status] = media_identity_from_entropy();
         if (failed(identity_status)) return identity_status;
         media_identity_ = identity;
         status_t const viewed = view_(path, paths, metric, executor);
         if (failed(viewed)) media_.clear(), parts_.clear();
         return viewed;
+    }
+
+    /**
+     *  @brief Builds the key table in @p allocator 's domain within @p memory_limit bytes, zero
+     *      setting no ceiling, scanning every part's key column once.
+     *
+     *  Without a key table, the key lookups of @ref count, @ref contains, @ref get, a cursor's
+     *  start keys and @ref sample refuse with @c unsupported_k rather than scan every key. With
+     *  one, each looked-up key probes it and confirms every candidate with one key read.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
+     *  - @c out_of_memory_k The key table passes @p memory_limit or cannot be allocated; the view
+     *    then holds none.
+     *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
+     *  - @c config_mismatch_k A medium the queues cannot read.
+     */
+    status_t hold_keys(forkunion_allocator_t allocator, std::size_t memory_limit, executor_t& executor) noexcept {
+        resident_keys_ = resident_keys_t {allocator};
+        if (parts_.empty()) return status_code_t::uninitialized_k;
+        if (memory_limit && resident_keys_t::memory_usage_for(to_span(parts_)) > memory_limit)
+            return status_code_t::out_of_memory_k;
+        return catalog_().hold_keys(resident_keys_, executor);
     }
 
     /** Shards in the view, one per part of the checkpoint, so a monolith views as one shard. */
@@ -154,9 +178,11 @@ class nvme_indexes {
     /** Neighbor IDs of the widest neighbors row across every part. */
     std::size_t connectivity() const noexcept { return catalog_().connectivity(); }
 
-    /** Bytes the index occupies: the catalog and the row directories, a few bits a row. */
+    /** Bytes the index occupies: the catalog, the row directories, a few bits a row, and any key
+     *  table. */
     std::size_t memory_usage() const noexcept {
-        std::size_t bytes = sizeof(nvme_indexes) + media_.memory_usage() + parts_.memory_usage();
+        std::size_t bytes = sizeof(nvme_indexes) + media_.memory_usage() + parts_.memory_usage() +
+                            resident_keys_.memory_usage();
         for (part_t const& part : parts_) bytes += part.value_starts.size_bytes() + part.neighbor_starts.size_bytes();
         return bytes;
     }
@@ -219,6 +245,7 @@ class nvme_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k @p entries and @p keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -234,6 +261,7 @@ class nvme_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k The entries and the keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k Nothing is viewed, or the executor holds no threads or pool workers.
      *  - @c contended_k Another call holds the executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -250,6 +278,7 @@ class nvme_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k The entries and the keys differ in length, or a medium the queues
      *    cannot read.
+     *  - @c unsupported_k No key table is held.
      *  - @c uninitialized_k Nothing is viewed, or the executor holds no threads or pool workers.
      *  - @c contended_k Another call holds the executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows, or a read finds its queue
@@ -298,6 +327,7 @@ class nvme_indexes {
      *  - @c out_of_memory_k The arenas cannot hold the scratch.
      *  - @c contended_k Another call holds the executor, or its pool is running another dispatch.
      *  - @c config_mismatch_k A medium the queues cannot read.
+     *  - @c unsupported_k Shown or focus keys, or draws, while no key table is held.
      *  - @c io_k A read came back short.
      */
     template <typename... arguments_type_>
@@ -307,11 +337,12 @@ class nvme_indexes {
 
   private:
     using part_t = typename catalog_t::part_t;
+    using resident_keys_t = typename catalog_t::resident_keys_t;
     using scratch_allocator_t = arena_allocator<byte_t, forkunion_allocator_t>;
 
     /** The catalog over this index's media and parts, for one call. */
     catalog_t catalog_() const noexcept {
-        return catalog_t {to_span(media_), media_list_key_t {media_identity_, 0}, to_span(parts_)};
+        return catalog_t {to_span(media_), media_list_key_t {media_identity_, 0}, to_span(parts_), &resident_keys_};
     }
 
     /** Opens the SafeGraphs part at @p path once: its header, read through a blocking read of the
@@ -442,6 +473,9 @@ class nvme_indexes {
 
     /** The host allocator behind the catalog, the directories and the paths a view resolves. */
     forkunion_allocator_t allocator_;
+
+    /** The key table @ref hold_keys builds; empty until then. */
+    resident_keys_t resident_keys_;
 };
 
 /** A reader's walk over the entries of one @c nvme_indexes or @c nvme_index, in the order

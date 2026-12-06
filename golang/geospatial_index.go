@@ -130,6 +130,9 @@ type GeospatialOptions struct {
 	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains or devices; zero derives it.
+	ShardCapacity uint
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
@@ -209,6 +212,12 @@ type GeospatialLoadRamConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
+	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
 	// is unbounded.
 	ValuesPerKey uint
@@ -230,6 +239,11 @@ type GeospatialLoadVramConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
@@ -248,6 +262,11 @@ type GeospatialLoadRamBufferConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the bytes placed and stops wherever it says to.
@@ -267,6 +286,11 @@ type GeospatialLoadVramBufferConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as GeospatialLoadRamConfig takes it.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the bytes placed and stops wherever it says to.
@@ -392,6 +416,9 @@ type GeospatialViewNvmeConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// KeyTableLimit is the bytes of a key table held on the executor's memory domain, which Count,
+	// Get, Sample and cursors from start keys read; zero holds none.
+	KeyTableLimit uint
 }
 
 // GeospatialRefineConfig holds the optional settings of Refine. A zero value derives every
@@ -490,11 +517,13 @@ func GeospatialInitRam(options GeospatialOptions, memoryDomains []int32) (*Geosp
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_init_ram_t](&call)
 	*arguments = C.usearch_geospatial_init_ram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		ram:            call.ram(memoryDomains, options.CPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		ram:               call.ram(memoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_geospatial_init_ram(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -506,11 +535,13 @@ func GeospatialInitVram(options GeospatialOptions, devices []int32) (*Geospatial
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_init_vram_t](&call)
 	*arguments = C.usearch_geospatial_init_vram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		vram:           call.vram(devices, options.GPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		vram:              call.vram(devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_geospatial_init_vram(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -527,13 +558,16 @@ func GeospatialLoadRam(path string, config *GeospatialLoadRamConfig) (*Geospatia
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_load_ram_t](&call)
 	*arguments = C.usearch_geospatial_load_ram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_ram(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -550,13 +584,16 @@ func GeospatialLoadVram(path string, config *GeospatialLoadVramConfig) (*Geospat
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_load_vram_t](&call)
 	*arguments = C.usearch_geospatial_load_vram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_vram(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -573,13 +610,16 @@ func GeospatialLoadRamBuffer(buffer []byte, config *GeospatialLoadRamBufferConfi
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_load_ram_buffer_t](&call)
 	*arguments = C.usearch_geospatial_load_ram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_ram_buffer(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -596,13 +636,16 @@ func GeospatialLoadVramBuffer(buffer []byte, config *GeospatialLoadVramBufferCon
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_load_vram_buffer_t](&call)
 	*arguments = C.usearch_geospatial_load_vram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_geospatial_load_vram_buffer(arguments)
 	return geospatialIndexOf(block(&call, nil))
@@ -633,11 +676,13 @@ func GeospatialViewNvme(path string, config *GeospatialViewNvmeConfig) (*Geospat
 	var call callWithResult[C.usearch_geospatial_index_t]
 	arguments := open[C.usearch_geospatial_view_nvme_t](&call)
 	*arguments = C.usearch_geospatial_view_nvme_t{
-		index:    call.result,
-		executor: executor,
-		outcome:  call.outcome(),
-		path:     call.text(path),
-		nvme:     call.nvme(options.Paths, options.CPUClassCeiling),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		nvme:              call.nvme(options.Paths),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		key_table_limit:   C.size_t(options.KeyTableLimit),
 	}
 	C.usearch_geospatial_view_nvme(arguments)
 	return geospatialIndexOf(block(&call, nil))

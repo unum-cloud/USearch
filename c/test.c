@@ -840,7 +840,7 @@ void test_reshard(size_t const dimensions) {
                                                         .quantization = usearch_scalar_bf16_k,
                                                         .dimensions = dimensions,
                                                         .connectivity = 16,
-                                                        .ram = {.shard_capacity = quarter}});
+                                                        .shard_capacity = quarter});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     // The bounded index takes every entry, one generation of shards per quarter.
     usearch_dense_reserve(
@@ -891,18 +891,18 @@ void test_reshard(size_t const dimensions) {
     plan_stop_t stop = {0, 0, 0};
     do {
         usearch_phase_progress_t progress = {0};
-        usearch_dense_reshard(
-            &(usearch_dense_reshard_t) {.sources_count = 1,
-                                        .sources = &index,
-                                        .targets_count = 1,
-                                        .targets = &index,
-                                        .executor = executor,
-                                        .outcome = &outcome,
-                                        .ram = &(usearch_ram_options_t) {.shard_capacity = rows_count / 2},
-                                        .report = &report,
-                                        .progress = {cancel_past_stop, &stop},
-                                        .plan = &plan,
-                                        .phase = &progress});
+        usearch_dense_reshard(&(usearch_dense_reshard_t) {.sources_count = 1,
+                                                          .sources = &index,
+                                                          .targets_count = 1,
+                                                          .targets = &index,
+                                                          .executor = executor,
+                                                          .outcome = &outcome,
+                                                          .ram = &(usearch_ram_options_t) {0},
+                                                          .shard_capacity = rows_count / 2,
+                                                          .report = &report,
+                                                          .progress = {cancel_past_stop, &stop},
+                                                          .plan = &plan,
+                                                          .phase = &progress});
         bool const cancelled = outcome.status == usearch_status_cancelled_k;
         if (!expect_at(cancelled || !outcome.message, __FILE__, __LINE__, outcome.message)) return;
         expect_at(plan != NULL && progress.phase != usearch_phase_none_k, __FILE__, __LINE__,
@@ -938,24 +938,22 @@ void test_reshard(size_t const dimensions) {
 
     // A class ceiling resolving to the handle's own variant passes, and one resolving to another
     // is refused; a monoversioned build compiles no class under the serial floor.
-    usearch_dense_reshard(
-        &(usearch_dense_reshard_t) {.sources_count = 1,
-                                    .sources = &index,
-                                    .targets_count = 1,
-                                    .targets = &index,
-                                    .executor = executor,
-                                    .outcome = &outcome,
-                                    .ram = &(usearch_ram_options_t) {.cpu_class_ceiling = description.cpu_class}});
+    usearch_dense_reshard(&(usearch_dense_reshard_t) {.sources_count = 1,
+                                                      .sources = &index,
+                                                      .targets_count = 1,
+                                                      .targets = &index,
+                                                      .executor = executor,
+                                                      .outcome = &outcome,
+                                                      .cpu_class_ceiling = description.cpu_class});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     if (description.cpu_class != usearch_cpu_class_serial_k) {
-        usearch_dense_reshard(&(usearch_dense_reshard_t) {
-            .sources_count = 1,
-            .sources = &index,
-            .targets_count = 1,
-            .targets = &index,
-            .executor = executor,
-            .outcome = &outcome,
-            .ram = &(usearch_ram_options_t) {.cpu_class_ceiling = usearch_cpu_class_serial_k}});
+        usearch_dense_reshard(&(usearch_dense_reshard_t) {.sources_count = 1,
+                                                          .sources = &index,
+                                                          .targets_count = 1,
+                                                          .targets = &index,
+                                                          .executor = executor,
+                                                          .outcome = &outcome,
+                                                          .cpu_class_ceiling = usearch_cpu_class_serial_k});
         usearch_status_t const refused = description.cpu_class == usearch_cpu_class_monoversioned_k
                                              ? usearch_status_unsupported_k
                                              : usearch_status_config_mismatch_k;
@@ -2625,9 +2623,27 @@ void test_sequence_saves_and_loads_a_file(void) {
     usearch_executor_t storage = NULL;
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 1});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    usearch_sequence_index_t viewed = NULL;
+    usearch_sequence_index_t keyless = NULL;
     usearch_sequence_view_nvme(&(
-        usearch_sequence_view_nvme_t) {.index = &viewed, .executor = storage, .outcome = &outcome, .path = path_view});
+        usearch_sequence_view_nvme_t) {.index = &keyless, .executor = storage, .outcome = &outcome, .path = path_view});
+    if (outcome.status != usearch_status_unsupported_k) {
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_sequence_key_stats_t keyless_stats = {0};
+        usearch_sequence_count(&(usearch_sequence_count_t) {.index = keyless,
+                                                            .executor = storage,
+                                                            .outcome = &outcome,
+                                                            .key = key_of(1),
+                                                            .key_stats = &keyless_stats});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to count");
+    }
+    usearch_sequence_free(keyless);
+    usearch_sequence_index_t viewed = NULL;
+    usearch_sequence_view_nvme(&(usearch_sequence_view_nvme_t) {.index = &viewed,
+                                                                .executor = storage,
+                                                                .outcome = &outcome,
+                                                                .path = path_view,
+                                                                .key_table_limit = SIZE_MAX});
     if (outcome.status != usearch_status_unsupported_k) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         usearch_matches_view_t viewed_matches = {0};
@@ -2892,7 +2908,7 @@ void test_sequence_shards(void) {
     usearch_sequence_init_ram(&(usearch_sequence_init_ram_t) {.index = &index,
                                                               .outcome = &outcome,
                                                               .metric = usearch_sequence_metric_protein_alignment_k,
-                                                              .ram = {.shard_capacity = shard_capacity}});
+                                                              .shard_capacity = shard_capacity});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_sequence_insert(&(usearch_sequence_insert_t) {.index = index,
                                                           .executor = executor,
@@ -3312,8 +3328,11 @@ void test_shapes_saves_and_loads_a_file(void) {
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 1});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_shapes_index_t viewed = NULL;
-    usearch_shapes_view_nvme(
-        &(usearch_shapes_view_nvme_t) {.index = &viewed, .executor = storage, .outcome = &outcome, .path = path_view});
+    usearch_shapes_view_nvme(&(usearch_shapes_view_nvme_t) {.index = &viewed,
+                                                            .executor = storage,
+                                                            .outcome = &outcome,
+                                                            .path = path_view,
+                                                            .key_table_limit = SIZE_MAX});
     if (outcome.status != usearch_status_unsupported_k) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         usearch_matches_view_t viewed_matches = {0};
@@ -3646,7 +3665,8 @@ void test_geospatial_saves_and_loads_a_file(void) {
                                                                     .executor = storage,
                                                                     .outcome = &outcome,
                                                                     .path = path_view,
-                                                                    .terrain = terrain});
+                                                                    .terrain = terrain,
+                                                                    .key_table_limit = SIZE_MAX});
     if (outcome.status != usearch_status_unsupported_k) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         usearch_matches_view_t matches = {0};
@@ -4722,12 +4742,11 @@ char const* test_nvme_view(size_t const dimensions) {
     usearch_dense_index_t view = NULL;
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 2});
     if (outcome.status == usearch_status_success_k)
-        usearch_dense_view_nvme(
-            &(usearch_dense_view_nvme_t) {.index = &view,
-                                          .executor = storage,
-                                          .outcome = &outcome,
-                                          .path = path_view,
-                                          .ram = &(usearch_ram_options_t) {.memory_limit = (size_t)1 << 20}});
+        usearch_dense_view_nvme(&(usearch_dense_view_nvme_t) {.index = &view,
+                                                              .executor = storage,
+                                                              .outcome = &outcome,
+                                                              .path = path_view,
+                                                              .key_table_limit = (size_t)1 << 20});
     // An implementation without an NVMe residency says so, and has no view to hold to the contract.
     if (outcome.status == usearch_status_unsupported_k) {
         expect_(usearch_executor_free(storage) == usearch_status_success_k);
@@ -4943,7 +4962,7 @@ char const* test_nvme_load(size_t const dimensions) {
                                                         .quantization = usearch_scalar_bf16_k,
                                                         .dimensions = dimensions,
                                                         .connectivity = 16,
-                                                        .ram = {.shard_capacity = rows_count / 2}});
+                                                        .shard_capacity = rows_count / 2});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
         expect_(usearch_executor_free(storage) == usearch_status_success_k);
         return NULL;
@@ -5234,7 +5253,7 @@ char const* test_nvme_view_narrow_keys(void) {
                                                               .executor = storage,
                                                               .outcome = &outcome,
                                                               .path = path_view,
-                                                              .ram = &(usearch_ram_options_t) {0}});
+                                                              .key_table_limit = SIZE_MAX});
     if (outcome.status == usearch_status_unsupported_k) {
         expect_(usearch_executor_free(storage) == usearch_status_success_k);
         remove(path);
@@ -5799,7 +5818,7 @@ static usearch_status_t ceiling_picks(usearch_cpu_class_t ceiling, usearch_cpu_c
                                                         .metric = usearch_dense_metric_angular_k,
                                                         .quantization = usearch_scalar_bf16_k,
                                                         .dimensions = 8,
-                                                        .ram = {.cpu_class_ceiling = ceiling}});
+                                                        .cpu_class_ceiling = ceiling});
     if (outcome.status != usearch_status_success_k) return outcome.status;
     usearch_dense_index_description_t description = {0};
     usearch_dense_describe(
@@ -5837,7 +5856,7 @@ void test_ceilings_and_fill(void) {
                                                         .metric = usearch_dense_metric_angular_k,
                                                         .quantization = usearch_scalar_bf16_k,
                                                         .dimensions = 8,
-                                                        .ram = {.cpu_class_ceiling = ceiling}});
+                                                        .cpu_class_ceiling = ceiling});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_dense_reserve(&(usearch_dense_reserve_t) {.index = index, .outcome = &outcome, .capacity = 2});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;

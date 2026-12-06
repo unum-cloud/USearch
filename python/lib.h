@@ -228,16 +228,19 @@ extern PyTypeObject SequenceMetadataType;
 extern PyTypeObject SequenceIndexDescriptionType;
 extern PyTypeObject SequenceRefinePlanType;
 extern PyTypeObject SequenceReshardPlanType;
+extern PyTypeObject SequenceCursorType;
 extern PyTypeObject ShapesIndexType;
 extern PyTypeObject ShapesMetadataType;
 extern PyTypeObject ShapesIndexDescriptionType;
 extern PyTypeObject ShapesRefinePlanType;
 extern PyTypeObject ShapesReshardPlanType;
+extern PyTypeObject ShapesCursorType;
 extern PyTypeObject GeospatialIndexType;
 extern PyTypeObject GeospatialMetadataType;
 extern PyTypeObject GeospatialIndexDescriptionType;
 extern PyTypeObject GeospatialRefinePlanType;
 extern PyTypeObject GeospatialReshardPlanType;
+extern PyTypeObject GeospatialCursorType;
 
 /** The layouts of the struct sequences, which `lib.c` readies through their own initializer. */
 extern PyStructSequence_Desc usearch_py_match_desc;
@@ -338,6 +341,17 @@ typedef struct usearch_py_receiver_t {
     usearch_completion_t completion;
 } usearch_py_receiver_t;
 
+/** An index or cursor bound to the executor its verbs run on; its type picks how they complete. */
+typedef struct On {
+    PyObject ob_base;
+
+    /** The index or cursor the verbs address, held. */
+    PyObject* index;
+
+    /** The @c Executor the calls run on, held. */
+    PyObject* executor;
+} On;
+
 /** The verbs the receivers over one index type offer, which @c On and @c DeferredOn look up by the
  *  type of the index they hold, so one receiver type serves every modality. */
 typedef struct usearch_py_receiver_verbs_t {
@@ -354,7 +368,9 @@ typedef struct usearch_py_receiver_verbs_t {
 } usearch_py_receiver_verbs_t;
 
 extern usearch_py_receiver_verbs_t const usearch_py_dense_receiver_verbs, usearch_py_dense_cursor_receiver_verbs,
-    usearch_py_sequence_receiver_verbs, usearch_py_shapes_receiver_verbs, usearch_py_geospatial_receiver_verbs;
+    usearch_py_sequence_receiver_verbs, usearch_py_sequence_cursor_receiver_verbs, usearch_py_shapes_receiver_verbs,
+    usearch_py_shapes_cursor_receiver_verbs, usearch_py_geospatial_receiver_verbs,
+    usearch_py_geospatial_cursor_receiver_verbs;
 
 /**
  *  @brief Reads what @p self names: an index runs on the calling thread, an @c On or a @c DeferredOn on its executor.
@@ -659,6 +675,30 @@ typedef struct RefineReport {
     PyObject ob_base;
     usearch_refine_report_t report;
 } RefineReport;
+
+/** The draws one @c sample call of any modality wrote into an arena, the slot of its outputs. */
+typedef struct Sample {
+    PyObject ob_base;
+    PyObject* arena;
+    uint64_t generation;
+    usearch_keys_view_t keys;
+    size_t const* entry_ordinals;
+    usearch_matches_view_t parents;
+    usearch_rows_view_t coordinates;
+    size_t written;
+} Sample;
+
+/**
+ *  @brief Gathers the optional keys @p object names into @p keys, as @c sample reads its shown and
+ *      focus keys; None or NULL leaves them empty.
+ *  @return 0 on success, -1 with an exception set otherwise.
+ */
+int usearch_py_optional_keys_from_object(PyObject* object, size_t* count, usearch_py_keys_t* keys);
+
+/** A new @c DenseBatch over the @p written entries a cursor step of any modality wrote into
+ *  @p arena under @p generation, NULL @p links meaning keys alone; NULL with an exception set. */
+PyObject* usearch_py_batch_new(PyObject* arena, uint64_t generation, usearch_keys_view_t const* keys,
+                               usearch_keys_tape_view_t const* links, size_t written);
 
 /** A new @c DenseReachability of @p reachability, or NULL with an exception set. */
 PyObject* usearch_py_reachability_to_object(usearch_reachability_t const* reachability);

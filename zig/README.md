@@ -201,12 +201,12 @@ var on_device = try usearch.DenseIndex.initVram(.{ .dimensions = 768 }, &.{ 0, 1
 var on_disk = try usearch.DenseIndex.viewNvme("index.safegraphs.json", .{
     .executor = nvme_executor,
     .paths = &.{.of("/mnt/nvme0")},
-    .key_table_domains = &.{0},
+    .key_table_limit = 1 << 30,
 });
 ```
 
 An NVMe index is never initialized, only viewed in place, and it is read-only, so every mutating verb on it fails with `Error.ReadOnly`.
-`key_table_domains` holds a key table in RAM beside the view; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Error.Unsupported`.
+A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Error.Unsupported`.
 `loadNvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Error.Unsupported`.
 
 ## Serialization

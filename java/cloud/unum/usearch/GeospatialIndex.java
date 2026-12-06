@@ -317,6 +317,7 @@ public final class GeospatialIndex implements AutoCloseable {
         private @Nullable GeospatialTerrain terrain = null;
         private long connectivity = 0;
         private long valuesPerKey = 0;
+        private long shardCapacity = 0;
         private @Nullable CPUClass cpuClassCeiling = null;
         private @Nullable GPUClass gpuClassCeiling = null;
 
@@ -338,6 +339,12 @@ public final class GeospatialIndex implements AutoCloseable {
         /** The upper bound on entries sharing one key, like a camera's frames; zero is unbounded. */
         public GeospatialOptions valuesPerKey(long valuesPerKey) {
             this.valuesPerKey = valuesPerKey;
+            return this;
+        }
+
+        /** The entries one shard may hold before another opens; zero holds 2^32 - 2. */
+        public GeospatialOptions shardCapacity(long shardCapacity) {
+            this.shardCapacity = shardCapacity;
             return this;
         }
 
@@ -1147,7 +1154,11 @@ public final class GeospatialIndex implements AutoCloseable {
     public static GeospatialIndex initRam(GeospatialOptions options, int[] memoryDomains) {
         return create(INIT_RAM, null, options.terrain, call -> {
             options.fill(call);
-            call.ram(call.arguments, INIT_RAM.at("ram"), memoryDomains, options.cpuClassCeiling);
+            call.ram(call.arguments, INIT_RAM.at("ram"), memoryDomains);
+            if (options.cpuClassCeiling != null) {
+                call.enumeration(INIT_RAM.field("cpu_class_ceiling"), options.cpuClassCeiling.code());
+            }
+            call.size(INIT_RAM.field("shard_capacity"), options.shardCapacity);
         });
     }
 
@@ -1159,13 +1170,19 @@ public final class GeospatialIndex implements AutoCloseable {
     public static GeospatialIndex initVram(GeospatialOptions options, int[] devices) {
         return create(INIT_VRAM, null, options.terrain, call -> {
             options.fill(call);
-            call.vram(call.arguments, INIT_VRAM.at("vram"), devices, options.gpuClassCeiling);
+            call.vram(call.arguments, INIT_VRAM.at("vram"), devices);
+            if (options.gpuClassCeiling != null) {
+                call.enumeration(INIT_VRAM.field("gpu_class_ceiling"), options.gpuClassCeiling.code());
+            }
+            call.size(INIT_VRAM.field("shard_capacity"), options.shardCapacity);
         });
     }
 
     /**
      * Copies a checkpoint into a new, mutable index in host memory. Calls {@code usearch_geospatial_load_ram}.
      *
+     * @param shardCapacity the entries one shard may hold before another opens; zero holds 2^32 - 2.
+     * @param connectivity the neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
      * @throws USearchException MALFORMED on a checkpoint that ends early, and IO when it cannot be read.
      */
     public static GeospatialIndex loadRam(
@@ -1173,13 +1190,15 @@ public final class GeospatialIndex implements AutoCloseable {
             @Nullable Executor executor,
             int[] memoryDomains,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable GeospatialTerrain terrain,
             @Nullable Progress progress) {
         return create(
                 LOAD_RAM,
                 executor,
                 terrain,
-                call -> loading(call, true, memoryDomains, valuesPerKey, terrain, progress)
+                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, terrain, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -1189,13 +1208,15 @@ public final class GeospatialIndex implements AutoCloseable {
             @Nullable Executor executor,
             int[] memoryDomains,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable GeospatialTerrain terrain,
             @Nullable Progress progress) {
         return create(
                 LOAD_RAM_BUFFER,
                 executor,
                 terrain,
-                call -> loading(call, true, memoryDomains, valuesPerKey, terrain, progress)
+                call -> loading(call, true, memoryDomains, valuesPerKey, shardCapacity, connectivity, terrain, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -1205,13 +1226,15 @@ public final class GeospatialIndex implements AutoCloseable {
             @Nullable Executor executor,
             int[] devices,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable GeospatialTerrain terrain,
             @Nullable Progress progress) {
         return create(
                 LOAD_VRAM,
                 executor,
                 terrain,
-                call -> loading(call, false, devices, valuesPerKey, terrain, progress)
+                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, terrain, progress)
                         .path(LOAD_SOURCE, path));
     }
 
@@ -1221,13 +1244,15 @@ public final class GeospatialIndex implements AutoCloseable {
             @Nullable Executor executor,
             int[] devices,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable GeospatialTerrain terrain,
             @Nullable Progress progress) {
         return create(
                 LOAD_VRAM_BUFFER,
                 executor,
                 terrain,
-                call -> loading(call, false, devices, valuesPerKey, terrain, progress)
+                call -> loading(call, false, devices, valuesPerKey, shardCapacity, connectivity, terrain, progress)
                         .bytes(LOAD_SOURCE, buffer));
     }
 
@@ -1250,17 +1275,24 @@ public final class GeospatialIndex implements AutoCloseable {
      *
      * @param paths devices or directories to serve the parts from; an empty list serves each where its
      *     manifest points.
+     * @param keyTableLimit bytes of a key table held on the executor's memory domain, which counts,
+     *     reads, samples and a cursor's start keys need; zero holds none.
      */
     public static GeospatialIndex viewNvme(
             String path,
             @Nullable Executor executor,
             String[] paths,
             @Nullable CPUClass cpuClassCeiling,
-            @Nullable GeospatialTerrain terrain) {
+            @Nullable GeospatialTerrain terrain,
+            long keyTableLimit) {
         return create(VIEW_NVME, executor, terrain, call -> {
             call.path(VIEW_NVME.at("path"), path);
-            call.nvme(call.arguments, VIEW_NVME.at("nvme"), paths, cpuClassCeiling);
+            call.nvme(call.arguments, VIEW_NVME.at("nvme"), paths);
+            if (cpuClassCeiling != null) {
+                call.enumeration(VIEW_NVME.field("cpu_class_ceiling"), cpuClassCeiling.code());
+            }
             GeospatialTerrain.fill(call, VIEW_NVME.at("terrain"), terrain);
+            call.size(VIEW_NVME.field("key_table_limit"), keyTableLimit);
         });
     }
 
@@ -1421,13 +1453,17 @@ public final class GeospatialIndex implements AutoCloseable {
             boolean ram,
             int[] placement,
             long valuesPerKey,
+            long shardCapacity,
+            long connectivity,
             @Nullable GeospatialTerrain terrain,
             @Nullable Progress progress) {
         if (ram) {
-            call.ram(call.arguments, LOAD_RAM.at("ram"), placement, null);
+            call.ram(call.arguments, LOAD_RAM.at("ram"), placement);
         } else {
-            call.vram(call.arguments, LOAD_VRAM.at("vram"), placement, null);
+            call.vram(call.arguments, LOAD_VRAM.at("vram"), placement);
         }
+        call.size((ram ? LOAD_RAM : LOAD_VRAM).field("shard_capacity"), shardCapacity);
+        call.size((ram ? LOAD_RAM : LOAD_VRAM).field("connectivity"), connectivity);
         call.size(ram ? LOAD_RAM_VALUES_PER_KEY : LOAD_VRAM_VALUES_PER_KEY, valuesPerKey);
         GeospatialTerrain.fill(call, ram ? LOAD_RAM.at("terrain") : LOAD_VRAM.at("terrain"), terrain);
         call.progress(ram ? LOAD_RAM.at("progress") : LOAD_VRAM.at("progress"), progress);
@@ -1513,33 +1549,58 @@ public final class GeospatialIndex implements AutoCloseable {
             Library.SIZE.withName("connectivity"),
             Library.SIZE.withName("values_per_key"));
 
-    /** {@code usearch_geospatial_init_ram_t} or its VRAM twin, whose placement field is named {@code placement}. */
-    private static StructLayout initializing(String placement) {
-        return BasicCalls.followedBy(INIT_SHARED, Library.placement(placement));
-    }
-
-    private static final Verb INIT_RAM = new Verb("usearch_geospatial_init_ram", initializing("ram"));
-    private static final Verb INIT_VRAM = new Verb("usearch_geospatial_init_vram", initializing("vram"));
+    private static final Verb INIT_RAM = new Verb(
+            "usearch_geospatial_init_ram",
+            BasicCalls.followedBy(
+                    INIT_SHARED,
+                    Library.placement("ram"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding(),
+                    Library.SIZE.withName("shard_capacity"),
+                    Library.SIZE.withName("memory_limit")));
+    private static final Verb INIT_VRAM = new Verb(
+            "usearch_geospatial_init_vram",
+            BasicCalls.followedBy(
+                    INIT_SHARED,
+                    Library.placement("vram"),
+                    Library.ENUM.withName("gpu_class_ceiling"),
+                    Library.padding(),
+                    Library.SIZE.withName("shard_capacity")));
     private static final long INIT_TERRAIN = INIT_RAM.at("terrain");
     private static final VarHandle INIT_CONNECTIVITY = Library.field(INIT_SHARED, "connectivity");
     private static final VarHandle INIT_VALUES_PER_KEY = Library.field(INIT_SHARED, "values_per_key");
 
-    /** {@code usearch_geospatial_load_ram_t}, its VRAM twin, and their buffer twins, reading {@code source}. */
-    private static StructLayout loadingLayout(String placement) {
-        return Library.opening(
-                Library.padding(),
-                Library.BYTES_VIEW.withName("source"),
-                Library.placement(placement),
-                Library.SIZE.withName("connectivity"),
-                Library.SIZE.withName("values_per_key"),
-                TERRAIN.withName("terrain"),
-                Library.PROGRESS);
-    }
+    /** {@code usearch_geospatial_load_ram_t} and its buffer twin, reading {@code source}. */
+    private static final StructLayout LOADING_RAM = Library.opening(
+            Library.padding(),
+            Library.BYTES_VIEW.withName("source"),
+            Library.placement("ram"),
+            Library.ENUM.withName("cpu_class_ceiling"),
+            Library.padding(),
+            Library.SIZE.withName("shard_capacity"),
+            Library.SIZE.withName("memory_limit"),
+            Library.SIZE.withName("connectivity"),
+            Library.SIZE.withName("values_per_key"),
+            TERRAIN.withName("terrain"),
+            Library.PROGRESS);
 
-    private static final Verb LOAD_RAM = new Verb("usearch_geospatial_load_ram", loadingLayout("ram"));
-    private static final Verb LOAD_RAM_BUFFER = new Verb("usearch_geospatial_load_ram_buffer", loadingLayout("ram"));
-    private static final Verb LOAD_VRAM = new Verb("usearch_geospatial_load_vram", loadingLayout("vram"));
-    private static final Verb LOAD_VRAM_BUFFER = new Verb("usearch_geospatial_load_vram_buffer", loadingLayout("vram"));
+    /** {@code usearch_geospatial_load_vram_t} and its buffer twin, reading {@code source}. */
+    private static final StructLayout LOADING_VRAM = Library.opening(
+            Library.padding(),
+            Library.BYTES_VIEW.withName("source"),
+            Library.placement("vram"),
+            Library.ENUM.withName("gpu_class_ceiling"),
+            Library.padding(),
+            Library.SIZE.withName("shard_capacity"),
+            Library.SIZE.withName("connectivity"),
+            Library.SIZE.withName("values_per_key"),
+            TERRAIN.withName("terrain"),
+            Library.PROGRESS);
+
+    private static final Verb LOAD_RAM = new Verb("usearch_geospatial_load_ram", LOADING_RAM);
+    private static final Verb LOAD_RAM_BUFFER = new Verb("usearch_geospatial_load_ram_buffer", LOADING_RAM);
+    private static final Verb LOAD_VRAM = new Verb("usearch_geospatial_load_vram", LOADING_VRAM);
+    private static final Verb LOAD_VRAM_BUFFER = new Verb("usearch_geospatial_load_vram_buffer", LOADING_VRAM);
     private static final long LOAD_SOURCE = LOAD_RAM.at("source");
     private static final VarHandle LOAD_RAM_VALUES_PER_KEY = LOAD_RAM.field("values_per_key");
     private static final VarHandle LOAD_VRAM_VALUES_PER_KEY = LOAD_VRAM.field("values_per_key");
@@ -1551,7 +1612,8 @@ public final class GeospatialIndex implements AutoCloseable {
                     Library.POINTER.withName("outcome"),
                     Library.BYTES_VIEW.withName("path"),
                     TERRAIN.withName("terrain"),
-                    Library.placement("ram")));
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding()));
 
     private static final Verb VIEW_NVME = new Verb(
             "usearch_geospatial_view_nvme",
@@ -1559,7 +1621,10 @@ public final class GeospatialIndex implements AutoCloseable {
                     Library.padding(),
                     Library.BYTES_VIEW.withName("path"),
                     Library.placement("nvme"),
-                    TERRAIN.withName("terrain")));
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding(),
+                    TERRAIN.withName("terrain"),
+                    Library.SIZE.withName("key_table_limit")));
 
     private static final Verb RESERVE = new Verb(
             "usearch_geospatial_reserve", Library.opening(Library.padding(), Library.SIZE.withName("entries")));

@@ -113,7 +113,7 @@ var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMeClass.LINUX_URI
 threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
 ```
 
-`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `NvmeOptions` carry the `cpu_class_ceiling` its threads dispatch under.
+`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
 
 One call holds an executor at a time, while index handles stay freely concurrent, so threads that genuinely overlap take one executor apiece.
 A second call finding the executor held finishes at once with `Status.CONTENDED`, and nothing queues.
@@ -199,11 +199,11 @@ var domains = [Int32(0), Int32(1)]
 var in_ram = DenseIndex.init_ram(library, options, RamOptions.on(domains))  # one graph per socket
 var devices = [Int32(0), Int32(1), Int32(2), Int32(3)]
 var in_vram = DenseIndex.init_vram(library, options, VramOptions.on(devices))  # sharded, never replicated
-var on_nvme = DenseIndex.view_nvme(Executor.for_nvme(library), "index.safegraphs", key_table=RamOptions.on(domains))
+var on_nvme = DenseIndex.view_nvme(Executor.for_nvme(library), "index.safegraphs", key_table_limit=1 << 30)
 ```
 
 An NVMe view serves a checkpoint in place, and external-memory graphs are never modified in place.
-`key_table` holds a key table in RAM beside the view; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
+A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
 `load_nvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Status.UNSUPPORTED`.
 
 ## Serialization
@@ -368,9 +368,7 @@ var parts = List[DenseIndex]()
 parts.append(index^)
 parts.append(shard^)
 _ = dense_reshard(executor, parts, Span(parts)[0:1])  # gathers the shard into the index, leaving it empty
-var placement = RamOptions()
-placement.shard_capacity = c_size_t(10_000_000)
-_ = dense_reshard(executor, Span(parts)[0:1], Span(parts)[0:1], DenseReshardConfig(ram=placement))
+_ = dense_reshard(executor, Span(parts)[0:1], Span(parts)[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
 ```
 
 `dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` resumes it as a refine plan does, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.

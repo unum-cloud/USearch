@@ -14,7 +14,7 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::int32_t` - the ordinals a placement names
 
-#include <span> // `std::span` - the listing a placement resolves against
+#include <span>    // `std::span` - the listing a placement resolves against
 #include <utility> // `std::to_underlying` - a class's bit in a mask
 
 #include <numkong/capabilities.h>     // `nk_capability_t` - the compute masks a class lowers to
@@ -728,7 +728,8 @@ struct gpu_placement_t {
  *      @p table, whose classes @p loaded holds as the loader answered at listing.
  *
  *  An index spans one vendor, since its shards merge through peer copies, and runs the best class
- *  all its devices load, never above the ceiling, as a CPU executor runs what all its cores share.
+ *  all its devices load, never above @p gpu_class_ceiling, as a CPU executor runs the class its
+ *  cores all share.
  *
  *  @par Statuses:
  *  - @c invalid_argument_k The ceiling is a value no class takes.
@@ -738,9 +739,10 @@ struct gpu_placement_t {
  */
 inline util::expected<gpu_placement_t> resolve_placement(std::span<util::gpu_device_t const> table,
                                                          std::span<gpu_class_mask_t const> loaded,
-                                                         usearch_vram_options_t const& vram) noexcept {
+                                                         usearch_vram_options_t const& vram,
+                                                         usearch_gpu_class_t gpu_class_ceiling) noexcept {
     static constexpr std::int32_t device_zero_k[] {0};
-    if (vram.gpu_class_ceiling != usearch_gpu_class_unknown_k && !listed(gpu_classes_k, vram.gpu_class_ceiling))
+    if (gpu_class_ceiling != usearch_gpu_class_unknown_k && !listed(gpu_classes_k, gpu_class_ceiling))
         return {{}, {util::status_code_t::invalid_argument_k, "No GPU class has that value"}};
     gpu_placement_t placement;
     placement.table = table, placement.loaded = ~gpu_class_mask_t {0};
@@ -756,7 +758,7 @@ inline util::expected<gpu_placement_t> resolve_placement(std::span<util::gpu_dev
             return {{}, {util::status_code_t::config_mismatch_k, "The devices must share one vendor"}};
         placement.vendor = vendor, placement.loaded &= loaded[position];
     }
-    placement.gpu_class = pick_gpu_class(placement.vendor, placement.loaded, vram.gpu_class_ceiling);
+    placement.gpu_class = pick_gpu_class(placement.vendor, placement.loaded, gpu_class_ceiling);
     if (placement.gpu_class == gpu_class_t::unknown_k)
         return {{}, {util::status_code_t::unsupported_k, "No carried GPU class fits the devices"}};
     return {placement, util::status_code_t::success_k};

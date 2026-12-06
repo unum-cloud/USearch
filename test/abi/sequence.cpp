@@ -136,7 +136,11 @@ static void test_sequence_metric_spellings() {
 
 /** One metric of one cell, as the file's docblock describes. */
 static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t geometry, util::u64_t seed) {
-    session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
+    // A view holds a key table, so its key verbs probe it rather than refuse.
+    settings_t cell_settings = settings_of(session_settings(), cell);
+    if (cell.residency == usearch_residency_nvme_k)
+        cell_settings.nvme_ram.value = (std::numeric_limits<std::size_t>::max)();
+    session_t session = open_session(cell_settings, cell.cpu_class);
     if (!expect_true(bool(session))) return;
     bool const aligned = geometry.metadata.metric == usearch_sequence_metric_protein_alignment_k;
     handle<sequence_verbs_t> index = open_index<sequence_verbs_t>(session, geometry, cell.shards);
@@ -331,7 +335,8 @@ static void test_sequence_metric_repeated_field(sweep_cell_t const& cell, sequen
     st::vector<std::int32_t> placement;
     usearch_sequence_index_t copy = nullptr;
     sequence_verbs_t::load_ram_buffer(&copy, session.executor_for(usearch_residency_ram_k), bytes_view(repeated),
-                                      session.ram_options(0, placement), geometry, &outcome);
+                                      session.ram_options(0, placement), session.cpu_class_ceiling,
+                                      session.shard_capacity, geometry, &outcome);
     expect_status(outcome, usearch_status_malformed_k);
     expect_true(copy == nullptr);
 }

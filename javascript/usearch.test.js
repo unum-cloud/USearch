@@ -947,7 +947,7 @@ test("Serialization", async (t) => {
 
   await t.test("viewNvme resolves keys only through its key table", () => {
     const drives = Executor.forNvme({ threads: 1 });
-    const keyed = DenseIndex.viewNvme(indexPath, { executor: drives, keyTableDomains: [] });
+    const keyed = DenseIndex.viewNvme(indexPath, { executor: drives, keyTableLimit: Number.MAX_SAFE_INTEGER });
     assert.equal(keyed.on(drives).count(42n), 1);
     const keyless = DenseIndex.viewNvme(indexPath, { executor: drives });
     assert.throws(() => keyless.on(drives).count(42n), { code: Status.Unsupported });

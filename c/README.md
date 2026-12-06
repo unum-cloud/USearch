@@ -272,7 +272,7 @@ An index lives in RAM, VRAM or on NVMe, and every lifecycle verb names its actio
 The options name where an index lives, never who walks it.
 `usearch_ram_options_t` names NUMA nodes, one shard per node, so a dual-socket box gets two graphs whose walks stay local; payload blocks claim huge pages where a pool is provisioned.
 `usearch_vram_options_t` names device ordinals, one shard per device and never a replica, so an index outgrowing them fails rather than paging to the host.
-Both take a `shard_capacity`, the entries one shard may hold, zero meaning the 32-bit ID space: an insertion past it opens another generation of shards on the same nodes or devices, and only the newest generation takes insertions.
+Every RAM and VRAM init or load takes a `shard_capacity` beside them, the entries one shard may hold, zero meaning the 32-bit ID space: an insertion past it opens another generation of shards on the same nodes or devices, and only the newest generation takes insertions.
 `usearch_nvme_options_t` names paths: a filesystem path selects a kernel I/O engine, a transport identifier like `trtype:PCIe traddr:0000:5e:00.0` selects SPDK in a `-D USEARCH_WITH_LINUX_SPDK=1` build, and a FUSE mount over a bucket reads as an ordinary path.
 
 Memory follows residency: an index keeps its payload where its lifecycle verb put it, an executor keeps its scratch next to its threads or devices, and an arena lives where the executor that created it computes.
@@ -612,7 +612,7 @@ The two lists cover every layout change:
 - Gathering then cutting names several sources and several empty targets, none of them a source.
   Every other source gathers into the first with no round, and the first is then cut as one source would be.
 - Recutting names one handle as its only source and target.
-  On RAM its shards pack largest first, each into the first shard with room under `ram->shard_capacity`, so many small shard generations pack into as few shards as fit, and the shard a bin keeps stays resident with its IDs.
+  On RAM its shards pack largest first, each into the first shard with room under `shard_capacity`, so many small shard generations pack into as few shards as fit, and the shard a bin keeps stays resident with its IDs.
 
 No walk links a moved entry in: each target's round heals what arrived as an island into the root's component without a distance and re-stitches the neighborhoods it shares with the entries already there, so any number of sources costs one round per target.
 Every handle is checked and held before the first entry moves, so a refusal moves nothing, and every handle stays the caller's: a source the targets do not name ends empty and live, for `usearch_dense_free` to free.
@@ -644,7 +644,7 @@ A reshard refuses before anything moves, in every family:
 - `usearch_status_invalid_argument_k`: no sources or no targets, a `NULL` list or slot, a handle named twice within one list, a `plan` without an executor, a live plan opened with another executor, or a finish of a `NULL` plan.
 - `usearch_status_read_only_k`: an NVMe view.
 - `usearch_status_config_mismatch_k`: a handle unlike the first source in residency, scalar, class, metric or geometry, a target that is neither a source nor empty, a source cut into targets that include it, a placement of another residency than the handles', or a class ceiling resolving to another variant than the handles'.
-- `usearch_status_unsupported_k`: named memory domains, devices or paths, which would place shards anew; on RAM a shard past `ram->shard_capacity`, which would have to be cut first; on VRAM any `vram->shard_capacity`, which its moves cannot honour.
+- `usearch_status_unsupported_k`: named memory domains, devices or paths, which would place shards anew; on RAM a shard past `shard_capacity`, which would have to be cut first; on VRAM any `shard_capacity`, which its moves cannot honour.
 - `usearch_status_contended_k`: an insertion in flight on a handle named, or on VRAM a save of one.
 
 Sequences, shapes and geospatial indexes reshard through `usearch_<modality>_reshard` with the same lists and refusals, but without placements: a handle of one shard has nothing to recut, so one handle as its only source and target answers `usearch_status_unsupported_k`.
@@ -755,8 +755,8 @@ usearch_dense_health(&(usearch_dense_health_t) {
 ```
 
 `usearch_capabilities_compiled` and `usearch_capabilities_available` name the SIMD and GPU capabilities the library was built with and the machine offers, and `description.cpu_class` or `description.gpu_class` names the class an index dispatched to, which `usearch_cpu_class_name` and `usearch_gpu_class_name` spell.
-`cpu_class_ceiling` in `usearch_ram_options_t` and `usearch_nvme_options_t` caps that pick: dispatch takes the newest compiled class whose capabilities fit both the ceiling and what the CPU runs, so a class the CPU lacks narrows the pick rather than refusing it.
-`gpu_class_ceiling` in `usearch_vram_options_t` caps the best class every named device loads, and a ceiling no named device loads answers `usearch_status_unsupported_k`.
+`cpu_class_ceiling` on every RAM and NVMe call that creates an index or an executor caps that pick: dispatch takes the newest compiled class whose capabilities fit both the ceiling and what the CPU runs, so a class the CPU lacks narrows the pick rather than refusing it.
+`gpu_class_ceiling` on every VRAM call that creates one caps the best class every named device loads, and a ceiling no named device loads answers `usearch_status_unsupported_k`.
 `usearch_version` reports the linked library's version, which may differ from the `USEARCH_VERSION_MAJOR` family of macros the caller compiled against.
 
 ## Sequence Indexes

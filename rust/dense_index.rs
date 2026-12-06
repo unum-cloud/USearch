@@ -61,6 +61,9 @@ pub struct usearch_dense_init_ram_t {
     pub connectivity: usize,
     pub values_per_key: usize,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
 }
 
 #[repr(C)]
@@ -73,6 +76,8 @@ pub struct usearch_dense_init_vram_t {
     pub connectivity: usize,
     pub values_per_key: usize,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
 }
 
 #[repr(C)]
@@ -83,6 +88,9 @@ pub struct usearch_dense_load_ram_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
     pub connectivity: usize,
     pub values_per_key: usize,
     pub progress: usearch_progress_t,
@@ -96,6 +104,8 @@ pub struct usearch_dense_load_vram_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
     pub connectivity: usize,
     pub values_per_key: usize,
     pub progress: usearch_progress_t,
@@ -109,6 +119,9 @@ pub struct usearch_dense_load_ram_buffer_t {
     pub completion: usearch_completion_t,
     pub buffer: usearch_bytes_view_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
     pub connectivity: usize,
     pub values_per_key: usize,
     pub progress: usearch_progress_t,
@@ -122,6 +135,8 @@ pub struct usearch_dense_load_vram_buffer_t {
     pub completion: usearch_completion_t,
     pub buffer: usearch_bytes_view_t,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
     pub connectivity: usize,
     pub values_per_key: usize,
     pub progress: usearch_progress_t,
@@ -132,6 +147,7 @@ pub struct usearch_dense_view_ram_t {
     pub index: *mut usearch_dense_index_t,
     pub outcome: *mut usearch_outcome_t,
     pub path: usearch_bytes_view_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
 }
 
 #[repr(C)]
@@ -142,7 +158,8 @@ pub struct usearch_dense_view_nvme_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub nvme: usearch_nvme_options_t,
-    pub ram: *const usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub key_table_limit: usize,
 }
 
 #[repr(C)]
@@ -153,7 +170,8 @@ pub struct usearch_dense_load_nvme_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub nvme: usearch_nvme_options_t,
-    pub ram: *const usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub key_table_limit: usize,
 }
 
 #[repr(C)]
@@ -289,6 +307,9 @@ pub struct usearch_dense_reshard_t {
     pub ram: *const usearch_ram_options_t,
     pub vram: *const usearch_vram_options_t,
     pub nvme: *const usearch_nvme_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
     pub report: *mut usearch_refine_report_t,
     pub refine: usearch_refine_options_t,
     pub seed: u64,
@@ -627,6 +648,8 @@ pub struct DenseOptions {
     pub connectivity: usize,
     /// Upper bound on entries sharing one key; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
@@ -643,6 +666,7 @@ impl Default for DenseOptions {
             quantization: Scalar::BF16,
             connectivity: 0,
             values_per_key: 0,
+            shard_capacity: 0,
             cpu_class_ceiling: None,
             gpu_class_ceiling: None,
         }
@@ -903,6 +927,11 @@ pub struct DenseLoadRamConfig<'config> {
     pub cpu_class_ceiling: Option<CPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
     /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -917,6 +946,8 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
             memory_domains: &[],
             cpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -938,6 +969,11 @@ pub struct DenseLoadVramConfig<'config> {
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
     /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -952,6 +988,8 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseL
             devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -973,6 +1011,11 @@ pub struct DenseLoadRamBufferConfig<'config> {
     pub cpu_class_ceiling: Option<CPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
     /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -987,6 +1030,8 @@ impl<'config> From<&'config [u8]> for DenseLoadRamBufferConfig<'config> {
             memory_domains: &[],
             cpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -1014,6 +1059,11 @@ pub struct DenseLoadVramBufferConfig<'config> {
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
     /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -1028,6 +1078,8 @@ impl<'config> From<&'config [u8]> for DenseLoadVramBufferConfig<'config> {
             devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -1054,9 +1106,9 @@ pub struct DenseViewNvmeConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
-    /// Memory domains of a key table held in RAM, which `count`, `get`, `sample`, MaxSim and hinted
-    /// searches read; `None` holds none.
-    pub key_table_domains: Option<&'config [i32]>,
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample`,
+    /// MaxSim and hinted searches read; zero holds none.
+    pub key_table_limit: usize,
 }
 
 impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseViewNvmeConfig<'config> {
@@ -1066,7 +1118,7 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for DenseV
             executor: None,
             paths: &[],
             cpu_class_ceiling: None,
-            key_table_domains: None,
+            key_table_limit: 0,
         }
     }
 }
@@ -1731,7 +1783,7 @@ unsafe impl Send for DenseBatch<'_> {}
 /// index.insert(&keys, &rows(&slab, 4)?)?;
 ///
 /// let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
-/// let executor = Executor::for_ram(&[], None, 0)?;
+/// let executor = Executor::for_ram(&[], None, 0, 0)?;
 /// let mut arena = Arena::new_in(&executor)?;
 /// let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
 /// for query in matches.iter()? {
@@ -1780,7 +1832,7 @@ impl DenseIndex {
     /// use usearch::*;
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
-    /// let executor = Executor::for_ram(&[], None, 0)?;
+    /// let executor = Executor::for_ram(&[], None, 0, 0)?;
     /// let mut arena = Arena::new_in(&executor)?;
     /// let query = [0.0f32; 4];
     /// let call = index.deferred(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
@@ -1793,7 +1845,7 @@ impl DenseIndex {
     /// use usearch::*;
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
-    /// let executor = Executor::for_ram(&[], None, 0)?;
+    /// let executor = Executor::for_ram(&[], None, 0, 0)?;
     /// let mut arena = Arena::new_in(&executor)?;
     /// let call = index.deferred(&executor).get::<f32>(Key::from(1u64), &mut arena)?;
     /// let vectors = call.wait()?;
@@ -1834,7 +1886,10 @@ impl DenseIndex {
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
                 values_per_key: options.values_per_key,
-                ram: ram_options(memory_domains, options.cpu_class_ceiling),
+                ram: ram_options(memory_domains),
+                cpu_class_ceiling: options.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: options.shard_capacity,
+                memory_limit: 0,
             })
         };
         check(outcome).map(|()| index)
@@ -1854,7 +1909,9 @@ impl DenseIndex {
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
                 values_per_key: options.values_per_key,
-                vram: vram_options(devices, options.gpu_class_ceiling),
+                vram: vram_options(devices),
+                gpu_class_ceiling: options.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: options.shard_capacity,
             })
         };
         check(outcome).map(|()| index)
@@ -1874,8 +1931,11 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                ram: ram_options(config.memory_domains, config.cpu_class_ceiling),
-                connectivity: 0,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                memory_limit: 0,
+                connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1897,8 +1957,10 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                vram: vram_options(config.devices, config.gpu_class_ceiling),
-                connectivity: 0,
+                vram: vram_options(config.devices),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1919,8 +1981,11 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                ram: ram_options(config.memory_domains, config.cpu_class_ceiling),
-                connectivity: 0,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                memory_limit: 0,
+                connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1941,8 +2006,10 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                vram: vram_options(config.devices, config.gpu_class_ceiling),
-                connectivity: 0,
+                vram: vram_options(config.devices),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                connectivity: config.connectivity,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1961,6 +2028,7 @@ impl DenseIndex {
                 index: &mut index.handle,
                 outcome: &mut outcome,
                 path,
+                cpu_class_ceiling: 0,
             })
         };
         check(outcome).map(|()| index)
@@ -1971,7 +2039,6 @@ impl DenseIndex {
     pub fn view_nvme<'config>(config: impl Into<DenseViewNvmeConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let views = path_views(config.paths)?;
-        let key_table = config.key_table_domains.map(|domains| ram_options(domains, config.cpu_class_ceiling));
         let mut index = DenseIndex::null();
         let mut outcome = usearch_outcome_t::default();
         unsafe {
@@ -1981,8 +2048,9 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                nvme: nvme_options(&views, config.cpu_class_ceiling),
-                ram: key_table.as_ref().map_or(ptr::null(), |ram| ram),
+                nvme: nvme_options(&views),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                key_table_limit: config.key_table_limit,
             })
         };
         check(outcome).map(|()| index)
@@ -1994,7 +2062,6 @@ impl DenseIndex {
     pub fn load_nvme<'config>(config: impl Into<DenseViewNvmeConfig<'config>>) -> Result<Self> {
         let config = config.into();
         let views = path_views(config.paths)?;
-        let key_table = config.key_table_domains.map(|domains| ram_options(domains, config.cpu_class_ceiling));
         let mut index = DenseIndex::null();
         let mut outcome = usearch_outcome_t::default();
         unsafe {
@@ -2004,8 +2071,9 @@ impl DenseIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                nvme: nvme_options(&views, config.cpu_class_ceiling),
-                ram: key_table.as_ref().map_or(ptr::null(), |ram| ram),
+                nvme: nvme_options(&views),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                key_table_limit: config.key_table_limit,
             })
         };
         check(outcome).map(|()| index)
@@ -2346,15 +2414,9 @@ pub trait DenseVerbs<'index>: Copy {
         let lists = ReshardLists {
             sources: handles(config.sources),
             targets: handles(config.targets),
-            ram: config.memory_domains.map(|domains| usearch_ram_options_t {
-                shard_capacity: config.shard_capacity,
-                ..ram_options(domains, None)
-            }),
-            vram: config.devices.map(|devices| usearch_vram_options_t {
-                shard_capacity: config.shard_capacity,
-                ..vram_options(devices, None)
-            }),
-            nvme: config.paths.map(|_| nvme_options(&paths, None)),
+            ram: config.memory_domains.map(ram_options),
+            vram: config.devices.map(vram_options),
+            nvme: config.paths.map(|_| nvme_options(&paths)),
             _paths: paths,
         };
         Self::Completion::answer(DenseReshard {
@@ -2973,6 +3035,9 @@ impl<'config, Plan: BorrowMut<DenseReshardPlan>> Calling for DenseReshard<'confi
             ram: lists.ram.as_ref().map_or(ptr::null(), ptr::from_ref),
             vram: lists.vram.as_ref().map_or(ptr::null(), ptr::from_ref),
             nvme: lists.nvme.as_ref().map_or(ptr::null(), ptr::from_ref),
+            cpu_class_ceiling: 0,
+            gpu_class_ceiling: 0,
+            shard_capacity: config.shard_capacity,
             report: &mut self.report,
             refine: usearch_refine_options_t {
                 expansion_factor: config.expansion_factor,
@@ -4296,10 +4361,10 @@ mod tests {
         assert_eq!(restored.size, 32);
 
         // An NVMe view resolves keys only through the key table it was opened with.
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None).unwrap();
+        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None, &[], 0).unwrap();
         let keyed = DenseIndex::view_nvme(DenseViewNvmeConfig {
             executor: Some(&storage),
-            key_table_domains: Some(&[]),
+            key_table_limit: usize::MAX,
             ..DenseViewNvmeConfig::from(&path)
         })
         .unwrap();
@@ -4428,7 +4493,7 @@ mod tests {
         assert_eq!(index.describe().unwrap().size, 32);
 
         index.on(&executor).save(&path).unwrap();
-        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None).unwrap();
+        let storage = Executor::for_nvme(&[] as &[&Path], None, 1, None, &[], 0).unwrap();
         let loaded =
             DenseIndex::load_nvme(DenseViewNvmeConfig { executor: Some(&storage), ..DenseViewNvmeConfig::from(&path) });
         assert!(matches!(loaded, Err(Error { status: Status::Unsupported, .. })));
@@ -4767,7 +4832,7 @@ mod tests {
         let keys = sequential_keys(COUNT);
         let slab = seeded_rows(COUNT, DIMENSIONS, case_stream_key(0));
 
-        let executor = Executor::for_ram(&[], None, THREADS).unwrap();
+        let executor = Executor::for_ram(&[], None, THREADS, 0).unwrap();
         let receiver = index.on(&executor);
         let vectors = rows(&slab, DIMENSIONS).unwrap();
         receiver.insert(&keys, &vectors).unwrap();
@@ -4808,8 +4873,8 @@ mod tests {
 
         // One call holds an executor at a time, so genuinely overlapping calls need one apiece -
         // the writer's and the reader's, on two threads sharing the handle.
-        let writer = Executor::for_ram(&[], None, THREADS).unwrap();
-        let reader = Executor::for_ram(&[], None, THREADS).unwrap();
+        let writer = Executor::for_ram(&[], None, THREADS, 0).unwrap();
+        let reader = Executor::for_ram(&[], None, THREADS, 0).unwrap();
         let known: HashSet<Key> = keys.iter().copied().collect();
         let strangers = AtomicUsize::new(0);
 

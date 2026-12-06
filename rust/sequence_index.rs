@@ -60,6 +60,9 @@ pub struct usearch_sequence_init_ram_t {
     pub sketch_bytes: usize,
     pub values_per_key: usize,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
 }
 
 #[repr(C)]
@@ -72,6 +75,8 @@ pub struct usearch_sequence_init_vram_t {
     pub sketch_bytes: usize,
     pub values_per_key: usize,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
 }
 
 #[repr(C)]
@@ -82,6 +87,9 @@ pub struct usearch_sequence_load_ram_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
     pub connectivity: usize,
     pub sketch_bytes: usize,
     pub values_per_key: usize,
@@ -96,6 +104,9 @@ pub struct usearch_sequence_load_ram_buffer_t {
     pub completion: usearch_completion_t,
     pub buffer: usearch_bytes_view_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
+    pub shard_capacity: usize,
+    pub memory_limit: usize,
     pub connectivity: usize,
     pub sketch_bytes: usize,
     pub values_per_key: usize,
@@ -110,6 +121,8 @@ pub struct usearch_sequence_load_vram_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
     pub connectivity: usize,
     pub sketch_bytes: usize,
     pub values_per_key: usize,
@@ -124,6 +137,8 @@ pub struct usearch_sequence_load_vram_buffer_t {
     pub completion: usearch_completion_t,
     pub buffer: usearch_bytes_view_t,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
+    pub shard_capacity: usize,
     pub connectivity: usize,
     pub sketch_bytes: usize,
     pub values_per_key: usize,
@@ -135,7 +150,7 @@ pub struct usearch_sequence_view_ram_t {
     pub index: *mut usearch_sequence_index_t,
     pub outcome: *mut usearch_outcome_t,
     pub path: usearch_bytes_view_t,
-    pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
 }
 
 #[repr(C)]
@@ -146,7 +161,9 @@ pub struct usearch_sequence_view_nvme_t {
     pub completion: usearch_completion_t,
     pub path: usearch_bytes_view_t,
     pub nvme: usearch_nvme_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
     pub sketch_bytes: usize,
+    pub key_table_limit: usize,
 }
 
 #[repr(C)]
@@ -528,6 +545,8 @@ pub struct SequenceOptions<'options> {
     pub sketch_bytes: usize,
     /// Upper bound on entries sharing one key; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
@@ -622,6 +641,14 @@ pub struct SequenceLoadRamConfig<'config> {
     pub cpu_class_ceiling: Option<CPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
+    /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
+    /// the sequences load; zero keeps the checkpoint's.
+    pub sketch_bytes: usize,
     /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -636,6 +663,9 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Sequen
             memory_domains: &[],
             cpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
+            sketch_bytes: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -655,6 +685,14 @@ pub struct SequenceLoadVramConfig<'config> {
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
+    /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
+    /// the sequences load; zero keeps the checkpoint's.
+    pub sketch_bytes: usize,
     /// Reports the shards placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -669,6 +707,9 @@ impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for Sequen
             devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
+            sketch_bytes: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -689,6 +730,14 @@ pub struct SequenceLoadRamBufferConfig<'config> {
     pub cpu_class_ceiling: Option<CPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
+    /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
+    /// the sequences load; zero keeps the checkpoint's.
+    pub sketch_bytes: usize,
     /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -703,6 +752,9 @@ impl<'config> From<&'config [u8]> for SequenceLoadRamBufferConfig<'config> {
             memory_domains: &[],
             cpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
+            sketch_bytes: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -728,6 +780,14 @@ pub struct SequenceLoadVramBufferConfig<'config> {
     pub gpu_class_ceiling: Option<GPUClass>,
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     pub values_per_key: usize,
+    /// Entries one shard holds before the index opens another; zero derives it.
+    pub shard_capacity: usize,
+    /// Neighbor IDs per node, at least the checkpoint's, the wider rows left for a refine to fill;
+    /// zero keeps the checkpoint's.
+    pub connectivity: usize,
+    /// Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
+    /// the sequences load; zero keeps the checkpoint's.
+    pub sketch_bytes: usize,
     /// Reports the bytes placed and stops wherever it says to; a stopped load creates no index.
     pub progress: Option<Progress<'config>>,
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -742,6 +802,9 @@ impl<'config> From<&'config [u8]> for SequenceLoadVramBufferConfig<'config> {
             devices: &[],
             gpu_class_ceiling: None,
             values_per_key: 0,
+            shard_capacity: 0,
+            connectivity: 0,
+            sketch_bytes: 0,
             progress: None,
             progress_steps: 0,
         }
@@ -765,11 +828,24 @@ pub struct SequenceViewNvmeConfig<'config> {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; `None` means no ceiling.
     pub cpu_class_ceiling: Option<CPUClass>,
+    /// Bytes of the sketch each fetched sequence is sketched into as it lands, a multiple of four;
+    /// zero keeps the checkpoint's.
+    pub sketch_bytes: usize,
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample`
+    /// and cursors from start keys read; zero holds none.
+    pub key_table_limit: usize,
 }
 
 impl<'config, Location: AsRef<Path> + ?Sized> From<&'config Location> for SequenceViewNvmeConfig<'config> {
     fn from(path: &'config Location) -> Self {
-        SequenceViewNvmeConfig { path: path.as_ref(), executor: None, paths: &[], cpu_class_ceiling: None }
+        SequenceViewNvmeConfig {
+            path: path.as_ref(),
+            executor: None,
+            paths: &[],
+            cpu_class_ceiling: None,
+            sketch_bytes: 0,
+            key_table_limit: 0,
+        }
     }
 }
 
@@ -1046,7 +1122,10 @@ impl SequenceIndex {
                 connectivity: options.connectivity,
                 sketch_bytes: options.sketch_bytes,
                 values_per_key: options.values_per_key,
-                ram: ram_options(memory_domains, options.cpu_class_ceiling),
+                ram: ram_options(memory_domains),
+                cpu_class_ceiling: options.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: options.shard_capacity,
+                memory_limit: 0,
             })
         };
         check(outcome).map(|()| index)
@@ -1066,7 +1145,9 @@ impl SequenceIndex {
                 connectivity: options.connectivity,
                 sketch_bytes: options.sketch_bytes,
                 values_per_key: options.values_per_key,
-                vram: vram_options(devices, options.gpu_class_ceiling),
+                vram: vram_options(devices),
+                gpu_class_ceiling: options.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: options.shard_capacity,
             })
         };
         check(outcome).map(|()| index)
@@ -1085,9 +1166,12 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                ram: ram_options(config.memory_domains, config.cpu_class_ceiling),
-                connectivity: 0,
-                sketch_bytes: 0,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                memory_limit: 0,
+                connectivity: config.connectivity,
+                sketch_bytes: config.sketch_bytes,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1108,9 +1192,11 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                vram: vram_options(config.devices, config.gpu_class_ceiling),
-                connectivity: 0,
-                sketch_bytes: 0,
+                vram: vram_options(config.devices),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                connectivity: config.connectivity,
+                sketch_bytes: config.sketch_bytes,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1131,9 +1217,12 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                ram: ram_options(config.memory_domains, config.cpu_class_ceiling),
-                connectivity: 0,
-                sketch_bytes: 0,
+                ram: ram_options(config.memory_domains),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                memory_limit: 0,
+                connectivity: config.connectivity,
+                sketch_bytes: config.sketch_bytes,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1154,9 +1243,11 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 buffer: config.buffer.into(),
-                vram: vram_options(config.devices, config.gpu_class_ceiling),
-                connectivity: 0,
-                sketch_bytes: 0,
+                vram: vram_options(config.devices),
+                gpu_class_ceiling: config.gpu_class_ceiling.map_or(0, |class| class as _),
+                shard_capacity: config.shard_capacity,
+                connectivity: config.connectivity,
+                sketch_bytes: config.sketch_bytes,
                 values_per_key: config.values_per_key,
                 progress,
             })
@@ -1174,7 +1265,7 @@ impl SequenceIndex {
                 index: &mut index.handle,
                 outcome: &mut outcome,
                 path: path_view(path.as_ref())?,
-                ram: ram_options(&[], None),
+                cpu_class_ceiling: 0,
             })
         };
         check(outcome).map(|()| index)
@@ -1193,8 +1284,10 @@ impl SequenceIndex {
                 outcome: &mut outcome,
                 completion: usearch_completion_blocking_k,
                 path: path_view(config.path)?,
-                nvme: nvme_options(&views, config.cpu_class_ceiling),
-                sketch_bytes: 0,
+                nvme: nvme_options(&views),
+                cpu_class_ceiling: config.cpu_class_ceiling.map_or(0, |class| class as _),
+                sketch_bytes: config.sketch_bytes,
+                key_table_limit: config.key_table_limit,
             })
         };
         check(outcome).map(|()| index)

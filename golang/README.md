@@ -284,13 +284,13 @@ Each takes only the placement its own hardware has, as memory domains, devices o
 inRam, err := usearch.DenseInitRam(options, []int32{0, 1})         // one graph per socket
 inVram, err := usearch.DenseInitVram(options, []int32{0, 1, 2, 3}) // sharded, never replicated
 onNvme, err := usearch.DenseViewNvme("index.safegraphs", &usearch.DenseViewNvmeConfig{
-	Paths:           []string{"/mnt/nvme0"}, // striped across the drives named
-	KeyTableDomains: []int32{0},             // keys resolved through RAM on node 0
+	Paths:         []string{"/mnt/nvme0"}, // striped across the drives named
+	KeyTableLimit: 1 << 30,                // keys resolved through RAM by the executor
 })
 ```
 
 An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `StatusReadOnly`.
-Without `KeyTableDomains`, it holds nothing per entry, so `Count`, `Get`, `Sample`, `Maxsim` and hinted searches fail with `StatusUnsupported`.
+With a zero `KeyTableLimit`, it holds nothing per entry, so `Count`, `Get`, `Sample`, `Maxsim` and hinted searches fail with `StatusUnsupported`.
 `DenseLoadNvme` takes the same config and opens a manifest writable, so `Refine` rewrites its parts one at a time, while a lone monolith fails with `StatusUnsupported`.
 Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
 

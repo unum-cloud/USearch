@@ -1575,7 +1575,7 @@ func TestSerializationPreservesEveryOption(t *testing.T) {
 		t.Fatalf("the NVMe executor must open: %v", err)
 	}
 	defer drives.Close()
-	keyed, err := DenseViewNvme(path, &DenseViewNvmeConfig{Executor: drives, KeyTableDomains: []int32{}})
+	keyed, err := DenseViewNvme(path, &DenseViewNvmeConfig{Executor: drives, KeyTableLimit: math.MaxUint})
 	if err != nil {
 		t.Fatalf("the checkpoint must open on NVMe: %v", err)
 	}

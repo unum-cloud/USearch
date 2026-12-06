@@ -851,6 +851,12 @@ struct DenseReshardConfig[
     """The placement of a VRAM index recut in place; absent keeps it."""
     var nvme: Optional[NvmeOptions[Self.nvme_origin]]
     """The placement of an NVMe index recut in place; absent keeps it."""
+    var cpu_class_ceiling: CPUClass
+    """The class ceiling of RAM and NVMe indexes, passing only one that resolves to their variant."""
+    var gpu_class_ceiling: GPUClass
+    """The class ceiling of VRAM indexes, passing only one that resolves to their variant."""
+    var shard_capacity: Int
+    """Entries per shard of a RAM index recut in place; zero keeps its own bound."""
     var expansion_factor: Int
     """The breadth of any walk beside the closing rounds; zero derives."""
     var memory_limit: Int
@@ -872,6 +878,9 @@ struct DenseReshardConfig[
         ram: Optional[RamOptions[Self.ram_origin]] = Optional[RamOptions[Self.ram_origin]](),
         vram: Optional[VramOptions[Self.vram_origin]] = Optional[VramOptions[Self.vram_origin]](),
         nvme: Optional[NvmeOptions[Self.nvme_origin]] = Optional[NvmeOptions[Self.nvme_origin]](),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
         expansion_factor: Int = 0,
         memory_limit: Int = 0,
         seed: UInt64 = 0,
@@ -892,6 +901,9 @@ struct DenseReshardConfig[
             ram: The placement of a RAM index recut in place; absent keeps it.
             vram: The placement of a VRAM index recut in place; absent keeps it.
             nvme: The placement of an NVMe index recut in place; absent keeps it.
+            cpu_class_ceiling: The class ceiling of RAM and NVMe indexes; `UNKNOWN` sets none.
+            gpu_class_ceiling: The class ceiling of VRAM indexes; `UNKNOWN` sets none.
+            shard_capacity: Entries per shard of a RAM index recut in place; zero keeps its own bound.
             expansion_factor: The breadth of any walk beside the closing rounds; zero derives.
             memory_limit: The bytes a loaded NVMe index holds for the one part it rewrites; zero derives.
             seed: Picks the part roots of a source cut among several targets.
@@ -903,6 +915,9 @@ struct DenseReshardConfig[
         self.ram = ram
         self.vram = vram
         self.nvme = nvme
+        self.cpu_class_ceiling = cpu_class_ceiling
+        self.gpu_class_ceiling = gpu_class_ceiling
+        self.shard_capacity = shard_capacity
         self.expansion_factor = expansion_factor
         self.memory_limit = memory_limit
         self.seed = seed
@@ -1172,6 +1187,9 @@ struct DenseInitRamArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
 
 
 @fieldwise_init
@@ -1186,6 +1204,8 @@ struct DenseInitVramArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
 
 
 @fieldwise_init
@@ -1198,6 +1218,9 @@ struct DenseLoadRamArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var progress: ProgressArguments
@@ -1213,6 +1236,8 @@ struct DenseLoadVramArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var progress: ProgressArguments
@@ -1225,6 +1250,7 @@ struct DenseViewRamArguments(ImplicitlyCopyable):
     var index: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var path: BytesView[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
 
 
 @fieldwise_init
@@ -1237,7 +1263,8 @@ struct DenseViewNvmeArguments(ImplicitlyCopyable):
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
     var nvme: NvmeOptions[ImmUntrackedOrigin]
-    var ram: Optional[Pointer[RamOptions[ImmUntrackedOrigin], ImmUntrackedOrigin]]
+    var cpu_class_ceiling: CPUClass
+    var key_table_limit: c_size_t
 
 
 @fieldwise_init
@@ -1250,7 +1277,8 @@ struct DenseLoadNvmeArguments(ImplicitlyCopyable):
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
     var nvme: NvmeOptions[ImmUntrackedOrigin]
-    var ram: Optional[Pointer[RamOptions[ImmUntrackedOrigin], ImmUntrackedOrigin]]
+    var cpu_class_ceiling: CPUClass
+    var key_table_limit: c_size_t
 
 
 @fieldwise_init
@@ -1362,6 +1390,9 @@ struct DenseReshardArguments(ImplicitlyCopyable):
     var ram: Optional[Pointer[RamOptions[ImmUntrackedOrigin], ImmUntrackedOrigin]]
     var vram: Optional[Pointer[VramOptions[ImmUntrackedOrigin], ImmUntrackedOrigin]]
     var nvme: Optional[Pointer[NvmeOptions[ImmUntrackedOrigin], ImmUntrackedOrigin]]
+    var cpu_class_ceiling: CPUClass
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
     var report: Pointer[DenseRefineReport, MutUntrackedOrigin]
     var refine: RefineOptionsArguments
     var seed: UInt64
@@ -2026,6 +2057,9 @@ struct _DenseReshardCall(Call):
     var ram: List[RamOptions[ImmUntrackedOrigin]]
     var vram: List[VramOptions[ImmUntrackedOrigin]]
     var nvme: List[NvmeOptions[ImmUntrackedOrigin]]
+    var cpu_class_ceiling: CPUClass
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
     var refine: RefineOptionsArguments
     var seed: UInt64
     var progress: ProgressArguments
@@ -2060,6 +2094,9 @@ struct _DenseReshardCall(Call):
             self.vram.append(config.vram.value().arguments())
         if config.nvme:
             self.nvme.append(config.nvme.value().arguments())
+        self.cpu_class_ceiling = config.cpu_class_ceiling
+        self.gpu_class_ceiling = config.gpu_class_ceiling
+        self.shard_capacity = c_size_t(config.shard_capacity)
         self.refine = RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit))
         self.seed = config.seed
         self.progress = config.progress
@@ -2083,6 +2120,9 @@ struct _DenseReshardCall(Call):
             _passed(self.ram),
             _passed(self.vram),
             _passed(self.nvme),
+            self.cpu_class_ceiling,
+            self.gpu_class_ceiling,
+            self.shard_capacity,
             outputs,
             self.refine,
             self.seed,
@@ -2539,7 +2579,13 @@ struct DenseIndex(DenseVerbs, Movable):
     @staticmethod
     def init_ram[
         ram_origin: ImmOrigin, //
-    ](library: Library, options: DenseOptions, ram: RamOptions[ram_origin] = RamOptions()) raises Error -> Self:
+    ](
+        library: Library,
+        options: DenseOptions,
+        ram: RamOptions[ram_origin] = RamOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
+    ) raises Error -> Self:
         """Initializes an empty, mutable index in host memory. Calls `usearch_dense_init_ram`.
 
         Parameters:
@@ -2549,6 +2595,8 @@ struct DenseIndex(DenseVerbs, Movable):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The geometry and metric; read only during this call.
             ram: The memory domains to place one shard on apiece.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -2571,6 +2619,9 @@ struct DenseIndex(DenseVerbs, Movable):
                 options.connectivity,
                 options.values_per_key,
                 ram.arguments(),
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(0),
             ),
             library.symbols().dense_init_ram,
         )
@@ -2580,7 +2631,13 @@ struct DenseIndex(DenseVerbs, Movable):
     @staticmethod
     def init_vram[
         vram_origin: ImmOrigin, //
-    ](library: Library, options: DenseOptions, vram: VramOptions[vram_origin] = VramOptions()) raises Error -> Self:
+    ](
+        library: Library,
+        options: DenseOptions,
+        vram: VramOptions[vram_origin] = VramOptions(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
+    ) raises Error -> Self:
         """Initializes an empty, mutable index in device memory. Calls `usearch_dense_init_vram`.
 
         Parameters:
@@ -2590,6 +2647,8 @@ struct DenseIndex(DenseVerbs, Movable):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The geometry and metric; read only during this call.
             vram: The devices to place one shard on apiece.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -2611,6 +2670,8 @@ struct DenseIndex(DenseVerbs, Movable):
                 options.connectivity,
                 options.values_per_key,
                 vram.arguments(),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
             ),
             library.symbols().dense_init_vram,
         )
@@ -2625,6 +2686,9 @@ struct DenseIndex(DenseVerbs, Movable):
         path: StringSlice[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in host memory, shard by shard.
         Calls `usearch_dense_load_ram`.
@@ -2642,6 +2706,9 @@ struct DenseIndex(DenseVerbs, Movable):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -2655,6 +2722,9 @@ struct DenseIndex(DenseVerbs, Movable):
             BytesView.of(path).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_dense_load_ram",
         )
 
@@ -2666,6 +2736,9 @@ struct DenseIndex(DenseVerbs, Movable):
         buffer: Span[UInt8, buffer_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a memory buffer into a new, mutable index in host memory.
         Calls `usearch_dense_load_ram_buffer`.
@@ -2679,6 +2752,9 @@ struct DenseIndex(DenseVerbs, Movable):
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -2692,6 +2768,9 @@ struct DenseIndex(DenseVerbs, Movable):
             BytesView.of(buffer).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_dense_load_ram_buffer",
         )
 
@@ -2702,6 +2781,9 @@ struct DenseIndex(DenseVerbs, Movable):
         source: BytesView[ImmUntrackedOrigin],
         ram: RamOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
+        cpu_class_ceiling: CPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -2717,7 +2799,10 @@ struct DenseIndex(DenseVerbs, Movable):
                 Completion.BLOCKING,
                 source,
                 ram,
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
                 c_size_t(0),
+                c_size_t(connectivity),
                 c_size_t(values_per_key),
                 ProgressArguments(),
             ),
@@ -2734,6 +2819,9 @@ struct DenseIndex(DenseVerbs, Movable):
         path: StringSlice[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in device memory, with the placement rules
         of `load_ram`. Calls `usearch_dense_load_vram`.
@@ -2747,6 +2835,9 @@ struct DenseIndex(DenseVerbs, Movable):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The devices to place the parts on.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -2760,6 +2851,9 @@ struct DenseIndex(DenseVerbs, Movable):
             BytesView.of(path).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_dense_load_vram",
         )
 
@@ -2771,6 +2865,9 @@ struct DenseIndex(DenseVerbs, Movable):
         buffer: Span[UInt8, buffer_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a host or device buffer into a new, mutable index in device memory.
         Calls `usearch_dense_load_vram_buffer`.
@@ -2784,6 +2881,9 @@ struct DenseIndex(DenseVerbs, Movable):
             buffer: Source holding one serialized monolith.
             vram: The devices to place shards on; the monolith lands whole on the first.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -2797,6 +2897,9 @@ struct DenseIndex(DenseVerbs, Movable):
             BytesView.of(buffer).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_dense_load_vram_buffer",
         )
 
@@ -2807,6 +2910,9 @@ struct DenseIndex(DenseVerbs, Movable):
         source: BytesView[ImmUntrackedOrigin],
         vram: VramOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
+        gpu_class_ceiling: GPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -2822,7 +2928,9 @@ struct DenseIndex(DenseVerbs, Movable):
                 Completion.BLOCKING,
                 source,
                 vram,
-                c_size_t(0),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(connectivity),
                 c_size_t(values_per_key),
                 ProgressArguments(),
             ),
@@ -2832,7 +2940,11 @@ struct DenseIndex(DenseVerbs, Movable):
         return Self(library=executor.library, address=created.unsafe_origin_cast[MutAnyOrigin]()[unsafe_offset=0])
 
     @staticmethod
-    def view_ram[path_origin: ImmOrigin, //](library: Library, path: StringSlice[path_origin]) raises Error -> Self:
+    def view_ram[
+        path_origin: ImmOrigin, //
+    ](
+        library: Library, path: StringSlice[path_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+    ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
         Calls `usearch_dense_view_ram`.
 
@@ -2845,6 +2957,7 @@ struct DenseIndex(DenseVerbs, Movable):
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -2861,6 +2974,7 @@ struct DenseIndex(DenseVerbs, Movable):
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 BytesView.of(path).arguments(),
+                cpu_class_ceiling,
             ),
             library.symbols().dense_view_ram,
         )
@@ -2869,12 +2983,13 @@ struct DenseIndex(DenseVerbs, Movable):
 
     @staticmethod
     def view_nvme[
-        path_origin: ImmOrigin, nvme_origin: ImmOrigin, key_table_origin: ImmOrigin, //
+        path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
         path: StringSlice[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
-        key_table: Optional[RamOptions[key_table_origin]] = Optional[RamOptions[ImmUntrackedOrigin]](),
+        key_table_limit: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place from NVMe drives, read through the executor's rings.
         Calls `usearch_dense_view_nvme`.
@@ -2882,14 +2997,14 @@ struct DenseIndex(DenseVerbs, Movable):
         Parameters:
             path_origin: The path bytes' origin, inferred from the argument.
             nvme_origin: The options' viewed path array, inferred from the argument.
-            key_table_origin: The key table's viewed domain array, inferred from the argument.
 
         Args:
             executor: The NVMe executor whose rings read the checkpoint's headers; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             nvme: The devices the parts are served from; naming none serves each where it points.
-            key_table: The memory domains of a key table held in RAM, which `count`, `get`, `sample`,
-                MaxSim and hinted searches read; `None` holds none.
+            key_table_limit: Bytes of a key table held on the executor's memory domain, which `count`,
+                `get`, `sample`, MaxSim and hinted searches read; zero holds none.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -2909,11 +3024,8 @@ struct DenseIndex(DenseVerbs, Movable):
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
                 nvme.arguments(),
-                Optional(
-                    Pointer(to=key_table.value())
-                    .unsafe_bitcast[RamOptions[ImmUntrackedOrigin]]()
-                    .unsafe_origin_cast[ImmUntrackedOrigin]()
-                ) if key_table else None,
+                cpu_class_ceiling,
+                c_size_t(key_table_limit),
             ),
             executor.library.symbols().dense_view_nvme,
         )
@@ -2922,12 +3034,13 @@ struct DenseIndex(DenseVerbs, Movable):
 
     @staticmethod
     def load_nvme[
-        path_origin: ImmOrigin, nvme_origin: ImmOrigin, key_table_origin: ImmOrigin, //
+        path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
         path: StringSlice[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
-        key_table: Optional[RamOptions[key_table_origin]] = Optional[RamOptions[ImmUntrackedOrigin]](),
+        key_table_limit: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Opens a checkpoint's manifest from NVMe drives as a writable index: it answers every read
         a view answers, and `refine` rewrites its parts one at a time. Calls `usearch_dense_load_nvme`.
@@ -2935,13 +3048,13 @@ struct DenseIndex(DenseVerbs, Movable):
         Parameters:
             path_origin: The path bytes' origin, inferred from the argument.
             nvme_origin: The options' viewed path array, inferred from the argument.
-            key_table_origin: The key table's viewed domain array, inferred from the argument.
 
         Args:
             executor: The NVMe executor whose rings read the checkpoint's headers; it also supplies its queues.
             path: The manifest of a sharded checkpoint.
-            nvme: The class to dispatch as; its paths must name none.
-            key_table: The memory domains of a key table held in RAM, as `view_nvme` takes them.
+            nvme: The parts' paths, which must name none.
+            key_table_limit: Bytes of a key table, as `view_nvme` takes them.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The writable index.
@@ -2962,11 +3075,8 @@ struct DenseIndex(DenseVerbs, Movable):
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
                 nvme.arguments(),
-                Optional(
-                    Pointer(to=key_table.value())
-                    .unsafe_bitcast[RamOptions[ImmUntrackedOrigin]]()
-                    .unsafe_origin_cast[ImmUntrackedOrigin]()
-                ) if key_table else None,
+                cpu_class_ceiling,
+                c_size_t(key_table_limit),
             ),
             executor.library.symbols().dense_load_nvme,
         )

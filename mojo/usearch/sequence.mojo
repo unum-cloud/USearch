@@ -473,6 +473,9 @@ struct SequenceInitRamArguments(ImplicitlyCopyable):
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
 
 
 @fieldwise_init
@@ -487,6 +490,8 @@ struct SequenceInitVramArguments(ImplicitlyCopyable):
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
 
 
 @fieldwise_init
@@ -499,6 +504,9 @@ struct SequenceLoadRamArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
@@ -515,6 +523,8 @@ struct SequenceLoadVramArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
@@ -528,7 +538,7 @@ struct SequenceViewRamArguments(ImplicitlyCopyable):
     var index: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var path: BytesView[ImmUntrackedOrigin]
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
 
 
 @fieldwise_init
@@ -541,7 +551,9 @@ struct SequenceViewNvmeArguments(ImplicitlyCopyable):
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
     var nvme: NvmeOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
     var sketch_bytes: c_size_t
+    var key_table_limit: c_size_t
 
 
 @fieldwise_init
@@ -1275,6 +1287,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
         library: Library,
         options: SequenceOptions[similarities_origin] = SequenceOptions(),
         ram: RamOptions[ram_origin] = RamOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Initializes an empty, mutable index in host memory. Calls `usearch_sequence_init_ram`.
 
@@ -1286,6 +1300,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The metric and its costs; read only during this call.
             ram: The memory domains to place one shard on apiece.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -1308,6 +1324,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 options.sketch_bytes,
                 options.values_per_key,
                 ram.arguments(),
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(0),
             ),
             library.symbols().sequence_init_ram,
         )
@@ -1321,6 +1340,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
         library: Library,
         options: SequenceOptions[similarities_origin] = SequenceOptions(),
         vram: VramOptions[vram_origin] = VramOptions(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Initializes an empty, mutable index in device memory. Calls `usearch_sequence_init_vram`.
 
@@ -1332,6 +1353,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The metric and its costs; read only during this call.
             vram: The device to place the index on.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -1354,6 +1377,8 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 options.sketch_bytes,
                 options.values_per_key,
                 vram.arguments(),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
             ),
             library.symbols().sequence_init_vram,
         )
@@ -1368,6 +1393,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path: StringSlice[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        sketch_bytes: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in host memory. Calls `usearch_sequence_load_ram`.
 
@@ -1380,6 +1409,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
+                four; zero keeps the checkpoint's.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1393,6 +1427,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
             BytesView.of(path).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
+            sketch_bytes,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_sequence_load_ram",
         )
 
@@ -1404,6 +1442,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         buffer: Span[UInt8, buffer_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        sketch_bytes: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a memory buffer into a new, mutable index in host memory.
         Calls `usearch_sequence_load_ram_buffer`.
@@ -1417,6 +1459,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
+                four; zero keeps the checkpoint's.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1430,6 +1477,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
             BytesView.of(buffer).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
+            sketch_bytes,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_sequence_load_ram_buffer",
         )
 
@@ -1440,6 +1491,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         source: BytesView[ImmUntrackedOrigin],
         ram: RamOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
+        sketch_bytes: Int,
+        cpu_class_ceiling: CPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -1455,8 +1510,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 Completion.BLOCKING,
                 source,
                 ram,
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
                 c_size_t(0),
-                c_size_t(0),
+                c_size_t(connectivity),
+                c_size_t(sketch_bytes),
                 c_size_t(values_per_key),
                 ProgressArguments(),
             ),
@@ -1473,6 +1531,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path: StringSlice[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        sketch_bytes: Int = 0,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in device memory. Calls `usearch_sequence_load_vram`.
 
@@ -1485,6 +1547,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The device to place the index on.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
+                four; zero keeps the checkpoint's.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1498,6 +1565,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
             BytesView.of(path).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
+            sketch_bytes,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_sequence_load_vram",
         )
 
@@ -1509,6 +1580,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         buffer: Span[UInt8, buffer_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
+        sketch_bytes: Int = 0,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a memory buffer into a new, mutable index in device memory.
         Calls `usearch_sequence_load_vram_buffer`.
@@ -1522,6 +1597,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
             buffer: Source holding one serialized monolith.
             vram: The device to place the index on.
             values_per_key: Upper bound on entries sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+            sketch_bytes: Bytes of the sketch written afresh in front of each sequence, a multiple of
+                four; zero keeps the checkpoint's.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1535,6 +1615,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
             BytesView.of(buffer).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
+            sketch_bytes,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_sequence_load_vram_buffer",
         )
 
@@ -1545,6 +1629,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
         source: BytesView[ImmUntrackedOrigin],
         vram: VramOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
+        sketch_bytes: Int,
+        gpu_class_ceiling: GPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -1560,8 +1648,10 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 Completion.BLOCKING,
                 source,
                 vram,
-                c_size_t(0),
-                c_size_t(0),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(connectivity),
+                c_size_t(sketch_bytes),
                 c_size_t(values_per_key),
                 ProgressArguments(),
             ),
@@ -1576,6 +1666,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
     ](
         library: Library,
         path: StringSlice[path_origin],
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
         Calls `usearch_sequence_view_ram`.
@@ -1586,6 +1677,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -1602,7 +1694,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 created.unsafe_origin_cast[MutUntrackedOrigin](),
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 BytesView.of(path).arguments(),
-                RamOptions().arguments(),
+                cpu_class_ceiling,
             ),
             library.symbols().sequence_view_ram,
         )
@@ -1616,6 +1708,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
         executor: Executor,
         path: StringSlice[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
+        sketch_bytes: Int = 0,
+        key_table_limit: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place from NVMe drives, read through the executor's rings.
         Calls `usearch_sequence_view_nvme`.
@@ -1628,6 +1723,11 @@ struct SequenceIndex(Movable, SequenceVerbs):
             executor: The NVMe executor whose rings read the checkpoint; it also supplies its queues.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             nvme: The devices the parts are served from; naming none serves each where it points.
+            sketch_bytes: Bytes of the sketch each fetched sequence is sketched into, a multiple of
+                four; zero keeps the checkpoint's.
+            key_table_limit: Bytes of a key table held on the executor's memory domain, which `count`,
+                `get` and `sample` read; zero holds none.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -1647,7 +1747,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
                 nvme.arguments(),
-                c_size_t(0),
+                cpu_class_ceiling,
+                c_size_t(sketch_bytes),
+                c_size_t(key_table_limit),
             ),
             executor.library.symbols().sequence_view_nvme,
         )

@@ -361,7 +361,7 @@ handle<verbs_type_> checkpoint_read_piped(session_t& session, usearch_residency_
     typename verbs_type_::index_t loaded = nullptr;
     st::vector<std::int32_t> placement;
     verbs_type_::load_ram_buffer(&loaded, session.executor, bytes_view(bytes), session.ram_options(0, placement),
-                                 geometry, &outcome);
+                                 session.cpu_class_ceiling, session.shard_capacity, geometry, &outcome);
     report_failure(outcome, "Loading the checkpoint off standard input");
     return {loaded, session, residency, geometry};
 }
@@ -381,7 +381,7 @@ handle<verbs_type_> checkpoint_open(session_t& session, std::string_view address
         fmt::println(stream, "loaded {} in {:.1f} s through {}", address, seconds,
                      usearch_load_path_name(describe(index).load_path));
     else if (residency != usearch_residency_nvme_k) fmt::println(stream, "loaded {} in {:.1f} s", address, seconds);
-    else if (!session.nvme_ram_options()) fmt::println(stream, "viewed {} in {:.1f} s", address, seconds);
+    else if (!session.key_table_limit) fmt::println(stream, "viewed {} in {:.1f} s", address, seconds);
     else {
         typename verbs_type_::description_t const described = describe(index);
         fmt::println(stream, "viewed {} in {:.1f} s, holding keys of {} rows in {} bytes", address, seconds,
@@ -567,7 +567,7 @@ handle<verbs_type_> checkpoint_load_nvme(session_t& session, std::string_view ad
     typename verbs_type_::index_t loaded = nullptr;
     if constexpr (std::is_same_v<verbs_type_, dense_verbs_t>)
         verbs_type_::load_nvme(&loaded, session.storage, bytes_view(address), session.nvme_options(),
-                               session.nvme_ram_options(), &outcome);
+                               session.cpu_class_ceiling, session.key_table_limit, &outcome);
     if (report_failure(outcome, "Loading {}", address)) return {};
     fmt::println(stream, "loaded {} writable in {:.1f} s", address, checkpoint_seconds_since(started));
     return {loaded, session, usearch_residency_nvme_k, {}};

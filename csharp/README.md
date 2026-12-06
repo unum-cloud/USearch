@@ -183,7 +183,7 @@ using DenseIndex onDisk = DenseIndex.ViewNvme("index.safegraphs.json", paths: ["
 ```
 
 An NVMe handle serves a checkpoint in place, and every mutating verb fails on it with `Status.ReadOnly`, as on a `DenseIndex.ViewRam`.
-`ViewNvme` holds a key table in RAM on the NUMA nodes `keyTableDomains` names; without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
+`ViewNvme` holds a key table of up to `keyTableLimit` bytes on the executor's memory domain; without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
 `LoadNvme` takes the same arguments and opens a manifest writable, so `Refine` rewrites its parts one at a time, while a lone monolith answers `Status.Unsupported`.
 
 ## Serialization

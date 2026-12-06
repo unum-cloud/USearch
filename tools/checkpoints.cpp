@@ -240,7 +240,8 @@ template <typename verbs_type_>
 static bool checkpoints_import_as(usearch_executor_t executor, bytes_view_t checkpoint, std::string_view address) {
     typename verbs_type_::index_t index = nullptr;
     usearch_outcome_t outcome {};
-    verbs_type_::load_ram_buffer(&index, executor, bytes_view(checkpoint), {}, {}, &outcome);
+    verbs_type_::load_ram_buffer(&index, executor, bytes_view(checkpoint), {}, usearch_cpu_class_unknown_k, 0, {},
+                                 &outcome);
     if (report_failure(outcome, "loading the imported checkpoint")) return false;
     verbs_type_::save(index, executor, bytes_view(address), &outcome);
     verbs_type_::free(index);

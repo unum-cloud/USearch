@@ -195,7 +195,7 @@ const diskIndex = usearch.DenseIndex.viewNvme('index.safegraphs.json', { executo
 ```
 
 `initRam` shards over the named NUMA nodes, absent spreading the shards over every node, and `initVram` over the named device ordinals, absent taking device zero.
-An NVMe index is never initialized, only served in place from a checkpoint, read-only, and `keyTableDomains` holds a key table in RAM beside it; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
+An NVMe index is never initialized, only served in place from a checkpoint, read-only, and `keyTableLimit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
 `loadNvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith refuses with `Status.Unsupported`.
 An index's `free()` waits for every deferred call naming it, and a freed index refuses every later call.
 

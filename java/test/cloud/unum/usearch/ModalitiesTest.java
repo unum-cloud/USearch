@@ -346,9 +346,9 @@ public class ModalitiesTest {
                 Arena arena = new Arena(POOL)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
-            try (SequenceIndex fromPath = SequenceIndex.loadRam(path, POOL, new int[0], 0, null);
+            try (SequenceIndex fromPath = SequenceIndex.loadRam(path, POOL, new int[0], 0, 0, 0, 0, null);
                     SequenceIndex fromBuffer =
-                            SequenceIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, null)) {
+                            SequenceIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, 0, 0, 0, null)) {
                 assertEquals(16, fromPath.describe().size());
                 assertEquals(16, fromBuffer.describe().size());
                 assertTrue(fromBuffer.contains(Key.of(9)));
@@ -525,8 +525,9 @@ public class ModalitiesTest {
                 Arena arena = new Arena(POOL)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
-            try (ShapesIndex fromPath = ShapesIndex.loadRam(path, POOL, new int[0], 0, null);
-                    ShapesIndex fromBuffer = ShapesIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, null)) {
+            try (ShapesIndex fromPath = ShapesIndex.loadRam(path, POOL, new int[0], 0, 0, 0, null);
+                    ShapesIndex fromBuffer =
+                            ShapesIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, 0, 0, null)) {
                 assertEquals(16, fromPath.describe().size());
                 assertEquals(16, fromBuffer.describe().size());
                 assertTrue(fromBuffer.contains(Key.of(9)));
@@ -709,9 +710,9 @@ public class ModalitiesTest {
                 Arena arena = new Arena(POOL)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
-            try (GeospatialIndex fromPath = GeospatialIndex.loadRam(path, POOL, new int[0], 0, null, null);
+            try (GeospatialIndex fromPath = GeospatialIndex.loadRam(path, POOL, new int[0], 0, 0, 0, null, null);
                     GeospatialIndex fromBuffer =
-                            GeospatialIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, null, null)) {
+                            GeospatialIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], 0, 0, 0, null, null)) {
                 assertEquals(16, fromPath.describe().size());
                 assertEquals(16, fromBuffer.describe().size());
                 assertTrue(fromBuffer.contains(Key.of(9)));

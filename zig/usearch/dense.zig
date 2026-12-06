@@ -148,6 +148,8 @@ pub const DenseOptions = struct {
     connectivity: usize = 0,
     /// Upper bound on entries sharing one key; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
 };
 
 /// The geometry and metric a checkpoint froze - everything a reader learns without opening it, and
@@ -334,6 +336,10 @@ pub const DenseLoadRamConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -350,6 +356,10 @@ pub const DenseLoadVramConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -366,6 +376,10 @@ pub const DenseLoadRamBufferConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -382,6 +396,10 @@ pub const DenseLoadVramBufferConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -396,9 +414,9 @@ pub const DenseViewNvmeConfig = struct {
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
     paths: []const BytesView = &.{},
-    /// Memory domains of a key table held in RAM, which `count`, `get`, `sample`, MaxSim and hinted
-    /// searches read; empty derives them, and null holds none.
-    key_table_domains: ?[]const i32 = null,
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample`,
+    /// MaxSim and hinted searches read; zero holds none.
+    key_table_limit: usize = 0,
     /// Where the call's final outcome, its static message included, is copied; null copies nothing.
     diagnostics: ?*Outcome = null,
 };
@@ -474,7 +492,8 @@ pub const DenseReshardConfig = struct {
     devices: ?[]const i32 = null,
     /// Drives of an NVMe placement recut in place.
     paths: ?[]const BytesView = null,
-    /// Entries per shard of the RAM or VRAM placement; zero keeps the handle's own bound.
+    /// Entries per shard of a RAM handle recut in place; zero keeps the handle's own bound, and
+    /// VRAM handles take none.
     shard_capacity: usize = 0,
     /// The breadth of the candidates of the closing rounds; zero derives.
     expansion_factor: usize = 0,
@@ -587,6 +606,9 @@ const usearch_dense_init_ram_t = extern struct {
     connectivity: usize,
     values_per_key: usize,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
 };
 
 const usearch_dense_init_vram_t = extern struct {
@@ -598,6 +620,8 @@ const usearch_dense_init_vram_t = extern struct {
     connectivity: usize,
     values_per_key: usize,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
 };
 
 const usearch_dense_load_ram_t = extern struct {
@@ -607,6 +631,9 @@ const usearch_dense_load_ram_t = extern struct {
     completion: Completion,
     path: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -619,6 +646,8 @@ const usearch_dense_load_vram_t = extern struct {
     completion: Completion,
     path: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -631,6 +660,9 @@ const usearch_dense_load_ram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -643,6 +675,8 @@ const usearch_dense_load_vram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -652,6 +686,7 @@ const usearch_dense_view_ram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     path: BytesView,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
 };
 
 const usearch_dense_view_nvme_t = extern struct {
@@ -661,7 +696,8 @@ const usearch_dense_view_nvme_t = extern struct {
     completion: Completion,
     path: BytesView,
     nvme: usearch_nvme_options_t,
-    ram: ?*const usearch_ram_options_t = null,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    key_table_limit: usize = 0,
 };
 
 const usearch_dense_load_nvme_t = extern struct {
@@ -671,7 +707,8 @@ const usearch_dense_load_nvme_t = extern struct {
     completion: Completion,
     path: BytesView,
     nvme: usearch_nvme_options_t,
-    ram: ?*const usearch_ram_options_t = null,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    key_table_limit: usize = 0,
 };
 
 const usearch_dense_reserve_t = extern struct {
@@ -787,6 +824,9 @@ const usearch_dense_reshard_t = extern struct {
     ram: ?*const usearch_ram_options_t,
     vram: ?*const usearch_vram_options_t,
     nvme: ?*const usearch_nvme_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     report: ?*DenseRefineReport,
     refine: usearch_refine_options_t,
     seed: u64,
@@ -1082,6 +1122,7 @@ pub const DenseIndex = extern struct {
             .connectivity = options.connectivity,
             .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_dense_init_ram(&arguments);
         return adopt(handle, outcome, null);
@@ -1101,6 +1142,7 @@ pub const DenseIndex = extern struct {
             .connectivity = options.connectivity,
             .values_per_key = options.values_per_key,
             .vram = .of(devices),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_dense_init_vram(&arguments);
         return adopt(handle, outcome, null);
@@ -1120,7 +1162,8 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -1140,7 +1183,8 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .vram = .of(config.devices),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -1160,7 +1204,8 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -1180,7 +1225,8 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .vram = .of(config.devices),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -1204,7 +1250,6 @@ pub const DenseIndex = extern struct {
     pub fn viewNvme(path: []const u8, config: DenseViewNvmeConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
-        const key_table: ?usearch_ram_options_t = if (config.key_table_domains) |domains| .of(domains) else null;
         var arguments: usearch_dense_view_nvme_t = .{
             .index = &handle,
             .executor = handleOf(config.executor),
@@ -1212,7 +1257,7 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .nvme = .of(config.paths),
-            .ram = if (key_table) |*ram| ram else null,
+            .key_table_limit = config.key_table_limit,
         };
         usearch_dense_view_nvme(&arguments);
         return adopt(handle, outcome, config.diagnostics);
@@ -1225,7 +1270,6 @@ pub const DenseIndex = extern struct {
     pub fn loadNvme(path: []const u8, config: DenseViewNvmeConfig) Error!DenseIndex {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
-        const key_table: ?usearch_ram_options_t = if (config.key_table_domains) |domains| .of(domains) else null;
         var arguments: usearch_dense_load_nvme_t = .{
             .index = &handle,
             .executor = handleOf(config.executor),
@@ -1233,7 +1277,7 @@ pub const DenseIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .nvme = .of(config.paths),
-            .ram = if (key_table) |*ram| ram else null,
+            .key_table_limit = config.key_table_limit,
         };
         usearch_dense_load_nvme(&arguments);
         return adopt(handle, outcome, config.diagnostics);
@@ -1672,8 +1716,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
             if (config.memory_domains) |domains| held.placements.ram = .of(domains);
             if (config.devices) |devices| held.placements.vram = .of(devices);
             if (config.paths) |paths| held.placements.nvme = .of(paths);
-            held.placements.ram.shard_capacity = config.shard_capacity;
-            held.placements.vram.shard_capacity = config.shard_capacity;
             var arguments: usearch_dense_reshard_t = .{
                 .sources_count = sources.len,
                 .sources = @ptrCast(sources.ptr),
@@ -1685,6 +1727,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
                 .ram = if (config.memory_domains != null) &held.placements.ram else null,
                 .vram = if (config.devices != null) &held.placements.vram else null,
                 .nvme = if (config.paths != null) &held.placements.nvme else null,
+                .shard_capacity = config.shard_capacity,
                 .report = &held.result,
                 .refine = .{ .expansion_factor = config.expansion_factor, .memory_limit = config.memory_limit },
                 .seed = config.seed,
@@ -2425,7 +2468,7 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     var blocking = try Executor.forNvme(.{ .threads = 1, .nvme_class = .posix });
     blocking.deinit();
     try std.testing.expectError(Error.InvalidArgument, Executor.forNvme(.{ .cpu_class_ceiling = 11 }));
-    var keyed = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives, .key_table_domains = &.{} });
+    var keyed = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives, .key_table_limit = std.math.maxInt(usize) });
     defer keyed.deinit();
     try std.testing.expectEqual(@as(usize, 1), try keyed.on(drives).count(keys[0]));
     var keyless = try DenseIndex.viewNvme(checkpoint, .{ .executor = drives });

@@ -1200,21 +1200,11 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The node ids to place shards on; `None` derives every node the process may use."""
     var memory_domains_count: c_size_t
     """How many ids the array holds; zero derives."""
-    var shard_capacity: c_size_t
-    """Entries one shard holds before the index opens another shard generation; zero derives."""
-    var cpu_class_ceiling: CPUClass
-    """The newest class dispatch may pick, intersected with what the machine runs, so a class the machine
-    lacks narrows rather than refuses; `UNKNOWN` means no ceiling."""
-    var memory_limit: c_size_t
-    """Bytes an NVMe view's key tables may take on each named domain; zero sets no ceiling."""
 
     def __init__(out self):
         """Derives every memory domain the process may allocate on."""
         self.memory_domains = None
         self.memory_domains_count = c_size_t(0)
-        self.shard_capacity = c_size_t(0)
-        self.cpu_class_ceiling = CPUClass.UNKNOWN
-        self.memory_limit = c_size_t(0)
 
     @staticmethod
     def on[domains_origin: ImmOrigin, //](memory_domains: Span[Int32, domains_origin]) -> RamOptions[domains_origin]:
@@ -1229,9 +1219,7 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         Returns:
             Options naming exactly those nodes, one shard apiece.
         """
-        return RamOptions[domains_origin](
-            memory_domains.unsafe_ptr(), c_size_t(len(memory_domains)), c_size_t(0), CPUClass.UNKNOWN, c_size_t(0)
-        )
+        return RamOptions[domains_origin](memory_domains.unsafe_ptr(), c_size_t(len(memory_domains)))
 
     def arguments(self) -> RamOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
@@ -1242,9 +1230,7 @@ struct RamOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var memory_domains: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
         if case .Some(domains) = self.memory_domains:
             memory_domains = domains.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return RamOptions[ImmUntrackedOrigin](
-            memory_domains, self.memory_domains_count, self.shard_capacity, self.cpu_class_ceiling, self.memory_limit
-        )
+        return RamOptions[ImmUntrackedOrigin](memory_domains, self.memory_domains_count)
 
 
 @fieldwise_init
@@ -1267,11 +1253,6 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """
     var devices_count: c_size_t
     """How many ordinals the array holds; zero derives."""
-    var shard_capacity: c_size_t
-    """Entries one shard holds before the index opens another shard generation; zero derives."""
-    var gpu_class_ceiling: GPUClass
-    """The newest class dispatch may pick, capped below the best class every named device loads; a ceiling
-    no named device loads is refused as unsupported; `UNKNOWN` means no ceiling."""
 
     def __init__(out self):
         """Names no device.
@@ -1281,8 +1262,6 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         """
         self.devices = None
         self.devices_count = c_size_t(0)
-        self.shard_capacity = c_size_t(0)
-        self.gpu_class_ceiling = GPUClass.UNKNOWN
 
     @staticmethod
     def on[devices_origin: ImmOrigin, //](devices: Span[Int32, devices_origin]) -> VramOptions[devices_origin]:
@@ -1297,7 +1276,7 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         Returns:
             Options naming exactly those devices, one shard apiece.
         """
-        return VramOptions[devices_origin](devices.unsafe_ptr(), c_size_t(len(devices)), c_size_t(0), GPUClass.UNKNOWN)
+        return VramOptions[devices_origin](devices.unsafe_ptr(), c_size_t(len(devices)))
 
     def arguments(self) -> VramOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
@@ -1308,7 +1287,7 @@ struct VramOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var devices: Optional[Pointer[Int32, ImmUntrackedOrigin]] = None
         if case .Some(ordinals) = self.devices:
             devices = ordinals.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return VramOptions[ImmUntrackedOrigin](devices, self.devices_count, self.shard_capacity, self.gpu_class_ceiling)
+        return VramOptions[ImmUntrackedOrigin](devices, self.devices_count)
 
 
 @fieldwise_init
@@ -1328,26 +1307,16 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """The device or directory names; `None` leaves every shard where its manifest points."""
     var paths_count: c_size_t
     """How many paths the array holds; zero derives."""
-    var cpu_class_ceiling: CPUClass
-    """The newest class dispatch may pick, intersected with what the machine runs, so a class the machine
-    lacks narrows rather than refuses; `UNKNOWN` means no ceiling."""
 
-    def __init__(out self, cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN):
-        """Leaves every shard where its own manifest points.
-
-        Args:
-            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
-        """
+    def __init__(out self):
+        """Leaves every shard where its own manifest points."""
         self.paths = None
         self.paths_count = c_size_t(0)
-        self.cpu_class_ceiling = cpu_class_ceiling
 
     @staticmethod
     def on[
         paths_origin: ImmOrigin, //
-    ](
-        paths: Span[BytesView[ImmUntrackedOrigin], paths_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
-    ) -> NvmeOptions[paths_origin]:
+    ](paths: Span[BytesView[ImmUntrackedOrigin], paths_origin]) -> NvmeOptions[paths_origin]:
         """Names the devices or directories explicitly, viewing the caller's array for the call.
 
         Parameters:
@@ -1355,12 +1324,11 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
 
         Args:
             paths: The device or directory names, one shard apiece.
-            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             Options naming exactly those paths, one shard apiece.
         """
-        return NvmeOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)), cpu_class_ceiling)
+        return NvmeOptions[paths_origin](paths.unsafe_ptr(), c_size_t(len(paths)))
 
     def arguments(self) -> NvmeOptions[ImmUntrackedOrigin]:
         """The same options with the view erased - the one instantiation the ABI signature names.
@@ -1371,7 +1339,7 @@ struct NvmeOptions[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
         var paths: Optional[Pointer[BytesView[ImmUntrackedOrigin], ImmUntrackedOrigin]] = None
         if case .Some(names) = self.paths:
             paths = names.unsafe_origin_cast[ImmUntrackedOrigin]()
-        return NvmeOptions[ImmUntrackedOrigin](paths, self.paths_count, self.cpu_class_ceiling)
+        return NvmeOptions[ImmUntrackedOrigin](paths, self.paths_count)
 
 
 # endregion Placement
@@ -1386,6 +1354,7 @@ struct ExecutorForRamArguments(ImplicitlyCopyable):
     var executor: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
     var threads: c_size_t
     var scratch_limit: c_size_t
 
@@ -1397,6 +1366,7 @@ struct ExecutorForVramArguments(ImplicitlyCopyable):
     var executor: Pointer[Address, MutUntrackedOrigin]
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
     var streams: Address
     var scratch_limit: c_size_t
 
@@ -1409,6 +1379,7 @@ struct ExecutorForNvmeArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var nvme: NvmeOptions[ImmUntrackedOrigin]
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
     var threads: c_size_t
     var nvme_class: NVMeClass
     var scratch_limit: c_size_t
@@ -1474,7 +1445,11 @@ struct Executor:
     def for_ram[
         ram_origin: ImmOrigin, //
     ](
-        library: Library, ram: RamOptions[ram_origin] = RamOptions(), threads: Int = 0, scratch_limit: Int = 0
+        library: Library,
+        ram: RamOptions[ram_origin] = RamOptions(),
+        threads: Int = 0,
+        scratch_limit: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Spawns host workers for RAM-resident indexes. Calls `usearch_executor_for_ram`.
 
@@ -1489,6 +1464,7 @@ struct Executor:
             ram: The same options the indexes were initialized with; copied, not viewed.
             threads: Worker threads; zero takes 7/8 of the cores those domains hold.
             scratch_limit: The ceiling on each thread's scratch bytes; zero takes 1 GiB.
+            cpu_class_ceiling: The newest class the threads dispatch as; `UNKNOWN` means no ceiling.
 
         Returns:
             An executor that may drive RAM-resident handles and no others.
@@ -1505,6 +1481,7 @@ struct Executor:
             created.unsafe_origin_cast[MutUntrackedOrigin](),
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
             ram.arguments(),
+            cpu_class_ceiling,
             c_size_t(threads),
             c_size_t(scratch_limit),
         )
@@ -1517,13 +1494,15 @@ struct Executor:
 
     @staticmethod
     def for_nvme[
-        nvme_origin: ImmOrigin, //
+        nvme_origin: ImmOrigin, ram_origin: ImmOrigin, //
     ](
         library: Library,
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         threads: Int = 0,
         nvme_class: NVMeClass = NVMeClass.UNKNOWN,
         scratch_limit: Int = 0,
+        ram: RamOptions[ram_origin] = RamOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Spawns host workers for NVMe-resident indexes, one submission ring apiece.
         Calls `usearch_executor_for_nvme`.
@@ -1533,6 +1512,7 @@ struct Executor:
 
         Parameters:
             nvme_origin: The options' viewed path array, inferred from the argument.
+            ram_origin: The options' viewed node-id array, inferred from the argument.
 
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
@@ -1541,6 +1521,9 @@ struct Executor:
             nvme_class: The I/O engine every ring submits through, opened exactly or refused;
                 `UNKNOWN` tries io_uring, then AIO, then blocking reads.
             scratch_limit: The ceiling on each thread's scratch bytes; zero takes 1 GiB.
+            ram: The memory domains the threads, their scratch and the key tables of views opened on
+                the executor sit on.
+            cpu_class_ceiling: The newest class the threads dispatch as; `UNKNOWN` means no ceiling.
 
         Returns:
             An executor that may drive NVMe-resident handles and no others.
@@ -1557,7 +1540,8 @@ struct Executor:
             created.unsafe_origin_cast[MutUntrackedOrigin](),
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
             nvme.arguments(),
-            RamOptions(),
+            ram.arguments(),
+            cpu_class_ceiling,
             c_size_t(threads),
             nvme_class,
             c_size_t(scratch_limit),
@@ -1577,6 +1561,7 @@ struct Executor:
         vram: VramOptions[vram_origin] = VramOptions(),
         streams: Address = NULL_ADDRESS,
         scratch_limit: Int = 0,
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Orders work on one stream on every named device, all driven by the calling thread.
         Calls `usearch_executor_for_vram`.
@@ -1596,6 +1581,7 @@ struct Executor:
                 reference while the caller keeps theirs. A refused call leaves every stream the
                 caller's; `NULL_ADDRESS` opens one non-blocking stream per device.
             scratch_limit: Ceiling on scratch bytes per device; zero lets scratch grow as geometry asks.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             An executor that may drive VRAM-resident handles and no others.
@@ -1612,6 +1598,7 @@ struct Executor:
             created.unsafe_origin_cast[MutUntrackedOrigin](),
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
             vram.arguments(),
+            gpu_class_ceiling,
             streams,
             c_size_t(scratch_limit),
         )

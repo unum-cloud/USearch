@@ -109,6 +109,8 @@ export interface SequenceOptions {
   cpuClassCeiling?: string;
   /** The newest GPU class dispatch may pick, by canonical name; absent means no ceiling. */
   gpuClassCeiling?: string;
+  /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
+  shardCapacity?: number;
 }
 
 /** Optional settings of a load from a path or a buffer. */
@@ -121,6 +123,13 @@ export interface SequenceLoadConfig {
   valuesPerKey?: number;
   /** The newest CPU or GPU class dispatch may pick, by canonical name; absent means no ceiling. */
   classCeiling?: string;
+  /** Entries one shard may hold before another opens; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's; absent keeps the checkpoint's. */
+  connectivity?: number;
+  /** Bytes of the sketch in front of each stored sequence, a multiple of four, written afresh as
+   *  the sequences load; absent keeps the checkpoint's. */
+  sketchBytes?: number;
 }
 
 /** Optional settings of a view from NVMe drives. */
@@ -131,6 +140,12 @@ export interface SequenceViewNvmeConfig {
   paths?: string[];
   /** The newest CPU class dispatch may pick, by canonical name; absent means no ceiling. */
   cpuClassCeiling?: string;
+  /** Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample` and
+   *  a cursor's start keys read; absent or zero holds none. */
+  keyTableLimit?: number;
+  /** Bytes of the sketch each fetched sequence is sketched into as it lands, a multiple of four;
+   *  absent keeps the checkpoint's. */
+  sketchBytes?: number;
 }
 
 /** The metric and geometry a checkpoint froze. */
@@ -761,6 +776,7 @@ export class SequenceIndex implements Disposable {
         options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -782,6 +798,7 @@ export class SequenceIndex implements Disposable {
         options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -796,6 +813,9 @@ export class SequenceIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
+        config.sketchBytes,
       ),
     );
   }
@@ -810,6 +830,9 @@ export class SequenceIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
+        config.sketchBytes,
       ),
     );
   }
@@ -824,6 +847,9 @@ export class SequenceIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
+        config.sketchBytes,
       ),
     );
   }
@@ -838,6 +864,9 @@ export class SequenceIndex implements Disposable {
         config.placement,
         config.valuesPerKey,
         config.classCeiling,
+        config.shardCapacity,
+        config.connectivity,
+        config.sketchBytes,
       ),
     );
   }
@@ -851,7 +880,14 @@ export class SequenceIndex implements Disposable {
   static viewNvme(path: string, config: SequenceViewNvmeConfig = {}): SequenceIndex {
     return new SequenceIndex(
       indexSeal,
-      compiled.CompiledSequenceIndex.viewNvme(path, config.executor, config.paths, config.cpuClassCeiling),
+      compiled.CompiledSequenceIndex.viewNvme(
+        path,
+        config.executor,
+        config.paths,
+        config.cpuClassCeiling,
+        config.keyTableLimit,
+        config.sketchBytes,
+      ),
     );
   }
 

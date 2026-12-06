@@ -90,7 +90,7 @@ from usearch import (
     UnknownKindError,
     UnsupportedError,
 )
-from usearch.eval import random_vectors, self_recall
+from usearch.eval import index_keys, random_vectors, self_recall
 from usearch.keys import integers_to_keys, keys_to_integers
 from usearch.lib import _refuse_host_read
 
@@ -533,12 +533,12 @@ def test_deferred_call_views_its_arena(executor, seed: int):
 
 def test_deferred_receiver_lacks_what_cannot_defer(executor, seed: int):
     """Cursors and streams block on every pull and factories address no index, so the receivers that cannot run them
-    lack them."""
+    lack them, while the blocking receiver opens cursors."""
     index, _ = build_index(4, 8, executor, seed=seed)
     assert not hasattr(index.deferred(executor), "cursor")
     assert not hasattr(index.deferred(executor), "search_stream")
     assert not hasattr(index.on(executor), "init_ram")
-    assert not hasattr(index.on(executor), "cursor")
+    assert hasattr(index.on(executor), "cursor")
     assert type(index.on(executor)) is On
     assert type(index.deferred(executor)) is DeferredOn
     assert repr(index.on(executor)) == f"On({index!r}, {executor!r})"
@@ -811,7 +811,7 @@ def test_recall_against_the_reference(executor, ndim: int, metric: DenseMetric, 
     """The index must return most of what a brute-force scan would, in every metric."""
     index, vectors = build_index(512, ndim, executor, metric=metric, seed=seed)
     stored = bf16_rounded(vectors)
-    recall = measured_recall(index, stored, stored[:64], 10, executor, metric=metric)
+    recall = measured_recall(index.on(executor), stored, stored[:64], 10, metric=metric)
     assert recall >= recall_floor(Scalar.BF16), f"{metric} recall collapsed to {recall}"
 
 
@@ -819,7 +819,7 @@ def test_recall_against_the_reference(executor, ndim: int, metric: DenseMetric, 
 def test_recall_survives_quantization(executor, quantization: Scalar, seed: int):
     """Every stored scalar type still finds what it should, at its own floor."""
     index, _ = build_index(512, 96, executor, quantization=quantization, seed=seed)
-    recall = self_recall(index, Arena(executor), executor=executor).mean_recall
+    recall = self_recall(index.on(executor), Arena(executor)).mean_recall
     assert recall >= recall_floor(quantization), f"{quantization} recall collapsed to {recall}"
 
 
@@ -828,9 +828,9 @@ def test_self_recall_samples_supplied_vectors_with_their_keys(executor):
     keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
-    stats = self_recall(index, Arena(executor), sample=0.5, keys=keys, vectors=vectors, executor=executor)
+    stats = self_recall(index.on(executor), Arena(executor), sample=0.5, keys=keys, vectors=vectors)
     assert (stats.count_queries, stats.mean_recall) == (4, 1.0)
-    stats = self_recall(index, Arena(executor), sample=1, keys=keys, vectors=vectors, executor=executor)
+    stats = self_recall(index.on(executor), Arena(executor), sample=1, keys=keys, vectors=vectors)
     assert (stats.count_queries, stats.mean_recall) == (1, 1.0)
 
 
@@ -840,20 +840,23 @@ def test_self_recall_refuses_vectors_it_cannot_pair(executor):
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
     with pytest.raises(ValueError):
-        self_recall(index, Arena(executor), vectors=vectors, executor=executor)
+        self_recall(index.on(executor), Arena(executor), vectors=vectors)
     with pytest.raises(ValueError):
-        self_recall(index, Arena(executor), keys=keys[:6], vectors=vectors, executor=executor)
+        self_recall(index.on(executor), Arena(executor), keys=keys[:6], vectors=vectors)
 
 
 def test_self_recall_walks_every_identity(executor):
-    """Identities with no integer form, one of them holding two entries, each find themselves."""
+    """Identities with no integer form, one of them holding two entries, each find themselves, through the index and
+    through its blocking receiver, whose cursor walks the same keys."""
     keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
     keys[:, 0] = 0xFF
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
     index.on(executor).insert(keys[:1], vectors[:1])
-    stats = self_recall(index, Arena(executor), executor=executor)
-    assert (stats.count_queries, stats.mean_recall) == (9, 1.0)
+    assert np.array_equal(index_keys(index.on(executor), Arena(executor)), index_keys(index, Arena()))
+    for receiver, arena in ((index.on(executor), Arena(executor)), (index, Arena())):
+        stats = self_recall(receiver, arena)
+        assert (stats.count_queries, stats.mean_recall) == (9, 1.0)
 
 
 @pytest.mark.parametrize("quantization", [Scalar.BF16, Scalar.F16, Scalar.I8])
@@ -1436,10 +1439,10 @@ def late_interaction_index(executor, seed: int, dimensions: int = 16) -> tuple[D
     return index, tokens
 
 
-def scored_documents(index, tokens, queries: int, wanted: int, executor, **kwargs) -> DenseProducts:
+def scored_documents(receiver, tokens, queries: int, wanted: int, arena: Arena, **kwargs) -> DenseProducts:
     """Runs `maxsim` over *queries* whole queries."""
-    return index.on(executor).maxsim(
-        tokens[: queries * _LATE_INTERACTION_TOKENS], _LATE_INTERACTION_TOKENS, wanted, Arena(executor), **kwargs
+    return receiver.maxsim(
+        tokens[: queries * _LATE_INTERACTION_TOKENS], _LATE_INTERACTION_TOKENS, wanted, arena, **kwargs
     )
 
 
@@ -1448,7 +1451,7 @@ def test_maxsim_sizes_its_outputs_over_documents(executor, seed: int):
     index, tokens = late_interaction_index(executor, seed)
     queries = 2
     stats = DenseTraversalStats()
-    documents = scored_documents(index, tokens, queries, 4, executor, stats=stats)
+    documents = scored_documents(index.on(executor), tokens, queries, 4, Arena(executor), stats=stats)
     offsets = np.asarray(documents.offsets)
 
     assert isinstance(documents, DenseProducts)
@@ -1464,7 +1467,7 @@ def test_maxsim_sizes_its_outputs_over_documents(executor, seed: int):
 def test_maxsim_scores_each_document_once(executor, seed: int):
     """The reduction groups by key, so a document holding many token rows still yields one entry."""
     index, tokens = late_interaction_index(executor, seed)
-    documents = scored_documents(index, tokens, 1, 4, executor)
+    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
     begin, end = np.asarray(documents.offsets).tolist()
     found = keys_to_integers(documents.keys)[begin:end]
     assert end > begin
@@ -1474,7 +1477,7 @@ def test_maxsim_scores_each_document_once(executor, seed: int):
 def test_maxsim_orders_by_summed_maxima(executor, seed: int):
     """Summed maxima are a similarity, so a query's run descends where a search's distances ascend."""
     index, tokens = late_interaction_index(executor, seed)
-    documents = scored_documents(index, tokens, 1, 4, executor)
+    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
     begin, end = np.asarray(documents.offsets).tolist()
     scored = np.asarray(documents.scores)[begin:end]
     assert list(scored) == sorted(scored, reverse=True)
@@ -1490,7 +1493,9 @@ def test_maxsim_refuses_ragged_queries(executor, seed: int):
 def test_maxsim_scores_only_admitted_documents(executor, seed: int):
     """A predicate is asked before any of a document's vectors score, so a rejected one is never written."""
     index, tokens = late_interaction_index(executor, seed)
-    documents = scored_documents(index, tokens, 2, 4, executor, predicate=lambda key: int(key) % 2 == 0)
+    documents = scored_documents(
+        index.on(executor), tokens, 2, 4, Arena(executor), predicate=lambda key: int(key) % 2 == 0
+    )
     found = keys_to_integers(documents.keys)
     for begin, end in pairwise(np.asarray(documents.offsets).tolist()):
         assert end > begin
@@ -1501,10 +1506,12 @@ def test_maxsim_keeps_every_scored_document_when_wanted_is_zero(executor, seed: 
     """A zero bound keeps every document a query scored, so no query keeps fewer than under a bound,
     and a bound cuts what is kept but not what `required` counts."""
     index, tokens = late_interaction_index(executor, seed)
-    every = np.diff(np.asarray(scored_documents(index, tokens, 2, 0, executor).offsets))
-    bounded = np.diff(np.asarray(scored_documents(index, tokens, 2, 2, executor).offsets))
-    scanned = np.diff(np.asarray(scored_documents(index, tokens, 2, 0, executor, traversal=Traversal.SCAN).offsets))
-    cut = scored_documents(index, tokens, 2, 2, executor, traversal=Traversal.SCAN)
+    receiver = index.on(executor)
+    every = np.diff(np.asarray(scored_documents(receiver, tokens, 2, 0, Arena(executor)).offsets))
+    bounded = np.diff(np.asarray(scored_documents(receiver, tokens, 2, 2, Arena(executor)).offsets))
+    scanned = scored_documents(receiver, tokens, 2, 0, Arena(executor), traversal=Traversal.SCAN)
+    scanned = np.diff(np.asarray(scanned.offsets))
+    cut = scored_documents(receiver, tokens, 2, 2, Arena(executor), traversal=Traversal.SCAN)
     assert np.all(every >= bounded)
     assert scanned.tolist() == [_LATE_INTERACTION_DOCUMENTS] * 2, "a scan nominates every document"
     assert cut.required == 2 * _LATE_INTERACTION_DOCUMENTS, "every scanned document counts, kept or not"
@@ -1521,7 +1528,7 @@ def test_maxsim_reports_telemetry(executor, seed: int):
     """The walk reports into the `DenseTraversalStats` a caller passes, as every other walk does."""
     index, tokens = late_interaction_index(executor, seed)
     stats = DenseTraversalStats()
-    scored_documents(index, tokens, 1, 4, executor, stats=stats)
+    scored_documents(index.on(executor), tokens, 1, 4, Arena(executor), stats=stats)
     assert stats.computed_distances > 0
 
 

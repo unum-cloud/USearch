@@ -215,9 +215,21 @@ struct VocabularyTests {
 
     /// A host read of memory the host may not read is refused; Apple's shared memory reads fine.
     @Test func hostReadsFollowHostAccess() throws {
-        let device = ArenaDescription(residency: .vram, device: 0, vendor: .nvidia, vendorOrdinal: 0, hostAccess: .refused)
+        let device = ArenaDescription(
+            residency: .vram,
+            device: 0,
+            vendor: .nvidia,
+            vendorOrdinal: 0,
+            hostAccess: .refused
+        )
         #expect(failureStatus(of: try device.host()) == .device)
-        let shared = ArenaDescription(residency: .vram, device: 0, vendor: .apple, vendorOrdinal: 0, hostAccess: .readable)
+        let shared = ArenaDescription(
+            residency: .vram,
+            device: 0,
+            vendor: .apple,
+            vendorOrdinal: 0,
+            hostAccess: .readable
+        )
         try shared.host()
         guard let gpu = try? Executor.forVram(devices: [0]) else { return }
         let description = try Arena(on: gpu).describe()
@@ -535,7 +547,7 @@ struct LifetimeTests {
 
         // An NVMe view resolves keys only through the key table it was opened with.
         let drives = try Executor.forNvme(threads: 1)
-        let keyed = try DenseIndex.viewNvme(path, config: DenseViewNvmeConfig(executor: drives, keyTableDomains: []))
+        let keyed = try DenseIndex.viewNvme(path, config: DenseViewNvmeConfig(executor: drives, keyTableLimit: Int.max))
         #expect(try keyed.on(drives).count(key: 1) == 1)
         let keyless = try DenseIndex.viewNvme(path, config: DenseViewNvmeConfig(executor: drives))
         #expect(failureStatus(of: try keyless.on(drives).count(key: 1)) == .unsupported)

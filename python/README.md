@@ -188,7 +188,7 @@ DenseIndex.view_nvme("index.safegraphs.json", paths=["/mnt/nvme0"])  # Served in
 `dimensions`, `metric` and `quantization` stay positional, and the rest is keyword-only, including the one residency arm a constructor accepts; another's, such as `devices` to `init_ram`, raises a `TypeError`.
 Shards are never replicated, so eight devices host eight slices of one graph, and an index outgrowing them fails rather than paging to the host.
 An NVMe path is a filesystem path for a kernel engine, a transport identifier for a userspace one, or a FUSE mount over object storage.
-An NVMe view refuses every mutating verb, and `key_table_domains` holds its key table in RAM; without one, `count`, `get`, `sample`, `maxsim` and hinted searches raise `UnsupportedError`.
+An NVMe view refuses every mutating verb, and `key_table_limit` budgets the bytes of its key table, held in RAM on its executor's memory domain; without one, `count`, `get`, `sample`, `maxsim` and hinted searches raise `UnsupportedError`.
 `load_nvme` opens a manifest writable instead, so `refine` rewrites its parts one at a time, while a lone monolith raises `UnsupportedError`.
 
 ## Serialization
@@ -269,6 +269,8 @@ with index.on(pool).search_stream(query) as stream:  # resumable best-first stre
 ```
 
 A cursor keeps no executor: `cursor.next` runs on the calling thread, and `cursor.on(executor).next` blocks on that executor.
+`index.on(executor).cursor()` answers that receiver at once, its walk's state on the executor's memory domain.
+Every modality walks the same way, its `SequenceCursor`, `ShapesCursor` or `GeospatialCursor` pulling `DenseBatch` keys, and `sample` draws from each as it does here.
 An absent key, a drained cursor and a drained stream all answer empty, falsy results.
 A cursor or a stream releases its walk on `close()` or at the end of a `with` block.
 
@@ -314,7 +316,9 @@ The `Sample` holds `keys`, `entry_ordinals`, `parents` and `coordinates`, and a 
 It needs an inner-product index, as `maxsim` and `attend` do, and the pairs come back ragged, with Apache Arrow offsets around them:
 
 ```python
-products = index.on(pool).multiply(rows, 0)  # 0 keeps every pair; a bound keeps the first ones
+inner = DenseIndex.init_ram(dimensions=256, metric=DenseMetric.INNER)
+inner.on(pool).insert(np.arange(len(vectors)), vectors)
+products = inner.on(pool).multiply(rows, 0)  # 0 keeps every pair; a bound keeps the first ones
 offsets = np.asarray(products.offsets)  # (rows + 1,): left row `i` spans offsets[i] to offsets[i + 1]
 columns = np.asarray(products.keys)  # (pairs, 16): which indexed entry each pair names
 scores = np.asarray(products.scores)  # (pairs,): the exact products
@@ -339,7 +343,9 @@ The index holds one layer's keys for one key-value head, `row_of` names the row 
 ```python
 carry = np.zeros((len(queries), 2), dtype=np.float32)
 row_of = {key: row for row, key in enumerate(context_keys)}.get  # a scored Key in, its row of `values` out
-outputs = index.on(pool).attend(queries, values, row_of, head_count=8, outputs_dtype=Scalar.BF16, carry=carry)
+outputs = inner.on(pool).attend(
+    queries, values, row_of, head_count=8, values_dtype=Scalar.BF16, outputs_dtype=Scalar.BF16, carry=carry
+)
 ```
 
 A `row_of` answering `None` raises `ShapeMismatchError`, and it runs under the GIL, while a VRAM arena, whose walk no Python callable can join, raises `DeviceError`.
@@ -441,7 +447,10 @@ assert sorted(keys_to_integers(np.asarray(keys)).tolist()) == [1, 2]  # The two 
 ```
 
 `search` ranks the `wanted` nearest entries a `GeospatialRelation` admits, in chord metres, and `within` reports every entry inside the radius as one ragged run per query; `seconds=` widens each query's time interval.
-No handle here holds a terrain, so `GeospatialRelation.VISIBLE` raises `UnsupportedError`, and `get` returns a key's observations within the stored rounding.
+`get` returns a key's observations within the stored rounding.
+`GeospatialRelation.VISIBLE` tests lines of sight over the `terrain=` an index is created, loaded or viewed with, and raises `UnsupportedError` without one.
+The terrain is a dict of the C fields: the `north_latitude_degrees` and `west_longitude_degrees` of cell [0, 0], the `row_step_degrees` and `column_step_degrees`, and either `heights`, a `(rows, columns)` float32 grid read in place, or a `callback(first_row, first_column, window)` filling a float32 window of a `rows` × `columns` grid on demand.
+A raising callback goes to `sys.unraisablehook` and leaves its cells NaN, which never block a sight line, and the index holds either for as long as it lives.
 
 ## Apache Arrow
 

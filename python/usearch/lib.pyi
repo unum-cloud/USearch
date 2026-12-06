@@ -14,12 +14,14 @@ import uuid
 from collections.abc import Buffer, Callable, Generator, Sequence
 from enum import IntEnum
 from types import GenericAlias, TracebackType
-from typing import Any, Final, NoReturn, Protocol, Self, final, overload, type_check_only
+from typing import Any, Final, NoReturn, Protocol, Self, TypedDict, final, overload, type_check_only
 
 from _typeshed import structseq
 
 __all__: list[str] = [
     "Arena",
+    "ArenaBuffer",
+    "ArenaDescription",
     "Batch",
     "CPUClass",
     "CancelledError",
@@ -45,10 +47,15 @@ __all__: list[str] = [
     "Error",
     "Executor",
     "GPUClass",
+    "GPUVendor",
+    "GeospatialCursor",
     "GeospatialIndex",
     "GeospatialIndexDescription",
     "GeospatialMetadata",
+    "GeospatialRefinePlan",
     "GeospatialRelation",
+    "GeospatialReshardPlan",
+    "HostAccess",
     "InputOutputError",
     "InternalError",
     "InvalidArgumentError",
@@ -69,15 +76,21 @@ __all__: list[str] = [
     "Residency",
     "Sample",
     "Scalar",
+    "SequenceCursor",
     "SequenceIndex",
     "SequenceIndexDescription",
     "SequenceMetadata",
     "SequenceMetric",
+    "SequenceRefinePlan",
+    "SequenceReshardPlan",
     "ShapeMismatchError",
+    "ShapesCursor",
     "ShapesIndex",
     "ShapesIndexDescription",
     "ShapesMetadata",
     "ShapesMetric",
+    "ShapesRefinePlan",
+    "ShapesReshardPlan",
     "Status",
     "Traversal",
     "UninitializedError",
@@ -168,11 +181,16 @@ class _ArrowOutput:
         """Exports host rows as an Arrow stream of one chunk."""
         ...
 
-# Every batch verb reads PEP 3118 first, `__array_interface__` second and Arrow's PyCapsule
-# protocol third, so NumPy and PyArrow are never required - at runtime or here. Frameworks whose
-# stubs predate PEP 688, PyTorch among them, support the protocol at runtime but need a `cast` to
-# satisfy a checker.
-type _Tensor = Buffer | _ArrowArrayExporter | _ArrowStreamExporter
+@type_check_only
+class _DLPackExporter(Protocol):
+    """A tensor exporting DLPack, as PyTorch, JAX and CuPy tensors do, on the host or a device."""
+
+    def __dlpack__(self, *, stream: object | None = None) -> object: ...
+    def __dlpack_device__(self) -> tuple[int, int]: ...
+
+# Every batch verb reads DLPack first, then Arrow's PyCapsule protocol, the CUDA Array Interface,
+# PEP 3118 and `__array_interface__`, so NumPy and PyArrow are never required - at runtime or here.
+type _Tensor = Buffer | _DLPackExporter | _ArrowArrayExporter | _ArrowStreamExporter
 
 type _KeyLike = Key | int | str | uuid.UUID | Buffer
 type _PathLike = str | bytes | os.PathLike[str] | os.PathLike[bytes]
@@ -552,7 +570,13 @@ class Executor:
         ...
 
     @classmethod
-    def for_vram(cls, *, devices: Sequence[int] | None = None, gpu_class_ceiling: GPUClass | None = None) -> Executor:
+    def for_vram(
+        cls,
+        *,
+        devices: Sequence[int] | None = None,
+        gpu_class_ceiling: GPUClass | None = None,
+        scratch_limit: int = 0,
+    ) -> Executor:
         """Opens one non-blocking stream per device for a VRAM-resident index, created and destroyed with it."""
         ...
 
@@ -562,6 +586,7 @@ class Executor:
         threads: int = 0,
         *,
         paths: Sequence[_PathLike] | None = None,
+        memory_domains: Sequence[int] | None = None,
         nvme_class: NVMeClass | None = None,
         cpu_class_ceiling: CPUClass | None = None,
         scratch_limit: int = 0,
@@ -629,11 +654,10 @@ class ArenaDescription(structseq[Any], tuple[Residency, int | None, GPUVendor | 
         """Whether host code may read the outputs."""
         ...
 
-# The base of every result over an arena, which the module does not export by name.
-@type_check_only
-class _ArenaBuffer:
-    """One output a call left in an `Arena`, readable until a later call rewinds it."""
+class ArenaBuffer:
+    """One output a call left in an `Arena`, readable until a later call rewinds it, and the base of every result over one."""
 
+    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     def __buffer__(self, flags: int, /) -> memoryview:
         """Memory the host may read only, as `Arena.describe().host_access` says. Python-only."""
         ...
@@ -663,7 +687,7 @@ class _ArenaBuffer:
         ...
 
 @final
-class DenseVectors(_ArenaBuffer, _ArrowOutput):
+class DenseVectors(ArenaBuffer, _ArrowOutput):
     """The rows `get` or `attend` wrote into an `Arena`: (count, dimensions), or (count, row_bytes) of 'B'."""
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
@@ -677,17 +701,17 @@ class DenseProducts(_ArrowOutput):
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     @property
-    def offsets(self) -> _ArenaBuffer:
+    def offsets(self) -> ArenaBuffer:
         """(queries + 1,) Apache Arrow offsets."""
         ...
 
     @property
-    def keys(self) -> _ArenaBuffer:
+    def keys(self) -> ArenaBuffer:
         """(pairs, 16) identities of the indexed entries."""
         ...
 
     @property
-    def scores(self) -> _ArenaBuffer:
+    def scores(self) -> ArenaBuffer:
         """(pairs,) float64 products."""
         ...
 
@@ -696,7 +720,7 @@ class DenseProducts(_ArrowOutput):
         """Pairs scored before the bound cut any."""
         ...
 
-    def query(self, query: int, /) -> tuple[_ArenaBuffer, _ArenaBuffer]:
+    def query(self, query: int, /) -> tuple[ArenaBuffer, ArenaBuffer]:
         """The (keys, scores) of left row or query `query`, using the arena. Python-only."""
         ...
 
@@ -704,7 +728,7 @@ class DenseProducts(_ArrowOutput):
     def __repr__(self) -> str: ...
 
 @final
-class Monolith(_ArenaBuffer):
+class Monolith(ArenaBuffer):
     """The bytes `save_buffer` wrote into an `Arena`, one (length,) run of 'B'."""
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
@@ -734,7 +758,7 @@ class Matches(_ArrowOutput):
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     @property
-    def keys(self) -> _ArenaBuffer:
+    def keys(self) -> ArenaBuffer:
         """(queries, columns, 16) identities, most significant byte first."""
         ...
 
@@ -744,7 +768,7 @@ class Matches(_ArrowOutput):
         ...
 
     @property
-    def counts(self) -> _ArenaBuffer:
+    def counts(self) -> ArenaBuffer:
         """(queries,) match counts, each bounding its own row."""
         ...
 
@@ -778,12 +802,13 @@ class Deferred[AnswerT]:
     def __repr__(self) -> str: ...
 
 @final
-class On[IndexT]:
-    """An index bound to the executor its verbs block on, as `index.on(executor)` answers it."""
+class On[TargetT]:
+    """An index bound to the executor its verbs block on, as `index.on(executor)` answers it, or a
+    cursor bound to the executor its pulls block on, as `cursor.on(executor)` answers it."""
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     def __class_getitem__(cls, item: Any, /) -> GenericAlias:
-        """Names the index the receiver addresses, as `On[DenseIndex]`."""
+        """Names the index or cursor the receiver addresses, as `On[DenseIndex]` or `On[DenseCursor]`."""
         ...
 
     @overload
@@ -1162,13 +1187,13 @@ class On[IndexT]:
     @overload
     def get(
         self: On[SequenceIndex], key: _KeyLike, /, arena: Arena | None = None
-    ) -> tuple[_ArenaBuffer, _ArenaBuffer]: ...
+    ) -> tuple[ArenaBuffer, ArenaBuffer]: ...
     @overload
     def get(
         self: On[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
-    ) -> tuple[_ArenaBuffer, _ArenaBuffer]: ...
+    ) -> tuple[ArenaBuffer, ArenaBuffer]: ...
     @overload
-    def get(self: On[GeospatialIndex], key: _KeyLike, /, arena: Arena | None = None) -> _ArenaBuffer: ...
+    def get(self: On[GeospatialIndex], key: _KeyLike, /, arena: Arena | None = None) -> ArenaBuffer: ...
     def multiply(
         self: On[DenseIndex],
         rows: _Tensor,
@@ -1464,7 +1489,7 @@ class On[IndexT]:
     @overload
     def reshard_plan_finish(self: On[GeospatialIndex], plan: GeospatialReshardPlan, /) -> RefineReport: ...
     def sample(
-        self: On[DenseIndex],
+        self: On[DenseIndex] | On[SequenceIndex] | On[ShapesIndex] | On[GeospatialIndex],
         wanted: int,
         /,
         arena: Arena | None = None,
@@ -1589,7 +1614,28 @@ class On[IndexT]:
         progress: _Progress | None = None,
         progress_steps: int = 0,
     ) -> Monolith: ...
-    def next(self: On[DenseCursor], wanted: int, /, arena: Arena | None = None, *, links: bool = False) -> DenseBatch:
+    @overload
+    def cursor(self: On[DenseIndex], starts: Sequence[_KeyLike] | _Tensor | None = None) -> On[DenseCursor]:
+        """Opens a walk over the index with its state on the receiver's executor, answering the
+        cursor's receiver, whose every pull blocks there."""
+        ...
+
+    @overload
+    def cursor(self: On[SequenceIndex], starts: Sequence[_KeyLike] | _Tensor | None = None) -> On[SequenceCursor]: ...
+    @overload
+    def cursor(self: On[ShapesIndex], starts: Sequence[_KeyLike] | _Tensor | None = None) -> On[ShapesCursor]: ...
+    @overload
+    def cursor(
+        self: On[GeospatialIndex], starts: Sequence[_KeyLike] | _Tensor | None = None
+    ) -> On[GeospatialCursor]: ...
+    def next(
+        self: On[DenseCursor] | On[SequenceCursor] | On[ShapesCursor] | On[GeospatialCursor],
+        wanted: int,
+        /,
+        arena: Arena | None = None,
+        *,
+        links: bool = False,
+    ) -> DenseBatch:
         """The next batch of at most `wanted` entries the cursor walks to, in `arena`, blocking on
         the receiver's executor."""
         ...
@@ -1637,12 +1683,12 @@ class On[IndexT]:
     ) -> DenseProducts: ...
 
 @final
-class DeferredOn[IndexT]:
+class DeferredOn[TargetT]:
     """An index bound to the executor its verbs submit to, each answering a `Deferred` at once."""
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     def __class_getitem__(cls, item: Any, /) -> GenericAlias:
-        """Names the index the receiver addresses, as `DeferredOn[DenseIndex]`."""
+        """Names the index or cursor the receiver addresses, as `DeferredOn[DenseIndex]`."""
         ...
 
     @overload
@@ -2021,15 +2067,15 @@ class DeferredOn[IndexT]:
     @overload
     def get(
         self: DeferredOn[SequenceIndex], key: _KeyLike, /, arena: Arena | None = None
-    ) -> Deferred[tuple[_ArenaBuffer, _ArenaBuffer]]: ...
+    ) -> Deferred[tuple[ArenaBuffer, ArenaBuffer]]: ...
     @overload
     def get(
         self: DeferredOn[ShapesIndex], key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
-    ) -> Deferred[tuple[_ArenaBuffer, _ArenaBuffer]]: ...
+    ) -> Deferred[tuple[ArenaBuffer, ArenaBuffer]]: ...
     @overload
     def get(
         self: DeferredOn[GeospatialIndex], key: _KeyLike, /, arena: Arena | None = None
-    ) -> Deferred[_ArenaBuffer]: ...
+    ) -> Deferred[ArenaBuffer]: ...
     def multiply(
         self: DeferredOn[DenseIndex],
         rows: _Tensor,
@@ -2331,7 +2377,10 @@ class DeferredOn[IndexT]:
         self: DeferredOn[GeospatialIndex], plan: GeospatialReshardPlan, /
     ) -> Deferred[RefineReport]: ...
     def sample(
-        self: DeferredOn[DenseIndex],
+        self: DeferredOn[DenseIndex]
+        | DeferredOn[SequenceIndex]
+        | DeferredOn[ShapesIndex]
+        | DeferredOn[GeospatialIndex],
         wanted: int,
         /,
         arena: Arena | None = None,
@@ -2689,12 +2738,12 @@ class Sample:
     """The draws one `sample` call wrote into an `Arena`, viewing it until it rewinds."""
 
     @property
-    def keys(self) -> _ArenaBuffer:
+    def keys(self) -> ArenaBuffer:
         """(written, 16) identities drawn, most significant byte first."""
         ...
 
     @property
-    def entry_ordinals(self) -> _ArenaBuffer:
+    def entry_ordinals(self) -> ArenaBuffer:
         """(written,) which of its key's entries each draw is, in the order `get` writes them."""
         ...
 
@@ -2704,7 +2753,7 @@ class Sample:
         ...
 
     @property
-    def coordinates(self) -> _ArenaBuffer:
+    def coordinates(self) -> ArenaBuffer:
         """(written, 3) float32 places of the draws, beside the shown keys."""
         ...
 
@@ -2784,12 +2833,12 @@ class DenseBatch:
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     @property
-    def keys(self) -> _ArenaBuffer:
+    def keys(self) -> ArenaBuffer:
         """(count, 16) identities, most significant byte first."""
         ...
 
     @property
-    def links(self) -> tuple[_ArenaBuffer, _ArenaBuffer] | None:
+    def links(self) -> tuple[ArenaBuffer, ArenaBuffer] | None:
         """(offsets, keys) of each entry's linked identities, entry `i` spanning `offsets[i]` to `offsets[i + 1]`, or None when the step asked for none."""
         ...
 
@@ -2851,6 +2900,7 @@ class DenseIndex:
         values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> DenseIndex:
         """Starts an empty, mutable graph in host memory."""
         ...
@@ -2866,6 +2916,7 @@ class DenseIndex:
         values_per_key: int = 0,
         devices: Sequence[int] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> DenseIndex:
         """Starts an empty, mutable graph on CUDA devices."""
         ...
@@ -2882,6 +2933,8 @@ class DenseIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> DenseIndex:
         """Copies a checkpoint into a new, mutable index in host memory."""
         ...
@@ -2898,6 +2951,8 @@ class DenseIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> DenseIndex:
         """Copies a monolith out of a buffer into host memory."""
         ...
@@ -2914,6 +2969,8 @@ class DenseIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> DenseIndex:
         """Copies a checkpoint into a new, mutable index on CUDA devices."""
         ...
@@ -2930,12 +2987,14 @@ class DenseIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> DenseIndex:
         """Copies a monolith out of a buffer onto CUDA devices."""
         ...
 
     @classmethod
-    def view_ram(cls, path: _PathLike, /) -> DenseIndex:
+    def view_ram(cls, path: _PathLike, /, *, cpu_class_ceiling: CPUClass | None = None) -> DenseIndex:
         """Serves a checkpoint in place through a memory mapping, read-only."""
         ...
 
@@ -2948,7 +3007,7 @@ class DenseIndex:
         paths: Sequence[_PathLike] | None = None,
         executor: Executor | None = None,
         cpu_class_ceiling: CPUClass | None = None,
-        key_table_domains: Sequence[int] | None = None,
+        key_table_limit: int = 0,
     ) -> DenseIndex:
         """Serves a checkpoint in place from NVMe drives, read-only."""
         ...
@@ -2962,7 +3021,7 @@ class DenseIndex:
         paths: Sequence[_PathLike] | None = None,
         executor: Executor | None = None,
         cpu_class_ceiling: CPUClass | None = None,
-        key_table_domains: Sequence[int] | None = None,
+        key_table_limit: int = 0,
     ) -> DenseIndex:
         """Opens a checkpoint's manifest from NVMe drives, writable by `refine` alone."""
         ...
@@ -3320,6 +3379,28 @@ class SequenceReshardPlan(_Plan):
     """A reshard in flight: its own sources and targets, the entries still to move, then the rounds."""
 
 @final
+class SequenceCursor:
+    """A sequential scan over the entries a sequence index holds, pulled in batches by `next`."""
+
+    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def on(self, executor: Executor, /) -> On[SequenceCursor]:
+        """The receiver whose `next` blocks on `executor`; the cursor keeps none."""
+        ...
+
+    def next(self, wanted: int, /, arena: Arena | None = None, *, links: bool = False) -> DenseBatch:
+        """The next batch of at most `wanted` entries, in `arena`, on the calling thread."""
+        ...
+
+    def close(self) -> None:
+        """Releases the scan before the cursor is collected."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None: ...
+
+@final
 class SequenceIndex:
     """Similarity search over variable-length sequences; its verbs run on the calling thread."""
 
@@ -3336,6 +3417,7 @@ class SequenceIndex:
         values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> SequenceIndex:
         """Starts an empty, mutable graph in host memory."""
         ...
@@ -3352,6 +3434,7 @@ class SequenceIndex:
         values_per_key: int = 0,
         devices: Sequence[int] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> SequenceIndex:
         """Starts an empty, mutable graph on GPU devices."""
         ...
@@ -3368,6 +3451,9 @@ class SequenceIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        sketch_bytes: int = 0,
     ) -> SequenceIndex:
         """Copies a checkpoint into a new, mutable index in host memory."""
         ...
@@ -3384,6 +3470,9 @@ class SequenceIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        sketch_bytes: int = 0,
     ) -> SequenceIndex:
         """Copies a checkpoint out of a buffer into host memory."""
         ...
@@ -3400,6 +3489,9 @@ class SequenceIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        sketch_bytes: int = 0,
     ) -> SequenceIndex:
         """Copies a checkpoint into a new, mutable index on GPU devices."""
         ...
@@ -3416,6 +3508,9 @@ class SequenceIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        sketch_bytes: int = 0,
     ) -> SequenceIndex:
         """Copies a checkpoint out of a host buffer onto GPU devices."""
         ...
@@ -3440,6 +3535,8 @@ class SequenceIndex:
         paths: Sequence[_PathLike] | None = None,
         executor: Executor | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        sketch_bytes: int = 0,
+        key_table_limit: int = 0,
     ) -> SequenceIndex:
         """Serves a checkpoint in place from NVMe drives, read-only."""
         ...
@@ -3526,7 +3623,7 @@ class SequenceIndex:
         """How many entries share `key`."""
         ...
 
-    def get(self, key: _KeyLike, /, arena: Arena | None = None) -> tuple[_ArenaBuffer, _ArenaBuffer]:
+    def get(self, key: _KeyLike, /, arena: Arena | None = None) -> tuple[ArenaBuffer, ArenaBuffer]:
         """The (offsets, bytes) tape of every sequence stored under `key`."""
         ...
 
@@ -3558,6 +3655,24 @@ class SequenceIndex:
         """Closes a reshard plan on the executor it was opened with, reopening every index it names."""
         ...
 
+    def sample(
+        self,
+        wanted: int,
+        /,
+        arena: Arena | None = None,
+        *,
+        shown: Sequence[_KeyLike] | _Tensor | None = None,
+        shown_coordinates: _Tensor | None = None,
+        focus: Sequence[_KeyLike] | _Tensor | None = None,
+        seed: int = 0,
+        expansion_factor: int = 0,
+        progress: _Progress | None = None,
+        progress_steps: int = 0,
+        stats: DenseTraversalStats | None = None,
+    ) -> Sample:
+        """Draws keys around `focus`, placed beside the `shown` keys."""
+        ...
+
     def save(self, path: _PathLike, /, *, progress: _Progress | None = None, progress_steps: int = 0) -> None:
         """Writes a checkpoint in the layout the extension picks."""
         ...
@@ -3566,6 +3681,10 @@ class SequenceIndex:
         self, /, arena: Arena | None = None, *, progress: _Progress | None = None, progress_steps: int = 0
     ) -> Monolith:
         """Serializes the index into an arena."""
+        ...
+
+    def cursor(self, starts: Sequence[_KeyLike] | _Tensor | None = None) -> SequenceCursor:
+        """A walk `SequenceCursor.next` pulls in batches, from `starts` when given."""
         ...
 
     @property
@@ -3648,6 +3767,28 @@ class ShapesReshardPlan(_Plan):
     """A reshard in flight: its own sources and targets, the entries still to move, then the rounds."""
 
 @final
+class ShapesCursor:
+    """A sequential scan over the entries a shapes index holds, pulled in batches by `next`."""
+
+    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def on(self, executor: Executor, /) -> On[ShapesCursor]:
+        """The receiver whose `next` blocks on `executor`; the cursor keeps none."""
+        ...
+
+    def next(self, wanted: int, /, arena: Arena | None = None, *, links: bool = False) -> DenseBatch:
+        """The next batch of at most `wanted` entries, in `arena`, on the calling thread."""
+        ...
+
+    def close(self) -> None:
+        """Releases the scan before the cursor is collected."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None: ...
+
+@final
 class ShapesIndex:
     """Similarity search over 3D point clouds of any size; its verbs run on the calling thread."""
 
@@ -3663,6 +3804,7 @@ class ShapesIndex:
         values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> ShapesIndex:
         """Starts an empty, mutable graph in host memory."""
         ...
@@ -3678,6 +3820,7 @@ class ShapesIndex:
         values_per_key: int = 0,
         devices: Sequence[int] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
     ) -> ShapesIndex:
         """Starts an empty, mutable graph on GPU devices."""
         ...
@@ -3694,6 +3837,8 @@ class ShapesIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> ShapesIndex:
         """Copies a checkpoint into a new, mutable index in host memory."""
         ...
@@ -3710,6 +3855,8 @@ class ShapesIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> ShapesIndex:
         """Copies a checkpoint out of a buffer into host memory."""
         ...
@@ -3726,6 +3873,8 @@ class ShapesIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> ShapesIndex:
         """Copies a checkpoint into a new, mutable index on GPU devices."""
         ...
@@ -3742,6 +3891,8 @@ class ShapesIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
     ) -> ShapesIndex:
         """Copies a checkpoint out of a host buffer onto GPU devices."""
         ...
@@ -3760,6 +3911,7 @@ class ShapesIndex:
         paths: Sequence[_PathLike] | None = None,
         executor: Executor | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        key_table_limit: int = 0,
     ) -> ShapesIndex:
         """Serves a checkpoint in place from NVMe drives, read-only."""
         ...
@@ -3850,7 +4002,7 @@ class ShapesIndex:
 
     def get(
         self, key: _KeyLike, /, arena: Arena | None = None, *, outputs_dtype: Scalar = ...
-    ) -> tuple[_ArenaBuffer, _ArenaBuffer]:
+    ) -> tuple[ArenaBuffer, ArenaBuffer]:
         """The (offsets, points) tape of every shape stored under `key`."""
         ...
 
@@ -3882,6 +4034,24 @@ class ShapesIndex:
         """Closes a reshard plan on the executor it was opened with, reopening every index it names."""
         ...
 
+    def sample(
+        self,
+        wanted: int,
+        /,
+        arena: Arena | None = None,
+        *,
+        shown: Sequence[_KeyLike] | _Tensor | None = None,
+        shown_coordinates: _Tensor | None = None,
+        focus: Sequence[_KeyLike] | _Tensor | None = None,
+        seed: int = 0,
+        expansion_factor: int = 0,
+        progress: _Progress | None = None,
+        progress_steps: int = 0,
+        stats: DenseTraversalStats | None = None,
+    ) -> Sample:
+        """Draws keys around `focus`, placed beside the `shown` keys."""
+        ...
+
     def save(self, path: _PathLike, /, *, progress: _Progress | None = None, progress_steps: int = 0) -> None:
         """Writes a checkpoint in the layout the extension picks."""
         ...
@@ -3890,6 +4060,10 @@ class ShapesIndex:
         self, /, arena: Arena | None = None, *, progress: _Progress | None = None, progress_steps: int = 0
     ) -> Monolith:
         """Serializes the index into an arena."""
+        ...
+
+    def cursor(self, starts: Sequence[_KeyLike] | _Tensor | None = None) -> ShapesCursor:
+        """A walk `ShapesCursor.next` pulls in batches, from `starts` when given."""
         ...
 
     @property
@@ -3957,6 +4131,52 @@ class GeospatialRefinePlan(_Plan):
 class GeospatialReshardPlan(_Plan):
     """A reshard in flight: its own sources and targets, the entries still to move, then the rounds."""
 
+@type_check_only
+class _GeospatialTerrain(TypedDict, total=False):
+    """The `terrain=` a geospatial index tests lines of sight over, keyed as `usearch_geospatial_terrain_t`
+    names its fields: a north-up grid of heights in metres above the WGS-84 ellipsoid, given by `heights`
+    or by `callback`, which the index holds for as long as it lives."""
+
+    heights: _Tensor
+    """A (rows, columns) float32 grid read in place."""
+    callback: Callable[[int, int, memoryview], None]
+    """Fills the writable (rows, columns) float32 window from its first row and column, from the
+    executor's threads; a raising one goes to `sys.unraisablehook`, its cells left NaN, which never block."""
+    rows: int
+    """The grid's row count, which `heights` gives by its shape."""
+    columns: int
+    """The grid's column count, which `heights` gives by its shape."""
+    north_latitude_degrees: float
+    """The latitude of the centre of cell [0, 0]."""
+    west_longitude_degrees: float
+    """The longitude of the centre of cell [0, 0]."""
+    row_step_degrees: float
+    """The positive step between rows, which run south."""
+    column_step_degrees: float
+    """The positive step between columns, which run east."""
+
+@final
+class GeospatialCursor:
+    """A sequential scan over the entries a geospatial index holds, pulled in batches by `next`."""
+
+    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def on(self, executor: Executor, /) -> On[GeospatialCursor]:
+        """The receiver whose `next` blocks on `executor`; the cursor keeps none."""
+        ...
+
+    def next(self, wanted: int, /, arena: Arena | None = None, *, links: bool = False) -> DenseBatch:
+        """The next batch of at most `wanted` entries, in `arena`, on the calling thread."""
+        ...
+
+    def close(self) -> None:
+        """Releases the scan before the cursor is collected."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None: ...
+
 @final
 class GeospatialIndex:
     """Similarity search over observations in space and time; its verbs run on the calling thread."""
@@ -3970,6 +4190,8 @@ class GeospatialIndex:
         values_per_key: int = 0,
         memory_domains: Sequence[int] | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Starts an empty, mutable graph in host memory."""
         ...
@@ -3982,6 +4204,8 @@ class GeospatialIndex:
         values_per_key: int = 0,
         devices: Sequence[int] | None = None,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Starts an empty, mutable graph on GPU devices."""
         ...
@@ -3998,6 +4222,9 @@ class GeospatialIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Copies a checkpoint into a new, mutable index in host memory."""
         ...
@@ -4014,6 +4241,9 @@ class GeospatialIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         cpu_class_ceiling: CPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Copies a checkpoint out of a buffer into host memory."""
         ...
@@ -4030,6 +4260,9 @@ class GeospatialIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Copies a checkpoint into a new, mutable index on GPU devices."""
         ...
@@ -4046,12 +4279,22 @@ class GeospatialIndex:
         progress: _Progress | None = None,
         progress_steps: int = 0,
         gpu_class_ceiling: GPUClass | None = None,
+        shard_capacity: int = 0,
+        connectivity: int = 0,
+        terrain: _GeospatialTerrain | None = None,
     ) -> GeospatialIndex:
         """Copies a checkpoint out of a host buffer onto GPU devices."""
         ...
 
     @classmethod
-    def view_ram(cls, path: _PathLike, /, *, cpu_class_ceiling: CPUClass | None = None) -> GeospatialIndex:
+    def view_ram(
+        cls,
+        path: _PathLike,
+        /,
+        *,
+        cpu_class_ceiling: CPUClass | None = None,
+        terrain: _GeospatialTerrain | None = None,
+    ) -> GeospatialIndex:
         """Serves a checkpoint in place through a memory mapping, read-only."""
         ...
 
@@ -4064,6 +4307,8 @@ class GeospatialIndex:
         paths: Sequence[_PathLike] | None = None,
         executor: Executor | None = None,
         cpu_class_ceiling: CPUClass | None = None,
+        terrain: _GeospatialTerrain | None = None,
+        key_table_limit: int = 0,
     ) -> GeospatialIndex:
         """Serves a checkpoint in place from NVMe drives, read-only."""
         ...
@@ -4171,7 +4416,7 @@ class GeospatialIndex:
         """How many observations share `key`."""
         ...
 
-    def get(self, key: _KeyLike, /, arena: Arena | None = None) -> _ArenaBuffer:
+    def get(self, key: _KeyLike, /, arena: Arena | None = None) -> ArenaBuffer:
         """The (count, 11) float64 observations stored under `key`."""
         ...
 
@@ -4203,6 +4448,24 @@ class GeospatialIndex:
         """Closes a reshard plan on the executor it was opened with, reopening every index it names."""
         ...
 
+    def sample(
+        self,
+        wanted: int,
+        /,
+        arena: Arena | None = None,
+        *,
+        shown: Sequence[_KeyLike] | _Tensor | None = None,
+        shown_coordinates: _Tensor | None = None,
+        focus: Sequence[_KeyLike] | _Tensor | None = None,
+        seed: int = 0,
+        expansion_factor: int = 0,
+        progress: _Progress | None = None,
+        progress_steps: int = 0,
+        stats: DenseTraversalStats | None = None,
+    ) -> Sample:
+        """Draws keys around `focus`, placed beside the `shown` keys."""
+        ...
+
     def save(self, path: _PathLike, /, *, progress: _Progress | None = None, progress_steps: int = 0) -> None:
         """Writes a checkpoint in the layout the extension picks."""
         ...
@@ -4211,6 +4474,10 @@ class GeospatialIndex:
         self, /, arena: Arena | None = None, *, progress: _Progress | None = None, progress_steps: int = 0
     ) -> Monolith:
         """Serializes the index into an arena."""
+        ...
+
+    def cursor(self, starts: Sequence[_KeyLike] | _Tensor | None = None) -> GeospatialCursor:
+        """A walk `GeospatialCursor.next` pulls in batches, from `starts` when given."""
         ...
 
     @property

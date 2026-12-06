@@ -256,6 +256,7 @@ typedef struct sequence_options_t {
     size_t connectivity;
     size_t sketch_bytes;
     size_t values_per_key;
+    size_t shard_capacity;
 } sequence_options_t;
 
 /** The keyword a verb names its class ceiling by: @c cpu_class_ceiling for host placements,
@@ -274,6 +275,7 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
                          usearch_py_enum_t const* ceiling_classes, int* ceiling, sequence_options_t* options) {
     PyObject *metric_object, *similarities_object, *gap_object;
     PyObject *connectivity_object, *sketch_bytes_object, *values_per_key_object, *ceiling_object;
+    PyObject* shard_capacity_object;
     usearch_py_argument_t const arguments[] = {
         {"metric", &metric_object},
         {"similarities", &similarities_object},
@@ -283,6 +285,7 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
         {"values_per_key", &values_per_key_object},
         {arm_name, arm},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
     };
     memset(options, 0, sizeof(*options));
     int metric = usearch_sequence_metric_utf8_containment_k;
@@ -293,6 +296,7 @@ static int options_parse(char const* verb, PyObject* const* args, Py_ssize_t pos
         usearch_py_size_from_object(connectivity_object, "connectivity", &options->connectivity) != 0 ||
         usearch_py_size_from_object(sketch_bytes_object, "sketch_bytes", &options->sketch_bytes) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", &options->values_per_key) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &options->shard_capacity) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
     if (costs_parse(similarities_object, gap_object, &options->costs) != 0) {
@@ -330,7 +334,7 @@ static PyObject* SequenceIndex_tp_new(PyTypeObject* type, PyObject* args, PyObje
 static char const doc_SequenceIndex_init_ram[] =                                                  //
     "``init_ram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
     "connectivity=0, sketch_bytes=0, values_per_key=0, memory_domains=None,\n"                    //
-    "cpu_class_ceiling=None) -> SequenceIndex``\n"                                                //
+    "cpu_class_ceiling=None, shard_capacity=0) -> SequenceIndex``\n"                              //
     "\n"                                                                                          //
     "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"             //
     "Calls `usearch_sequence_init_ram`.\n"                                                        //
@@ -349,6 +353,8 @@ static char const doc_SequenceIndex_init_ram[] =                                
     "    every node.\n"                                                                           //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
     "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the\n"     //
+    "    same domains; 0 derives 2^32 - 2.\n"                                                     //
     "\n"                                                                                          //
     "Example:\n"                                                                                  //
     "  >>> metric = usearch.SequenceMetric.UTF8_CONTAINMENT\n"                                    //
@@ -382,7 +388,9 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
         .connectivity = options.connectivity,
         .sketch_bytes = options.sketch_bytes,
         .values_per_key = options.values_per_key,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = options.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_init_ram(&arguments);
@@ -395,7 +403,7 @@ static PyObject* SequenceIndex_init_ram(PyTypeObject* type, PyObject* const* arg
 static char const doc_SequenceIndex_init_vram[] =                                                  //
     "``init_vram(metric=SequenceMetric.UTF8_CONTAINMENT, *, similarities=None, gap=None,\n"        //
     "connectivity=0, sketch_bytes=0, values_per_key=0, devices=None,\n"                            //
-    "gpu_class_ceiling=None) -> SequenceIndex``\n"                                                 //
+    "gpu_class_ceiling=None, shard_capacity=0) -> SequenceIndex``\n"                               //
     "\n"                                                                                           //
     "Starts an empty, mutable graph on GPU devices, one shard per named ordinal. Entries are\n"    //
     "sharded and never replicated, and an index outgrowing them fails rather than paging to\n"     //
@@ -414,7 +422,9 @@ static char const doc_SequenceIndex_init_vram[] =                               
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  devices (Sequence[int], optional): GPU ordinals to shard across; None picks device zero.\n" //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the\n"      //
+    "    same devices, while their memory lasts; 0 derives 2^32 - 2.";
 
 static PyObject* SequenceIndex_init_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                          PyObject* args_names_tuple) {
@@ -441,7 +451,9 @@ static PyObject* SequenceIndex_init_vram(PyTypeObject* type, PyObject* const* ar
         .connectivity = options.connectivity,
         .sketch_bytes = options.sketch_bytes,
         .values_per_key = options.values_per_key,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = options.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_init_vram(&arguments);
@@ -1551,17 +1563,18 @@ static PyObject* SequenceIndex_save_buffer(PyObject* self, PyObject* const* args
 
 /**
  *  @brief Reads what every load takes beside its source: the residency arm @p arm_name, the
- *      @p executor, @p values_per_key, @p progress and @p progress_steps, the source itself written
- *      to @p source.
+ *      @p executor, @p values_per_key, @p progress, @p progress_steps, @p shard_capacity,
+ *      @p connectivity and @p sketch_bytes, the source itself written to @p source.
  *
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                       PyObject* args_names_tuple, char const* source_name, PyObject** source, char const* arm_name,
                       PyObject** arm, usearch_py_enum_t const* ceiling_classes, int* ceiling,
-                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress,
-                      size_t* progress_steps) {
+                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress, size_t* progress_steps,
+                      size_t* shard_capacity, size_t* connectivity, size_t* sketch_bytes) {
     PyObject *executor_object, *values_per_key_object, *progress_object, *progress_steps_object, *ceiling_object;
+    PyObject *shard_capacity_object, *connectivity_object, *sketch_bytes_object;
     usearch_py_argument_t const arguments[] = {
         {source_name, source},
         {arm_name, arm},
@@ -1570,36 +1583,48 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
         {"progress", &progress_object},
         {"progress_steps", &progress_steps_object},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
+        {"connectivity", &connectivity_object},
+        {"sketch_bytes", &sketch_bytes_object},
     };
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
-        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0)
+        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", shard_capacity) != 0 ||
+        usearch_py_size_from_object(connectivity_object, "connectivity", connectivity) != 0 ||
+        usearch_py_size_from_object(sketch_bytes_object, "sketch_bytes", sketch_bytes) != 0)
         return -1;
     return usearch_py_callable_from_object(progress_object, "progress", progress);
 }
 
-static char const doc_SequenceIndex_load_ram[] =                                                  //
-    "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0,\n"              //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None) -> SequenceIndex``\n"               //
-    "\n"                                                                                          //
-    "Copies a checkpoint into a new, mutable index in host memory, its metric read from the\n"    //
-    "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of its parts.\n"   //
-    "Calls `usearch_sequence_load_ram`.\n"                                                        //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                   //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"          //
-    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"    //
-    "    calling thread.\n"                                                                       //
-    "  values_per_key (int, optional): Entries sharing one key, which no checkpoint records.\n"   //
-    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"    //
-    "    stops the read and raises `CancelledError`, creating no index.\n"                        //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"       //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+static char const doc_SequenceIndex_load_ram[] =                                                   //
+    "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0,\n"               //
+    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
+    "\n"                                                                                           //
+    "Copies a checkpoint into a new, mutable index in host memory, its metric read from the\n"     //
+    "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of its parts.\n"    //
+    "Calls `usearch_sequence_load_ram`.\n"                                                         //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place the parts on.\n"           //
+    "  executor (Executor, optional): The workers the read fans out over; None reads on the\n"     //
+    "    calling thread.\n"                                                                        //
+    "  values_per_key (int, optional): Entries sharing one key, which no checkpoint records.\n"    //
+    "  progress (callable, optional): Called with (completed, total) parts; returning False\n"     //
+    "    stops the read and raises `CancelledError`, creating no index.\n"                         //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"   //
+    "    rows left for a refine to fill; 0 keeps the checkpoint's.\n"                              //
+    "  sketch_bytes (int, optional): Bytes of the sketch in front of each stored sequence, a\n"    //
+    "    multiple of four, each written afresh as the sequences load; 0 keeps the checkpoint's.";
 
 static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                         PyObject* args_names_tuple) {
@@ -1607,7 +1632,7 @@ static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* arg
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     usearch_bytes_view_t path;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
@@ -1615,7 +1640,7 @@ static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* arg
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram", args, positional_args_count, args_names_tuple, "path", &path_object, "memory_domains",
                    &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1627,7 +1652,11 @@ static PyObject* SequenceIndex_load_ram(PyTypeObject* type, PyObject* const* arg
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .sketch_bytes = sketch_bytes,
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
@@ -1643,23 +1672,27 @@ release:
     return result;
 }
 
-static char const doc_SequenceIndex_load_ram_buffer[] =                                           //
-    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"     //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None) -> SequenceIndex``\n"               //
-    "\n"                                                                                          //
-    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"          //
-    "`load_ram` does from a path.\n"                                                              //
-    "Calls `usearch_sequence_load_ram_buffer`.\n"                                                 //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"              //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"             //
-    "  executor (Executor, optional): The workers the copy fans out over.\n"                      //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                    //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"       //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+static char const doc_SequenceIndex_load_ram_buffer[] =                                            //
+    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"      //
+    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
+    "\n"                                                                                           //
+    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"           //
+    "`load_ram` does from a path.\n"                                                               //
+    "Calls `usearch_sequence_load_ram_buffer`.\n"                                                  //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"              //
+    "  executor (Executor, optional): The workers the copy fans out over.\n"                       //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  sketch_bytes (int, optional): Sketch bytes per stored sequence, as `load_ram` takes them.";
 
 static PyObject* SequenceIndex_load_ram_buffer(PyTypeObject* type, PyObject* const* args,
                                                Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -1668,14 +1701,14 @@ static PyObject* SequenceIndex_load_ram_buffer(PyTypeObject* type, PyObject* con
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "memory_domains", &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor,
-                   &values_per_key, &progress, &progress_steps) != 0 ||
+                   &values_per_key, &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1687,7 +1720,11 @@ static PyObject* SequenceIndex_load_ram_buffer(PyTypeObject* type, PyObject* con
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .sketch_bytes = sketch_bytes,
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
@@ -1705,7 +1742,8 @@ release:
 
 static char const doc_SequenceIndex_load_vram[] =                                                  //
     "``load_vram(path, /, *, devices=None, executor=None, values_per_key=0,\n"                     //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None) -> SequenceIndex``\n"                //
+    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
     "\n"                                                                                           //
     "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"     //
     "of `load_ram`.\n"                                                                             //
@@ -1719,7 +1757,10 @@ static char const doc_SequenceIndex_load_vram[] =                               
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  sketch_bytes (int, optional): Sketch bytes per stored sequence, as `load_ram` takes them.";
 
 static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                          PyObject* args_names_tuple) {
@@ -1727,7 +1768,7 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     usearch_bytes_view_t path;
     int32_t* devices = NULL;
     size_t devices_count = 0;
@@ -1735,7 +1776,7 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram", args, positional_args_count, args_names_tuple, "path", &path_object, "devices",
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
-                   &progress_steps) != 0 ||
+                   &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -1746,7 +1787,11 @@ static PyObject* SequenceIndex_load_vram(PyTypeObject* type, PyObject* const* ar
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .sketch_bytes = sketch_bytes,
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
@@ -1764,7 +1809,8 @@ release:
 
 static char const doc_SequenceIndex_load_vram_buffer[] =                                           //
     "``load_vram_buffer(buffer, /, *, devices=None, executor=None, values_per_key=0,\n"            //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None) -> SequenceIndex``\n"                //
+    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, sketch_bytes=0) -> SequenceIndex``\n"                                         //
     "\n"                                                                                           //
     "Copies a checkpoint out of a host buffer into a new, mutable index on GPU devices.\n"         //
     "Calls `usearch_sequence_load_vram_buffer`.\n"                                                 //
@@ -1777,7 +1823,10 @@ static char const doc_SequenceIndex_load_vram_buffer[] =                        
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  sketch_bytes (int, optional): Sketch bytes per stored sequence, as `load_ram` takes them.";
 
 static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* const* args,
                                                 Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -1786,14 +1835,14 @@ static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* co
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0, sketch_bytes = 0;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity, &sketch_bytes) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -1804,7 +1853,11 @@ static PyObject* SequenceIndex_load_vram_buffer(PyTypeObject* type, PyObject* co
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .sketch_bytes = sketch_bytes,
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
@@ -1854,7 +1907,7 @@ static PyObject* SequenceIndex_view_ram(PyTypeObject* type, PyObject* const* arg
         .index = &handle,
         .outcome = &outcome,
         .path = path,
-        .ram = {NULL, 0, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_view_ram(&view_arguments);
@@ -1867,8 +1920,8 @@ release:
 }
 
 static char const doc_SequenceIndex_view_nvme[] =                                                 //
-    "``view_nvme(path, /, *, paths=None, executor=None,\n"                                        //
-    "cpu_class_ceiling=None) -> SequenceIndex``\n"                                                //
+    "``view_nvme(path, /, *, paths=None, executor=None, cpu_class_ceiling=None,\n"                //
+    "sketch_bytes=0, key_table_limit=0) -> SequenceIndex``\n"                                     //
     "\n"                                                                                          //
     "Serves a checkpoint in place from NVMe drives as a read-only index, every later call\n"      //
     "reading it through its executor's engines.\n"                                                //
@@ -1880,27 +1933,37 @@ static char const doc_SequenceIndex_view_nvme[] =                               
     "    the parts from; None serves each where its manifest points.\n"                           //
     "  executor (Executor, optional): The NVMe executor whose rings read the headers.\n"          //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
+    "  sketch_bytes (int, optional): Bytes of the sketch each fetched sequence is sketched\n"     //
+    "    into as it lands, a multiple of four; 0 keeps the checkpoint's.\n"                       //
+    "  key_table_limit (int, optional): Bytes of a key table held in RAM on the executor's\n"     //
+    "    memory domain, which `count`, `get` and `sample` read; 0 holds none, so those raise\n"   //
+    "    `UnsupportedError`.";
 
 static PyObject* SequenceIndex_view_nvme(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                          PyObject* args_names_tuple) {
-    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object;
-    PyObject *decoded = NULL, *result = NULL;
+    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *sketch_bytes_object;
+    PyObject *key_table_limit_object, *decoded = NULL, *result = NULL;
     usearch_py_argument_t const arguments[] = {
         {"path", &path_object},
         {"paths", &paths_object},
         {"executor", &executor_object},
         {"cpu_class_ceiling", &cpu_class_ceiling_object},
+        {"sketch_bytes", &sketch_bytes_object},
+        {"key_table_limit", &key_table_limit_object},
     };
     usearch_bytes_view_t path;
     usearch_py_paths_t paths = {0};
     usearch_executor_t executor = NULL;
     int cpu_class_ceiling = 0;
+    size_t sketch_bytes = 0, key_table_limit = 0;
     if (usearch_py_arguments_parse("view_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
         usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
                                      &cpu_class_ceiling) != 0 ||
+        usearch_py_size_from_object(sketch_bytes_object, "sketch_bytes", &sketch_bytes) != 0 ||
+        usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_paths_from_object(paths_object, &paths) != 0)
         goto release;
@@ -1912,7 +1975,10 @@ static PyObject* SequenceIndex_view_nvme(PyTypeObject* type, PyObject* const* ar
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .nvme = {paths.views, paths.count, (usearch_cpu_class_t)cpu_class_ceiling},
+        .nvme = {paths.views, paths.count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .sketch_bytes = sketch_bytes,
+        .key_table_limit = key_table_limit,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_view_nvme(&view_arguments);
@@ -2013,6 +2079,316 @@ static PyObject* SequenceIndex_metadata_read_buffer(PyObject* type, PyObject* co
 
 #pragma endregion Serialization
 
+#pragma region Sampling
+
+static char const doc_SequenceIndex_sample[] =                                                       //
+    "``sample(wanted, /, arena=None, *, shown=None, shown_coordinates=None, focus=None, seed=0,\n"   //
+    "expansion_factor=0, progress=None, progress_steps=0, stats=None) -> Sample``\n"                 //
+    "\n"                                                                                             //
+    "Draws keys around `focus`, or across the whole index, each hanging from a shown or\n"           //
+    "earlier draw and placed in three dimensions beside the shown ones, as `DenseIndex.sample`\n"    //
+    "does. Equal seeds, shown keys and focus over an unchanged index draw equally, and a\n"          //
+    "larger `wanted` draws a superset.\n"                                                            //
+    "Calls `usearch_sequence_sample`.\n"                                                             //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  wanted (int): The upper bound on draws.\n"                                                    //
+    "  arena (Arena, optional): Where the draws are written, rewound by the call; None makes one\n"  //
+    "    the result owns.\n"                                                                         //
+    "  shown (Sequence[Key | int] | buffer, optional): The keys already shown, never drawn again.\n" //
+    "  shown_coordinates (tensor, optional): (len(shown), 3) float32 places of the shown\n"          //
+    "    keys, the points later draws are placed against.\n"                                         //
+    "  focus (Sequence[Key | int] | buffer, optional): The keys to look around; None looks\n"        //
+    "    across the index.\n"                                                                        //
+    "  seed (int, optional): The draw; equal seeds draw equally.\n"                                  //
+    "  expansion_factor (int, optional): Breadth of the walks behind the draws; 0 derives.\n"        //
+    "  progress (callable, optional): Called with (written, wanted) draws.\n"                        //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.\n"             //
+    "\n"                                                                                             //
+    "Returns:\n"                                                                                     //
+    "  Sample: The keys, entry ordinals, parents and coordinates of the draws, fewer than\n"         //
+    "    `wanted` only once the region is exhausted.";
+
+static PyObject* SequenceIndex_sample(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                      PyObject* args_names_tuple) {
+    PyObject *wanted_object, *arena_object, *shown_object, *coordinates_object, *focus_object, *seed_object,
+        *expansion_object, *progress_object, *progress_steps_object, *stats_object;
+    usearch_py_argument_t const arguments[] = {
+        {"wanted", &wanted_object},
+        {"arena", &arena_object},
+        {"shown", &shown_object},
+        {"shown_coordinates", &coordinates_object},
+        {"focus", &focus_object},
+        {"seed", &seed_object},
+        {"expansion_factor", &expansion_object},
+        {"progress", &progress_object},
+        {"progress_steps", &progress_steps_object},
+        {"stats", &stats_object},
+    };
+    usearch_py_receiver_t receiver;
+    usearch_sequence_index_t handle = NULL;
+    size_t wanted = 0, expansion_factor = 0, progress_steps = 0;
+    uint64_t seed = 0;
+    usearch_py_call_t stack;
+    usearch_py_call_t* call = NULL;
+    if (usearch_py_arguments_parse("sample", args, positional_args_count, args_names_tuple, 1, 2, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        receiver_from_object(self, &receiver, &handle) != 0 ||
+        usearch_py_size_from_object(wanted_object, "wanted", &wanted) != 0 ||
+        usearch_py_size_from_object(expansion_object, "expansion_factor", &expansion_factor) != 0 ||
+        usearch_py_size_from_object(progress_steps_object, "progress_steps", &progress_steps) != 0 ||
+        usearch_py_seed_from_object(seed_object, &seed) != 0 || !(call = usearch_py_call_open(&receiver, &stack)))
+        return NULL;
+
+    usearch_matrix_view_t coordinates = {0};
+    size_t shown_count = 0, focus_count = 0;
+    Sample* sample = NULL;
+    if ((coordinates_object && coordinates_object != Py_None &&
+         usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
+                                       &call->buffers[0]) != 0) ||
+        usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
+        usearch_py_optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
+        walk_parse(call, progress_object, stats_object) != 0 ||
+        !(sample = usearch_py_call_arena(&receiver, call, arena_object, &SampleType)))
+        return usearch_py_call_discard(&receiver, call);
+    // The library reads as many coordinates as shown keys, which only these two arguments can tell.
+    if (shown_count != coordinates.rows) {
+        PyErr_Format(PyExc_ValueError, "%zu shown keys need as many coordinates, got %zu", shown_count,
+                     coordinates.rows);
+        return usearch_py_call_discard(&receiver, call);
+    }
+
+    usearch_sequence_sample_t* const arguments_sample = (usearch_sequence_sample_t*)call->arguments;
+    *arguments_sample = (usearch_sequence_sample_t) {
+        .index = handle,
+        .executor = receiver.executor,
+        .outcome = &call->outcome,
+        .completion = receiver.completion,
+        .shown_count = shown_count,
+        .shown = {call->keys[0].keys, sizeof(usearch_key_t)},
+        .shown_coordinates = {coordinates.data, coordinates.stride, coordinates.columns, coordinates.scalar},
+        .focus_count = focus_count,
+        .focus = {call->keys[1].keys, sizeof(usearch_key_t)},
+        .keys = &sample->keys,
+        .entry_ordinals = &sample->entry_ordinals,
+        .parents = &sample->parents,
+        .coordinates = &sample->coordinates,
+        .written = &sample->written,
+        .arena = usearch_py_arena_handle(call->arena),
+        .wanted = wanted,
+        .seed = seed,
+        .expansion_factor = expansion_factor,
+        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .stats = walk_stats(call),
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_sequence_sample(arguments_sample);
+    Py_END_ALLOW_THREADS;
+    return usearch_py_call_finish(&receiver, call);
+}
+
+#pragma endregion Sampling
+
+#pragma region Iteration
+
+/** A sequential scan over the entries a sequence index holds, in batches. */
+typedef struct SequenceCursor {
+    PyObject ob_base;
+
+    /** The engine cursor; NULL once closed. */
+    _Atomic(usearch_sequence_cursor_t) handle;
+
+    /** The index the walk covers, held so the cursor cannot outlive it. */
+    PyObject* index;
+} SequenceCursor;
+
+static char const doc_SequenceCursor[] =                                                        //
+    "A sequential scan over the entries a sequence index holds, pulled in batches by `next`,\n" //
+    "as `DenseCursor` walks a dense one.\n"                                                     //
+    "\n"                                                                                        //
+    "One step runs at a time; an overlapping step raises `ContendedError`. The cursor keeps\n"  //
+    "no executor: `next` runs on the calling thread, and `cursor.on(executor).next` blocks\n"   //
+    "on that executor. `close()`, or the end of a `with` block, releases the scan before the\n" //
+    "cursor is collected.";
+
+/** Releases the engine cursor of @p self once, whichever thread closes it first. */
+static void cursor_close(SequenceCursor* self) {
+    usearch_sequence_cursor_t const handle = atomic_exchange(&self->handle, NULL);
+    if (!handle) return;
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_sequence_cursor_free(handle);
+    Py_END_ALLOW_THREADS;
+}
+
+static void SequenceCursor_dealloc(SequenceCursor* self) {
+    cursor_close(self);
+    Py_XDECREF(self->index);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static char const doc_SequenceCursor_next[] =                                                    //
+    "``next(wanted, /, arena=None, *, links=False) -> DenseBatch``\n"                            //
+    "\n"                                                                                         //
+    "The next batch of at most `wanted` entries, in `arena`, and an empty one, so falsy, once\n" //
+    "the scan is drained. Blocks on the calling thread, or, through `cursor.on(executor)`, on\n" //
+    "that executor.\n"                                                                           //
+    "Calls `usearch_sequence_cursor_next`.\n"                                                    //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  wanted (int): The most entries the batch holds.\n"                                        //
+    "  arena (Arena, optional): Where the batch lands, rewound by the step; None makes one\n"    //
+    "    the result owns.\n"                                                                     //
+    "  links (bool): Also export the identities each entry links to; the sequences themselves\n" //
+    "    come from `get`.\n"                                                                     //
+    "\n"                                                                                         //
+    "Raises:\n"                                                                                  //
+    "  InvalidArgumentError: When the cursor was closed.";
+
+static PyObject* SequenceCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                     PyObject* args_names_tuple) {
+    PyObject *wanted_object, *arena_object, *links_object;
+    usearch_py_argument_t const arguments[] = {
+        {"wanted", &wanted_object},
+        {"arena", &arena_object},
+        {"links", &links_object},
+    };
+    usearch_py_receiver_t receiver;
+    PyObject* arena = NULL;
+    size_t wanted = 0;
+    int with_links = 0;
+    if (usearch_py_arguments_parse("next", args, positional_args_count, args_names_tuple, 1, 2, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        usearch_py_size_from_object(wanted_object, "wanted", &wanted) != 0 ||
+        (links_object && (with_links = PyObject_IsTrue(links_object)) < 0) ||
+        usearch_py_receiver_from_object(self, &receiver) != 0 ||
+        !(arena = usearch_py_arena_for_call(&receiver, arena_object)))
+        return NULL;
+    SequenceCursor* const cursor = (SequenceCursor*)receiver.index;
+
+    usearch_keys_view_t keys = {0};
+    usearch_keys_tape_view_t links = {0};
+    size_t written = 0;
+    usearch_outcome_t outcome = {0};
+    usearch_sequence_cursor_next_t step = {
+        .index = ((SequenceIndex*)cursor->index)->handle,
+        .executor = receiver.executor,
+        .outcome = &outcome,
+        .cursor = atomic_load(&cursor->handle),
+        .keys = &keys,
+        .links = with_links ? &links : NULL,
+        .written = &written,
+        .arena = usearch_py_arena_handle(arena),
+        .wanted = wanted,
+    };
+    // The step's claim makes the next generation; a racing claim can only make it read stale
+    uint64_t const generation = usearch_arena_generation(step.arena) + 1;
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_sequence_cursor_next(&step);
+    Py_END_ALLOW_THREADS;
+    PyObject* const batch = usearch_py_raise_on_outcome(&outcome) != 0
+                                ? NULL
+                                : usearch_py_batch_new(arena, generation, &keys,
+                                                       with_links && links.offsets ? &links : NULL, written);
+    Py_DECREF(arena);
+    return batch;
+}
+
+static PyObject* SequenceCursor_close(PyObject* self, PyObject* unused) {
+    cursor_close((SequenceCursor*)self);
+    Py_RETURN_NONE;
+}
+
+static char const doc_SequenceCursor_on[] =                                                   //
+    "on(executor, /) -> On[SequenceCursor]\n"                                                 //
+    "\n"                                                                                      //
+    "The receiver whose `next` blocks on `executor`, named again for every pull, since the\n" //
+    "cursor keeps none.";
+
+static PyObject* SequenceCursor_on(PyObject* self, PyObject* executor) {
+    return usearch_py_on_new(&OnType, self, executor);
+}
+
+static PyObject* SequenceCursor_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* SequenceCursor_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return SequenceCursor_close(self, NULL);
+}
+
+static PyMethodDef SequenceCursor_methods[] = {
+    {"on", (PyCFunction)SequenceCursor_on, METH_O, doc_SequenceCursor_on},
+    {"next", (PyCFunction)SequenceCursor_next, usearch_py_method_flags_k, doc_SequenceCursor_next},
+    {"close", (PyCFunction)SequenceCursor_close, METH_NOARGS,
+     "Releases the scan before the cursor is collected. Calls `usearch_sequence_cursor_free`."},
+    {"__enter__", (PyCFunction)SequenceCursor_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)SequenceCursor_exit, METH_FASTCALL, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+PyTypeObject SequenceCursorType = {
+    PyVarObject_HEAD_INIT(NULL, 0) //
+        .tp_name = "usearch.SequenceCursor",
+    .tp_doc = doc_SequenceCursor,
+    .tp_basicsize = sizeof(SequenceCursor),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = NULL, // Returned by `cursor`, never constructed by name.
+    .tp_dealloc = (destructor)SequenceCursor_dealloc,
+    .tp_methods = SequenceCursor_methods,
+};
+
+static char const doc_SequenceIndex_cursor[] =                                                   //
+    "cursor(starts=None) -> SequenceCursor\n"                                                    //
+    "\n"                                                                                         //
+    "Opens a walk over the index, which `SequenceCursor.next` pulls in batches, each into the\n" //
+    "arena that pull names. Without `starts` it yields every entry as stored; with them, the\n"  //
+    "start keys' own entries first in order, then the entries those link to breadth-first,\n"    //
+    "each once. Every pull blocks, on the calling thread or on `cursor.on(executor)`, which\n"   //
+    "`index.on(executor).cursor()` answers, its state on that executor's domain.\n"              //
+    "Calls `usearch_sequence_cursor_init`.";
+
+static PyObject* SequenceIndex_cursor(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                      PyObject* args_names_tuple) {
+    PyObject* starts_object;
+    usearch_py_argument_t const arguments[] = {{"starts", &starts_object}};
+    usearch_py_receiver_t receiver;
+    usearch_sequence_index_t handle = NULL;
+    usearch_py_keys_t starts = {0};
+    size_t starts_count = 0;
+    if (usearch_py_arguments_parse("cursor", args, positional_args_count, args_names_tuple, 0, 1, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        receiver_from_object(self, &receiver, &handle) != 0 ||
+        usearch_py_optional_keys_from_object(starts_object, &starts_count, &starts) != 0)
+        return NULL;
+
+    usearch_sequence_cursor_t cursor_handle = NULL;
+    usearch_outcome_t outcome = {0};
+    usearch_sequence_cursor_init_t arguments_init = {.index = handle,
+                                                     .executor = receiver.executor,
+                                                     .outcome = &outcome,
+                                                     .starts_count = starts_count,
+                                                     .starts = starts.keys,
+                                                     .cursor = &cursor_handle};
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_sequence_cursor_init(&arguments_init);
+    Py_END_ALLOW_THREADS;
+    usearch_py_keys_release(&starts);
+    if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
+
+    SequenceCursor* const cursor = PyObject_New(SequenceCursor, &SequenceCursorType);
+    if (!cursor) {
+        usearch_sequence_cursor_free(cursor_handle);
+        return NULL;
+    }
+    atomic_init(&cursor->handle, cursor_handle);
+    cursor->index = Py_NewRef(receiver.index);
+    if (!receiver.executor) return (PyObject*)cursor;
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    Py_DECREF(cursor);
+    return on;
+}
+
+#pragma endregion Iteration
+
 #pragma region Registration
 
 static PyMethodDef SequenceIndex_methods[] = {
@@ -2038,6 +2414,7 @@ static PyMethodDef SequenceIndex_methods[] = {
      doc_SequenceIndex_metadata_read_buffer},
     {"on", (PyCFunction)SequenceIndex_on, METH_O, doc_SequenceIndex_on},
     {"deferred", (PyCFunction)SequenceIndex_deferred, METH_O, doc_SequenceIndex_deferred},
+    {"cursor", (PyCFunction)SequenceIndex_cursor, usearch_py_method_flags_k, doc_SequenceIndex_cursor},
     {"describe", (PyCFunction)SequenceIndex_describe, METH_NOARGS, doc_SequenceIndex_describe},
     {"reserve", (PyCFunction)SequenceIndex_reserve, usearch_py_method_flags_k, doc_SequenceIndex_reserve},
     {"clear", (PyCFunction)SequenceIndex_clear, METH_NOARGS, doc_SequenceIndex_clear},
@@ -2051,14 +2428,14 @@ static PyMethodDef SequenceIndex_methods[] = {
     {"refine_plan_finish", (PyCFunction)SequenceIndex_refine_plan_finish, METH_O, doc_SequenceIndex_refine_plan_finish},
     {"reshard_plan_finish", (PyCFunction)SequenceIndex_reshard_plan_finish, METH_O,
      doc_SequenceIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)SequenceIndex_sample, usearch_py_method_flags_k, doc_SequenceIndex_sample},
     {"save", (PyCFunction)SequenceIndex_save, usearch_py_method_flags_k, doc_SequenceIndex_save},
     {"save_buffer", (PyCFunction)SequenceIndex_save_buffer, usearch_py_method_flags_k, doc_SequenceIndex_save_buffer},
     {NULL, NULL, 0, NULL},
 };
 
-/** Every verb a receiver runs on its executor, the same for an @c On and a @c DeferredOn, since no
- *  sequence verb answers an iterator. */
-static PyMethodDef SequenceIndex_receiver_methods[] = {
+static PyMethodDef SequenceIndex_on_methods[] = {
+    {"cursor", (PyCFunction)SequenceIndex_cursor, usearch_py_method_flags_k, doc_SequenceIndex_cursor},
     {"describe", (PyCFunction)SequenceIndex_describe, METH_NOARGS, doc_SequenceIndex_describe},
     {"reserve", (PyCFunction)SequenceIndex_reserve, usearch_py_method_flags_k, doc_SequenceIndex_reserve},
     {"clear", (PyCFunction)SequenceIndex_clear, METH_NOARGS, doc_SequenceIndex_clear},
@@ -2072,13 +2449,46 @@ static PyMethodDef SequenceIndex_receiver_methods[] = {
     {"refine_plan_finish", (PyCFunction)SequenceIndex_refine_plan_finish, METH_O, doc_SequenceIndex_refine_plan_finish},
     {"reshard_plan_finish", (PyCFunction)SequenceIndex_reshard_plan_finish, METH_O,
      doc_SequenceIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)SequenceIndex_sample, usearch_py_method_flags_k, doc_SequenceIndex_sample},
     {"save", (PyCFunction)SequenceIndex_save, usearch_py_method_flags_k, doc_SequenceIndex_save},
     {"save_buffer", (PyCFunction)SequenceIndex_save_buffer, usearch_py_method_flags_k, doc_SequenceIndex_save_buffer},
     {NULL, NULL, 0, NULL},
 };
 
-usearch_py_receiver_verbs_t const usearch_py_sequence_receiver_verbs = {
-    &SequenceIndexType, SequenceIndex_receiver_methods, SequenceIndex_receiver_methods};
+/** The verbs a @c DeferredOn submits: the blocking ones but @c cursor, whose every pull blocks. */
+static PyMethodDef SequenceIndex_deferred_on_methods[] = {
+    {"describe", (PyCFunction)SequenceIndex_describe, METH_NOARGS, doc_SequenceIndex_describe},
+    {"reserve", (PyCFunction)SequenceIndex_reserve, usearch_py_method_flags_k, doc_SequenceIndex_reserve},
+    {"clear", (PyCFunction)SequenceIndex_clear, METH_NOARGS, doc_SequenceIndex_clear},
+    {"insert", (PyCFunction)SequenceIndex_insert, usearch_py_method_flags_k, doc_SequenceIndex_insert},
+    {"refine", (PyCFunction)SequenceIndex_refine, usearch_py_method_flags_k, doc_SequenceIndex_refine},
+    {"health", (PyCFunction)SequenceIndex_health, METH_NOARGS, doc_SequenceIndex_health},
+    {"search", (PyCFunction)SequenceIndex_search, usearch_py_method_flags_k, doc_SequenceIndex_search},
+    {"count", (PyCFunction)SequenceIndex_count, METH_O, doc_SequenceIndex_count},
+    {"get", (PyCFunction)SequenceIndex_get, usearch_py_method_flags_k, doc_SequenceIndex_get},
+    {"reshard", (PyCFunction)SequenceIndex_reshard, usearch_py_method_flags_k, doc_SequenceIndex_reshard},
+    {"refine_plan_finish", (PyCFunction)SequenceIndex_refine_plan_finish, METH_O, doc_SequenceIndex_refine_plan_finish},
+    {"reshard_plan_finish", (PyCFunction)SequenceIndex_reshard_plan_finish, METH_O,
+     doc_SequenceIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)SequenceIndex_sample, usearch_py_method_flags_k, doc_SequenceIndex_sample},
+    {"save", (PyCFunction)SequenceIndex_save, usearch_py_method_flags_k, doc_SequenceIndex_save},
+    {"save_buffer", (PyCFunction)SequenceIndex_save_buffer, usearch_py_method_flags_k, doc_SequenceIndex_save_buffer},
+    {NULL, NULL, 0, NULL},
+};
+
+usearch_py_receiver_verbs_t const usearch_py_sequence_receiver_verbs = {&SequenceIndexType, SequenceIndex_on_methods,
+                                                                        SequenceIndex_deferred_on_methods};
+
+/** The pulls a cursor's @c On offers; a cursor's pulls block, so its @c DeferredOn offers none. */
+static PyMethodDef SequenceCursor_on_methods[] = {
+    {"next", (PyCFunction)SequenceCursor_next, usearch_py_method_flags_k, doc_SequenceCursor_next},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyMethodDef SequenceCursor_deferred_on_methods[] = {{NULL, NULL, 0, NULL}};
+
+usearch_py_receiver_verbs_t const usearch_py_sequence_cursor_receiver_verbs = {
+    &SequenceCursorType, SequenceCursor_on_methods, SequenceCursor_deferred_on_methods};
 
 static PyGetSetDef SequenceIndex_getset[] = {
     {"capacity", (getter)SequenceIndex_get_counter, NULL,

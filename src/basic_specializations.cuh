@@ -1612,8 +1612,14 @@ struct specialized_variant {
         else return of(variant).index.emplace(util::forkunion_allocator_t {memory_domain});
     }
     static util::status_t view(void* variant, std::string_view path, std::span<std::string_view const> paths,
-                               executor_t* executor) noexcept {
-        if constexpr (viewed_k) return of(variant).view(path, paths, *executor);
+                               std::size_t key_table_limit, executor_t* executor) noexcept {
+        if constexpr (viewed_k) {
+            if (util::status_t const viewed = of(variant).view(path, paths, *executor);
+                failed(viewed) || !key_table_limit)
+                return viewed;
+            return of(variant).index.hold_keys(util::forkunion_allocator_t {memory_domain_of(executor->threads())},
+                                               key_table_limit, *executor);
+        }
         else if constexpr (requires(variant_t& typed) { typed.view(path); }) return of(variant).view(path);
         else return util::status_code_t::unsupported_k;
     }

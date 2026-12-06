@@ -1064,7 +1064,8 @@ static int executor_adopt(WolframLibraryData library_data, void** slot, usearch_
     return answer_outcome(library_data, outcome, result);
 }
 
-/** Calls @c usearch_executor_for_ram: @c executor → @c memoryDomains → @c threads. */
+/** Calls @c usearch_executor_for_ram: @c executor → @c memoryDomains → @c threads →
+ *  @c scratchLimit. */
 EXTERN_C DLLEXPORT int ExecutorForRam(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                       MArgument result) {
     void** const slot = handles_fresh(&executors, MArgument_getInteger(arguments[0]));
@@ -1082,6 +1083,7 @@ EXTERN_C DLLEXPORT int ExecutorForRam(WolframLibraryData library_data, mint argu
         .outcome = &outcome,
         .ram = {domains_count ? domains : NULL, domains_count},
         .threads = (size_t)MArgument_getInteger(arguments[2]),
+        .scratch_limit = (size_t)MArgument_getInteger(arguments[3]),
     });
     free(domains);
     return executor_adopt(library_data, slot, executor, &outcome, result);
@@ -1148,7 +1150,7 @@ EXTERN_C DLLEXPORT int ExecutorForVram(WolframLibraryData library_data, mint arg
 }
 
 /** Calls @c usearch_executor_for_nvme: @c executor → @c paths → @c threads → @c cpu_class_ceiling →
- *  @c nvme_class, each class a name or empty for none. */
+ *  @c nvme_class, each class a name or empty for none → @c memoryDomains → @c scratchLimit. */
 EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                        MArgument result) {
     void** const slot = handles_fresh(&executors, MArgument_getInteger(arguments[0]));
@@ -1171,15 +1173,26 @@ EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arg
     usearch_status_t const read = paths_from_store(library_data, arguments[1], &paths, &paths_count);
     if (read != usearch_status_success_k)
         return answer_failure(library_data, read, "paths are a list of strings", result);
+    int32_t* domains = NULL;
+    size_t domains_count = 0;
+    usearch_status_t const domains_read = ordinals_from_store(library_data, arguments[5], &domains, &domains_count);
+    if (domains_read != usearch_status_success_k) {
+        free(paths);
+        return answer_failure(library_data, domains_read, "memory domains are a list of integers", result);
+    }
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_executor_t executor = NULL;
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {
         .executor = &executor,
         .outcome = &outcome,
-        .nvme = {paths_count ? paths : NULL, paths_count, cpu_class_ceiling},
+        .nvme = {paths_count ? paths : NULL, paths_count},
+        .ram = {domains_count ? domains : NULL, domains_count},
+        .cpu_class_ceiling = cpu_class_ceiling,
         .threads = (size_t)MArgument_getInteger(arguments[2]),
         .nvme_class = nvme_class,
+        .scratch_limit = (size_t)MArgument_getInteger(arguments[6]),
     });
+    free(domains);
     free(paths);
     return executor_adopt(library_data, slot, executor, &outcome, result);
 }
@@ -1263,10 +1276,10 @@ static int dense_adopt(WolframLibraryData library_data, void** slot, usearch_den
 
 /**
  *  @brief Calls @c usearch_dense_init_ram: @c index → @c metric → @c quantization →
- *      @c dimensions → @c connectivity → @c valuesPerKey → @c memoryDomains.
+ *      @c dimensions → @c connectivity → @c valuesPerKey → @c memoryDomains → @c shardCapacity.
  *
- *  Zero @p connectivity and @p valuesPerKey derive, and an empty list of memory domains places a
- *  shard on every node.
+ *  Zero @p connectivity, @p valuesPerKey and @p shardCapacity derive, and an empty list of memory
+ *  domains places a shard on every node.
  */
 EXTERN_C DLLEXPORT int DenseInitRam(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                     MArgument result) {
@@ -1295,13 +1308,14 @@ EXTERN_C DLLEXPORT int DenseInitRam(WolframLibraryData library_data, mint argume
         .connectivity = (size_t)MArgument_getInteger(arguments[4]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[5]),
         .ram = {domains_count ? domains : NULL, domains_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[7]),
     });
     free(domains);
     return dense_adopt(library_data, slot, index, &outcome, result);
 }
 
 /** Calls @c usearch_dense_init_vram: @c index → @c metric → @c quantization → @c dimensions
- *  → @c connectivity → @c valuesPerKey → @c devices. */
+ *  → @c connectivity → @c valuesPerKey → @c devices → @c shardCapacity. */
 EXTERN_C DLLEXPORT int DenseInitVram(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                      MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1329,6 +1343,7 @@ EXTERN_C DLLEXPORT int DenseInitVram(WolframLibraryData library_data, mint argum
         .connectivity = (size_t)MArgument_getInteger(arguments[4]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[5]),
         .vram = {devices_count ? devices : NULL, devices_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[7]),
     });
     free(devices);
     return dense_adopt(library_data, slot, index, &outcome, result);
@@ -1336,7 +1351,7 @@ EXTERN_C DLLEXPORT int DenseInitVram(WolframLibraryData library_data, mint argum
 
 /**
  *  @brief Calls @c usearch_dense_load_ram: @c index → @c executor → @c path →
- *      @c memoryDomains → @c valuesPerKey.
+ *      @c memoryDomains → @c valuesPerKey → @c shardCapacity → @c connectivity.
  *
  *  The path extension picks the layout - a @c .safegraphs path is one monolith, a
  *  @c .safegraphs.json path a manifest beside its shards.
@@ -1364,6 +1379,8 @@ EXTERN_C DLLEXPORT int DenseLoadRam(WolframLibraryData library_data, mint argume
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .ram = {domains_count ? domains : NULL, domains_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[5]),
+        .connectivity = (size_t)MArgument_getInteger(arguments[6]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
@@ -1372,7 +1389,7 @@ EXTERN_C DLLEXPORT int DenseLoadRam(WolframLibraryData library_data, mint argume
 }
 
 /** Calls @c usearch_dense_load_vram: @c index → @c executor → @c path → @c devices →
- *  @c valuesPerKey. */
+ *  @c valuesPerKey → @c shardCapacity → @c connectivity. */
 EXTERN_C DLLEXPORT int DenseLoadVram(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                      MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1396,6 +1413,8 @@ EXTERN_C DLLEXPORT int DenseLoadVram(WolframLibraryData library_data, mint argum
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .vram = {devices_count ? devices : NULL, devices_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[5]),
+        .connectivity = (size_t)MArgument_getInteger(arguments[6]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
@@ -1404,7 +1423,7 @@ EXTERN_C DLLEXPORT int DenseLoadVram(WolframLibraryData library_data, mint argum
 }
 
 /** Calls @c usearch_dense_load_ram_buffer: @c index → @c executor → @c monolith →
- *  @c memoryDomains → @c valuesPerKey. */
+ *  @c memoryDomains → @c valuesPerKey → @c shardCapacity → @c connectivity. */
 EXTERN_C DLLEXPORT int DenseLoadRamBuffer(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                           MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1431,6 +1450,8 @@ EXTERN_C DLLEXPORT int DenseLoadRamBuffer(WolframLibraryData library_data, mint 
         .outcome = &outcome,
         .buffer = buffer,
         .ram = {domains_count ? domains : NULL, domains_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[5]),
+        .connectivity = (size_t)MArgument_getInteger(arguments[6]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[4]),
     });
     free(domains);
@@ -1438,7 +1459,7 @@ EXTERN_C DLLEXPORT int DenseLoadRamBuffer(WolframLibraryData library_data, mint 
 }
 
 /** Calls @c usearch_dense_load_vram_buffer: @c index → @c executor → @c monolith → @c devices
- *  → @c valuesPerKey. */
+ *  → @c valuesPerKey → @c shardCapacity → @c connectivity. */
 EXTERN_C DLLEXPORT int DenseLoadVramBuffer(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                            MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1465,6 +1486,8 @@ EXTERN_C DLLEXPORT int DenseLoadVramBuffer(WolframLibraryData library_data, mint
         .outcome = &outcome,
         .buffer = buffer,
         .vram = {devices_count ? devices : NULL, devices_count},
+        .shard_capacity = (size_t)MArgument_getInteger(arguments[5]),
+        .connectivity = (size_t)MArgument_getInteger(arguments[6]),
         .values_per_key = (size_t)MArgument_getInteger(arguments[4]),
     });
     free(devices);
@@ -1486,8 +1509,8 @@ EXTERN_C DLLEXPORT int DenseViewRam(WolframLibraryData library_data, mint argume
     return dense_adopt(library_data, slot, index, &outcome, result);
 }
 
-/** Calls @c usearch_dense_view_nvme: @c index → @c executor → @c path → @c paths → whether a key
- *  table is held → its memory domains, served read-only. */
+/** Calls @c usearch_dense_view_nvme: @c index → @c executor → @c path → @c paths →
+ *  @c keyTableLimit, served read-only. */
 EXTERN_C DLLEXPORT int DenseViewNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                      MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1501,34 +1524,25 @@ EXTERN_C DLLEXPORT int DenseViewNvme(WolframLibraryData library_data, mint argum
     usearch_status_t const read = paths_from_store(library_data, arguments[3], &paths, &paths_count);
     if (read != usearch_status_success_k)
         return answer_failure(library_data, read, "paths are a list of strings", result);
-    int32_t* domains = NULL;
-    size_t domains_count = 0;
-    usearch_status_t const domains_read = ordinals_from_store(library_data, arguments[5], &domains, &domains_count);
-    if (domains_read != usearch_status_success_k) {
-        free(paths);
-        return answer_failure(library_data, domains_read, "key table domains are a list of integers", result);
-    }
 
     char* path_text = MArgument_getUTF8String(arguments[2]);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_dense_index_t index = NULL;
-    usearch_ram_options_t const key_table = {domains_count ? domains : NULL, domains_count};
     usearch_dense_view_nvme(&(usearch_dense_view_nvme_t) {
         .index = &index,
         .executor = executor,
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .nvme = {paths_count ? paths : NULL, paths_count},
-        .ram = MArgument_getBoolean(arguments[4]) ? &key_table : NULL,
+        .key_table_limit = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
-    free(domains);
     free(paths);
     return dense_adopt(library_data, slot, index, &outcome, result);
 }
 
-/** Calls @c usearch_dense_load_nvme: @c index → @c executor → @c path → @c paths → whether a key
- *  table is held → its memory domains, a manifest opened writable. */
+/** Calls @c usearch_dense_load_nvme: @c index → @c executor → @c path → @c paths →
+ *  @c keyTableLimit, a manifest opened writable. */
 EXTERN_C DLLEXPORT int DenseLoadNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                      MArgument result) {
     void** const slot = handles_fresh(&indexes, MArgument_getInteger(arguments[0]));
@@ -1542,28 +1556,19 @@ EXTERN_C DLLEXPORT int DenseLoadNvme(WolframLibraryData library_data, mint argum
     usearch_status_t const read = paths_from_store(library_data, arguments[3], &paths, &paths_count);
     if (read != usearch_status_success_k)
         return answer_failure(library_data, read, "paths are a list of strings", result);
-    int32_t* domains = NULL;
-    size_t domains_count = 0;
-    usearch_status_t const domains_read = ordinals_from_store(library_data, arguments[5], &domains, &domains_count);
-    if (domains_read != usearch_status_success_k) {
-        free(paths);
-        return answer_failure(library_data, domains_read, "key table domains are a list of integers", result);
-    }
 
     char* path_text = MArgument_getUTF8String(arguments[2]);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_dense_index_t index = NULL;
-    usearch_ram_options_t const key_table = {domains_count ? domains : NULL, domains_count};
     usearch_dense_load_nvme(&(usearch_dense_load_nvme_t) {
         .index = &index,
         .executor = executor,
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .nvme = {paths_count ? paths : NULL, paths_count},
-        .ram = MArgument_getBoolean(arguments[4]) ? &key_table : NULL,
+        .key_table_limit = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
-    free(domains);
     free(paths);
     return dense_adopt(library_data, slot, index, &outcome, result);
 }
@@ -1939,8 +1944,8 @@ EXTERN_C DLLEXPORT int DenseReshard(WolframLibraryData library_data, mint argume
     if (call_ready(call) && (!ram || !vram || !nvme))
         call_refuse(call, usearch_status_out_of_memory_k, "the kernel could not copy the placements");
     if (call_ready(call)) {
-        *ram = (usearch_ram_options_t) {domains_count ? domains : NULL, domains_count, shard_capacity};
-        *vram = (usearch_vram_options_t) {devices_count ? devices : NULL, devices_count, shard_capacity};
+        *ram = (usearch_ram_options_t) {domains_count ? domains : NULL, domains_count};
+        *vram = (usearch_vram_options_t) {devices_count ? devices : NULL, devices_count};
         *nvme = (usearch_nvme_options_t) {paths_count ? paths : NULL, paths_count};
         usearch_dense_reshard(&(usearch_dense_reshard_t) {
             .sources_count = sources_count,
@@ -1953,6 +1958,7 @@ EXTERN_C DLLEXPORT int DenseReshard(WolframLibraryData library_data, mint argume
             .ram = MArgument_getBoolean(listed[2]) ? ram : NULL,
             .vram = MArgument_getBoolean(listed[4]) ? vram : NULL,
             .nvme = MArgument_getBoolean(listed[6]) ? nvme : NULL,
+            .shard_capacity = shard_capacity,
             .report = &call->report,
             .refine = refine,
             .seed = seed,
@@ -2598,7 +2604,7 @@ static int sequence_adopt(WolframLibraryData library_data, void** slot, usearch_
 
 /** Calls @c usearch_sequence_init_ram or @c usearch_sequence_init_vram: @c index → @c metric →
  *  whether similarities are named → @c similarities → @c gap → @c connectivity → @c sketchBytes →
- *  @c valuesPerKey → the memory domains or devices. */
+ *  @c valuesPerKey → the memory domains or devices → @c shardCapacity. */
 static int sequence_init(WolframLibraryData library_data, MArgument const* arguments, MArgument result, int vram) {
     int answered = LIBRARY_NO_ERROR;
     void** const slot = fresh_slot(library_data, &sequences, arguments[0], result, &answered);
@@ -2632,6 +2638,7 @@ static int sequence_init(WolframLibraryData library_data, MArgument const* argum
             .sketch_bytes = (size_t)MArgument_getInteger(arguments[6]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[7]),
             .vram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[9]),
         });
     else
         usearch_sequence_init_ram(&(usearch_sequence_init_ram_t) {
@@ -2643,6 +2650,7 @@ static int sequence_init(WolframLibraryData library_data, MArgument const* argum
             .sketch_bytes = (size_t)MArgument_getInteger(arguments[6]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[7]),
             .ram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[9]),
         });
     free(ordinals);
     return sequence_adopt(library_data, slot, index, &outcome, result);
@@ -2662,7 +2670,7 @@ EXTERN_C DLLEXPORT int SequenceInitVram(WolframLibraryData library_data, mint ar
 
 /**
  *  @brief Calls a sequence load: @c index → @c executor → @c path or @c monolith → memory domains
- *      or devices → @c valuesPerKey.
+ *      or devices → @c valuesPerKey → @c shardCapacity → @c connectivity → @c sketchBytes.
  *  @param[in] vram Whether the copy lands in device memory.
  *  @param[in] buffered Whether the checkpoint is a monolith in memory rather than a path.
  */
@@ -2687,15 +2695,21 @@ static int sequence_load(WolframLibraryData library_data, MArgument const* argum
     char* path_text = buffered ? NULL : MArgument_getUTF8String(arguments[2]);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_sequence_index_t index = NULL;
+    size_t const shard_capacity = (size_t)MArgument_getInteger(arguments[5]);
     usearch_ram_options_t const ram = {ordinals_count ? ordinals : NULL, ordinals_count};
     usearch_vram_options_t const devices = {ordinals_count ? ordinals : NULL, ordinals_count};
     size_t const values_per_key = (size_t)MArgument_getInteger(arguments[4]);
+    size_t const connectivity = (size_t)MArgument_getInteger(arguments[6]);
+    size_t const sketch_bytes = (size_t)MArgument_getInteger(arguments[7]);
     if (vram && buffered)
         usearch_sequence_load_vram_buffer(&(usearch_sequence_load_vram_buffer_t) {.index = &index,
                                                                                   .executor = executor,
                                                                                   .outcome = &outcome,
                                                                                   .buffer = buffer,
                                                                                   .vram = devices,
+                                                                                  .shard_capacity = shard_capacity,
+                                                                                  .connectivity = connectivity,
+                                                                                  .sketch_bytes = sketch_bytes,
                                                                                   .values_per_key = values_per_key});
     else if (vram)
         usearch_sequence_load_vram(&(usearch_sequence_load_vram_t) {.index = &index,
@@ -2703,6 +2717,9 @@ static int sequence_load(WolframLibraryData library_data, MArgument const* argum
                                                                     .outcome = &outcome,
                                                                     .path = bytes_from_text(path_text),
                                                                     .vram = devices,
+                                                                    .shard_capacity = shard_capacity,
+                                                                    .connectivity = connectivity,
+                                                                    .sketch_bytes = sketch_bytes,
                                                                     .values_per_key = values_per_key});
     else if (buffered)
         usearch_sequence_load_ram_buffer(&(usearch_sequence_load_ram_buffer_t) {.index = &index,
@@ -2710,6 +2727,9 @@ static int sequence_load(WolframLibraryData library_data, MArgument const* argum
                                                                                 .outcome = &outcome,
                                                                                 .buffer = buffer,
                                                                                 .ram = ram,
+                                                                                .shard_capacity = shard_capacity,
+                                                                                .connectivity = connectivity,
+                                                                                .sketch_bytes = sketch_bytes,
                                                                                 .values_per_key = values_per_key});
     else
         usearch_sequence_load_ram(&(usearch_sequence_load_ram_t) {.index = &index,
@@ -2717,6 +2737,9 @@ static int sequence_load(WolframLibraryData library_data, MArgument const* argum
                                                                   .outcome = &outcome,
                                                                   .path = bytes_from_text(path_text),
                                                                   .ram = ram,
+                                                                  .shard_capacity = shard_capacity,
+                                                                  .connectivity = connectivity,
+                                                                  .sketch_bytes = sketch_bytes,
                                                                   .values_per_key = values_per_key});
     if (path_text) library_data->UTF8String_disown(path_text);
     free(ordinals);
@@ -2765,8 +2788,8 @@ EXTERN_C DLLEXPORT int SequenceViewRam(WolframLibraryData library_data, mint arg
     return sequence_adopt(library_data, slot, index, &outcome, result);
 }
 
-/** Calls @c usearch_sequence_view_nvme: @c index → @c executor → @c path → @c paths, served
- *  read-only. */
+/** Calls @c usearch_sequence_view_nvme: @c index → @c executor → @c path → @c paths →
+ *  @c sketchBytes → @c keyTableLimit, served read-only. */
 EXTERN_C DLLEXPORT int SequenceViewNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                         MArgument result) {
     int answered = LIBRARY_NO_ERROR;
@@ -2789,6 +2812,8 @@ EXTERN_C DLLEXPORT int SequenceViewNvme(WolframLibraryData library_data, mint ar
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .nvme = {paths_count ? paths : NULL, paths_count},
+        .sketch_bytes = (size_t)MArgument_getInteger(arguments[4]),
+        .key_table_limit = (size_t)MArgument_getInteger(arguments[5]),
     });
     library_data->UTF8String_disown(path_text);
     free(paths);
@@ -2878,7 +2903,7 @@ static usearch_status_t shapes_geometry_from_arguments(WolframLibraryData librar
 
 /** Calls @c usearch_shapes_init_ram or @c usearch_shapes_init_vram: @c index → @c metric
  *  → @c quantization → @c points → @c connectivity → @c valuesPerKey → the memory
- *  domains or devices. */
+ *  domains or devices → @c shardCapacity. */
 static int shapes_init(WolframLibraryData library_data, MArgument const* arguments, MArgument result, int vram) {
     int answered = LIBRARY_NO_ERROR;
     void** const slot = fresh_slot(library_data, &shapes, arguments[0], result, &answered);
@@ -2905,6 +2930,7 @@ static int shapes_init(WolframLibraryData library_data, MArgument const* argumen
             .connectivity = (size_t)MArgument_getInteger(arguments[4]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[5]),
             .vram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[7]),
         });
     else
         usearch_shapes_init_ram(&(usearch_shapes_init_ram_t) {
@@ -2916,6 +2942,7 @@ static int shapes_init(WolframLibraryData library_data, MArgument const* argumen
             .connectivity = (size_t)MArgument_getInteger(arguments[4]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[5]),
             .ram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[7]),
         });
     free(ordinals);
     return shapes_adopt(library_data, slot, index, &outcome, result);
@@ -2934,7 +2961,7 @@ EXTERN_C DLLEXPORT int ShapesInitVram(WolframLibraryData library_data, mint argu
 }
 
 /** Calls a shapes load: @c index → @c executor → @c path or @c monolith → the memory domains or
- *  devices → @c valuesPerKey. */
+ *  devices → @c valuesPerKey → @c shardCapacity → @c connectivity. */
 static int shapes_load(WolframLibraryData library_data, MArgument const* arguments, MArgument result, int vram,
                        int buffered) {
     int answered = LIBRARY_NO_ERROR;
@@ -2956,15 +2983,19 @@ static int shapes_load(WolframLibraryData library_data, MArgument const* argumen
     char* path_text = buffered ? NULL : MArgument_getUTF8String(arguments[2]);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_shapes_index_t index = NULL;
+    size_t const shard_capacity = (size_t)MArgument_getInteger(arguments[5]);
     usearch_ram_options_t const ram = {ordinals_count ? ordinals : NULL, ordinals_count};
     usearch_vram_options_t const devices = {ordinals_count ? ordinals : NULL, ordinals_count};
     size_t const values_per_key = (size_t)MArgument_getInteger(arguments[4]);
+    size_t const connectivity = (size_t)MArgument_getInteger(arguments[6]);
     if (vram && buffered)
         usearch_shapes_load_vram_buffer(&(usearch_shapes_load_vram_buffer_t) {.index = &index,
                                                                               .executor = executor,
                                                                               .outcome = &outcome,
                                                                               .buffer = buffer,
                                                                               .vram = devices,
+                                                                              .shard_capacity = shard_capacity,
+                                                                              .connectivity = connectivity,
                                                                               .values_per_key = values_per_key});
     else if (vram)
         usearch_shapes_load_vram(&(usearch_shapes_load_vram_t) {.index = &index,
@@ -2972,6 +3003,8 @@ static int shapes_load(WolframLibraryData library_data, MArgument const* argumen
                                                                 .outcome = &outcome,
                                                                 .path = bytes_from_text(path_text),
                                                                 .vram = devices,
+                                                                .shard_capacity = shard_capacity,
+                                                                .connectivity = connectivity,
                                                                 .values_per_key = values_per_key});
     else if (buffered)
         usearch_shapes_load_ram_buffer(&(usearch_shapes_load_ram_buffer_t) {.index = &index,
@@ -2979,6 +3012,8 @@ static int shapes_load(WolframLibraryData library_data, MArgument const* argumen
                                                                             .outcome = &outcome,
                                                                             .buffer = buffer,
                                                                             .ram = ram,
+                                                                            .shard_capacity = shard_capacity,
+                                                                            .connectivity = connectivity,
                                                                             .values_per_key = values_per_key});
     else
         usearch_shapes_load_ram(&(usearch_shapes_load_ram_t) {.index = &index,
@@ -2986,6 +3021,8 @@ static int shapes_load(WolframLibraryData library_data, MArgument const* argumen
                                                               .outcome = &outcome,
                                                               .path = bytes_from_text(path_text),
                                                               .ram = ram,
+                                                              .shard_capacity = shard_capacity,
+                                                              .connectivity = connectivity,
                                                               .values_per_key = values_per_key});
     if (path_text) library_data->UTF8String_disown(path_text);
     free(ordinals);
@@ -3031,8 +3068,8 @@ EXTERN_C DLLEXPORT int ShapesViewRam(WolframLibraryData library_data, mint argum
     return shapes_adopt(library_data, slot, index, &outcome, result);
 }
 
-/** Calls @c usearch_shapes_view_nvme: @c index → @c executor → @c path →
- *  @c paths, served read-only. */
+/** Calls @c usearch_shapes_view_nvme: @c index → @c executor → @c path → @c paths →
+ *  @c keyTableLimit, served read-only. */
 EXTERN_C DLLEXPORT int ShapesViewNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                       MArgument result) {
     int answered = LIBRARY_NO_ERROR;
@@ -3055,6 +3092,7 @@ EXTERN_C DLLEXPORT int ShapesViewNvme(WolframLibraryData library_data, mint argu
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .nvme = {paths_count ? paths : NULL, paths_count},
+        .key_table_limit = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
     free(paths);
@@ -3105,8 +3143,8 @@ static int geospatial_adopt(WolframLibraryData library_data, void** slot, usearc
     return index_adopt(library_data, slot, handle, outcome, result);
 }
 
-/** Calls @c usearch_geospatial_init_ram or @c usearch_geospatial_init_vram: @c index →
- *  @c connectivity → @c valuesPerKey → the memory domains or devices, with no terrain. */
+/** Calls @c usearch_geospatial_init_ram or @c usearch_geospatial_init_vram with no terrain:
+ *  @c index → @c connectivity → @c valuesPerKey → the domains or devices → @c shardCapacity. */
 static int geospatial_init(WolframLibraryData library_data, MArgument const* arguments, MArgument result, int vram) {
     int answered = LIBRARY_NO_ERROR;
     void** const slot = fresh_slot(library_data, &geospatials, arguments[0], result, &answered);
@@ -3125,6 +3163,7 @@ static int geospatial_init(WolframLibraryData library_data, MArgument const* arg
             .connectivity = (size_t)MArgument_getInteger(arguments[1]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[2]),
             .vram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[4]),
         });
     else
         usearch_geospatial_init_ram(&(usearch_geospatial_init_ram_t) {
@@ -3133,6 +3172,7 @@ static int geospatial_init(WolframLibraryData library_data, MArgument const* arg
             .connectivity = (size_t)MArgument_getInteger(arguments[1]),
             .values_per_key = (size_t)MArgument_getInteger(arguments[2]),
             .ram = {ordinals_count ? ordinals : NULL, ordinals_count},
+            .shard_capacity = (size_t)MArgument_getInteger(arguments[4]),
         });
     free(ordinals);
     return geospatial_adopt(library_data, slot, index, &outcome, result);
@@ -3151,7 +3191,7 @@ EXTERN_C DLLEXPORT int GeospatialInitVram(WolframLibraryData library_data, mint 
 }
 
 /** Calls a geospatial load: @c index → @c executor → @c path or @c monolith → the memory domains or
- *  devices → @c valuesPerKey, with no terrain. */
+ *  devices → @c valuesPerKey → @c shardCapacity → @c connectivity, with no terrain. */
 static int geospatial_load(WolframLibraryData library_data, MArgument const* arguments, MArgument result, int vram,
                            int buffered) {
     int answered = LIBRARY_NO_ERROR;
@@ -3173,9 +3213,11 @@ static int geospatial_load(WolframLibraryData library_data, MArgument const* arg
     char* path_text = buffered ? NULL : MArgument_getUTF8String(arguments[2]);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_geospatial_index_t index = NULL;
+    size_t const shard_capacity = (size_t)MArgument_getInteger(arguments[5]);
     usearch_ram_options_t const ram = {ordinals_count ? ordinals : NULL, ordinals_count};
     usearch_vram_options_t const devices = {ordinals_count ? ordinals : NULL, ordinals_count};
     size_t const values_per_key = (size_t)MArgument_getInteger(arguments[4]);
+    size_t const connectivity = (size_t)MArgument_getInteger(arguments[6]);
     if (vram && buffered)
         usearch_geospatial_load_vram_buffer(
             &(usearch_geospatial_load_vram_buffer_t) {.index = &index,
@@ -3183,6 +3225,8 @@ static int geospatial_load(WolframLibraryData library_data, MArgument const* arg
                                                       .outcome = &outcome,
                                                       .buffer = buffer,
                                                       .vram = devices,
+                                                      .shard_capacity = shard_capacity,
+                                                      .connectivity = connectivity,
                                                       .values_per_key = values_per_key});
     else if (vram)
         usearch_geospatial_load_vram(&(usearch_geospatial_load_vram_t) {.index = &index,
@@ -3190,6 +3234,8 @@ static int geospatial_load(WolframLibraryData library_data, MArgument const* arg
                                                                         .outcome = &outcome,
                                                                         .path = bytes_from_text(path_text),
                                                                         .vram = devices,
+                                                                        .shard_capacity = shard_capacity,
+                                                                        .connectivity = connectivity,
                                                                         .values_per_key = values_per_key});
     else if (buffered)
         usearch_geospatial_load_ram_buffer(&(usearch_geospatial_load_ram_buffer_t) {.index = &index,
@@ -3197,6 +3243,8 @@ static int geospatial_load(WolframLibraryData library_data, MArgument const* arg
                                                                                     .outcome = &outcome,
                                                                                     .buffer = buffer,
                                                                                     .ram = ram,
+                                                                                    .shard_capacity = shard_capacity,
+                                                                                    .connectivity = connectivity,
                                                                                     .values_per_key = values_per_key});
     else
         usearch_geospatial_load_ram(&(usearch_geospatial_load_ram_t) {.index = &index,
@@ -3204,6 +3252,8 @@ static int geospatial_load(WolframLibraryData library_data, MArgument const* arg
                                                                       .outcome = &outcome,
                                                                       .path = bytes_from_text(path_text),
                                                                       .ram = ram,
+                                                                      .shard_capacity = shard_capacity,
+                                                                      .connectivity = connectivity,
                                                                       .values_per_key = values_per_key});
     if (path_text) library_data->UTF8String_disown(path_text);
     free(ordinals);
@@ -3249,8 +3299,8 @@ EXTERN_C DLLEXPORT int GeospatialViewRam(WolframLibraryData library_data, mint a
     return geospatial_adopt(library_data, slot, index, &outcome, result);
 }
 
-/** Calls @c usearch_geospatial_view_nvme: @c index → @c executor → @c path →
- *  @c paths, served read-only. */
+/** Calls @c usearch_geospatial_view_nvme: @c index → @c executor → @c path → @c paths →
+ *  @c keyTableLimit, served read-only. */
 EXTERN_C DLLEXPORT int GeospatialViewNvme(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                           MArgument result) {
     int answered = LIBRARY_NO_ERROR;
@@ -3273,6 +3323,7 @@ EXTERN_C DLLEXPORT int GeospatialViewNvme(WolframLibraryData library_data, mint 
         .outcome = &outcome,
         .path = bytes_from_text(path_text),
         .nvme = {paths_count ? paths : NULL, paths_count},
+        .key_table_limit = (size_t)MArgument_getInteger(arguments[4]),
     });
     library_data->UTF8String_disown(path_text);
     free(paths);

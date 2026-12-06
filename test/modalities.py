@@ -24,15 +24,19 @@ from usearch import (
     CancelledError,
     ConfigMismatchError,
     Error,
+    Executor,
     GeospatialIndex,
     GeospatialIndexDescription,
     GeospatialRefinePlan,
     GeospatialRelation,
     GeospatialReshardPlan,
     InvalidArgumentError,
+    NVMeClass,
+    On,
     Phase,
     RefineReport,
     RefineVerdict,
+    Sample,
     SequenceIndex,
     SequenceIndexDescription,
     SequenceMetric,
@@ -396,3 +400,96 @@ def test_reshard_refuses_malformed_lists_and_moves_nothing(modality: type, execu
 
 
 # endregion Composition
+
+# region Iteration
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_cursor_walks_every_entry_through_either_receiver(modality: type, executor, seed: int):
+    """A cursor opened on the index and one opened through its blocking receiver walk the same keys, while the
+    deferred receiver, whose pulls would block, opens none."""
+
+    def walked(cursor, arena: Arena) -> list[int]:
+        batches = []
+        while batch := cursor.next(16, arena):
+            batches.append(keys_to_integers(batch.keys))
+        return np.concatenate(batches).tolist()
+
+    index = build(modality, 64, executor, seed=seed)
+    through_executor = index.on(executor).cursor()
+    assert type(through_executor) is On
+    assert sorted(walked(index.cursor(), Arena())) == list(range(64))
+    assert walked(through_executor, Arena(executor)) == walked(index.cursor(), Arena())
+    assert not hasattr(index.deferred(executor), "cursor")
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_sample_draws_stored_keys(modality: type, executor, seed: int):
+    """Every draw names a stored key, placed in three dimensions, and the same seed draws the same keys."""
+    index = build(modality, 64, executor, seed=seed)
+    drawn = index.on(executor).sample(16, Arena(executor), seed=seed)
+    keys = keys_to_integers(drawn.keys).tolist()
+    assert isinstance(drawn, Sample)
+    assert 0 < len(keys) <= 16
+    assert set(keys) <= set(range(64))
+    assert np.asarray(drawn.coordinates).shape == (len(keys), 3)
+    assert keys_to_integers(index.sample(16, Arena(), seed=seed).keys).tolist() == keys
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_nvme_view_counts_keys_only_with_a_key_table(modality: type, executor, tmp_path, seed: int):
+    """An NVMe view holding no key table refuses key lookups rather than scanning, and one holding a table answers."""
+    path = str(tmp_path / "index.safegraphs")
+    build(modality, 16, executor, seed=seed).on(executor).save(path)
+    disk = Executor.for_nvme(threads=1, nvme_class=NVMeClass.POSIX)
+    with pytest.raises(UnsupportedError):
+        modality.view_nvme(path, executor=disk).on(disk).count(3)
+    assert modality.view_nvme(path, executor=disk, key_table_limit=1 << 20).on(disk).count(3) == 1
+
+
+# endregion Iteration
+
+# region Terrain
+
+
+def ridge_terrain(ridge_metres: float) -> dict:
+    """A one-degree grid around Paris, flat at sea level but for one row of `ridge_metres` at latitude 48.861."""
+    heights = np.zeros((101, 101), dtype=np.float32)
+    heights[39] = ridge_metres
+    return {
+        "heights": heights,
+        "north_latitude_degrees": 48.9,
+        "west_longitude_degrees": 2.3,
+        "row_step_degrees": 0.001,
+        "column_step_degrees": 0.001,
+    }
+
+
+def visible_keys(index: GeospatialIndex, query: npt.NDArray[np.float64]) -> list[int]:
+    """The keys `within` reports in sight of `query` inside two kilometres."""
+    keys, _ = index.within(query, Arena(), metres=2000.0, relation=GeospatialRelation.VISIBLE).query(0)
+    return sorted(keys_to_integers(np.asarray(keys)).tolist())
+
+
+@requires_member(GeospatialRelation.VISIBLE)
+def test_terrain_blocks_the_sight_lines_it_crosses():
+    """Two observers a kilometre apart see each other over flat ground, while a ridge between them hides each from the
+    other, whether the grid is read in place or filled through a callback."""
+    batch = observations([48.8566, 48.8656], [2.3522, 2.3522])
+    batch[:, 2] = 10.0
+    flat, ridged = ridge_terrain(0.0), ridge_terrain(500.0)
+    grid = ridged.pop("heights")
+
+    def fill(first_row: int, first_column: int, window: memoryview) -> None:
+        rows, columns = window.shape
+        np.asarray(window)[:] = grid[first_row : first_row + rows, first_column : first_column + columns]
+
+    filled = {**ridged, "callback": fill, "rows": grid.shape[0], "columns": grid.shape[1]}
+    ridged["heights"] = grid
+    for terrain, expected in ((flat, [1, 2]), (ridged, [1]), (filled, [1])):
+        index = GeospatialIndex.init_ram(terrain=terrain)
+        index.insert([1, 2], batch)
+        assert visible_keys(index, batch[0]) == expected
+
+
+# endregion Terrain

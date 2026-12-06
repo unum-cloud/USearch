@@ -230,6 +230,11 @@ export interface DenseLoadRamConfig {
   cpuClassCeiling?: string;
   /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
   valuesPerKey?: number;
+  /** Entries one shard may hold before another opens on the same domains; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
+   *  absent keeps the checkpoint's. */
+  connectivity?: number;
 }
 
 /** Where a checkpoint loaded into device memory lands. */
@@ -244,6 +249,11 @@ export interface DenseLoadVramConfig {
   gpuClassCeiling?: string;
   /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
   valuesPerKey?: number;
+  /** Entries one shard may hold before another opens on the same devices; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
+   *  absent keeps the checkpoint's. */
+  connectivity?: number;
 }
 
 /** Where a monolith held in memory lands in host memory. */
@@ -257,6 +267,11 @@ export interface DenseLoadRamBufferConfig {
   cpuClassCeiling?: string;
   /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
   valuesPerKey?: number;
+  /** Entries one shard may hold before another opens on the same domains; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
+   *  absent keeps the checkpoint's. */
+  connectivity?: number;
 }
 
 /** Where a monolith held in memory lands in device memory. */
@@ -271,6 +286,11 @@ export interface DenseLoadVramBufferConfig {
   gpuClassCeiling?: string;
   /** Entries one key may hold, which no checkpoint records; absent is unbounded. */
   valuesPerKey?: number;
+  /** Entries one shard may hold before another opens on the same devices; absent holds 2^32 - 2. */
+  shardCapacity?: number;
+  /** Neighbors per node, at least the checkpoint's, the wider rows left for a refine to fill;
+   *  absent keeps the checkpoint's. */
+  connectivity?: number;
 }
 
 /** Where a checkpoint served from NVMe drives is read from. */
@@ -282,9 +302,9 @@ export interface DenseViewNvmeConfig {
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
   cpuClassCeiling?: string;
-  /** NUMA node IDs of a key table held in RAM, which `count`, `get`, `sample`, `maxsim` and hinted
-   *  searches read; empty derives them, and absent holds none. */
-  keyTableDomains?: number[];
+  /** Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample`,
+   *  `maxsim` and hinted searches read; absent or zero holds none. */
+  keyTableLimit?: number;
 }
 
 /** The workers a checkpoint's metadata is read on. */
@@ -409,6 +429,9 @@ export interface DenseOptions {
    *  named device loads; a ceiling no named device loads is refused as unsupported; absent means
    *  no ceiling. */
   gpuClassCeiling?: string;
+  /** Entries one shard may hold before another opens on the same domains or devices; absent holds
+   *  2^32 - 2. */
+  shardCapacity?: number;
 }
 
 /** Resolves one scored key to its row of the values `attend` views, on the calling thread.
@@ -1536,6 +1559,7 @@ export class DenseIndex implements Disposable {
         options.valuesPerKey,
         memoryDomains,
         options.cpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -1559,6 +1583,7 @@ export class DenseIndex implements Disposable {
         options.valuesPerKey,
         devices,
         options.gpuClassCeiling,
+        options.shardCapacity,
       ),
     );
   }
@@ -1580,6 +1605,8 @@ export class DenseIndex implements Disposable {
         config.memoryDomains,
         config.valuesPerKey,
         config.cpuClassCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -1601,6 +1628,8 @@ export class DenseIndex implements Disposable {
         config.devices,
         config.valuesPerKey,
         config.gpuClassCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -1622,6 +1651,8 @@ export class DenseIndex implements Disposable {
         config.memoryDomains,
         config.valuesPerKey,
         config.cpuClassCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -1643,6 +1674,8 @@ export class DenseIndex implements Disposable {
         config.devices,
         config.valuesPerKey,
         config.gpuClassCeiling,
+        config.shardCapacity,
+        config.connectivity,
       ),
     );
   }
@@ -1652,10 +1685,11 @@ export class DenseIndex implements Disposable {
    *  verbs throw with {@link Status.ReadOnly}; the files must stay unmodified while it lives.
    *
    *  @param path - The manifest of a sharded checkpoint, or a single monolith.
+   *  @param config - The CPU class ceiling.
    *  @returns The read-only index.
    */
-  static viewRam(path: string): DenseIndex {
-    return new DenseIndex(indexSeal, compiled.CompiledIndex.viewRam(path));
+  static viewRam(path: string, config: { cpuClassCeiling?: string } = {}): DenseIndex {
+    return new DenseIndex(indexSeal, compiled.CompiledIndex.viewRam(path, config.cpuClassCeiling));
   }
 
   /**
@@ -1674,7 +1708,7 @@ export class DenseIndex implements Disposable {
         config.executor,
         config.paths,
         config.cpuClassCeiling,
-        config.keyTableDomains,
+        config.keyTableLimit,
       ),
     );
   }
@@ -1696,7 +1730,7 @@ export class DenseIndex implements Disposable {
         config.executor,
         config.paths,
         config.cpuClassCeiling,
-        config.keyTableDomains,
+        config.keyTableLimit,
       ),
     );
   }

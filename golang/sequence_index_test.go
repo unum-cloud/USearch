@@ -342,6 +342,29 @@ func TestSequenceSavesAndLoads(t *testing.T) {
 		}
 		copied.Close()
 	}
+
+	// An NVMe view resolves keys only through the key table it was opened with.
+	drives, err := ExecutorForNvme(nil, nil, CPUClassUnknown, 1, NvmeClassUnknown, 0)
+	if err != nil {
+		t.Fatalf("the NVMe executor must open: %v", err)
+	}
+	defer drives.Close()
+	keyed, err := SequenceViewNvme(path, &SequenceViewNvmeConfig{Executor: drives, KeyTableLimit: ^uint(0)})
+	if err != nil {
+		t.Fatalf("the checkpoint must open on NVMe: %v", err)
+	}
+	defer keyed.Close()
+	if stats, err := keyed.On(drives).Count(KeyFromUint64(17)); err != nil || stats.Entries != 1 {
+		t.Errorf("a keyed NVMe view counted %+v: %v", stats, err)
+	}
+	keyless, err := SequenceViewNvme(path, &SequenceViewNvmeConfig{Executor: drives})
+	if err != nil {
+		t.Fatalf("the checkpoint must open on NVMe: %v", err)
+	}
+	defer keyless.Close()
+	if _, err := keyless.On(drives).Count(KeyFromUint64(17)); !errors.Is(err, StatusUnsupported) {
+		t.Errorf("a keyless NVMe view counted with %v", err)
+	}
 }
 
 // A round reports what it did, its closing audit judging every entry, and leaves each entry

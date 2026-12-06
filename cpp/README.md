@@ -126,7 +126,7 @@ usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
 auto [threads, threads_status] = us::executor_t::for_ram({.threads = 8});
 auto [domains, domains_status] = us::executor_t::for_ram({.ram = {.memory_domains = nodes, .memory_domains_count = 2}});
 // Waiters and atomics no newer than Haswell.
-auto [capped, capped_status] = us::executor_t::for_ram({.ram = {.cpu_class_ceiling = usearch_cpu_class_intel_haswell_k}});
+auto [capped, capped_status] = us::executor_t::for_ram({.cpu_class_ceiling = usearch_cpu_class_intel_haswell_k});
 auto [rings, rings_status] = us::executor_t::for_nvme({.nvme = {.paths = drives, .paths_count = 1}, .threads = 4});
 auto [streams, streams_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 2}});
 us::executor_t const local;                                              // owns nothing, runs on the calling thread
@@ -220,9 +220,8 @@ Where the payload lives is the constructor's name, as in the C lifecycle verbs, 
 Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
 
 ```cpp
-std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3}, key_nodes[1] = {0};
+std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3};
 usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
-usearch_ram_options_t const keys_in_ram {.memory_domains = key_nodes, .memory_domains_count = 1};
 
 auto [in_ram, in_ram_status] = us::dense_index_t::init_ram( // one graph per socket
     {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
@@ -232,12 +231,13 @@ auto [in_vram, in_vram_status] = us::dense_index_t::init_vram( // sharded, never
      .vram = {.devices = gpus, .devices_count = 4}});
 auto [on_nvme, on_nvme_status] = us::dense_index_t::view_nvme(
     {.path = us::bytes_view("index.safegraphs"), .nvme = {.paths = drives, .paths_count = 1}, // striped across the drives
-     .ram = &keys_in_ram},                                                                    // keys resolved through RAM
+     .key_table_limit = std::size_t {1} << 30},                                               // keys resolved through RAM
     rings);
 ```
 
 An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `status_code_t::read_only_k`.
-Without `ram`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `status_code_t::unsupported_k`.
+Without a `key_table_limit`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `status_code_t::unsupported_k`.
+With one, the key table sits on the memory domain of the executor the view opens on.
 `load_nvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith fails with `status_code_t::unsupported_k`.
 Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
 

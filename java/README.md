@@ -257,16 +257,16 @@ Each takes only the placement its own hardware has, one shard per memory domain,
 ```java
 DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             // one graph per socket
 DenseIndex inVram = DenseIndex.initVram(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
-DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, null);
-DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, null);
+DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
+DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
 DenseIndex mapped = DenseIndex.viewRam("index.safegraphs");
-DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, new int[] {0});
+DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
 ```
 
 `initRam` and `initVram` create an empty, mutable index, and the `load` family copies a checkpoint in, each taking the executor its read fans out over, or `null` for the calling thread.
 `viewRam` serves a checkpoint in place through a memory mapping, and `viewNvme` from NVMe drives.
 A served handle is read-only, so every mutating verb on it fails with `Status.READ_ONLY`.
-`viewNvme` holds a key table in RAM on the NUMA nodes its last argument names; without one, `null`, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
+`viewNvme` holds a key table of up to as many bytes as its last argument names, on the executor's memory domain; without one, zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
 `loadNvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Status.UNSUPPORTED`.
 
 ## Serialization

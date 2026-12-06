@@ -94,8 +94,7 @@ static outcome_t place(emulated_machine_t const& machine, std::initializer_list<
     usearch_vram_options_t vram {};
     vram.devices = devices.size() ? devices.begin() : nullptr;
     vram.devices_count = devices.size();
-    vram.gpu_class_ceiling = ceiling;
-    auto const [placement, status] = resolve_placement(table, loaded, vram);
+    auto const [placement, status] = resolve_placement(table, loaded, vram, ceiling);
     if (failed(status)) return outcome(status.code);
     bool placed = expect_true(devices.size() ? placement.positions.data() == devices.begin() &&
                                                    placement.positions.size() == devices.size()

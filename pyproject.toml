@@ -65,7 +65,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-eval = ["numpy", "tqdm"]
+eval = ["numkong>=8.0.0-rc.1", "numpy"]
 
 [project.urls]
 Homepage = "https://www.unum.cloud/docs/usearch"

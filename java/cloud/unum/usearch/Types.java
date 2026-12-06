@@ -838,7 +838,10 @@ public final class Types {
          */
         public static Executor forRam(int[] memoryDomains, @Nullable CPUClass cpuClassCeiling, long threads) {
             return spawn(FOR_RAM, call -> {
-                call.ram(call.arguments, FOR_RAM_RAM, memoryDomains, cpuClassCeiling);
+                call.ram(call.arguments, FOR_RAM_RAM, memoryDomains);
+                if (cpuClassCeiling != null) {
+                    call.enumeration(FOR_RAM_CPU_CLASS_CEILING, cpuClassCeiling.code());
+                }
                 call.size(FOR_RAM_THREADS, threads);
             });
         }
@@ -870,7 +873,10 @@ public final class Types {
         public static Executor forVram(
                 int[] devices, @Nullable GPUClass gpuClassCeiling, MemorySegment[] streams, long scratchLimit) {
             return spawn(FOR_VRAM, call -> {
-                call.vram(call.arguments, FOR_VRAM_VRAM, devices, gpuClassCeiling);
+                call.vram(call.arguments, FOR_VRAM_VRAM, devices);
+                if (gpuClassCeiling != null) {
+                    call.enumeration(FOR_VRAM_GPU_CLASS_CEILING, gpuClassCeiling.code());
+                }
                 if (streams.length != 0 && streams.length != devices.length)
                     throw new USearchException(Status.SHAPE_MISMATCH, "pass no streams or one per device");
                 if (streams.length != 0) {
@@ -904,8 +910,28 @@ public final class Types {
          */
         public static Executor forNvme(
                 String[] paths, @Nullable CPUClass cpuClassCeiling, long threads, @Nullable NVMeClass nvmeClass) {
+            return forNvme(paths, cpuClassCeiling, threads, nvmeClass, new int[0]);
+        }
+
+        /**
+         * Opens an NVMe executor as {@link #forNvme(String[], CPUClass, long, NVMeClass)} does, its
+         * threads and their scratch on the NUMA nodes named.
+         *
+         * @param memoryDomains NUMA node ids the threads and their scratch sit on, the first winning
+         *     over the devices' own; an empty list takes the devices' node.
+         */
+        public static Executor forNvme(
+                String[] paths,
+                @Nullable CPUClass cpuClassCeiling,
+                long threads,
+                @Nullable NVMeClass nvmeClass,
+                int[] memoryDomains) {
             return spawn(FOR_NVME, call -> {
-                call.nvme(call.arguments, FOR_NVME_NVME, paths, cpuClassCeiling);
+                call.nvme(call.arguments, FOR_NVME_NVME, paths);
+                call.ram(call.arguments, FOR_NVME_RAM, memoryDomains);
+                if (cpuClassCeiling != null) {
+                    call.enumeration(FOR_NVME_CPU_CLASS_CEILING, cpuClassCeiling.code());
+                }
                 call.size(FOR_NVME_THREADS, threads);
                 if (nvmeClass != null) {
                     call.enumeration(FOR_NVME_NVME_CLASS, nvmeClass.code());
@@ -1987,29 +2013,23 @@ public final class Types {
         }
 
         /** Fills a RAM placement at {@code at} of {@code struct}, leaving an empty run as the null C derives from. */
-        void ram(MemorySegment struct, long at, int[] domains, @Nullable CPUClass cpuClassCeiling) {
+        void ram(MemorySegment struct, long at, int[] domains) {
             if (domains.length != 0) {
                 Library.RAM_DATA.set(struct, at, memory.allocateFrom(ValueLayout.JAVA_INT, domains));
                 Library.RAM_COUNT.set(struct, at, (long) domains.length);
             }
-            if (cpuClassCeiling != null) {
-                Library.RAM_CPU_CLASS_CEILING.set(struct, at, cpuClassCeiling.code());
-            }
         }
 
         /** Fills a VRAM placement at {@code at} of {@code struct}, leaving an empty run as the null C derives from. */
-        void vram(MemorySegment struct, long at, int[] devices, @Nullable GPUClass gpuClassCeiling) {
+        void vram(MemorySegment struct, long at, int[] devices) {
             if (devices.length != 0) {
                 Library.VRAM_DATA.set(struct, at, memory.allocateFrom(ValueLayout.JAVA_INT, devices));
                 Library.VRAM_COUNT.set(struct, at, (long) devices.length);
             }
-            if (gpuClassCeiling != null) {
-                Library.VRAM_GPU_CLASS_CEILING.set(struct, at, gpuClassCeiling.code());
-            }
         }
 
         /** Fills an NVMe placement at {@code at} of {@code struct}, leaving an empty run as the null C derives from. */
-        void nvme(MemorySegment struct, long at, String[] paths, @Nullable CPUClass cpuClassCeiling) {
+        void nvme(MemorySegment struct, long at, String[] paths) {
             if (paths.length != 0) {
                 MemorySegment views = memory.allocate(Library.BYTES_VIEW, paths.length);
                 for (int order = 0; order != paths.length; ++order) {
@@ -2020,9 +2040,6 @@ public final class Types {
                 }
                 Library.NVME_PATHS.set(struct, at, views);
                 Library.NVME_COUNT.set(struct, at, (long) paths.length);
-            }
-            if (cpuClassCeiling != null) {
-                Library.NVME_CPU_CLASS_CEILING.set(struct, at, cpuClassCeiling.code());
             }
         }
 
@@ -2351,10 +2368,13 @@ public final class Types {
                     Library.POINTER.withName("executor"),
                     Library.POINTER.withName("outcome"),
                     Library.placement("ram"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding(),
                     Library.SIZE.withName("threads"),
                     Library.SIZE.withName("scratch_limit")));
 
     private static final long FOR_RAM_RAM = FOR_RAM.at("ram");
+    private static final VarHandle FOR_RAM_CPU_CLASS_CEILING = FOR_RAM.field("cpu_class_ceiling");
     private static final VarHandle FOR_RAM_THREADS = FOR_RAM.field("threads");
 
     /** {@code usearch_executor_for_vram_t}. */
@@ -2364,10 +2384,13 @@ public final class Types {
                     Library.POINTER.withName("executor"),
                     Library.POINTER.withName("outcome"),
                     Library.placement("vram"),
+                    Library.ENUM.withName("gpu_class_ceiling"),
+                    Library.padding(),
                     Library.POINTER.withName("streams"),
                     Library.SIZE.withName("scratch_limit")));
 
     private static final long FOR_VRAM_VRAM = FOR_VRAM.at("vram");
+    private static final VarHandle FOR_VRAM_GPU_CLASS_CEILING = FOR_VRAM.field("gpu_class_ceiling");
     private static final VarHandle FOR_VRAM_STREAMS = FOR_VRAM.field("streams");
     private static final VarHandle FOR_VRAM_SCRATCH_LIMIT = FOR_VRAM.field("scratch_limit");
 
@@ -2379,12 +2402,16 @@ public final class Types {
                     Library.POINTER.withName("outcome"),
                     Library.placement("nvme"),
                     Library.placement("ram"),
+                    Library.ENUM.withName("cpu_class_ceiling"),
+                    Library.padding(),
                     Library.SIZE.withName("threads"),
                     Library.ENUM.withName("nvme_class"),
                     Library.padding(),
                     Library.SIZE.withName("scratch_limit")));
 
     private static final long FOR_NVME_NVME = FOR_NVME.at("nvme");
+    private static final long FOR_NVME_RAM = FOR_NVME.at("ram");
+    private static final VarHandle FOR_NVME_CPU_CLASS_CEILING = FOR_NVME.field("cpu_class_ceiling");
     private static final VarHandle FOR_NVME_THREADS = FOR_NVME.field("threads");
     private static final VarHandle FOR_NVME_NVME_CLASS = FOR_NVME.field("nvme_class");
 

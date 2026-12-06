@@ -1171,7 +1171,7 @@ public sealed class DenseIndexTests : IDisposable
 
             // An NVMe view resolves keys only through the key table it was opened with.
             using (Executor drives = Executor.ForNvme(threads: 1))
-            using (DenseIndex keyed = DenseIndex.ViewNvme(path, executor: drives, keyTableDomains: []))
+            using (DenseIndex keyed = DenseIndex.ViewNvme(path, executor: drives, keyTableLimit: ulong.MaxValue))
             using (DenseIndex keyless = DenseIndex.ViewNvme(path, executor: drives))
             {
                 Assert.Equal(1UL, keyed.On(drives).Count(1UL));

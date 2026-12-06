@@ -116,6 +116,8 @@ pub const ShapesOptions = struct {
     connectivity: usize = 0,
     /// Upper bound on entries sharing one key; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
 };
 
 /// The geometry and metric a checkpoint froze - everything a reader learns without opening it.
@@ -201,6 +203,10 @@ pub const ShapesLoadRamConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -217,6 +223,10 @@ pub const ShapesLoadVramConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -233,6 +243,10 @@ pub const ShapesLoadRamBufferConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -249,6 +263,10 @@ pub const ShapesLoadVramBufferConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -263,6 +281,9 @@ pub const ShapesViewNvmeConfig = struct {
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
     paths: []const BytesView = &.{},
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get` and `sample`
+    /// read; zero holds none.
+    key_table_limit: usize = 0,
     /// Where the call's final outcome, its static message included, is copied; null copies nothing.
     diagnostics: ?*Outcome = null,
 };
@@ -343,6 +364,9 @@ const usearch_shapes_init_ram_t = extern struct {
     connectivity: usize,
     values_per_key: usize,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
 };
 
 const usearch_shapes_init_vram_t = extern struct {
@@ -354,6 +378,8 @@ const usearch_shapes_init_vram_t = extern struct {
     connectivity: usize,
     values_per_key: usize,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
 };
 
 const usearch_shapes_load_ram_t = extern struct {
@@ -363,6 +389,9 @@ const usearch_shapes_load_ram_t = extern struct {
     completion: Completion,
     path: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -375,6 +404,9 @@ const usearch_shapes_load_ram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -387,6 +419,8 @@ const usearch_shapes_load_vram_t = extern struct {
     completion: Completion,
     path: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -399,6 +433,8 @@ const usearch_shapes_load_vram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     values_per_key: usize,
     progress: usearch_progress_t,
@@ -408,7 +444,7 @@ const usearch_shapes_view_ram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     path: BytesView,
-    ram: usearch_ram_options_t = .{},
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
 };
 
 const usearch_shapes_view_nvme_t = extern struct {
@@ -418,6 +454,8 @@ const usearch_shapes_view_nvme_t = extern struct {
     completion: Completion,
     path: BytesView,
     nvme: usearch_nvme_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    key_table_limit: usize = 0,
 };
 
 const usearch_shapes_reserve_t = extern struct {
@@ -740,6 +778,7 @@ pub const ShapesIndex = extern struct {
             .connectivity = options.connectivity,
             .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_shapes_init_ram(&arguments);
         return adopt(handle, outcome, null);
@@ -759,6 +798,7 @@ pub const ShapesIndex = extern struct {
             .connectivity = options.connectivity,
             .values_per_key = options.values_per_key,
             .vram = .of(devices),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_shapes_init_vram(&arguments);
         return adopt(handle, outcome, null);
@@ -779,7 +819,8 @@ pub const ShapesIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -799,7 +840,8 @@ pub const ShapesIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .vram = .of(config.devices),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -819,7 +861,8 @@ pub const ShapesIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -839,7 +882,8 @@ pub const ShapesIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .vram = .of(config.devices),
-            .connectivity = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -870,6 +914,7 @@ pub const ShapesIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .nvme = .of(config.paths),
+            .key_table_limit = config.key_table_limit,
         };
         usearch_shapes_view_nvme(&arguments);
         return adopt(handle, outcome, config.diagnostics);

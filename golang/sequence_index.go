@@ -139,6 +139,9 @@ type SequenceOptions struct {
 	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains or devices; zero derives it.
+	ShardCapacity uint
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
@@ -213,6 +216,15 @@ type SequenceLoadRamConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
+	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
+	Connectivity uint
+	// SketchBytes is the bytes of the sketch in front of each stored sequence, a multiple of four,
+	// each written afresh as the sequences load; zero keeps the checkpoint's.
+	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key, which no checkpoint records; zero
 	// is unbounded.
 	ValuesPerKey uint
@@ -234,6 +246,14 @@ type SequenceLoadVramConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	Connectivity uint
+	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
+	// SequenceLoadRamConfig takes them.
+	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
@@ -252,6 +272,14 @@ type SequenceLoadRamBufferConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	Connectivity uint
+	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
+	// SequenceLoadRamConfig takes them.
+	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the bytes placed and stops wherever it says to.
@@ -271,6 +299,14 @@ type SequenceLoadVramBufferConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as SequenceLoadRamConfig takes it.
+	Connectivity uint
+	// SketchBytes is the bytes of the sketch in front of each stored sequence, as
+	// SequenceLoadRamConfig takes them.
+	SketchBytes uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the bytes placed and stops wherever it says to.
@@ -355,6 +391,12 @@ type SequenceViewNvmeConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// SketchBytes is the bytes of the sketch each fetched sequence is sketched into as it lands, for
+	// the walk seeding every search, a multiple of four; zero keeps the checkpoint's.
+	SketchBytes uint
+	// KeyTableLimit is the bytes of a key table held on the executor's memory domain, which Count,
+	// Get, Sample and cursors from start keys read; zero holds none.
+	KeyTableLimit uint
 }
 
 // SequenceSearchConfig carries the optional settings of Search. A zero value derives every setting.
@@ -494,14 +536,16 @@ func SequenceInitRam(options SequenceOptions, memoryDomains []int32) (*SequenceI
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_init_ram_t](&call)
 	*arguments = C.usearch_sequence_init_ram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		metric:         C.usearch_sequence_metric_t(options.Metric),
-		costs:          call.costs(options.Costs),
-		connectivity:   C.size_t(options.Connectivity),
-		sketch_bytes:   C.size_t(options.SketchBytes),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		ram:            call.ram(memoryDomains, options.CPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		metric:            C.usearch_sequence_metric_t(options.Metric),
+		costs:             call.costs(options.Costs),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		ram:               call.ram(memoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_sequence_init_ram(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -516,14 +560,16 @@ func SequenceInitVram(options SequenceOptions, devices []int32) (*SequenceIndex,
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_init_vram_t](&call)
 	*arguments = C.usearch_sequence_init_vram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		metric:         C.usearch_sequence_metric_t(options.Metric),
-		costs:          call.costs(options.Costs),
-		connectivity:   C.size_t(options.Connectivity),
-		sketch_bytes:   C.size_t(options.SketchBytes),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		vram:           call.vram(devices, options.GPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		metric:            C.usearch_sequence_metric_t(options.Metric),
+		costs:             call.costs(options.Costs),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		vram:              call.vram(devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_sequence_init_vram(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -540,13 +586,17 @@ func SequenceLoadRam(path string, config *SequenceLoadRamConfig) (*SequenceIndex
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_load_ram_t](&call)
 	*arguments = C.usearch_sequence_load_ram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_ram(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -563,13 +613,17 @@ func SequenceLoadVram(path string, config *SequenceLoadVramConfig) (*SequenceInd
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_load_vram_t](&call)
 	*arguments = C.usearch_sequence_load_vram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_vram(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -586,13 +640,17 @@ func SequenceLoadRamBuffer(buffer []byte, config *SequenceLoadRamBufferConfig) (
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_load_ram_buffer_t](&call)
 	*arguments = C.usearch_sequence_load_ram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_ram_buffer(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -609,13 +667,17 @@ func SequenceLoadVramBuffer(buffer []byte, config *SequenceLoadVramBufferConfig)
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_load_vram_buffer_t](&call)
 	*arguments = C.usearch_sequence_load_vram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_sequence_load_vram_buffer(arguments)
 	return sequenceIndexOf(block(&call, nil))
@@ -646,11 +708,14 @@ func SequenceViewNvme(path string, config *SequenceViewNvmeConfig) (*SequenceInd
 	var call callWithResult[C.usearch_sequence_index_t]
 	arguments := open[C.usearch_sequence_view_nvme_t](&call)
 	*arguments = C.usearch_sequence_view_nvme_t{
-		index:    call.result,
-		executor: executor,
-		outcome:  call.outcome(),
-		path:     call.text(path),
-		nvme:     call.nvme(options.Paths, options.CPUClassCeiling),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		nvme:              call.nvme(options.Paths),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		sketch_bytes:      C.size_t(options.SketchBytes),
+		key_table_limit:   C.size_t(options.KeyTableLimit),
 	}
 	C.usearch_sequence_view_nvme(arguments)
 	return sequenceIndexOf(block(&call, nil))

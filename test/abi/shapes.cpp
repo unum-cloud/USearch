@@ -154,7 +154,8 @@ static void expect_poses_round_trip(handle<shapes_verbs_t>& index, std::string c
         st::vector<std::int32_t> placement;
         shapes_verbs_t::index_t loaded = nullptr;
         shapes_verbs_t::load_ram(&loaded, index.session->executor, bytes_view(path),
-                                 index.session->ram_options(0, placement), index.geometry, &outcome);
+                                 index.session->ram_options(0, placement), index.session->cpu_class_ceiling,
+                                 index.session->shard_capacity, index.geometry, &outcome);
         if (!expect_success(outcome)) return;
         cycled = {loaded, *index.session, usearch_residency_ram_k, index.geometry};
         if (cycled) {
@@ -177,7 +178,11 @@ static case_result_t test_shapes_metric(sweep_cell_t const& cell, usearch_shapes
         return case_result_t::skipped("built without the width in USEARCH_SHAPES_DTYPES");
     bool const transport = geometry.metric == usearch_shapes_metric_gromov_wasserstein_k ||
                            geometry.metric == usearch_shapes_metric_wasserstein_procrustes_k;
-    session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
+    // A view holds a key table, so its key verbs probe it rather than refuse.
+    settings_t cell_settings = settings_of(session_settings(), cell);
+    if (cell.residency == usearch_residency_nvme_k)
+        cell_settings.nvme_ram.value = (std::numeric_limits<std::size_t>::max)();
+    session_t session = open_session(cell_settings, cell.cpu_class);
     if (!expect_true(bool(session))) return {};
     // An ordered kind sizes its cells as the transports do, each pair costing about as much
     bool const ordered = geometry.metric == usearch_shapes_metric_warping_procrustes_k ||
@@ -237,11 +242,11 @@ static case_result_t test_shapes_metrics_left_out() {
         usearch_shapes_metadata_t const geometry {metric, usearch_scalar_f16_k, 0, 0};
         shapes_verbs_t::index_t index = nullptr;
         usearch_outcome_t outcome {};
-        shapes_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        shapes_verbs_t::init_ram(&index, geometry, {}, usearch_cpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
         std::int32_t const device = 0;
-        shapes_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        shapes_verbs_t::init_vram(&index, geometry, {&device, 1}, usearch_gpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
     }
@@ -267,11 +272,11 @@ static case_result_t test_shapes_dtypes_left_out() {
         usearch_shapes_metadata_t const geometry {metric, quantization, 0, 0};
         shapes_verbs_t::index_t index = nullptr;
         usearch_outcome_t outcome {};
-        shapes_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        shapes_verbs_t::init_ram(&index, geometry, {}, usearch_cpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
         std::int32_t const device = 0;
-        shapes_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        shapes_verbs_t::init_vram(&index, geometry, {&device, 1}, usearch_gpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
     }

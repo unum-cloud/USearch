@@ -66,6 +66,8 @@ public struct ShapesOptions: Sendable {
     public var connectivity: Int
     /// The bound on entries sharing one key; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs; nil means no
     /// ceiling.
     public var cpuClassCeiling: CPUClass?
@@ -79,6 +81,7 @@ public struct ShapesOptions: Sendable {
         points: Int = 0,
         connectivity: Int = 0,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
     ) {
@@ -87,6 +90,7 @@ public struct ShapesOptions: Sendable {
         self.points = points
         self.connectivity = connectivity
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
     }
@@ -228,7 +232,10 @@ public final class ShapesIndex: @unchecked Sendable {
                 points: options.points,
                 connectivity: options.connectivity,
                 values_per_key: options.valuesPerKey,
-                ram: ramOptions(domains, memoryDomains.count, options.cpuClassCeiling)
+                ram: ramOptions(domains, memoryDomains.count),
+                cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                shard_capacity: options.shardCapacity,
+                memory_limit: 0
             )
             usearch_shapes_init_ram(&arguments)
         }
@@ -251,7 +258,9 @@ public final class ShapesIndex: @unchecked Sendable {
                 points: options.points,
                 connectivity: options.connectivity,
                 values_per_key: options.valuesPerKey,
-                vram: vramOptions(passedDevices, devices.count, options.gpuClassCeiling)
+                vram: vramOptions(passedDevices, devices.count),
+                gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                shard_capacity: options.shardCapacity
             )
             usearch_shapes_init_vram(&arguments)
         }
@@ -275,8 +284,11 @@ public final class ShapesIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    ram: ramOptions(domains, config.memoryDomains.count, config.cpuClassCeiling),
-                    connectivity: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -302,8 +314,10 @@ public final class ShapesIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    vram: vramOptions(devices, config.devices.count, config.gpuClassCeiling),
-                    connectivity: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -329,8 +343,11 @@ public final class ShapesIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    ram: ramOptions(domains, config.memoryDomains.count, config.cpuClassCeiling),
-                    connectivity: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -357,8 +374,10 @@ public final class ShapesIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    vram: vramOptions(devices, config.devices.count, config.gpuClassCeiling),
-                    connectivity: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -371,21 +390,18 @@ public final class ShapesIndex: @unchecked Sendable {
     /// Serves a checkpoint in place through a memory mapping, as a read-only index.
     public static func viewRam(
         _ path: String,
-        memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil
     ) throws(USearchError) -> ShapesIndex {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(memoryDomains) { (domains) throws(USearchError) in
-                var arguments = usearch_shapes_view_ram_t(
-                    index: index,
-                    outcome: callState.outcome,
-                    path: path,
-                    ram: ramOptions(domains, memoryDomains.count, cpuClassCeiling)
-                )
-                usearch_shapes_view_ram(&arguments)
-            }
+            var arguments = usearch_shapes_view_ram_t(
+                index: index,
+                outcome: callState.outcome,
+                path: path,
+                cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k
+            )
+            usearch_shapes_view_ram(&arguments)
         }
         return try adopted(index, callState)
     }
@@ -399,14 +415,16 @@ public final class ShapesIndex: @unchecked Sendable {
         let callState = CallState()
         let index = callState.slots(usearch_shapes_index_t?.none)
         try callState.pass(path) { (path) throws(USearchError) in
-            withPaths(config.paths, config.cpuClassCeiling) { nvme in
+            withPaths(config.paths) { nvme in
                 var arguments = usearch_shapes_view_nvme_t(
                     index: index,
                     executor: config.executor?.raw,
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    nvme: nvme
+                    nvme: nvme,
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    key_table_limit: config.keyTableLimit
                 )
                 usearch_shapes_view_nvme(&arguments)
             }

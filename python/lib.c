@@ -18,8 +18,6 @@ static char const doc_module[] =                                                
 
 /** One type the module readies, the name it exports it under, and the layout of a struct sequence. */
 static struct {
-
-    /** NULL for a type exported only through the views a verb returns. */
     char const* name;
     PyTypeObject* type;
 
@@ -32,7 +30,7 @@ static struct {
     {"Executor", &ExecutorType, NULL},
     {"Arena", &ArenaType, NULL},
     {"ArenaDescription", &ArenaDescriptionType, &usearch_py_arena_description_desc},
-    {NULL, &ArenaBufferType, NULL},
+    {"ArenaBuffer", &ArenaBufferType, NULL},
     {"DenseVectors", &DenseVectorsType, NULL},
     {"DenseProducts", &DenseProductsType, NULL},
     {"Monolith", &MonolithType, NULL},
@@ -59,18 +57,21 @@ static struct {
     {"SequenceIndexDescription", &SequenceIndexDescriptionType, NULL},
     {"SequenceRefinePlan", &SequenceRefinePlanType, NULL},
     {"SequenceReshardPlan", &SequenceReshardPlanType, NULL},
+    {"SequenceCursor", &SequenceCursorType, NULL},
 
     {"ShapesIndex", &ShapesIndexType, NULL},
     {"ShapesMetadata", &ShapesMetadataType, &usearch_py_shapes_metadata_desc},
     {"ShapesIndexDescription", &ShapesIndexDescriptionType, NULL},
     {"ShapesRefinePlan", &ShapesRefinePlanType, NULL},
     {"ShapesReshardPlan", &ShapesReshardPlanType, NULL},
+    {"ShapesCursor", &ShapesCursorType, NULL},
 
     {"GeospatialIndex", &GeospatialIndexType, NULL},
     {"GeospatialMetadata", &GeospatialMetadataType, &usearch_py_geospatial_metadata_desc},
     {"GeospatialIndexDescription", &GeospatialIndexDescriptionType, NULL},
     {"GeospatialRefinePlan", &GeospatialRefinePlanType, NULL},
     {"GeospatialReshardPlan", &GeospatialReshardPlanType, NULL},
+    {"GeospatialCursor", &GeospatialCursorType, NULL},
 };
 
 static PyMethodDef module_methods[] = {
@@ -118,7 +119,7 @@ PyMODINIT_FUNC PyInit_lib(void) {
 
     for (size_t type_index = 0; type_index != types_count; ++type_index) {
         char const* const name = module_types[type_index].name;
-        if (name && PyModule_AddObjectRef(module, name, (PyObject*)module_types[type_index].type) < 0) goto failed;
+        if (PyModule_AddObjectRef(module, name, (PyObject*)module_types[type_index].type) < 0) goto failed;
     }
     return module;
 

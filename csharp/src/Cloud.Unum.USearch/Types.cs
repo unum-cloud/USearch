@@ -1324,8 +1324,8 @@ public sealed unsafe class Executor : IDisposable
                 Ram = new NativeRamOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 },
+                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 Threads = (nuint)threads,
                 ScratchLimit = (nuint)scratchLimit,
             };
@@ -1350,29 +1350,36 @@ public sealed unsafe class Executor : IDisposable
     /// out of memory; zero takes 1 GiB.</param>
     /// <param name="nvmeClass">The engine every ring submits through, opened exactly or refused; null
     /// tries io_uring, then AIO, then blocking reads.</param>
+    /// <param name="memoryDomains">NUMA node IDs the threads and their scratch sit on, the first
+    /// winning over the devices' own; empty takes the devices' node.</param>
     /// <returns>The spawned executor.</returns>
     public static Executor ForNvme(
         ulong threads = 0, ReadOnlySpan<string> paths = default, CPUClass? cpuClassCeiling = null,
-        ulong scratchLimit = 0, NVMeClass? nvmeClass = null)
+        ulong scratchLimit = 0, NVMeClass? nvmeClass = null, ReadOnlySpan<int> memoryDomains = default)
     {
         IntPtr spawned = IntPtr.Zero;
         NativeOutcome outcome = default;
         NativeBytesView* views = Paths.Encode(paths);
         try
         {
-            NativeExecutorForNvme arguments = new()
+            fixed (int* domains = memoryDomains)
             {
-                Executor = &spawned,
-                Outcome = &outcome,
-                Nvme = new NativeNvmeOptions
+                NativeExecutorForNvme arguments = new()
                 {
-                    Paths = (IntPtr)views, PathsCount = (nuint)paths.Length, CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
-                },
-                Threads = (nuint)threads,
-                NvmeClass = (int)(nvmeClass ?? 0),
-                ScratchLimit = (nuint)scratchLimit,
-            };
-            usearch_executor_for_nvme(&arguments);
+                    Executor = &spawned,
+                    Outcome = &outcome,
+                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    Ram = new NativeRamOptions
+                    {
+                        MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
+                    },
+                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    Threads = (nuint)threads,
+                    NvmeClass = (int)(nvmeClass ?? 0),
+                    ScratchLimit = (nuint)scratchLimit,
+                };
+                usearch_executor_for_nvme(&arguments);
+            }
         }
         finally
         {
@@ -1415,10 +1422,8 @@ public sealed unsafe class Executor : IDisposable
             {
                 Executor = &spawned,
                 Outcome = &outcome,
-                Vram = new NativeVramOptions
-                {
-                    Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length, GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
-                },
+                Vram = new NativeVramOptions { Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length },
+                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
                 Streams = (IntPtr)streamHandles,
                 ScratchLimit = (nuint)scratchLimit,
             };
@@ -2025,15 +2030,6 @@ internal struct NativeRamOptions
     public IntPtr MemoryDomains;
     /// <summary>How many node IDs the list holds; zero derives.</summary>
     public nuint MemoryDomainsCount;
-    /// <summary>Entries one shard holds before another generation of shards opens; zero leaves it unbounded.</summary>
-    public nuint ShardCapacity;
-    /// <summary>
-    /// The newest CPU class dispatch may pick, intersected with what the machine runs; zero means
-    /// no ceiling.
-    /// </summary>
-    public int CpuClassCeiling;
-    /// <summary>Bytes an NVMe view's key tables may take on each named domain; zero sets no ceiling.</summary>
-    public nuint MemoryLimit;
 }
 
 /// <summary>The devices a VRAM-resident index places its shards in, sharded and never replicated.</summary>
@@ -2045,13 +2041,6 @@ internal struct NativeVramOptions
     public IntPtr Devices;
     /// <summary>How many ordinals the list holds; zero derives.</summary>
     public nuint DevicesCount;
-    /// <summary>Entries one shard holds before another generation of shards opens; zero leaves it unbounded.</summary>
-    public nuint ShardCapacity;
-    /// <summary>
-    /// The newest GPU class dispatch may pick, capped below the best class every named device
-    /// loads; zero means no ceiling.
-    /// </summary>
-    public int GpuClassCeiling;
 }
 
 /// <summary>The devices an NVMe-resident index serves its shards from, one shard per named path.</summary>
@@ -2063,11 +2052,6 @@ internal struct NativeNvmeOptions
     public IntPtr Paths;
     /// <summary>How many paths the list holds; zero derives.</summary>
     public nuint PathsCount;
-    /// <summary>
-    /// The newest CPU class dispatch may pick, intersected with what the machine runs; zero means
-    /// no ceiling.
-    /// </summary>
-    public int CpuClassCeiling;
 }
 
 /// <summary>How a long call reports its advance, laid out as <c>usearch_progress_t</c>.</summary>
@@ -2101,6 +2085,7 @@ internal unsafe struct NativeExecutorForRam
     public IntPtr* Executor;
     public NativeOutcome* Outcome;
     public NativeRamOptions Ram;
+    public int CpuClassCeiling;
     public nuint Threads;
     public nuint ScratchLimit;
 }
@@ -2112,6 +2097,7 @@ internal unsafe struct NativeExecutorForVram
     public IntPtr* Executor;
     public NativeOutcome* Outcome;
     public NativeVramOptions Vram;
+    public int GpuClassCeiling;
     public IntPtr Streams;
     public nuint ScratchLimit;
 }
@@ -2124,6 +2110,7 @@ internal unsafe struct NativeExecutorForNvme
     public NativeOutcome* Outcome;
     public NativeNvmeOptions Nvme;
     public NativeRamOptions Ram;
+    public int CpuClassCeiling;
     public nuint Threads;
     /// <summary>The NVMe class every ring submits through; zero derives the fastest the host admits.</summary>
     public int NvmeClass;

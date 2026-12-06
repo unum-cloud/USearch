@@ -1037,11 +1037,12 @@ func ExecutorForRam(memoryDomains []int32, cpuClassCeiling CPUClass, threads uin
 	var call callWithResult[C.usearch_executor_t]
 	arguments := open[C.usearch_executor_for_ram_t](&call)
 	*arguments = C.usearch_executor_for_ram_t{
-		executor:      call.result,
-		outcome:       call.outcome(),
-		ram:           call.ram(memoryDomains, cpuClassCeiling),
-		threads:       C.size_t(threads),
-		scratch_limit: C.size_t(scratchLimit),
+		executor:          call.result,
+		outcome:           call.outcome(),
+		ram:               call.ram(memoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(cpuClassCeiling),
+		threads:           C.size_t(threads),
+		scratch_limit:     C.size_t(scratchLimit),
 	}
 	C.usearch_executor_for_ram(arguments)
 	return executorOf(block(&call, nil))
@@ -1063,13 +1064,14 @@ func ExecutorForNvme(
 	var call callWithResult[C.usearch_executor_t]
 	arguments := open[C.usearch_executor_for_nvme_t](&call)
 	*arguments = C.usearch_executor_for_nvme_t{
-		executor:      call.result,
-		outcome:       call.outcome(),
-		nvme:          call.nvme(paths, cpuClassCeiling),
-		ram:           call.ram(memoryDomains, CPUClassUnknown),
-		threads:       C.size_t(threads),
-		nvme_class:    C.usearch_nvme_class_t(nvmeClass),
-		scratch_limit: C.size_t(scratchLimit),
+		executor:          call.result,
+		outcome:           call.outcome(),
+		nvme:              call.nvme(paths),
+		ram:               call.ram(memoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(cpuClassCeiling),
+		threads:           C.size_t(threads),
+		nvme_class:        C.usearch_nvme_class_t(nvmeClass),
+		scratch_limit:     C.size_t(scratchLimit),
 	}
 	C.usearch_executor_for_nvme(arguments)
 	return executorOf(block(&call, nil))
@@ -1096,11 +1098,12 @@ func ExecutorForVram(
 	var call callWithResult[C.usearch_executor_t]
 	arguments := open[C.usearch_executor_for_vram_t](&call)
 	*arguments = C.usearch_executor_for_vram_t{
-		executor:      call.result,
-		outcome:       call.outcome(),
-		vram:          call.vram(devices, gpuClassCeiling),
-		streams:       (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(streams)), len(streams))),
-		scratch_limit: C.size_t(scratchLimit),
+		executor:          call.result,
+		outcome:           call.outcome(),
+		vram:              call.vram(devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(gpuClassCeiling),
+		streams:           (*unsafe.Pointer)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(streams)), len(streams))),
+		scratch_limit:     C.size_t(scratchLimit),
 	}
 	C.usearch_executor_for_vram(arguments)
 	return executorOf(block(&call, nil))
@@ -1592,45 +1595,33 @@ func (call *call) ints(values []int32) (*C.int32_t, C.size_t) {
 	return (*C.int32_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(values)), len(values))), C.size_t(len(values))
 }
 
-// ram passes the memory domains of a RAM placement or executor, beside the class ceiling.
-func (call *call) ram(memoryDomains []int32, cpuClassCeiling CPUClass) C.usearch_ram_options_t {
+// ram passes the memory domains of a RAM placement or executor, empty deriving them.
+func (call *call) ram(memoryDomains []int32) C.usearch_ram_options_t {
 	domains, count := call.ints(memoryDomains)
-	return C.usearch_ram_options_t{
-		memory_domains:       domains,
-		memory_domains_count: count,
-		cpu_class_ceiling:    C.usearch_cpu_class_t(cpuClassCeiling),
-	}
+	return C.usearch_ram_options_t{memory_domains: domains, memory_domains_count: count}
 }
 
-// vram passes the devices of a VRAM placement or executor, beside the class ceiling.
-func (call *call) vram(devices []int32, gpuClassCeiling GPUClass) C.usearch_vram_options_t {
+// vram passes the devices of a VRAM placement or executor, empty deriving them.
+func (call *call) vram(devices []int32) C.usearch_vram_options_t {
 	ordinals, count := call.ints(devices)
-	return C.usearch_vram_options_t{
-		devices:           ordinals,
-		devices_count:     count,
-		gpu_class_ceiling: C.usearch_gpu_class_t(gpuClassCeiling),
-	}
+	return C.usearch_vram_options_t{devices: ordinals, devices_count: count}
 }
 
 // ramPlacement passes an optional RAM placement, nil for none, which keeps the handle's own.
-func (call *call) ramPlacement(
-	memoryDomains []int32, cpuClassCeiling CPUClass, shardCapacity uint,
-) *C.usearch_ram_options_t {
+func (call *call) ramPlacement(memoryDomains []int32) *C.usearch_ram_options_t {
 	if memoryDomains == nil {
 		return nil
 	}
-	placement := call.ram(memoryDomains, cpuClassCeiling)
-	placement.shard_capacity = C.size_t(shardCapacity)
+	placement := call.ram(memoryDomains)
 	return (*C.usearch_ram_options_t)(call.pin(unsafe.Pointer(&placement)))
 }
 
 // vramPlacement passes an optional VRAM placement, nil for none.
-func (call *call) vramPlacement(devices []int32, shardCapacity uint) *C.usearch_vram_options_t {
+func (call *call) vramPlacement(devices []int32) *C.usearch_vram_options_t {
 	if devices == nil {
 		return nil
 	}
-	placement := call.vram(devices, GPUClassUnknown)
-	placement.shard_capacity = C.size_t(shardCapacity)
+	placement := call.vram(devices)
 	return (*C.usearch_vram_options_t)(call.pin(unsafe.Pointer(&placement)))
 }
 
@@ -1639,21 +1630,20 @@ func (call *call) nvmePlacement(paths []string) *C.usearch_nvme_options_t {
 	if paths == nil {
 		return nil
 	}
-	placement := call.nvme(paths, CPUClassUnknown)
+	placement := call.nvme(paths)
 	return (*C.usearch_nvme_options_t)(call.pin(unsafe.Pointer(&placement)))
 }
 
 // nvme passes a run of device paths, each viewed rather than copied. Go strings are not
 // null-terminated and the interface never assumes one, so the bytes cross as they are.
-func (call *call) nvme(paths []string, cpuClassCeiling CPUClass) C.usearch_nvme_options_t {
+func (call *call) nvme(paths []string) C.usearch_nvme_options_t {
 	views := make([]C.usearch_bytes_view_t, len(paths))
 	for position, path := range paths {
 		views[position] = call.text(path)
 	}
 	return C.usearch_nvme_options_t{
-		paths:             (*C.usearch_bytes_view_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(views)), len(views))),
-		paths_count:       C.size_t(len(views)),
-		cpu_class_ceiling: C.usearch_cpu_class_t(cpuClassCeiling),
+		paths:       (*C.usearch_bytes_view_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(views)), len(views))),
+		paths_count: C.size_t(len(views)),
 	}
 }
 

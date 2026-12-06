@@ -849,6 +849,9 @@ struct GeospatialInitRamArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
 
 
 @fieldwise_init
@@ -861,6 +864,8 @@ struct GeospatialInitVramArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
 
 
 @fieldwise_init
@@ -873,6 +878,9 @@ struct GeospatialLoadRamArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
+    var shard_capacity: c_size_t
+    var memory_limit: c_size_t
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
@@ -889,6 +897,8 @@ struct GeospatialLoadVramArguments(ImplicitlyCopyable):
     var completion: Completion
     var source: BytesView[ImmUntrackedOrigin]
     var vram: VramOptions[ImmUntrackedOrigin]
+    var gpu_class_ceiling: GPUClass
+    var shard_capacity: c_size_t
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
@@ -903,7 +913,7 @@ struct GeospatialViewRamArguments(ImplicitlyCopyable):
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
     var path: BytesView[ImmUntrackedOrigin]
     var terrain: GeospatialTerrainArguments
-    var ram: RamOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
 
 
 @fieldwise_init
@@ -916,7 +926,9 @@ struct GeospatialViewNvmeArguments(ImplicitlyCopyable):
     var completion: Completion
     var path: BytesView[ImmUntrackedOrigin]
     var nvme: NvmeOptions[ImmUntrackedOrigin]
+    var cpu_class_ceiling: CPUClass
     var terrain: GeospatialTerrainArguments
+    var key_table_limit: c_size_t
 
 
 @fieldwise_init
@@ -1742,6 +1754,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         library: Library,
         options: GeospatialOptions[terrain_origin] = GeospatialOptions(),
         ram: RamOptions[ram_origin] = RamOptions(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Initializes an empty, mutable index in host memory. Calls `usearch_geospatial_init_ram`.
 
@@ -1753,6 +1767,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The terrain and the graph's bounds; the terrain stays allocated, owned by the caller, for the handle's lifetime.
             ram: The memory domains to place one shard on apiece.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -1773,6 +1789,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 options.connectivity,
                 options.values_per_key,
                 ram.arguments(),
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(0),
             ),
             library.symbols().geospatial_init_ram,
         )
@@ -1786,6 +1805,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         library: Library,
         options: GeospatialOptions[terrain_origin] = GeospatialOptions(),
         vram: VramOptions[vram_origin] = VramOptions(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Initializes an empty, mutable index in device memory. Calls `usearch_geospatial_init_vram`.
 
@@ -1797,6 +1818,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             library: The loaded engine, kept so the shared object stays mapped.
             options: The terrain and the graph's bounds; the terrain stays allocated, owned by the caller, for the handle's lifetime.
             vram: The device to place the index on.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index.
@@ -1817,6 +1840,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 options.connectivity,
                 options.values_per_key,
                 vram.arguments(),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
             ),
             library.symbols().geospatial_init_vram,
         )
@@ -1831,7 +1856,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path: StringSlice[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in host memory. Calls `usearch_geospatial_load_ram`.
 
@@ -1845,7 +1873,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             ram: The memory domains to place the parts on.
             values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1859,7 +1890,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             BytesView.of(path).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
             terrain.arguments,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_geospatial_load_ram",
         )
 
@@ -1871,7 +1905,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         buffer: Span[UInt8, buffer_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a memory buffer into a new, mutable index in host memory.
         Calls `usearch_geospatial_load_ram_buffer`.
@@ -1886,7 +1923,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             buffer: Source holding one serialized monolith.
             ram: The memory domains to place shards on; the monolith lands whole on the first.
             values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1900,7 +1940,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             BytesView.of(buffer).arguments(),
             ram.arguments(),
             values_per_key,
+            connectivity,
             terrain.arguments,
+            cpu_class_ceiling,
+            shard_capacity,
             "usearch_geospatial_load_ram_buffer",
         )
 
@@ -1911,7 +1954,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         source: BytesView[ImmUntrackedOrigin],
         ram: RamOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
         terrain: GeospatialTerrainArguments,
+        cpu_class_ceiling: CPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -1927,7 +1973,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 Completion.BLOCKING,
                 source,
                 ram,
+                cpu_class_ceiling,
+                c_size_t(shard_capacity),
                 c_size_t(0),
+                c_size_t(connectivity),
                 c_size_t(values_per_key),
                 terrain,
                 ProgressArguments(),
@@ -1945,7 +1994,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path: StringSlice[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a checkpoint into a new, mutable index in device memory. Calls `usearch_geospatial_load_vram`.
 
@@ -1959,7 +2011,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             vram: The device to place the index on.
             values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -1973,7 +2028,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             BytesView.of(path).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
             terrain.arguments,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_geospatial_load_vram",
         )
 
@@ -1985,7 +2043,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         buffer: Span[UInt8, buffer_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
+        connectivity: Int = 0,
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        gpu_class_ceiling: GPUClass = GPUClass.UNKNOWN,
+        shard_capacity: Int = 0,
     ) raises Error -> Self:
         """Copies a monolith from a memory buffer into a new, mutable index in device memory.
         Calls `usearch_geospatial_load_vram_buffer`.
@@ -2000,7 +2061,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             buffer: Source holding one serialized monolith.
             vram: The device to place the index on.
             values_per_key: Upper bound on observations sharing one key, which no checkpoint records.
+            connectivity: Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            gpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
+            shard_capacity: Entries one shard holds before the index opens another; zero derives.
 
         Returns:
             The new index; a failed load creates none.
@@ -2014,7 +2078,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             BytesView.of(buffer).arguments(),
             vram.arguments(),
             values_per_key,
+            connectivity,
             terrain.arguments,
+            gpu_class_ceiling,
+            shard_capacity,
             "usearch_geospatial_load_vram_buffer",
         )
 
@@ -2025,7 +2092,10 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         source: BytesView[ImmUntrackedOrigin],
         vram: VramOptions[ImmUntrackedOrigin],
         values_per_key: Int,
+        connectivity: Int,
         terrain: GeospatialTerrainArguments,
+        gpu_class_ceiling: GPUClass,
+        shard_capacity: Int,
         detail: StaticString,
     ) raises Error -> Self:
         """The path and buffer forms share one argument layout, differing only in the verb."""
@@ -2041,7 +2111,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 Completion.BLOCKING,
                 source,
                 vram,
-                c_size_t(0),
+                gpu_class_ceiling,
+                c_size_t(shard_capacity),
+                c_size_t(connectivity),
                 c_size_t(values_per_key),
                 terrain,
                 ProgressArguments(),
@@ -2058,6 +2130,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         library: Library,
         path: StringSlice[path_origin],
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
         Calls `usearch_geospatial_view_ram`.
@@ -2070,6 +2143,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             library: The loaded engine, kept so the shared object stays mapped.
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -2087,7 +2161,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 outcome.unsafe_origin_cast[MutUntrackedOrigin](),
                 BytesView.of(path).arguments(),
                 terrain.arguments,
-                RamOptions().arguments(),
+                cpu_class_ceiling,
             ),
             library.symbols().geospatial_view_ram,
         )
@@ -2102,6 +2176,8 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path: StringSlice[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
+        key_table_limit: Int = 0,
+        cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place from NVMe drives, read through the executor's rings.
         Calls `usearch_geospatial_view_nvme`.
@@ -2116,6 +2192,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
             path: The manifest of a sharded checkpoint, or a single `.safegraphs` monolith.
             nvme: The devices the parts are served from; naming none serves each where it points.
             terrain: The elevation sight lines clear, which no checkpoint holds.
+            key_table_limit: Bytes of a key table held on the executor's memory domain, which `count`,
+                `get` and `sample` read; zero holds none.
+            cpu_class_ceiling: The newest class dispatch may pick; `UNKNOWN` means no ceiling.
 
         Returns:
             The read-only index.
@@ -2135,7 +2214,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
                 Completion.BLOCKING,
                 BytesView.of(path).arguments(),
                 nvme.arguments(),
+                cpu_class_ceiling,
                 terrain.arguments,
+                c_size_t(key_table_limit),
             ),
             executor.library.symbols().geospatial_view_nvme,
         )

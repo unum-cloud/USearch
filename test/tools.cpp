@@ -228,7 +228,7 @@ static case_result_t test_arrow_round_trip() {
     st::vector<std::int32_t> placement;
     typename verbs_type_::index_t copy = nullptr;
     verbs_type_::load_ram_buffer(&copy, session.executor, bytes_view(checkpoint), session.ram_options(0, placement),
-                                 fixture.geometry, &outcome);
+                                 session.cpu_class_ceiling, session.shard_capacity, fixture.geometry, &outcome);
     expect_success(outcome);
     handle<verbs_type_> reloaded {copy, session, usearch_residency_ram_k, fixture.geometry};
     if (reloaded) {

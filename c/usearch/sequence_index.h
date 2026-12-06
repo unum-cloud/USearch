@@ -272,6 +272,17 @@ typedef struct usearch_sequence_init_ram_t {
 
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
+
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
 } usearch_sequence_init_ram_t;
 
 /**
@@ -320,6 +331,15 @@ typedef struct usearch_sequence_init_vram_t {
 
     /** The devices to place one shard on apiece; naming none picks device zero. */
     usearch_vram_options_t vram;
+
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
 } usearch_sequence_init_vram_t;
 
 /**
@@ -365,6 +385,17 @@ typedef struct usearch_sequence_load_ram_t {
 
     /** The memory domains to place the parts on. */
     usearch_ram_options_t ram;
+
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
 
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
@@ -426,6 +457,17 @@ typedef struct usearch_sequence_load_ram_buffer_t {
     /** The memory domains to place the parts on. */
     usearch_ram_options_t ram;
 
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
+
     /** Neighbor IDs per node, as @c usearch_sequence_load_ram takes it. */
     size_t connectivity;
 
@@ -483,6 +525,15 @@ typedef struct usearch_sequence_load_vram_t {
 
     /** The devices to place the parts on. */
     usearch_vram_options_t vram;
+
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
 
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
@@ -547,6 +598,15 @@ typedef struct usearch_sequence_load_vram_buffer_t {
     /** The devices to place the parts on. */
     usearch_vram_options_t vram;
 
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
+
     /** Neighbor IDs per node, as @c usearch_sequence_load_ram takes it. */
     size_t connectivity;
 
@@ -594,9 +654,8 @@ typedef struct usearch_sequence_view_ram_t {
     /** Checkpoint path - a monolith, or a manifest naming many. */
     usearch_bytes_view_t path;
 
-    /** The class to dispatch as; a view reads its shards from the checkpoint, so only
-     *  @c usearch_ram_options_t::cpu_class_ceiling is read. */
-    usearch_ram_options_t ram;
+    /** The newest class dispatch may pick; a view reads its shards from the checkpoint. */
+    usearch_cpu_class_t cpu_class_ceiling;
 } usearch_sequence_view_ram_t;
 
 /**
@@ -635,20 +694,34 @@ typedef struct usearch_sequence_view_nvme_t {
     /** The devices the parts are served from; naming none serves each where its manifest points. */
     usearch_nvme_options_t nvme;
 
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
     /** The @b optional bytes of the sketch each fetched sequence is sketched into as it lands, for
      *  the walk seeding every search, a multiple of four; zero keeps the checkpoint's. */
     size_t sketch_bytes;
+
+    /** The @b optional bytes of a key table the view holds on the memory domain of @c executor 's
+     *  threads; zero holds nothing per entry, so key lookups refuse. */
+    size_t key_table_limit;
 } usearch_sequence_view_nvme_t;
 
 /**
  *  @brief Serves a checkpoint in place from NVMe drives as a read-only index, every later call
  *      reading it through its executor's engines.
  *
- *  Opening reads the headers alone. Every mutating verb on the handle reports
+ *  Opening reads the headers, and with a @c key_table_limit every part's key column once, on
+ *  @c executor's engines, into a key table of about 11 bytes per entry. Every mutating verb reports
  *  @c usearch_status_read_only_k, and the parts must stay unmodified until the handle is freed.
+ *
+ *  Without a key table, @c usearch_sequence_count, @c usearch_sequence_get and
+ *  @c usearch_sequence_sample refuse with @c usearch_status_unsupported_k rather than scan every
+ *  part's key column.
  *
  *  @par Statuses:
  *  - @c usearch_status_device_k @c executor is not an NVMe executor.
+ *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
  *  - @c usearch_status_invalid_argument_k An empty @c path, @c NULL paths for a nonzero count, a
  *    path that does not parse or names a base off its medium's block, or a @c cpu_class_ceiling
  *    no class takes.

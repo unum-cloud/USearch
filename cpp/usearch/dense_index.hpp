@@ -155,6 +155,15 @@ struct dense_reshard_config_t {
     /** The placement of an NVMe handle recut in place; @c nullptr keeps it. */
     usearch_nvme_options_t const* nvme = nullptr;
 
+    /** The class ceiling of RAM and NVMe handles, passing only one resolving to their variant. */
+    usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
+
+    /** The class ceiling of VRAM handles, passing only one resolving to their variant. */
+    usearch_gpu_class_t gpu_class_ceiling = usearch_gpu_class_unknown_k;
+
+    /** Entries one shard of a RAM handle recut in place may hold; zero keeps its own bound. */
+    std::size_t shard_capacity = 0;
+
     /** The walk breadth and the bytes a loaded NVMe handle holds per part; zero derives each. */
     usearch_refine_options_t refine {};
 
@@ -409,6 +418,9 @@ class dense_index {
                     .ram = config.ram,
                     .vram = config.vram,
                     .nvme = config.nvme,
+                    .cpu_class_ceiling = config.cpu_class_ceiling,
+                    .gpu_class_ceiling = config.gpu_class_ceiling,
+                    .shard_capacity = config.shard_capacity,
                     .report = &written->value,
                     .refine = config.refine,
                     .seed = config.seed,

@@ -567,13 +567,9 @@ struct session_t {
     /** The RAM executor a VRAM session's RAM copies run on; null outside a VRAM session. */
     usearch_executor_t host = nullptr;
 
-    /** The RAM every view's key table may take, @c memory_limit zero holding none. */
-    usearch_ram_options_t nvme_ram {};
-
-    /** The RAM options a view takes: none while @c nvme_ram holds nothing. */
-    usearch_ram_options_t const* nvme_ram_options() const noexcept {
-        return nvme_ram.memory_limit ? &nvme_ram : nullptr;
-    }
+    /** The bytes every view's key table may take on the storage executor's domain; zero holds
+     *  none. */
+    std::size_t key_table_limit = 0;
 
     /** Where every call's outputs land: host pages, or the first device of a VRAM session. */
     usearch_arena_t arena = nullptr;
@@ -629,7 +625,7 @@ struct session_t {
         if (st::failed(domains.resize(shards))) exit_out_of_memory("the placement");
         for (std::size_t shard = 0; shard != shards; ++shard)
             domains[shard] = memory_domains[shard % memory_domains.size()];
-        return {domains.empty() ? nullptr : domains.data(), domains.size(), shard_capacity, cpu_class_ceiling};
+        return {domains.empty() ? nullptr : domains.data(), domains.size()};
     }
 
     /** The VRAM placement of @p shards shards over the session's devices in turn, backed by
@@ -638,12 +634,12 @@ struct session_t {
         std::size_t const count = shards ? shards : devices.size();
         if (st::failed(ordinals.resize(count))) exit_out_of_memory("the placement");
         for (std::size_t shard = 0; shard != count; ++shard) ordinals[shard] = devices[shard % devices.size()];
-        return {ordinals.data(), ordinals.size(), shard_capacity, gpu_class_ceiling};
+        return {.devices = ordinals.data(), .devices_count = ordinals.size()};
     }
 
     /** The NVMe placement views serve from. */
     usearch_nvme_options_t nvme_options() const noexcept {
-        return {paths.empty() ? nullptr : paths.data(), paths.size(), cpu_class_ceiling};
+        return {paths.empty() ? nullptr : paths.data(), paths.size()};
     }
 };
 
@@ -666,7 +662,7 @@ inline session_t open_session(settings_t const& settings, usearch_cpu_class_t cp
     session.cpu_class_ceiling = cpu_class_ceiling;
     session.gpu_class_ceiling = gpu_class_ceilings_k[settings.gpu_class_ceiling.selected];
     session.shard_capacity = settings.shard_capacity.value;
-    session.nvme_ram.memory_limit = settings.nvme_ram.value;
+    session.key_table_limit = settings.nvme_ram.value;
     fu_topology_t topology = nullptr;
     std::size_t domains_count = 0;
     if (fu_topology_new(&topology) == fu_success_k && fu_memory_domains_count(topology, &domains_count) == fu_success_k)
@@ -705,13 +701,14 @@ inline session_t open_session(settings_t const& settings, usearch_cpu_class_t cp
         st::vector<std::int32_t> ordinals;
         usearch_executor_for_vram_t placement {.executor = &session.executor,
                                                .outcome = &outcome,
-                                               .vram = session.vram_options(0, ordinals)};
+                                               .vram = session.vram_options(0, ordinals),
+                                               .gpu_class_ceiling = session.gpu_class_ceiling};
         usearch_executor_for_vram(&placement);
     }
     else {
         usearch_executor_for_ram_t placement {.executor = &session.executor,
                                               .outcome = &outcome,
-                                              .ram = {nullptr, 0, session.shard_capacity, cpu_class_ceiling},
+                                              .cpu_class_ceiling = cpu_class_ceiling,
                                               .threads = settings.threads.value};
         usearch_executor_for_ram(&placement);
     }
@@ -719,7 +716,7 @@ inline session_t open_session(settings_t const& settings, usearch_cpu_class_t cp
     if (session.residency == usearch_residency_vram_k) {
         usearch_executor_for_ram_t placement {.executor = &session.host,
                                               .outcome = &outcome,
-                                              .ram = {nullptr, 0, session.shard_capacity, cpu_class_ceiling},
+                                              .cpu_class_ceiling = cpu_class_ceiling,
                                               .threads = settings.threads.value};
         usearch_executor_for_ram(&placement);
         if (report_failure(outcome, "Opening the host executor")) return session;
@@ -728,6 +725,7 @@ inline session_t open_session(settings_t const& settings, usearch_cpu_class_t cp
         usearch_executor_for_nvme_t placement {.executor = &session.storage,
                                                .outcome = &outcome,
                                                .nvme = session.nvme_options(),
+                                               .cpu_class_ceiling = cpu_class_ceiling,
                                                .threads = settings.threads.value,
                                                .nvme_class = nvme_classes_k[settings.nvme_class.selected]};
         usearch_executor_for_nvme(&placement);
@@ -826,16 +824,20 @@ struct dense_verbs_t {
         return rows;
     }
     static void init_ram(index_t* index, geometry_t const& geometry, usearch_ram_options_t ram,
+                         usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_dense_init_ram_t arguments {
             index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity, 0, ram};
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_init_ram(&arguments);
     }
     static void init_vram(index_t* index, geometry_t const& geometry, usearch_vram_options_t vram,
+                          usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_dense_init_vram_t arguments {
             index, outcome, geometry.metric, geometry.quantization, geometry.dimensions, geometry.connectivity,
             0,     vram};
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_init_vram(&arguments);
     }
     static void insert(index_t index, usearch_executor_t executor, std::size_t count, usearch_keys_view_t keys,
@@ -865,10 +867,12 @@ struct dense_verbs_t {
         usearch_dense_save(&arguments);
     }
     static void load_ram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                         usearch_ram_options_t ram, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
+                         usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
+                         geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_dense_load_ram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.ram = ram, arguments.connectivity = geometry.connectivity;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_load_ram(&arguments);
     }
     static void save_buffer(index_t index, usearch_executor_t executor, usearch_arena_t arena,
@@ -879,11 +883,13 @@ struct dense_verbs_t {
         usearch_dense_save_buffer(&arguments);
     }
     static void load_ram_buffer(index_t* index, usearch_executor_t executor, usearch_bytes_view_t buffer,
-                                usearch_ram_options_t ram, geometry_t const& geometry,
+                                usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling,
+                                std::size_t shard_capacity, geometry_t const& geometry,
                                 usearch_outcome_t* outcome) noexcept {
         usearch_dense_load_ram_buffer_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.buffer = buffer;
         arguments.ram = ram, arguments.connectivity = geometry.connectivity;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_load_ram_buffer(&arguments);
     }
     static void metadata_read(usearch_executor_t executor, usearch_bytes_view_t path, metadata_t* metadata,
@@ -905,27 +911,30 @@ struct dense_verbs_t {
         return usearch_dense_metric_from_name(name, metric);
     }
     static void load_vram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_vram_options_t vram, geometry_t const& geometry,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_vram_options_t vram, usearch_gpu_class_t gpu_class_ceiling,
+                          std::size_t shard_capacity, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_dense_load_vram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.vram = vram, arguments.connectivity = geometry.connectivity;
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_dense_load_vram(&arguments);
     }
     static void view_nvme(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_nvme_options_t nvme, usearch_ram_options_t const* ram, geometry_t const&,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_nvme_options_t nvme, usearch_cpu_class_t cpu_class_ceiling,
+                          std::size_t key_table_limit, geometry_t const&, usearch_outcome_t* outcome) noexcept {
         usearch_dense_view_nvme_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.nvme = nvme, arguments.ram = ram;
+        arguments.nvme = nvme, arguments.cpu_class_ceiling = cpu_class_ceiling;
+        arguments.key_table_limit = key_table_limit;
         usearch_dense_view_nvme(&arguments);
     }
     static void load_nvme(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_nvme_options_t nvme, usearch_ram_options_t const* ram,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_nvme_options_t nvme, usearch_cpu_class_t cpu_class_ceiling,
+                          std::size_t key_table_limit, usearch_outcome_t* outcome) noexcept {
         usearch_dense_load_nvme_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.nvme = nvme, arguments.ram = ram;
+        arguments.nvme = nvme, arguments.cpu_class_ceiling = cpu_class_ceiling;
+        arguments.key_table_limit = key_table_limit;
         usearch_dense_load_nvme(&arguments);
     }
     static void describe(index_t index, usearch_executor_t executor, description_t* description,
@@ -1075,19 +1084,23 @@ struct sequence_verbs_t {
 
     static values_t slice(values_t tape, std::size_t first) noexcept { return tape_past(tape, first); }
     static void init_ram(index_t* index, geometry_t const& geometry, usearch_ram_options_t ram,
+                         usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_sequence_init_ram_t arguments {};
         arguments.index = index, arguments.outcome = outcome, arguments.metric = geometry.metadata.metric;
         arguments.costs = geometry.costs, arguments.connectivity = geometry.metadata.connectivity;
         arguments.sketch_bytes = geometry.metadata.sketch_bytes, arguments.ram = ram;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_sequence_init_ram(&arguments);
     }
     static void init_vram(index_t* index, geometry_t const& geometry, usearch_vram_options_t vram,
+                          usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_sequence_init_vram_t arguments {};
         arguments.index = index, arguments.outcome = outcome, arguments.metric = geometry.metadata.metric;
         arguments.costs = geometry.costs, arguments.connectivity = geometry.metadata.connectivity;
         arguments.sketch_bytes = geometry.metadata.sketch_bytes, arguments.vram = vram;
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_sequence_init_vram(&arguments);
     }
     static void insert(index_t index, usearch_executor_t executor, std::size_t count, usearch_keys_view_t keys,
@@ -1117,10 +1130,11 @@ struct sequence_verbs_t {
         usearch_sequence_save(&arguments);
     }
     static void load_ram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                         usearch_ram_options_t ram, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
+                         usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
+                         geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_sequence_load_ram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.ram = ram;
+        arguments.ram = ram, arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         arguments.sketch_bytes = geometry.metadata.sketch_bytes;
         usearch_sequence_load_ram(&arguments);
@@ -1133,11 +1147,12 @@ struct sequence_verbs_t {
         usearch_sequence_save_buffer(&arguments);
     }
     static void load_ram_buffer(index_t* index, usearch_executor_t executor, usearch_bytes_view_t buffer,
-                                usearch_ram_options_t ram, geometry_t const& geometry,
+                                usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling,
+                                std::size_t shard_capacity, geometry_t const& geometry,
                                 usearch_outcome_t* outcome) noexcept {
         usearch_sequence_load_ram_buffer_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.buffer = buffer;
-        arguments.ram = ram;
+        arguments.ram = ram, arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         arguments.sketch_bytes = geometry.metadata.sketch_bytes;
         usearch_sequence_load_ram_buffer(&arguments);
@@ -1161,21 +1176,24 @@ struct sequence_verbs_t {
         return usearch_sequence_metric_from_name(name, metric);
     }
     static void load_vram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_vram_options_t vram, geometry_t const& geometry,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_vram_options_t vram, usearch_gpu_class_t gpu_class_ceiling,
+                          std::size_t shard_capacity, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_sequence_load_vram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.vram = vram;
+        arguments.vram = vram, arguments.gpu_class_ceiling = gpu_class_ceiling;
+        arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         arguments.sketch_bytes = geometry.metadata.sketch_bytes;
         usearch_sequence_load_vram(&arguments);
     }
     static void view_nvme(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_nvme_options_t nvme, usearch_ram_options_t const*, geometry_t const& geometry,
+                          usearch_nvme_options_t nvme, usearch_cpu_class_t cpu_class_ceiling,
+                          std::size_t key_table_limit, geometry_t const& geometry,
                           usearch_outcome_t* outcome) noexcept {
         usearch_sequence_view_nvme_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.nvme = nvme, arguments.sketch_bytes = geometry.metadata.sketch_bytes;
+        arguments.nvme = nvme, arguments.cpu_class_ceiling = cpu_class_ceiling;
+        arguments.sketch_bytes = geometry.metadata.sketch_bytes, arguments.key_table_limit = key_table_limit;
         usearch_sequence_view_nvme(&arguments);
     }
     static void describe(index_t index, usearch_executor_t executor, description_t* description,
@@ -1294,15 +1312,19 @@ struct shapes_verbs_t {
 
     static values_t slice(values_t tape, std::size_t first) noexcept { return tape_past(tape, first); }
     static void init_ram(index_t* index, geometry_t const& geometry, usearch_ram_options_t ram,
+                         usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_shapes_init_ram_t arguments {
             index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, 0, ram};
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_init_ram(&arguments);
     }
     static void init_vram(index_t* index, geometry_t const& geometry, usearch_vram_options_t vram,
+                          usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_shapes_init_vram_t arguments {
             index, outcome, geometry.metric, geometry.quantization, geometry.points, geometry.connectivity, 0, vram};
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_init_vram(&arguments);
     }
     static void insert(index_t index, usearch_executor_t executor, std::size_t count, usearch_keys_view_t keys,
@@ -1333,10 +1355,12 @@ struct shapes_verbs_t {
         usearch_shapes_save(&arguments);
     }
     static void load_ram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                         usearch_ram_options_t ram, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
+                         usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
+                         geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_shapes_load_ram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.ram = ram, arguments.connectivity = geometry.connectivity;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_load_ram(&arguments);
     }
     static void save_buffer(index_t index, usearch_executor_t executor, usearch_arena_t arena,
@@ -1347,11 +1371,13 @@ struct shapes_verbs_t {
         usearch_shapes_save_buffer(&arguments);
     }
     static void load_ram_buffer(index_t* index, usearch_executor_t executor, usearch_bytes_view_t buffer,
-                                usearch_ram_options_t ram, geometry_t const& geometry,
+                                usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling,
+                                std::size_t shard_capacity, geometry_t const& geometry,
                                 usearch_outcome_t* outcome) noexcept {
         usearch_shapes_load_ram_buffer_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.buffer = buffer;
         arguments.ram = ram, arguments.connectivity = geometry.connectivity;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_load_ram_buffer(&arguments);
     }
     static void metadata_read(usearch_executor_t executor, usearch_bytes_view_t path, metadata_t* metadata,
@@ -1373,19 +1399,21 @@ struct shapes_verbs_t {
         return usearch_shapes_metric_from_name(name, metric);
     }
     static void load_vram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_vram_options_t vram, geometry_t const& geometry,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_vram_options_t vram, usearch_gpu_class_t gpu_class_ceiling,
+                          std::size_t shard_capacity, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_shapes_load_vram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.vram = vram, arguments.connectivity = geometry.connectivity;
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_shapes_load_vram(&arguments);
     }
     static void view_nvme(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_nvme_options_t nvme, usearch_ram_options_t const*, geometry_t const&,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_nvme_options_t nvme, usearch_cpu_class_t cpu_class_ceiling,
+                          std::size_t key_table_limit, geometry_t const&, usearch_outcome_t* outcome) noexcept {
         usearch_shapes_view_nvme_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.nvme = nvme;
+        arguments.nvme = nvme, arguments.cpu_class_ceiling = cpu_class_ceiling;
+        arguments.key_table_limit = key_table_limit;
         usearch_shapes_view_nvme(&arguments);
     }
     static void describe(index_t index, usearch_executor_t executor, description_t* description,
@@ -1522,15 +1550,19 @@ struct geospatial_verbs_t {
         return queries;
     }
     static void init_ram(index_t* index, geometry_t const& geometry, usearch_ram_options_t ram,
+                         usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                          usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_init_ram_t arguments {index, outcome, geometry.terrain, geometry.metadata.connectivity,
                                                  0,     ram};
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_geospatial_init_ram(&arguments);
     }
     static void init_vram(index_t* index, geometry_t const& geometry, usearch_vram_options_t vram,
+                          usearch_gpu_class_t gpu_class_ceiling, std::size_t shard_capacity,
                           usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_init_vram_t arguments {index, outcome, geometry.terrain, geometry.metadata.connectivity,
                                                   0,     vram};
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         usearch_geospatial_init_vram(&arguments);
     }
     static void insert(index_t index, usearch_executor_t executor, std::size_t count, usearch_keys_view_t keys,
@@ -1562,10 +1594,12 @@ struct geospatial_verbs_t {
         usearch_geospatial_save(&arguments);
     }
     static void load_ram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                         usearch_ram_options_t ram, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
+                         usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
+                         geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_load_ram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.ram = ram, arguments.terrain = geometry.terrain;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         usearch_geospatial_load_ram(&arguments);
     }
@@ -1577,11 +1611,13 @@ struct geospatial_verbs_t {
         usearch_geospatial_save_buffer(&arguments);
     }
     static void load_ram_buffer(index_t* index, usearch_executor_t executor, usearch_bytes_view_t buffer,
-                                usearch_ram_options_t ram, geometry_t const& geometry,
+                                usearch_ram_options_t ram, usearch_cpu_class_t cpu_class_ceiling,
+                                std::size_t shard_capacity, geometry_t const& geometry,
                                 usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_load_ram_buffer_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.buffer = buffer;
         arguments.ram = ram, arguments.terrain = geometry.terrain;
+        arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         usearch_geospatial_load_ram_buffer(&arguments);
     }
@@ -1600,20 +1636,23 @@ struct geospatial_verbs_t {
         usearch_geospatial_metadata_read_buffer(&arguments);
     }
     static void load_vram(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_vram_options_t vram, geometry_t const& geometry,
-                          usearch_outcome_t* outcome) noexcept {
+                          usearch_vram_options_t vram, usearch_gpu_class_t gpu_class_ceiling,
+                          std::size_t shard_capacity, geometry_t const& geometry, usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_load_vram_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
         arguments.vram = vram, arguments.terrain = geometry.terrain;
+        arguments.gpu_class_ceiling = gpu_class_ceiling, arguments.shard_capacity = shard_capacity;
         arguments.connectivity = geometry.metadata.connectivity;
         usearch_geospatial_load_vram(&arguments);
     }
     static void view_nvme(index_t* index, usearch_executor_t executor, usearch_bytes_view_t path,
-                          usearch_nvme_options_t nvme, usearch_ram_options_t const*, geometry_t const& geometry,
+                          usearch_nvme_options_t nvme, usearch_cpu_class_t cpu_class_ceiling,
+                          std::size_t key_table_limit, geometry_t const& geometry,
                           usearch_outcome_t* outcome) noexcept {
         usearch_geospatial_view_nvme_t arguments {};
         arguments.index = index, arguments.executor = executor, arguments.outcome = outcome, arguments.path = path;
-        arguments.nvme = nvme, arguments.terrain = geometry.terrain;
+        arguments.nvme = nvme, arguments.cpu_class_ceiling = cpu_class_ceiling, arguments.terrain = geometry.terrain;
+        arguments.key_table_limit = key_table_limit;
         usearch_geospatial_view_nvme(&arguments);
     }
     static void describe(index_t index, usearch_executor_t executor, description_t* description,
@@ -1784,8 +1823,11 @@ handle<verbs_type_> open_index(session_t& session, typename verbs_type_::geometr
     // An NVMe session places one part per path, so the build spreads over as many shards.
     if (!shards && session.residency == usearch_residency_nvme_k) shards = session.places.size();
     if (residency == usearch_residency_vram_k)
-        verbs_type_::init_vram(&index, geometry, session.vram_options(shards, placement), &outcome);
-    else verbs_type_::init_ram(&index, geometry, session.ram_options(shards, placement), &outcome);
+        verbs_type_::init_vram(&index, geometry, session.vram_options(shards, placement), session.gpu_class_ceiling,
+                               session.shard_capacity, &outcome);
+    else
+        verbs_type_::init_ram(&index, geometry, session.ram_options(shards, placement), session.cpu_class_ceiling,
+                              session.shard_capacity, &outcome);
     report_failure(outcome, "Opening the index");
     return {index, session, residency, geometry};
 }
@@ -1849,13 +1891,13 @@ handle<verbs_type_> reopen(session_t& session, std::string_view path, typename v
     st::vector<std::int32_t> placement;
     if (residency == usearch_residency_nvme_k)
         verbs_type_::view_nvme(&reopened, session.storage, bytes_view(path), session.nvme_options(),
-                               session.nvme_ram_options(), geometry, &outcome);
+                               session.cpu_class_ceiling, session.key_table_limit, geometry, &outcome);
     else if (residency == usearch_residency_vram_k)
         verbs_type_::load_vram(&reopened, session.executor, bytes_view(path), session.vram_options(shards, placement),
-                               geometry, &outcome);
+                               session.gpu_class_ceiling, session.shard_capacity, geometry, &outcome);
     else
         verbs_type_::load_ram(&reopened, session.executor, bytes_view(path), session.ram_options(0, placement),
-                              geometry, &outcome);
+                              session.cpu_class_ceiling, session.shard_capacity, geometry, &outcome);
     report_failure(outcome, "Reopening {}", path);
     handle<verbs_type_> opened {reopened, session, residency, geometry};
     if (residency == usearch_residency_nvme_k && !util::names_transport_id(path)) {
@@ -2575,8 +2617,8 @@ inline bool dense_opens(usearch_residency_t residency, usearch_scalar_t scalar) 
     usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, scalar, 64, 0};
     std::int32_t const device = 0;
     if (residency == usearch_residency_vram_k)
-        dense_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
-    else dense_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        dense_verbs_t::init_vram(&index, geometry, {&device, 1}, usearch_gpu_class_unknown_k, 0, &outcome);
+    else dense_verbs_t::init_ram(&index, geometry, {}, usearch_cpu_class_unknown_k, 0, &outcome);
     dense_verbs_t::free(index);
     return outcome.status == usearch_status_success_k;
 }
@@ -2594,8 +2636,8 @@ inline usearch_cpu_class_t picked_class(usearch_executor_t executor, usearch_cpu
     usearch_dense_index_t index = nullptr;
     usearch_outcome_t outcome {};
     usearch_dense_index_description_t described {};
-    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, probe_scalar(), 64, 0},
-                            {nullptr, 0, 0, cpu_class_ceiling}, &outcome);
+    dense_verbs_t::init_ram(&index, {usearch_dense_metric_inner_k, probe_scalar(), 64, 0}, {}, cpu_class_ceiling, 0,
+                            &outcome);
     if (index) dense_verbs_t::describe(index, executor, &described, &outcome);
     dense_verbs_t::free(index);
     return outcome.status == usearch_status_success_k ? described.cpu_class : usearch_cpu_class_unknown_k;

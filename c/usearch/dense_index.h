@@ -311,6 +311,17 @@ typedef struct usearch_dense_init_ram_t {
 
     /** The memory domains to place one shard on apiece. */
     usearch_ram_options_t ram;
+
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
 } usearch_dense_init_ram_t;
 
 /**
@@ -352,6 +363,15 @@ typedef struct usearch_dense_init_vram_t {
 
     /** The devices to place one shard on apiece, by USearch ordinal. */
     usearch_vram_options_t vram;
+
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
 } usearch_dense_init_vram_t;
 
 /**
@@ -387,6 +407,17 @@ typedef struct usearch_dense_load_ram_t {
     /** The memory domains to place the parts on, part @c p loading into shard @c p, those past the
      *  named domains opened over them in turn. */
     usearch_ram_options_t ram;
+
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
 
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
@@ -459,6 +490,15 @@ typedef struct usearch_dense_load_vram_t {
      *  devices opened over them in turn. */
     usearch_vram_options_t vram;
 
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
+
     /** Neighbor IDs per node, at least the checkpoint's, whose wider rows keep the stored neighbors
      *  and leave the rest empty for a refine to fill; zero keeps the checkpoint's. */
     size_t connectivity;
@@ -516,6 +556,17 @@ typedef struct usearch_dense_load_ram_buffer_t {
 
     /** The memory domains to place shards on; part @c p is written whole on shard @c p. */
     usearch_ram_options_t ram;
+
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
+    size_t shard_capacity;
+
+    /** The @b optional ceiling on the bytes the index holds in host memory; zero sets none. */
+    size_t memory_limit;
 
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_dense_load_ram takes it. */
     size_t connectivity;
@@ -578,6 +629,15 @@ typedef struct usearch_dense_load_vram_buffer_t {
     /** The devices to place shards on; part @c p is written whole on shard @c p. */
     usearch_vram_options_t vram;
 
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard may hold before the index opens another shard generation on the same
+     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
+     *  2^32 - 2. */
+    size_t shard_capacity;
+
     /** Neighbor IDs per node, at least the checkpoint's, as @c usearch_dense_load_ram takes it. */
     size_t connectivity;
 
@@ -623,6 +683,9 @@ typedef struct usearch_dense_view_ram_t {
 
     /** The manifest of a sharded checkpoint, or a single @c .safegraphs monolith. */
     usearch_bytes_view_t path;
+
+    /** The newest class dispatch may pick; a view reads its shards from the checkpoint. */
+    usearch_cpu_class_t cpu_class_ceiling;
 } usearch_dense_view_ram_t;
 
 /**
@@ -659,19 +722,22 @@ typedef struct usearch_dense_view_nvme_t {
     /** The devices the parts are served from; naming none serves each where its manifest points. */
     usearch_nvme_options_t nvme;
 
-    /** The @b optional RAM the view may hold beyond its headers, read only during the call: a key
-     *  table on the first of @c ram->memory_domains within @c ram->memory_limit; @c NULL holds
-     *  nothing per entry, so key lookups and hints refuse. */
-    usearch_ram_options_t const* ram;
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** The @b optional bytes of a key table the view holds on the memory domain of @c executor 's
+     *  threads; zero holds nothing per entry, so key lookups and hints refuse. */
+    size_t key_table_limit;
 } usearch_dense_view_nvme_t;
 
 /**
  *  @brief Serves a checkpoint in place from NVMe drives as a read-only index, every later call
  *      reading it through its executor's engines. @ref dense_index_nvme_walks
  *
- *  Opening reads the headers, and with @c ram every part's key column once, on @c executor's
- *  engines, into a key table of about 11 bytes per entry: an 8-byte fingerprint and node per
- *  slot, a third more slots than entries. Every mutating verb on the handle reports
+ *  Opening reads the headers, and with a @c key_table_limit every part's key column once, on
+ *  @c executor's engines, into a key table of about 11 bytes per entry: an 8-byte fingerprint and
+ *  node per slot, a third more slots than entries. Every mutating verb on the handle reports
  *  @c usearch_status_read_only_k, and the parts must stay unmodified until the handle is freed.
  *
  *  Without a key table, @c usearch_dense_count, @c usearch_dense_get, @c usearch_dense_sample, a
@@ -679,9 +745,9 @@ typedef struct usearch_dense_view_nvme_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_device_k @c executor is not an NVMe executor.
- *  - @c usearch_status_invalid_argument_k @c ram without an @c executor to scan the keys on, or a
- *    @c cpu_class_ceiling no class takes.
- *  - @c usearch_status_out_of_memory_k The key table passes @c ram->memory_limit.
+ *  - @c usearch_status_invalid_argument_k A @c key_table_limit without an @c executor to scan the
+ *    keys on, or a @c cpu_class_ceiling no class takes.
+ *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
  *  - @c usearch_status_invalid_argument_k An empty @c path, @c NULL paths for a nonzero count,
  *    or a path that does not parse or names a base off its medium's block.
  *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other, with the scalar or
@@ -714,13 +780,17 @@ typedef struct usearch_dense_load_nvme_t {
      *  change. */
     usearch_bytes_view_t path;
 
-    /** The class to dispatch as; the parts are served where the manifest points, since the handle
-     *  rewrites the manifest naming them, so @c paths must name none. */
+    /** The parts are served where the manifest points, since the handle rewrites the manifest
+     *  naming them, so @c paths must name none. */
     usearch_nvme_options_t nvme;
 
-    /** The @b optional RAM the handle may hold beyond its headers, as @c usearch_dense_view_nvme_t
-     *  takes it. */
-    usearch_ram_options_t const* ram;
+    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
+     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** The @b optional bytes of a key table the handle holds, as @c usearch_dense_view_nvme_t
+     *  takes them. */
+    size_t key_table_limit;
 } usearch_dense_load_nvme_t;
 
 /**
@@ -750,14 +820,15 @@ typedef struct usearch_dense_load_nvme_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_device_k @c executor is not an NVMe executor.
- *  - @c usearch_status_invalid_argument_k An empty @c path, a path that does not parse, @c ram
- *    without an @c executor to scan the keys on, or a @c cpu_class_ceiling no class takes.
+ *  - @c usearch_status_invalid_argument_k An empty @c path, a path that does not parse, a
+ *    @c key_table_limit without an @c executor to scan the keys on, or a @c cpu_class_ceiling no
+ *    class takes.
  *  - @c usearch_status_unsupported_k A lone monolith, which has no manifest to replace, so save it
  *    as a one-part manifest first; @c nvme naming paths; a transport identifier; a quantization
  *    this build leaves out, or a @c cpu_class_ceiling below every compiled class this CPU runs.
  *  - @c usearch_status_contended_k Another writable handle holds the manifest's lock.
  *  - @c usearch_status_io_k A part or the manifest that cannot be opened for writing.
- *  - @c usearch_status_out_of_memory_k The key table passes @c ram->memory_limit.
+ *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
  *  - @c usearch_status_config_mismatch_k Parts disagreeing with each other or with the scalar.
  *  - @c usearch_status_malformed_k The manifest names no part, or a manifest or header does not
  *    parse.
@@ -1352,17 +1423,29 @@ typedef struct usearch_dense_reshard_t {
     /** Blocking, the default, or deferred. */
     usearch_completion_t completion;
 
-    /** The @b optional placement of a RAM handle recut in place, honouring its @c shard_capacity
-     *  and passing a @c cpu_class_ceiling resolving to the handles' variant; @c NULL keeps it. */
+    /** The @b optional placement of a RAM handle recut in place, naming no domains; @c NULL keeps
+     *  it. */
     usearch_ram_options_t const* ram;
 
-    /** The @b optional placement of a VRAM handle recut in place, passing only a
-     *  @c gpu_class_ceiling that resolves to the handles' variant; @c NULL keeps it. */
+    /** The @b optional placement of a VRAM handle recut in place, naming no devices; @c NULL keeps
+     *  it. */
     usearch_vram_options_t const* vram;
 
-    /** The @b optional placement of an NVMe handle recut in place, passing only a
-     *  @c cpu_class_ceiling that resolves to the handles' variant; @c NULL keeps it. */
+    /** The @b optional placement of an NVMe handle recut in place, naming no paths; @c NULL keeps
+     *  it. */
     usearch_nvme_options_t const* nvme;
+
+    /** The @b optional class ceiling of RAM and NVMe handles, passing only one that resolves to the
+     *  handles' variant; @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
+    /** The @b optional class ceiling of VRAM handles, passing only one that resolves to the
+     *  handles' variant; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
+
+    /** Entries one shard of a RAM handle recut in place may hold; zero keeps the handle's own
+     *  bound, and VRAM handles take none. */
+    size_t shard_capacity;
 
     /** The @b optional output for what the call did to the graph, as @c usearch_refine_report_t
      *  counts it; @c NULL skips reporting. */
@@ -1409,10 +1492,10 @@ typedef struct usearch_dense_reshard_t {
  *  cut into the targets, every source ending empty and live.
  *
  *  Recutting names one handle as its only source and target. On RAM its shards pack largest first,
- *  each into the first shard with room under @c ram->shard_capacity entries, or the handle's own
- *  bound when @c ram is @c NULL or names no capacity. The shard a bin keeps stays resident with its
- *  IDs, every other one follows it with its edges rebased and its keys beside it, and an emptied
- *  shard stays idle until the next shard generation takes it.
+ *  each into the first shard with room under @c shard_capacity entries, or the handle's own bound
+ *  when @c shard_capacity is zero. The shard a bin keeps stays resident with its IDs, every other
+ *  one follows it with its edges rebased and its keys beside it, and an emptied shard stays idle
+ *  until the next shard generation takes it.
  *
  *  No walk links a moved entry in: each target then runs a round, as @c usearch_dense_refine runs
  *  it on the handle's residency, healing what arrived as an island into the root's component
@@ -1459,11 +1542,11 @@ typedef struct usearch_dense_reshard_t {
  *    class, metric or geometry, or on a device the executor does not drive.
  *  - @c usearch_status_config_mismatch_k A target neither a source nor empty, a source cut into
  *    targets that include it, or a placement of another residency than the handles'.
- *  - @c usearch_status_config_mismatch_k A class ceiling in @c ram, @c vram or @c nvme that
+ *  - @c usearch_status_config_mismatch_k A @c cpu_class_ceiling or @c gpu_class_ceiling that
  *    resolves to another variant than the handles', as creating a handle with it would.
  *  - @c usearch_status_unsupported_k Named memory domains on RAM, named devices on VRAM or named
- *    paths on NVMe, which would place shards anew; on RAM a shard past @c ram->shard_capacity,
- *    which would have to be cut first; on VRAM any @c vram->shard_capacity.
+ *    paths on NVMe, which would place shards anew; on RAM a shard past @c shard_capacity, which
+ *    would have to be cut first; on VRAM any @c shard_capacity.
  *  - @c usearch_status_contended_k An insertion in flight on a handle named, or on VRAM a save of
  *    one; nothing moves.
  *  - @c usearch_status_overflow_k A part passes a target's capacity or its node IDs, or on NVMe

@@ -277,9 +277,6 @@ impl usearch_tape_view_t {
 pub struct usearch_ram_options_t {
     pub memory_domains: *const i32,
     pub memory_domains_count: usize,
-    pub shard_capacity: usize,
-    pub cpu_class_ceiling: usearch_cpu_class_t,
-    pub memory_limit: usize,
 }
 
 #[repr(C)]
@@ -287,8 +284,6 @@ pub struct usearch_ram_options_t {
 pub struct usearch_vram_options_t {
     pub devices: *const i32,
     pub devices_count: usize,
-    pub shard_capacity: usize,
-    pub gpu_class_ceiling: usearch_gpu_class_t,
 }
 
 #[repr(C)]
@@ -296,7 +291,6 @@ pub struct usearch_vram_options_t {
 pub struct usearch_nvme_options_t {
     pub paths: *const usearch_bytes_view_t,
     pub paths_count: usize,
-    pub cpu_class_ceiling: usearch_cpu_class_t,
 }
 
 /// The CPU class a placement may dispatch as, or its ceiling; zero derives the CPU's own.
@@ -379,6 +373,7 @@ pub struct usearch_executor_for_ram_t {
     pub executor: *mut usearch_executor_t,
     pub outcome: *mut usearch_outcome_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
     pub threads: usize,
     pub scratch_limit: usize,
 }
@@ -388,6 +383,7 @@ pub struct usearch_executor_for_vram_t {
     pub executor: *mut usearch_executor_t,
     pub outcome: *mut usearch_outcome_t,
     pub vram: usearch_vram_options_t,
+    pub gpu_class_ceiling: usearch_gpu_class_t,
     pub streams: *const *mut c_void,
     pub scratch_limit: usize,
 }
@@ -398,6 +394,7 @@ pub struct usearch_executor_for_nvme_t {
     pub outcome: *mut usearch_outcome_t,
     pub nvme: usearch_nvme_options_t,
     pub ram: usearch_ram_options_t,
+    pub cpu_class_ceiling: usearch_cpu_class_t,
     pub threads: usize,
     pub nvme_class: usearch_nvme_class_t,
     pub scratch_limit: usize,
@@ -1681,38 +1678,20 @@ impl fmt::Display for NVMeClass {
 
 // region: Placements
 
-/// The memory domains a RAM placement or executor names, and the ceiling on its class.
-pub(crate) fn ram_options(memory_domains: &[i32], cpu_class_ceiling: Option<CPUClass>) -> usearch_ram_options_t {
-    usearch_ram_options_t {
-        memory_domains: memory_domains.as_ptr(),
-        memory_domains_count: memory_domains.len(),
-        shard_capacity: 0,
-        cpu_class_ceiling: cpu_class_ceiling.map_or(0, |cpu_class_ceiling| cpu_class_ceiling as usearch_cpu_class_t),
-        memory_limit: 0,
-    }
+/// The memory domains a RAM placement or executor names.
+pub(crate) fn ram_options(memory_domains: &[i32]) -> usearch_ram_options_t {
+    usearch_ram_options_t { memory_domains: memory_domains.as_ptr(), memory_domains_count: memory_domains.len() }
 }
 
-/// The devices a VRAM placement or executor names, and the ceiling on its class.
-pub(crate) fn vram_options(devices: &[i32], gpu_class_ceiling: Option<GPUClass>) -> usearch_vram_options_t {
-    usearch_vram_options_t {
-        devices: devices.as_ptr(),
-        devices_count: devices.len(),
-        shard_capacity: 0,
-        gpu_class_ceiling: gpu_class_ceiling.map_or(0, |gpu_class_ceiling| gpu_class_ceiling as usearch_gpu_class_t),
-    }
+/// The devices a VRAM placement or executor names.
+pub(crate) fn vram_options(devices: &[i32]) -> usearch_vram_options_t {
+    usearch_vram_options_t { devices: devices.as_ptr(), devices_count: devices.len() }
 }
 
 /// The paths an NVMe placement or executor names, pointing into `views`, which must outlive the
-/// call, and the ceiling on the class it dispatches as.
-pub(crate) fn nvme_options(
-    views: &[usearch_bytes_view_t],
-    cpu_class_ceiling: Option<CPUClass>,
-) -> usearch_nvme_options_t {
-    usearch_nvme_options_t {
-        paths: views.as_ptr(),
-        paths_count: views.len(),
-        cpu_class_ceiling: cpu_class_ceiling.map_or(0, |cpu_class_ceiling| cpu_class_ceiling as usearch_cpu_class_t),
-    }
+/// call.
+pub(crate) fn nvme_options(views: &[usearch_bytes_view_t]) -> usearch_nvme_options_t {
+    usearch_nvme_options_t { paths: views.as_ptr(), paths_count: views.len() }
 }
 
 /// Views a path as the bytes the C interface exchanges, which must be UTF-8.
@@ -2151,16 +2130,25 @@ impl Executor {
     ///
     /// A `cpu_class_ceiling` caps the class the threads' waiters and atomics dispatch as,
     /// narrowing to what the machine runs.
-    pub fn for_ram(memory_domains: &[i32], cpu_class_ceiling: Option<CPUClass>, threads: usize) -> Result<Self> {
+    ///
+    /// A call carving more than `scratch_limit` bytes of one thread's scratch reports
+    /// [`Status::OutOfMemory`]; zero takes 1 GiB.
+    pub fn for_ram(
+        memory_domains: &[i32],
+        cpu_class_ceiling: Option<CPUClass>,
+        threads: usize,
+        scratch_limit: usize,
+    ) -> Result<Self> {
         let mut handle = ptr::null_mut();
         let mut outcome = usearch_outcome_t::default();
         unsafe {
             usearch_executor_for_ram(&mut usearch_executor_for_ram_t {
                 executor: &mut handle,
                 outcome: &mut outcome,
-                ram: ram_options(memory_domains, cpu_class_ceiling),
+                ram: ram_options(memory_domains),
+                cpu_class_ceiling: cpu_class_ceiling.map_or(0, |class| class as _),
                 threads,
-                scratch_limit: 0,
+                scratch_limit,
             })
         };
         let executor = Executor::adopt(handle);
@@ -2177,11 +2165,17 @@ impl Executor {
     ///
     /// Every ring submits through `nvme_class`, opened exactly or refused, while `None` tries
     /// io_uring, then AIO, then blocking reads.
+    ///
+    /// The threads and their scratch sit on the first of `memory_domains`, empty taking the
+    /// devices' domain, and a call carving more than `scratch_limit` bytes of one thread's scratch
+    /// reports [`Status::OutOfMemory`]; zero takes 1 GiB.
     pub fn for_nvme(
         paths: &[impl AsRef<Path>],
         cpu_class_ceiling: Option<CPUClass>,
         threads: usize,
         nvme_class: Option<NVMeClass>,
+        memory_domains: &[i32],
+        scratch_limit: usize,
     ) -> Result<Self> {
         let views = path_views(paths)?;
         let mut handle = ptr::null_mut();
@@ -2190,11 +2184,12 @@ impl Executor {
             usearch_executor_for_nvme(&mut usearch_executor_for_nvme_t {
                 executor: &mut handle,
                 outcome: &mut outcome,
-                nvme: nvme_options(&views, cpu_class_ceiling),
-                ram: ram_options(&[], None),
+                nvme: nvme_options(&views),
+                ram: ram_options(memory_domains),
+                cpu_class_ceiling: cpu_class_ceiling.map_or(0, |class| class as _),
                 threads,
                 nvme_class: nvme_class.map_or(0, |nvme_class| nvme_class as usearch_nvme_class_t),
-                scratch_limit: 0,
+                scratch_limit,
             })
         };
         let executor = Executor::adopt(handle);
@@ -2236,7 +2231,8 @@ impl Executor {
             usearch_executor_for_vram(&mut usearch_executor_for_vram_t {
                 executor: &mut handle,
                 outcome: &mut outcome,
-                vram: vram_options(devices, gpu_class_ceiling),
+                vram: vram_options(devices),
+                gpu_class_ceiling: gpu_class_ceiling.map_or(0, |class| class as _),
                 // The C side reads one stream per device from any non-null pointer.
                 streams: match streams.is_empty() {
                     true => ptr::null(),
@@ -2293,7 +2289,7 @@ impl Drop for Executor {
 /// ```compile_fail,E0505
 /// use usearch::*;
 /// # fn main() -> Result<()> {
-/// let executor = Executor::for_ram(&[], None, 0)?;
+/// let executor = Executor::for_ram(&[], None, 0, 0)?;
 /// let arena = Arena::new_in(&executor)?;
 /// drop(executor);
 /// drop(arena);
@@ -2592,7 +2588,7 @@ struct Call<Verb: Calling> {
 /// use usearch::*;
 /// # fn main() -> Result<()> {
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let executor = Executor::for_ram(&[], None, 0)?;
+/// let executor = Executor::for_ram(&[], None, 0, 0)?;
 /// let mut arena = Arena::new_in(&executor)?;
 /// let slab = vec![0.0f32, 1.0];
 /// let call = index.deferred(&executor).search(rows(&slab, 2)?, 1, &mut arena)?;
@@ -2608,7 +2604,7 @@ struct Call<Verb: Calling> {
 /// # fn main() -> Result<()> {
 /// static SLAB: [f32; 2] = [0.0, 1.0];
 /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
-/// let executor = Executor::for_ram(&[], None, 0)?;
+/// let executor = Executor::for_ram(&[], None, 0, 0)?;
 /// let mut arena = Arena::new_in(&executor)?;
 /// let first = index.deferred(&executor).search(rows(&SLAB, 2)?, 1, &mut arena)?;
 /// let second = index.deferred(&executor).search(rows(&SLAB, 2)?, 1, &mut arena)?;
@@ -2907,7 +2903,7 @@ mod tests {
         };
         assert_eq!(Arena::new().unwrap().describe().unwrap(), host);
 
-        let executor = Executor::for_ram(&[], None, 1).unwrap();
+        let executor = Executor::for_ram(&[], None, 1, 0).unwrap();
         assert_eq!(Arena::new_in(&executor).unwrap().describe().unwrap(), host);
 
         let Ok(gpu) = Executor::for_vram(&[0], None, 0) else {
@@ -2920,7 +2916,7 @@ mod tests {
     /// An NVMe executor opens the engine it names, and blocking reads open everywhere.
     #[test]
     fn nvme_executors_open_the_named_engine() {
-        Executor::for_nvme(&[] as &[&Path], None, 1, Some(NVMeClass::Posix)).unwrap();
+        Executor::for_nvme(&[] as &[&Path], None, 1, Some(NVMeClass::Posix), &[], 0).unwrap();
     }
 
     /// Host reads refuse memory the host may not read, and pass shared or managed device memory.
@@ -2996,20 +2992,17 @@ mod tests {
 
     #[test]
     fn placements_marshal_as_list_views() {
-        let derived = ram_options(&[], None);
+        let derived = ram_options(&[]);
         assert_eq!(derived.memory_domains_count, 0, "an empty list derives");
-        assert_eq!(derived.cpu_class_ceiling, 0, "no ceiling dispatches as the machine");
 
         let devices = [0, 1, 2, 3];
-        let capped = vram_options(&devices, Some(GPUClass::NVIDIAHopper));
-        assert_eq!(capped.devices_count, 4);
-        assert_eq!(unsafe { *capped.devices.add(3) }, 3);
-        assert_eq!(capped.gpu_class_ceiling, 3, "a ceiling crosses as its C value");
+        let listed = vram_options(&devices);
+        assert_eq!(listed.devices_count, 4);
+        assert_eq!(unsafe { *listed.devices.add(3) }, 3);
 
         let views = path_views(&["/mnt/nvme0", "/mnt/nvme1"]).unwrap();
-        let drives = nvme_options(&views, Some(CPUClass::IntelSkylake));
+        let drives = nvme_options(&views);
         assert_eq!(drives.paths_count, 2);
-        assert_eq!(drives.cpu_class_ceiling, 5);
         assert_eq!(unsafe { (*drives.paths).length }, "/mnt/nvme0".len());
     }
 

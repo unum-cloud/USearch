@@ -102,12 +102,14 @@ static void* same_punned_index(punned_dense_index<residency_> const& punned,
 
 #pragma region Construction
 
-/** Appends one RAM shard per named memory domain - or one per allocatable domain of a transient
- *  topology when the list is empty, so a bare init still spans the machine. */
-template <vendored_residency_t residency_>
+/** Appends one RAM shard per memory domain a RAM init or load names - or one per allocatable
+ *  domain of a transient topology when it names none, so a bare init still spans the machine. */
+template <vendored_residency_t residency_, typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.ram; }
 static util::status_t place_shards(punned_dense_index<residency_> const& punned,
-                                   usearch_ram_options_t const& ram) noexcept {
-    punned.verbs.bound_shards(punned.index, ram.shard_capacity);
+                                   arguments_type_ const& arguments) noexcept {
+    usearch_ram_options_t const& ram = arguments.ram;
+    punned.verbs.bound_shards(punned.index, arguments.shard_capacity);
     auto const emplace = [&](fu_memory_domain_id_t domain) noexcept {
         return punned.verbs.emplace(punned.index, ram_residency_k, domain);
     };
@@ -128,8 +130,8 @@ struct nvme_placement_t {
     /** The newest class the view may dispatch as; @c usearch_cpu_class_unknown_k sets none. */
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
 
-    /** The RAM a key table may take, read only during the call; @c NULL holds none. */
-    usearch_ram_options_t const* ram = nullptr;
+    /** The bytes a key table may take on the executor's memory domain; zero holds none. */
+    std::size_t key_table_limit = 0;
 
     /** The executor a key table fills on; @c NULL with no key table asked for. */
     usearch_executor_t executor = nullptr;
@@ -139,7 +141,7 @@ struct nvme_placement_t {
 template <vendored_residency_t residency_>
 static util::status_t place_shards(punned_dense_index<residency_> const& punned,
                                    nvme_placement_t const& nvme) noexcept {
-    return punned.verbs.view(punned.index, nvme.path, nvme.paths, nvme.ram, nvme.executor);
+    return punned.verbs.view(punned.index, nvme.path, nvme.paths, nvme.key_table_limit, nvme.executor);
 }
 
 /** Where a loaded NVMe index's parts come from: the manifest alone, each part served where it
@@ -150,8 +152,8 @@ struct nvme_load_placement_t {
     /** The newest class the index may dispatch as; @c usearch_cpu_class_unknown_k sets none. */
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
 
-    /** The RAM a key table may take, read only during the call; @c NULL holds none. */
-    usearch_ram_options_t const* ram = nullptr;
+    /** The bytes a key table may take on the executor's memory domain; zero holds none. */
+    std::size_t key_table_limit = 0;
 
     /** The executor a key table fills on; @c NULL with no key table asked for. */
     usearch_executor_t executor = nullptr;
@@ -161,14 +163,17 @@ struct nvme_load_placement_t {
 template <vendored_residency_t residency_>
 static util::status_t place_shards(punned_dense_index<residency_> const& punned,
                                    nvme_load_placement_t const& nvme) noexcept {
-    return punned.verbs.load_nvme(punned.index, nvme.path, nvme.ram, nvme.executor);
+    return punned.verbs.load_nvme(punned.index, nvme.path, nvme.key_table_limit, nvme.executor);
 }
 
-/** Appends one VRAM shard per named USearch device ordinal, on that device's vendor ordinal. */
-template <vendored_residency_t residency_>
+/** Appends one VRAM shard per USearch device ordinal a VRAM init or load names, on that device's
+ *  vendor ordinal. */
+template <vendored_residency_t residency_, typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.vram; }
 static util::status_t place_shards(punned_dense_index<residency_> const& punned,
-                                   usearch_vram_options_t const& vram) noexcept {
-    punned.verbs.bound_shards(punned.index, vram.shard_capacity);
+                                   arguments_type_ const& arguments) noexcept {
+    usearch_vram_options_t const& vram = arguments.vram;
+    punned.verbs.bound_shards(punned.index, arguments.shard_capacity);
     std::span<util::gpu_device_t const> const devices = gpu_devices();
     for (std::size_t shard = 0; shard != named_count(vram); ++shard) {
         std::size_t const ordinal = named_ordinal(vram, shard);
@@ -243,19 +248,21 @@ static dense_verbs<residency_> const* pick_gpu_variant(gpu_ladder<classes_...>, 
     return verbs;
 }
 
-/** Picks the RAM variant for one dtype, walking the CPU ladder newest-first; a refused rung falls
- *  to the next in the list, so lineages that share a floor interleave. */
-static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry, usearch_ram_options_t const& ram,
+/** Picks the RAM variant for one dtype of a RAM init or load, walking the CPU ladder newest-first;
+ *  a refused rung falls to the next in the list, so lineages that share a floor interleave. */
+template <typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.ram; }
+static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry, arguments_type_ const& arguments,
                                         nk_dtype_t dtype, nk_kernel_kind_t kernel,
                                         usearch_outcome_t* outcome) noexcept {
-    auto const [ceiling, pick_status] = pick_cpu_ceiling(ram.cpu_class_ceiling);
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), nullptr;
     dense_verbs<vendored_residency_t::ram_k> const* const verbs = pick_cpu_variant<vendored_residency_t::ram_k>(
         cpu_ladder_t {}, dtype, ceiling);
     if (!verbs)
         return propagate_error(usearch_status_unsupported_k, outcome, "No compiled variant serves the geometry"),
                nullptr;
-    return make_dense_handle(geometry, ram, *verbs, kernel, outcome);
+    return make_dense_handle(geometry, arguments, *verbs, kernel, outcome);
 }
 
 /** Picks the NVMe variant for one dtype on the RAM ladder's classes that compiled one, for a view
@@ -281,21 +288,23 @@ static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry
  *  the GPU class ceiling when one is named, tops the vendor's ladder, whose first rung the
  *  devices run with a variant of the dtype serves; every dtype has a kit there, and
  *  @ref with_variant admits only the metrics its family scores by. */
-static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry, usearch_vram_options_t const& vram,
+template <typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.vram; }
+static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry, arguments_type_ const& arguments,
                                         nk_dtype_t dtype, nk_kernel_kind_t kernel,
                                         usearch_outcome_t* outcome) noexcept {
-    auto const [placement, status] = resolve_placement(vram);
+    auto const [placement, status] = resolve_placement(arguments.vram, arguments.gpu_class_ceiling);
     if (failed(status)) return propagate_error(status, outcome), nullptr;
     // Each ladder's rungs serve only their own vendor's devices, so at most one ladder answers.
     if (dense_verbs<vendored_residency_t::vram_nvidia_k> const* const verbs =
             pick_gpu_variant<vendored_residency_t::vram_nvidia_k>(nvidia_ladder_t {}, dtype, placement))
-        return make_dense_handle(geometry, vram, *verbs, kernel, outcome);
+        return make_dense_handle(geometry, arguments, *verbs, kernel, outcome);
     if (dense_verbs<vendored_residency_t::vram_amd_k> const* const verbs =
             pick_gpu_variant<vendored_residency_t::vram_amd_k>(amd_ladder_t {}, dtype, placement))
-        return make_dense_handle(geometry, vram, *verbs, kernel, outcome);
+        return make_dense_handle(geometry, arguments, *verbs, kernel, outcome);
     if (dense_verbs<vendored_residency_t::vram_apple_k> const* const verbs =
             pick_gpu_variant<vendored_residency_t::vram_apple_k>(apple_ladder_t {}, dtype, placement))
-        return make_dense_handle(geometry, vram, *verbs, kernel, outcome);
+        return make_dense_handle(geometry, arguments, *verbs, kernel, outcome);
     return propagate_error(usearch_status_device_k, outcome, "This build carries no kernels for the devices"), nullptr;
 }
 
@@ -532,15 +541,16 @@ static void load_dense_index(source_type_ source, residency_options_type_ const&
     // More parts than named devices keep a shard each, part `p` on device `p` modulo their count.
     residency_options_type_ placed = options;
     util::growing_buffer<int32_t> part_devices {util::global_allocator};
-    if constexpr (std::is_same_v<residency_options_type_, usearch_vram_options_t>)
-        if (checkpoint.parts > named_count(options)) {
+    if constexpr (std::is_same_v<residency_options_type_, usearch_dense_load_vram_t> ||
+                  std::is_same_v<residency_options_type_, usearch_dense_load_vram_buffer_t>)
+        if (checkpoint.parts > named_count(options.vram)) {
             if (failed(part_devices.resize(checkpoint.parts)))
                 return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the parts' devices"),
                        void();
             for (std::size_t part = 0; part != part_devices.size(); ++part)
-                part_devices[part] = static_cast<int32_t>(named_ordinal(options, part));
-            placed.devices = part_devices.data();
-            placed.devices_count = checkpoint.parts;
+                part_devices[part] = static_cast<int32_t>(named_ordinal(options.vram, part));
+            placed.vram.devices = part_devices.data();
+            placed.vram.devices_count = checkpoint.parts;
         }
     usearch_dense_index_t const loaded = with_variant(geometry, placed, outcome);
     if (!loaded) return;
@@ -617,39 +627,39 @@ static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant(dense_
     return {pick_cpu_variant<residency_>(cpu_ladder_t {}, verbs.dtype, picked), util::status_code_t::success_k};
 }
 
-/** The variant a reshard's @p vram ceiling resolves to on @p ladder, as creating a handle with it
- *  would; @p verbs itself when it sets no ceiling. */
+/** The variant a reshard's GPU class @p ceiling resolves to on @p ladder over the devices @p vram
+ *  names, as creating a handle with it would; @p verbs itself when it sets no ceiling. */
 template <vendored_residency_t residency_, gpu_class_t... classes_>
 static util::expected<dense_verbs<residency_> const*> ceiling_gpu_variant(dense_verbs<residency_> const& verbs,
                                                                           gpu_ladder<classes_...> ladder,
-                                                                          usearch_vram_options_t const* vram) noexcept {
-    if (!vram || vram->gpu_class_ceiling == usearch_gpu_class_unknown_k)
-        return {&verbs, util::status_code_t::success_k};
-    auto const [placement, status] = resolve_placement(*vram);
+                                                                          usearch_vram_options_t const* vram,
+                                                                          usearch_gpu_class_t ceiling) noexcept {
+    if (ceiling == usearch_gpu_class_unknown_k) return {&verbs, util::status_code_t::success_k};
+    auto const [placement, status] = resolve_placement(vram ? *vram : usearch_vram_options_t {}, ceiling);
     if (failed(status)) return {nullptr, status};
     return {pick_gpu_variant<residency_>(ladder, verbs.dtype, placement), util::status_code_t::success_k};
 }
 
-/** The variant a reshard placement's class ceiling resolves to, one overload per residency. */
+/** The variant a reshard's class ceiling resolves to, one overload per residency. */
 static util::expected<dense_verbs<vendored_residency_t::ram_k> const*> ceiling_variant(
     dense_verbs<vendored_residency_t::ram_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_cpu_variant(verbs, arguments.ram ? arguments.ram->cpu_class_ceiling : usearch_cpu_class_unknown_k);
+    return ceiling_cpu_variant(verbs, arguments.cpu_class_ceiling);
 }
 static util::expected<dense_verbs<vendored_residency_t::nvme_k> const*> ceiling_variant(
     dense_verbs<vendored_residency_t::nvme_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_cpu_variant(verbs, arguments.nvme ? arguments.nvme->cpu_class_ceiling : usearch_cpu_class_unknown_k);
+    return ceiling_cpu_variant(verbs, arguments.cpu_class_ceiling);
 }
 static util::expected<dense_verbs<vendored_residency_t::vram_nvidia_k> const*> ceiling_variant(
     dense_verbs<vendored_residency_t::vram_nvidia_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, nvidia_ladder_t {}, arguments.vram);
+    return ceiling_gpu_variant(verbs, nvidia_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
 }
 static util::expected<dense_verbs<vendored_residency_t::vram_amd_k> const*> ceiling_variant(
     dense_verbs<vendored_residency_t::vram_amd_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, amd_ladder_t {}, arguments.vram);
+    return ceiling_gpu_variant(verbs, amd_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
 }
 static util::expected<dense_verbs<vendored_residency_t::vram_apple_k> const*> ceiling_variant(
     dense_verbs<vendored_residency_t::vram_apple_k> const& verbs, usearch_dense_reshard_t const& arguments) noexcept {
-    return ceiling_gpu_variant(verbs, apple_ladder_t {}, arguments.vram);
+    return ceiling_gpu_variant(verbs, apple_ladder_t {}, arguments.vram, arguments.gpu_class_ceiling);
 }
 
 /** Whether a reshard's class ceiling resolves to the variant @p verbs is: a ceiling the devices
@@ -783,7 +793,7 @@ USEARCH_EXPORT void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments) 
     usearch_dense_metadata_t const geometry {arguments->metric, arguments->quantization, arguments->dimensions,
                                              arguments->connectivity};
     if (refuses_geometry(geometry, outcome)) return;
-    usearch_dense_index_t const index = with_variant(geometry, arguments->ram, outcome);
+    usearch_dense_index_t const index = with_variant(geometry, *arguments, outcome);
     if (!index) return;
     *arguments->index = index;
     propagate_error(usearch_status_success_k, outcome, nullptr);
@@ -795,7 +805,7 @@ USEARCH_EXPORT void usearch_dense_init_vram(usearch_dense_init_vram_t* arguments
     usearch_dense_metadata_t const geometry {arguments->metric, arguments->quantization, arguments->dimensions,
                                              arguments->connectivity};
     if (refuses_geometry(geometry, outcome)) return;
-    usearch_dense_index_t const index = with_variant(geometry, arguments->vram, outcome);
+    usearch_dense_index_t const index = with_variant(geometry, *arguments, outcome);
     if (!index) return;
     *arguments->index = index;
     propagate_error(usearch_status_success_k, outcome, nullptr);
@@ -831,8 +841,8 @@ USEARCH_EXPORT void usearch_dense_view_nvme(usearch_dense_view_nvme_t* arguments
     if (failed(read_status)) return propagate_error(read_status, outcome), void();
     usearch_dense_metadata_t geometry {};
     adopt_metadata(checkpoint, &geometry);
-    nvme_placement_t const placement {as_text(arguments->path), to_span(paths), nvme.cpu_class_ceiling, arguments->ram,
-                                      arguments->executor};
+    nvme_placement_t const placement {as_text(arguments->path), to_span(paths), arguments->cpu_class_ceiling,
+                                      arguments->key_table_limit, arguments->executor};
     usearch_dense_index_t const index = with_variant(geometry, placement, outcome);
     if (!index) return;
     *arguments->index = index;
@@ -858,7 +868,7 @@ USEARCH_EXPORT void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments
     if (failed(read_status)) return propagate_error(read_status, outcome), void();
     usearch_dense_metadata_t geometry {};
     adopt_metadata(checkpoint, &geometry);
-    nvme_load_placement_t const placement {path, arguments->nvme.cpu_class_ceiling, arguments->ram,
+    nvme_load_placement_t const placement {path, arguments->cpu_class_ceiling, arguments->key_table_limit,
                                            arguments->executor};
     usearch_dense_index_t const index = with_variant(geometry, placement, outcome);
     if (!index) return;
@@ -1287,8 +1297,12 @@ USEARCH_EXPORT void usearch_dense_reshard(usearch_dense_reshard_t* arguments) {
             for (std::size_t source = 0; first && source != arguments->sources_count; ++source)
                 population += verbs->size(arguments->sources[source]->index);
             progress_ticks_t ticks {arguments->progress, population};
-            reshard_options_t const options {arguments->ram, arguments->vram, arguments->nvme,
-                                             refine_config_of(arguments->refine), arguments->seed};
+            reshard_options_t const options {arguments->ram,
+                                             arguments->vram,
+                                             arguments->nvme,
+                                             arguments->shard_capacity,
+                                             refine_config_of(arguments->refine),
+                                             arguments->seed};
             auto const open_plan = [&]() noexcept {
                 return verbs->reshard_plan_open(view_dense_variants(arguments->sources, arguments->sources_count),
                                                 view_dense_variants(arguments->targets, arguments->targets_count),
@@ -1594,21 +1608,21 @@ USEARCH_EXPORT void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
 USEARCH_EXPORT void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
     if (submitted<usearch_dense_load_ram>(arguments)) return;
     call_outcome_t outcome(*arguments);
-    load_dense_index(as_text(arguments->path), arguments->ram, arguments->connectivity, arguments->executor,
+    load_dense_index(as_text(arguments->path), *arguments, arguments->connectivity, arguments->executor,
                      arguments->progress, arguments->index, outcome);
 }
 
 USEARCH_EXPORT void usearch_dense_load_vram(usearch_dense_load_vram_t* arguments) {
     if (submitted<usearch_dense_load_vram>(arguments)) return;
     call_outcome_t outcome(*arguments);
-    load_dense_index(as_text(arguments->path), arguments->vram, arguments->connectivity, arguments->executor,
+    load_dense_index(as_text(arguments->path), *arguments, arguments->connectivity, arguments->executor,
                      arguments->progress, arguments->index, outcome);
 }
 
 USEARCH_EXPORT void usearch_dense_load_ram_buffer(usearch_dense_load_ram_buffer_t* arguments) {
     if (submitted<usearch_dense_load_ram_buffer>(arguments)) return;
     call_outcome_t outcome(*arguments);
-    load_dense_index(util::checkpoint_source_t {as_bytes(arguments->buffer)}, arguments->ram, arguments->connectivity,
+    load_dense_index(util::checkpoint_source_t {as_bytes(arguments->buffer)}, *arguments, arguments->connectivity,
                      arguments->executor, arguments->progress, arguments->index, outcome);
 }
 
@@ -1616,7 +1630,7 @@ USEARCH_EXPORT void usearch_dense_load_vram_buffer(usearch_dense_load_vram_buffe
     if (submitted<usearch_dense_load_vram_buffer>(arguments)) return;
     call_outcome_t outcome(*arguments);
     // A VRAM `usearch_dense_save_buffer` leaves its checkpoint on the device, where it is read.
-    load_dense_index(checkpoint_source_of(as_bytes(arguments->buffer)), arguments->vram, arguments->connectivity,
+    load_dense_index(checkpoint_source_of(as_bytes(arguments->buffer)), *arguments, arguments->connectivity,
                      arguments->executor, arguments->progress, arguments->index, outcome);
 }
 
@@ -1775,7 +1789,7 @@ USEARCH_EXPORT void usearch_arena_describe(usearch_arena_describe_t* arguments) 
 USEARCH_EXPORT void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {
     call_outcome_t outcome(*arguments);
     *arguments->executor = nullptr;
-    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments->ram.cpu_class_ceiling);
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments->cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), void();
     usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
     if (!executor)
@@ -1799,7 +1813,7 @@ USEARCH_EXPORT void usearch_executor_for_vram(usearch_executor_for_vram_t* argum
             return propagate_error(usearch_status_invalid_argument_k, outcome,
                                    "Streams pair with the devices named beside them"),
                    void();
-        if (failed(every_known_gpu(vram.gpu_class_ceiling, every)))
+        if (failed(every_known_gpu(arguments->gpu_class_ceiling, every)))
             return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the devices"), void();
         if (!every.empty()) vram.devices = every.data(), vram.devices_count = every.size();
     }
@@ -1821,7 +1835,7 @@ USEARCH_EXPORT void usearch_executor_for_vram(usearch_executor_for_vram_t* argum
             return propagate_error(usearch_status_device_k, outcome, "A device ordinal is past the listing"), void();
         devices[shard] = listed[ordinal];
     }
-    auto const [placement, placed_status] = resolve_placement(vram);
+    auto const [placement, placed_status] = resolve_placement(vram, arguments->gpu_class_ceiling);
     if (failed(placed_status) && placed_status != util::status_code_t::config_mismatch_k)
         return propagate_error(placed_status, outcome), void();
     std::span<void* const> const streams = arguments->streams
@@ -1866,7 +1880,7 @@ USEARCH_EXPORT void usearch_executor_for_nvme(usearch_executor_for_nvme_t* argum
     *arguments->executor = nullptr;
     if (nvme.paths_count && !nvme.paths)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The paths must name storage"), void();
-    auto const [ceiling, pick_status] = pick_cpu_ceiling(nvme.cpu_class_ceiling);
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments->cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), void();
 
     // A transport identifier names a namespace the kernel no longer owns, which only a userspace

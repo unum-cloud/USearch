@@ -125,6 +125,8 @@ pub const SequenceOptions = struct {
     sketch_bytes: usize = 0,
     /// Upper bound on entries sharing one key; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
 };
 
 /// The kind and graph a checkpoint froze - everything a reader learns without opening it.
@@ -208,6 +210,13 @@ pub const SequenceLoadRamConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
+    /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
+    /// the checkpoint's.
+    sketch_bytes: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -224,6 +233,13 @@ pub const SequenceLoadVramConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
+    /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
+    /// the checkpoint's.
+    sketch_bytes: usize = 0,
     /// Called with shards placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -240,6 +256,13 @@ pub const SequenceLoadRamBufferConfig = struct {
     memory_domains: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
+    /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
+    /// the checkpoint's.
+    sketch_bytes: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -256,6 +279,13 @@ pub const SequenceLoadVramBufferConfig = struct {
     devices: []const i32 = &.{},
     /// Upper bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     values_per_key: usize = 0,
+    /// Entries one shard holds before the index opens another shard; zero derives.
+    shard_capacity: usize = 0,
+    /// Neighbor IDs per node, at least the checkpoint's; zero keeps the checkpoint's.
+    connectivity: usize = 0,
+    /// Bytes of the sketch written afresh in front of each sequence, a multiple of four; zero keeps
+    /// the checkpoint's.
+    sketch_bytes: usize = 0,
     /// Called with bytes placed; a stopped load creates no index.
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -270,6 +300,12 @@ pub const SequenceViewNvmeConfig = struct {
     executor: ?Executor = null,
     /// The devices the parts are served from; empty serves each where its manifest points.
     paths: []const BytesView = &.{},
+    /// Bytes of the sketch each fetched sequence is sketched into, a multiple of four; zero keeps
+    /// the checkpoint's.
+    sketch_bytes: usize = 0,
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get` and `sample`
+    /// read; zero holds none.
+    key_table_limit: usize = 0,
     /// Where the call's final outcome, its static message included, is copied; null copies nothing.
     diagnostics: ?*Outcome = null,
 };
@@ -350,6 +386,9 @@ const usearch_sequence_init_ram_t = extern struct {
     sketch_bytes: usize,
     values_per_key: usize,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
 };
 
 const usearch_sequence_init_vram_t = extern struct {
@@ -361,6 +400,8 @@ const usearch_sequence_init_vram_t = extern struct {
     sketch_bytes: usize,
     values_per_key: usize,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
 };
 
 const usearch_sequence_load_ram_t = extern struct {
@@ -370,6 +411,9 @@ const usearch_sequence_load_ram_t = extern struct {
     completion: Completion,
     path: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
     values_per_key: usize,
@@ -383,6 +427,9 @@ const usearch_sequence_load_ram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     ram: usearch_ram_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
+    shard_capacity: usize = 0,
+    memory_limit: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
     values_per_key: usize,
@@ -396,6 +443,8 @@ const usearch_sequence_load_vram_t = extern struct {
     completion: Completion,
     path: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
     values_per_key: usize,
@@ -409,6 +458,8 @@ const usearch_sequence_load_vram_buffer_t = extern struct {
     completion: Completion,
     buffer: BytesView,
     vram: usearch_vram_options_t,
+    gpu_class_ceiling: types.abi.gpu_class_t = 0,
+    shard_capacity: usize = 0,
     connectivity: usize,
     sketch_bytes: usize,
     values_per_key: usize,
@@ -419,7 +470,7 @@ const usearch_sequence_view_ram_t = extern struct {
     index: *?*anyopaque,
     outcome: *Outcome,
     path: BytesView,
-    ram: usearch_ram_options_t = .{},
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
 };
 
 const usearch_sequence_view_nvme_t = extern struct {
@@ -429,7 +480,9 @@ const usearch_sequence_view_nvme_t = extern struct {
     completion: Completion,
     path: BytesView,
     nvme: usearch_nvme_options_t,
+    cpu_class_ceiling: types.abi.cpu_class_t = 0,
     sketch_bytes: usize = 0,
+    key_table_limit: usize = 0,
 };
 
 const usearch_sequence_reserve_t = extern struct {
@@ -748,6 +801,7 @@ pub const SequenceIndex = extern struct {
             .sketch_bytes = options.sketch_bytes,
             .values_per_key = options.values_per_key,
             .ram = .of(memory_domains),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_sequence_init_ram(&arguments);
         return adopt(handle, outcome, null);
@@ -767,6 +821,7 @@ pub const SequenceIndex = extern struct {
             .sketch_bytes = options.sketch_bytes,
             .values_per_key = options.values_per_key,
             .vram = .of(devices),
+            .shard_capacity = options.shard_capacity,
         };
         usearch_sequence_init_vram(&arguments);
         return adopt(handle, outcome, null);
@@ -786,8 +841,9 @@ pub const SequenceIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
-            .sketch_bytes = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
+            .sketch_bytes = config.sketch_bytes,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -807,8 +863,9 @@ pub const SequenceIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .vram = .of(config.devices),
-            .connectivity = 0,
-            .sketch_bytes = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
+            .sketch_bytes = config.sketch_bytes,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -828,8 +885,9 @@ pub const SequenceIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .ram = .of(config.memory_domains),
-            .connectivity = 0,
-            .sketch_bytes = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
+            .sketch_bytes = config.sketch_bytes,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -849,8 +907,9 @@ pub const SequenceIndex = extern struct {
             .completion = .blocking,
             .buffer = .of(buffer),
             .vram = .of(config.devices),
-            .connectivity = 0,
-            .sketch_bytes = 0,
+            .shard_capacity = config.shard_capacity,
+            .connectivity = config.connectivity,
+            .sketch_bytes = config.sketch_bytes,
             .values_per_key = config.values_per_key,
             .progress = .of(config.progress, config.progress_steps),
         };
@@ -880,6 +939,8 @@ pub const SequenceIndex = extern struct {
             .completion = .blocking,
             .path = .of(path),
             .nvme = .of(config.paths),
+            .sketch_bytes = config.sketch_bytes,
+            .key_table_limit = config.key_table_limit,
         };
         usearch_sequence_view_nvme(&arguments);
         return adopt(handle, outcome, config.diagnostics);

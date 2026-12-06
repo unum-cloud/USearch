@@ -4461,9 +4461,12 @@ struct basic_nvme_reference {
         if (topology) fu_topology_delete(topology);
     }
 
-    /** Views the checkpoint through @p viewed, its parts served from @p paths where named. */
+    /** Views the checkpoint through @p viewed, its parts served from @p paths where named, with its
+     *  key table held. */
     status_t view(nvme_t& viewed, std::span<std::string_view const> paths = {}) noexcept {
-        return viewed.view(path, paths, fixture_t::metric_token_k, executor);
+        status_t const opened = viewed.view(path, paths, fixture_t::metric_token_k, executor);
+        if (failed(opened)) return opened;
+        return viewed.hold_keys(forkunion_allocator_t {no_memory_domain_k}, 0, executor);
     }
 
     /** The path of part @p part beside the manifest, formatted into @p buffer. */
@@ -4937,7 +4940,7 @@ void test_basic_nvme_telemetry(fixture_type_ const& fixture, u64_t seed) {
 }
 
 /** A read that comes back short of its row stops the call: a part truncated under a live view fails
- *  search, filtered search and the key scans with @c io_k, again on every retry, and the very
+ *  search, filtered search and the key lookups with @c io_k, again on every retry, and the very
  *  executor then serves an intact view exactly. */
 template <typename queue_type_, typename fixture_type_>
 void test_basic_nvme_failed_read(fixture_type_ const& fixture, u64_t seed) {
@@ -4959,7 +4962,7 @@ void test_basic_nvme_failed_read(fixture_type_ const& fixture, u64_t seed) {
 
     std::vector<key_t> keys(count * wanted);
     std::vector<distance_t> distances(count * wanted);
-    std::vector<std::size_t> counts(count), entries(1);
+    std::vector<std::size_t> counts(count), entries(count);
     auto const any = quad_predicate([](key_t const&) noexcept { return admission_t::admit_k; });
     for (std::size_t attempt = 0; attempt != 2; ++attempt) {
         expect_equal(broken_reference.search(broken, 0, keys, distances, counts).status, status_code_t::io_k);
@@ -4970,9 +4973,8 @@ void test_basic_nvme_failed_read(fixture_type_ const& fixture, u64_t seed) {
                         typename nvme_t::search_config_t {}, any, dummy_predicate_t {}, broken_reference.executor)
                 .status,
             status_code_t::io_k);
-        expect_equal(
-            broken.count(std::span<key_t const> {broken_reference.keys}.first(1), entries, broken_reference.executor),
-            status_code_t::io_k);
+        expect_equal(broken.count(std::span<key_t const> {broken_reference.keys}, entries, broken_reference.executor),
+                     status_code_t::io_k);
     }
 
     std::vector<key_t> ram_keys(count * wanted);

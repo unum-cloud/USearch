@@ -122,11 +122,11 @@ inline bool reshard_in_place(handle<dense_verbs_t>& index, std::size_t capacity)
     usearch_outcome_t outcome {};
     usearch_traversal_stats_t stats {};
     usearch_ram_options_t ram {};
-    ram.shard_capacity = capacity;
     usearch_dense_index_t const self[1] = {index.get()};
     usearch_dense_reshard_t reshard {};
     reshard.sources_count = reshard.targets_count = 1, reshard.sources = reshard.targets = self;
     reshard.executor = index.executor(), reshard.outcome = &outcome, reshard.ram = &ram, reshard.stats = &stats;
+    reshard.shard_capacity = capacity;
     usearch_dense_reshard(&reshard);
     if (report_failure(outcome, "Resharding")) return false;
     fmt::println("- Reshard: {} distances in {:.2f} s", humanized(stats.computed_distances), seconds_since(started));

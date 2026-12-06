@@ -19,7 +19,7 @@ import numpy as np
 import numpy.typing as npt
 
 import numkong as nk
-from usearch import Arena, DenseIndex, DenseMetric, DenseTraversalStats, Executor
+from usearch import Arena, DenseIndex, DenseMetric, DenseTraversalStats, On
 from usearch.keys import integers_to_keys, keys_to_integers
 
 __all__: list[str] = [
@@ -123,23 +123,20 @@ class SearchStats:
         return self.count_matches / self.count_queries
 
 
-def index_keys(
-    index: DenseIndex, arena: Arena | None = None, executor: Executor | None = None
-) -> npt.NDArray[np.uint8]:
+def index_keys(receiver: DenseIndex | On[DenseIndex], arena: Arena | None = None) -> npt.NDArray[np.uint8]:
     """Every identity the index holds, as a (size, 16) matrix, walked through one cursor.
 
-    Each pull writes into *arena*, or into a fresh one when None, and runs on *executor* when one is named,
-    else on the calling thread.
+    Each pull writes into *arena*, or into a fresh one when None, and runs where *receiver* runs:
+    on the calling thread for the index, on the executor for ``index.on(executor)``.
     """
-    cursor, batches = index.cursor(), [np.zeros((0, 16), dtype=np.uint8)]
-    puller = cursor if executor is None else cursor.on(executor)
-    while batch := puller.next(1024, arena):
+    cursor, batches = receiver.cursor(), [np.zeros((0, 16), dtype=np.uint8)]
+    while batch := cursor.next(1024, arena):
         batches.append(np.array(batch.keys))
     return np.concatenate(batches, axis=0)
 
 
 def self_recall(
-    index: DenseIndex,
+    receiver: DenseIndex | On[DenseIndex],
     arena: Arena | None = None,
     sample: float | int = 1.0,
     count: int = 1,
@@ -148,22 +145,21 @@ def self_recall(
     vectors=None,
     expansion_factor: int = 0,
     stats: DenseTraversalStats | None = None,
-    executor: Executor | None = None,
 ) -> SearchStats:
     """Queries the index with its own vectors, which must find themselves.
 
     The weakest recall test there is, and the cheapest: it needs no ground truth. Use
     ``exact_matches`` when the question is how the index ranks against the exact answer.
 
-    Every call runs on *executor* when one is named, else on the calling thread, and every output
-    lands in *arena*, made by that executor or by none, or in memory each result owns when None.
+    Every call runs where *receiver* runs, on the calling thread for the index and on the executor
+    for ``index.on(executor)``, and every output lands in *arena*, made by that executor or by none,
+    or in memory each result owns when None.
     The *sample* is a share when a float and a count when an integer, and *count* is how many
     matches each query retrieves. The *keys* default to everything the index holds and the
     *vectors* to what it stores under them; vectors come row for row with the keys they were
     inserted under, so supplying them without keys raises. The *stats* given here is what the
     returned telemetry reads off.
     """
-    receiver = index if executor is None else index.on(executor)
     size = receiver.describe().size
     if size == 0:
         return SearchStats(0, 0, 0, 0, 0)
@@ -171,7 +167,7 @@ def self_recall(
     if keys is None and vectors is not None:
         raise ValueError("vectors need the keys they were inserted under")
 
-    keys = np.asarray(index_keys(index, arena, executor) if keys is None else keys)
+    keys = np.asarray(index_keys(receiver, arena) if keys is None else keys)
     if keys.ndim == 1:
         keys = integers_to_keys(keys)
     if vectors is not None:

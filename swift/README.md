@@ -178,7 +178,7 @@ let inVram = try DenseIndex.initVram(options, devices: [0, 1])              // s
 let onNvme = try DenseIndex.viewNvme("index.safegraphs.json", config: DenseViewNvmeConfig(paths: ["/mnt/nvme0"]))
 ```
 
-An NVMe view serves a checkpoint in place, and `keyTableDomains` holds a key table in RAM beside it; without one, `count`, `get`, `sample`, MaxSim and hinted searches report `unsupported`.
+An NVMe view serves a checkpoint in place, and a nonzero `keyTableLimit` holds a key table of up to that many bytes on its executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches report `unsupported`.
 `loadNvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith reports `unsupported`.
 Placement never comes back out of a checkpoint, which records where it was written, never where a reader must keep it, so `metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone.
 `valuesPerKey` is absent from it too, bounding a live handle's mutable state rather than the serialized form.

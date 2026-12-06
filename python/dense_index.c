@@ -66,18 +66,6 @@ typedef struct DenseIndexDescription {
     usearch_dense_index_description_t description;
 } DenseIndexDescription;
 
-/** The draws one @c sample call wrote into an arena, the slot of its outputs. */
-typedef struct Sample {
-    PyObject ob_base;
-    PyObject* arena;
-    uint64_t generation;
-    usearch_keys_view_t keys;
-    size_t const* entry_ordinals;
-    usearch_matches_view_t parents;
-    usearch_rows_view_t coordinates;
-    size_t written;
-} Sample;
-
 /** A refine or a reshard in flight, continued by every call naming it until its finish verb. */
 typedef struct DensePlan {
     PyObject ob_base;
@@ -186,6 +174,7 @@ typedef struct dense_geometry_t {
     size_t dimensions;
     size_t connectivity;
     size_t values_per_key;
+    size_t shard_capacity;
 } dense_geometry_t;
 
 /** The keyword a verb names its class ceiling by: @c cpu_class_ceiling for host placements,
@@ -215,7 +204,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
                           PyObject* args_names_tuple, char const* arm_name, PyObject** arm,
                           usearch_py_enum_t const* ceiling_classes, int* ceiling, dense_geometry_t* geometry) {
     PyObject *dimensions_object, *metric_object, *quantization_object, *connectivity_object, *values_per_key_object;
-    PyObject* ceiling_object;
+    PyObject *ceiling_object, *shard_capacity_object;
     usearch_py_argument_t const arguments[] = {
         {"dimensions", &dimensions_object},
         {"metric", &metric_object},
@@ -224,6 +213,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
         {"values_per_key", &values_per_key_object},
         {arm_name, arm},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
     };
     memset(geometry, 0, sizeof(*geometry));
     int metric = usearch_dense_metric_angular_k;
@@ -240,6 +230,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
         usearch_py_scalar_from_object(quantization_object, "quantization", &geometry->quantization) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", &geometry->connectivity) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", &geometry->values_per_key) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &geometry->shard_capacity) != 0 ||
         ceiling_parse(ceiling_object, ceiling_classes, ceiling) != 0)
         return -1;
     geometry->metric = (usearch_dense_metric_t)metric;
@@ -276,7 +267,7 @@ static PyObject* DenseIndex_tp_new(PyTypeObject* type, PyObject* args, PyObject*
 
 static char const doc_DenseIndex_init_ram[] =                                                            //
     "``init_ram(dimensions, metric=DenseMetric.ANGULAR, quantization=Scalar.BF16, *, connectivity=0,\n"  //
-    "values_per_key=0, memory_domains=None, cpu_class_ceiling=None) -> DenseIndex``\n"                   //
+    "values_per_key=0, memory_domains=None, cpu_class_ceiling=None, shard_capacity=0) -> DenseIndex``\n" //
     "\n"                                                                                                 //
     "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"                    //
     "Calls `usearch_dense_init_ram`.\n"                                                                  //
@@ -291,6 +282,8 @@ static char const doc_DenseIndex_init_ram[] =                                   
     "    dual-socket box naming two gets two graphs; None derives every node.\n"                         //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"        //
     "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"              //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"       //
+    "    domains; 0 derives 2^32 - 2.\n"                                                                 //
     "\n"                                                                                                 //
     "Example:\n"                                                                                         //
     "  >>> index = usearch.DenseIndex.init_ram(256, usearch.DenseMetric.ANGULAR)\n"                      //
@@ -320,7 +313,9 @@ static PyObject* DenseIndex_init_ram(PyTypeObject* type, PyObject* const* args, 
         .dimensions = geometry.dimensions,
         .connectivity = geometry.connectivity,
         .values_per_key = geometry.values_per_key,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = geometry.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_init_ram(&arguments);
@@ -331,7 +326,7 @@ static PyObject* DenseIndex_init_ram(PyTypeObject* type, PyObject* const* args, 
 
 static char const doc_DenseIndex_init_vram[] =                                                           //
     "``init_vram(dimensions, metric=DenseMetric.ANGULAR, quantization=Scalar.BF16, *, connectivity=0,\n" //
-    "values_per_key=0, devices=None, gpu_class_ceiling=None) -> DenseIndex``\n"                          //
+    "values_per_key=0, devices=None, gpu_class_ceiling=None, shard_capacity=0) -> DenseIndex``\n"        //
     "\n"                                                                                                 //
     "Starts an empty, mutable graph on CUDA devices, one shard per named ordinal.\n"                     //
     "Calls `usearch_dense_init_vram`.\n"                                                                 //
@@ -350,6 +345,8 @@ static char const doc_DenseIndex_init_vram[] =                                  
     "    zero.\n"                                                                                        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"       //
     "    the best class every device loads, else unsupported; None means no ceiling.\n"                  //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"       //
+    "    devices, while their memory lasts; 0 derives 2^32 - 2.\n"                                       //
     "\n"                                                                                                 //
     "Example:\n"                                                                                         //
     "  >>> index = usearch.DenseIndex.init_vram(256, devices=[0, 1])   # doctest: +SKIP";
@@ -376,7 +373,9 @@ static PyObject* DenseIndex_init_vram(PyTypeObject* type, PyObject* const* args,
         .dimensions = geometry.dimensions,
         .connectivity = geometry.connectivity,
         .values_per_key = geometry.values_per_key,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = geometry.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_init_vram(&arguments);
@@ -1828,11 +1827,8 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
 
     DensePlan* const plan = (DensePlan*)call->holds[callback_slot_k];
     reshard->ram = (usearch_ram_options_t) {.memory_domains = call->blocks[2],
-                                            .memory_domains_count = memory_domains_count,
-                                            .shard_capacity = shard_capacity};
-    reshard->vram = (usearch_vram_options_t) {.devices = call->blocks[3],
-                                              .devices_count = devices_count,
-                                              .shard_capacity = shard_capacity};
+                                            .memory_domains_count = memory_domains_count};
+    reshard->vram = (usearch_vram_options_t) {.devices = call->blocks[3], .devices_count = devices_count};
     reshard->nvme = (usearch_nvme_options_t) {.paths = call->paths.views, .paths_count = call->paths.count};
     reshard->arguments = (usearch_dense_reshard_t) {
         .sources_count = sources_count,
@@ -1845,6 +1841,7 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
         .ram = memory_domains_object && memory_domains_object != Py_None ? &reshard->ram : NULL,
         .vram = devices_object && devices_object != Py_None ? &reshard->vram : NULL,
         .nvme = paths_object && paths_object != Py_None ? &reshard->nvme : NULL,
+        .shard_capacity = shard_capacity,
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
         .seed = seed,
@@ -1893,9 +1890,7 @@ static char const doc_DenseIndex_sample[] =                                     
     "  Sample: The keys, entry ordinals, parents and coordinates of the draws, fewer than\n"         //
     "    `wanted` only once the region is exhausted.";
 
-/** Gathers the optional keys @p object names into @p keys; None or NULL leaves them empty. Returns
- *  0 or -1 with an exception set. */
-static int optional_keys_from_object(PyObject* object, size_t* count, usearch_py_keys_t* keys) {
+int usearch_py_optional_keys_from_object(PyObject* object, size_t* count, usearch_py_keys_t* keys) {
     *count = 0;
     if (!object || object == Py_None) return 0;
     Py_ssize_t const length = PyObject_Length(object);
@@ -1941,8 +1936,8 @@ static PyObject* DenseIndex_sample(PyObject* self, PyObject* const* args, Py_ssi
     if ((coordinates_object && coordinates_object != Py_None &&
          usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
                                        &call->buffers[0]) != 0) ||
-        optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
-        optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
+        usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
+        usearch_py_optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(sample = usearch_py_call_arena(&receiver, call, arena_object, &SampleType)))
         return usearch_py_call_discard(&receiver, call);
@@ -2222,10 +2217,8 @@ static PyObject* links_answer(PyObject* keys, usearch_keys_tape_view_t const* li
     return pair;
 }
 
-/** A new @c DenseBatch over the @p written entries a step wrote into @p arena under @p generation;
- *  NULL @p links means keys alone. */
-static PyObject* batch_answer(PyObject* arena, uint64_t generation, usearch_keys_view_t const* keys,
-                              usearch_keys_tape_view_t const* links, size_t written) {
+PyObject* usearch_py_batch_new(PyObject* arena, uint64_t generation, usearch_keys_view_t const* keys,
+                               usearch_keys_tape_view_t const* links, size_t written) {
     Py_ssize_t const keys_shape[2] = {(Py_ssize_t)written, (Py_ssize_t)sizeof(usearch_key_t)};
     DenseBatch* batch = PyObject_New(DenseBatch, &DenseBatchType);
     if (!batch) return NULL;
@@ -2327,8 +2320,8 @@ static PyObject* DenseCursor_next(PyObject* self, PyObject* const* args, Py_ssiz
     Py_END_ALLOW_THREADS;
     PyObject* const batch = usearch_py_raise_on_outcome(&outcome) != 0
                                 ? NULL
-                                : batch_answer(arena, generation, &keys, with_links && links.offsets ? &links : NULL,
-                                               written);
+                                : usearch_py_batch_new(arena, generation, &keys,
+                                                       with_links && links.offsets ? &links : NULL, written);
     Py_DECREF(arena);
     return batch;
 }
@@ -2383,7 +2376,8 @@ static char const doc_DenseIndex_cursor[] =                                     
     "start keys' own entries first in order, then the entries those link to breadth-first,\n"   //
     "each once. Each shard's watermark is read as the scan enters that shard, so an entry\n"    //
     "once passed is never revisited, while a later shard may still hold entries inserted\n"     //
-    "after this call. Every pull blocks, on the calling thread or on `cursor.on(executor)`.\n"  //
+    "after this call. Every pull blocks, on the calling thread or on `cursor.on(executor)`,\n"  //
+    "which `index.on(executor).cursor()` answers, its state on that executor's domain.\n"       //
     "Calls `usearch_dense_cursor_init`.\n"                                                      //
     "\n"                                                                                        //
     "Example:\n"                                                                                //
@@ -2420,6 +2414,7 @@ static PyObject* DenseIndex_cursor(PyObject* self, PyObject* const* args, Py_ssi
     usearch_dense_cursor_t cursor_handle = NULL;
     usearch_outcome_t outcome = {0};
     usearch_dense_cursor_init_t arguments_init = {.index = handle,
+                                                  .executor = receiver.executor,
                                                   .outcome = &outcome,
                                                   .starts_count = starts_count,
                                                   .starts = starts.keys,
@@ -2436,8 +2431,11 @@ static PyObject* DenseIndex_cursor(PyObject* self, PyObject* const* args, Py_ssi
         return NULL;
     }
     atomic_init(&cursor->handle, cursor_handle);
-    cursor->index = Py_NewRef(self);
-    return (PyObject*)cursor;
+    cursor->index = Py_NewRef(receiver.index);
+    if (!receiver.executor) return (PyObject*)cursor;
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    Py_DECREF(cursor);
+    return on;
 }
 
 static char const doc_DenseSearchStream[] =                                                 //
@@ -2759,16 +2757,17 @@ static PyObject* DenseIndex_save_buffer(PyObject* self, PyObject* const* args, P
 
 /**
  *  @brief Reads what every load takes beside its source: the residency arm @p arm_name, the
- *      @p executor, @p values_per_key, @p progress and @p progress_steps, the source itself written
- *      to @p source.
+ *      @p executor, @p values_per_key, @p progress, @p progress_steps, @p shard_capacity and
+ *      @p connectivity, the source itself written to @p source.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                       PyObject* args_names_tuple, char const* source_name, PyObject** source, char const* arm_name,
                       PyObject** arm, usearch_py_enum_t const* ceiling_classes, int* ceiling,
-                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress,
-                      size_t* progress_steps) {
+                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress, size_t* progress_steps,
+                      size_t* shard_capacity, size_t* connectivity) {
     PyObject *executor_object, *values_per_key_object, *progress_object, *progress_steps_object, *ceiling_object;
+    PyObject *shard_capacity_object, *connectivity_object;
     usearch_py_argument_t const arguments[] = {
         {source_name, source},
         {arm_name, arm},
@@ -2777,20 +2776,24 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
         {"progress", &progress_object},
         {"progress_steps", &progress_steps_object},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
+        {"connectivity", &connectivity_object},
     };
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         ceiling_parse(ceiling_object, ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
-        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0)
+        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", shard_capacity) != 0 ||
+        usearch_py_size_from_object(connectivity_object, "connectivity", connectivity) != 0)
         return -1;
     return usearch_py_callable_from_object(progress_object, "progress", progress);
 }
 
 static char const doc_DenseIndex_load_ram[] =                                                       //
     "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0, progress=None,\n" //
-    "progress_steps=0, cpu_class_ceiling=None) -> DenseIndex``\n"                                   //
+    "progress_steps=0, cpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> DenseIndex``\n" //
     "\n"                                                                                            //
     "Copies a checkpoint into a new, mutable index in host memory, its geometry read from the\n"    //
     "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of the parts\n"      //
@@ -2809,7 +2812,10 @@ static char const doc_DenseIndex_load_ram[] =                                   
     "    records; 0 is unbounded.\n"                                                                //
     "  progress (callable, optional): Called with (completed, total) shards; returning\n"           //
     "    False stops the read and raises `CancelledError`, creating no index.\n"                    //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.";
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"  //
+    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"    //
+    "    rows left for a refine to fill; 0 keeps the checkpoint's.";
 
 static PyObject* DenseIndex_load_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                      PyObject* args_names_tuple) {
@@ -2817,7 +2823,7 @@ static PyObject* DenseIndex_load_ram(PyTypeObject* type, PyObject* const* args, 
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
     usearch_bytes_view_t path;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
@@ -2825,7 +2831,7 @@ static PyObject* DenseIndex_load_ram(PyTypeObject* type, PyObject* const* args, 
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram", args, positional_args_count, args_names_tuple, "path", &path_object, "memory_domains",
                    &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -2837,8 +2843,11 @@ static PyObject* DenseIndex_load_ram(PyTypeObject* type, PyObject* const* args, 
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
         .values_per_key = values_per_key,
+        .connectivity = connectivity,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2853,25 +2862,28 @@ release:
     return result;
 }
 
-static char const doc_DenseIndex_load_ram_buffer[] =                                              //
-    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"     //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None) -> DenseIndex``\n"                  //
-    "\n"                                                                                          //
-    "Copies a monolith out of a buffer into a new, mutable index in host memory, as\n"            //
-    "`load_ram` does from a path; the monolith lands whole on the first memory domain.\n"         //
-    "Calls `usearch_dense_load_ram_buffer`.\n"                                                    //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  buffer (buffer): One serialized monolith, such as `save_buffer` returns.\n"                //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"             //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
-    "  executor (Executor, optional): The workers the copy fans out over; None copies on\n"       //
-    "    the calling thread.\n"                                                                   //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                //
-    "  progress (callable, optional): Called with (completed, total) bytes; returning\n"          //
-    "    False stops the read and raises `CancelledError`, creating no index.\n"                  //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.";
+static char const doc_DenseIndex_load_ram_buffer[] =                                               //
+    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"      //
+    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0) -> DenseIndex``\n"                                                            //
+    "\n"                                                                                           //
+    "Copies a monolith out of a buffer into a new, mutable index in host memory, as\n"             //
+    "`load_ram` does from a path; the monolith lands whole on the first memory domain.\n"          //
+    "Calls `usearch_dense_load_ram_buffer`.\n"                                                     //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  buffer (buffer): One serialized monolith, such as `save_buffer` returns.\n"                 //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"              //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
+    "  executor (Executor, optional): The workers the copy fans out over; None copies on\n"        //
+    "    the calling thread.\n"                                                                    //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
+    "  progress (callable, optional): Called with (completed, total) bytes; returning\n"           //
+    "    False stops the read and raises `CancelledError`, creating no index.\n"                   //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.";
 
 static PyObject* DenseIndex_load_ram_buffer(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                             PyObject* args_names_tuple) {
@@ -2880,14 +2892,14 @@ static PyObject* DenseIndex_load_ram_buffer(PyTypeObject* type, PyObject* const*
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "memory_domains", &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor,
-                   &values_per_key, &progress, &progress_steps) != 0 ||
+                   &values_per_key, &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         checkpoint_view(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -2899,8 +2911,11 @@ static PyObject* DenseIndex_load_ram_buffer(PyTypeObject* type, PyObject* const*
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
         .values_per_key = values_per_key,
+        .connectivity = connectivity,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2915,25 +2930,27 @@ release:
     return result;
 }
 
-static char const doc_DenseIndex_load_vram[] =                                                     //
-    "``load_vram(path, /, *, devices=None, executor=None, values_per_key=0, progress=None,\n"      //
-    "progress_steps=0, gpu_class_ceiling=None) -> DenseIndex``\n"                                  //
-    "\n"                                                                                           //
-    "Copies a checkpoint into a new, mutable index on CUDA devices, with the placement rules\n"    //
-    "of `load_ram`: part `p` lands whole on device `p` modulo the device count.\n"                 //
-    "Calls `usearch_dense_load_vram`.\n"                                                           //
-    "\n"                                                                                           //
-    "Args:\n"                                                                                      //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                    //
-    "  devices (Sequence[int], optional): Device ordinals to place the parts on.\n"                //
-    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
-    "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"      //
-    "    uploads from the calling thread.\n"                                                       //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
-    "  progress (callable, optional): Called with (completed, total) shards; returning\n"          //
-    "    False stops the read and raises `CancelledError`, creating no index.\n"                   //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.";
+static char const doc_DenseIndex_load_vram[] =                                                      //
+    "``load_vram(path, /, *, devices=None, executor=None, values_per_key=0, progress=None,\n"       //
+    "progress_steps=0, gpu_class_ceiling=None, shard_capacity=0, connectivity=0) -> DenseIndex``\n" //
+    "\n"                                                                                            //
+    "Copies a checkpoint into a new, mutable index on CUDA devices, with the placement rules\n"     //
+    "of `load_ram`: part `p` lands whole on device `p` modulo the device count.\n"                  //
+    "Calls `usearch_dense_load_vram`.\n"                                                            //
+    "\n"                                                                                            //
+    "Args:\n"                                                                                       //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                     //
+    "  devices (Sequence[int], optional): Device ordinals to place the parts on.\n"                 //
+    "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"  //
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"             //
+    "  executor (Executor, optional): The streams the upload runs on, one per device; None\n"       //
+    "    uploads from the calling thread.\n"                                                        //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                  //
+    "  progress (callable, optional): Called with (completed, total) shards; returning\n"           //
+    "    False stops the read and raises `CancelledError`, creating no index.\n"                    //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"  //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.";
 
 static PyObject* DenseIndex_load_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                       PyObject* args_names_tuple) {
@@ -2941,7 +2958,7 @@ static PyObject* DenseIndex_load_vram(PyTypeObject* type, PyObject* const* args,
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
     usearch_bytes_view_t path;
     int32_t* devices = NULL;
     size_t devices_count = 0;
@@ -2949,7 +2966,7 @@ static PyObject* DenseIndex_load_vram(PyTypeObject* type, PyObject* const* args,
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram", args, positional_args_count, args_names_tuple, "path", &path_object, "devices",
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
-                   &progress_steps) != 0 ||
+                   &progress_steps, &shard_capacity, &connectivity) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -2960,8 +2977,11 @@ static PyObject* DenseIndex_load_vram(PyTypeObject* type, PyObject* const* args,
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
         .values_per_key = values_per_key,
+        .connectivity = connectivity,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2978,7 +2998,8 @@ release:
 
 static char const doc_DenseIndex_load_vram_buffer[] =                                              //
     "``load_vram_buffer(buffer, /, *, devices=None, executor=None, values_per_key=0,\n"            //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None) -> DenseIndex``\n"                   //
+    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0) -> DenseIndex``\n"                                                            //
     "\n"                                                                                           //
     "Copies a monolith out of a host or device buffer into a new, mutable index on CUDA\n"         //
     "devices; the monolith lands whole on the first device.\n"                                     //
@@ -2994,7 +3015,9 @@ static char const doc_DenseIndex_load_vram_buffer[] =                           
     "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
     "  progress (callable, optional): Called with (completed, total) bytes; returning\n"           //
     "    False stops the read and raises `CancelledError`, creating no index.\n"                   //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.";
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.";
 
 static PyObject* DenseIndex_load_vram_buffer(PyTypeObject* type, PyObject* const* args,
                                              Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -3003,14 +3026,14 @@ static PyObject* DenseIndex_load_vram_buffer(PyTypeObject* type, PyObject* const
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity) != 0 ||
         checkpoint_view(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -3021,8 +3044,11 @@ static PyObject* DenseIndex_load_vram_buffer(PyTypeObject* type, PyObject* const
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
         .values_per_key = values_per_key,
+        .connectivity = connectivity,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -3037,35 +3063,56 @@ release:
     return result;
 }
 
-static char const doc_DenseIndex_view_ram[] =                                                //
-    "view_ram(path, /) -> DenseIndex\n"                                                      //
-    "\n"                                                                                     //
-    "Serves a checkpoint in place through a memory mapping, as a read-only index: opening\n" //
-    "costs the headers alone, and a traversal pays only for the pages it touches. Every\n"   //
-    "mutating verb raises `ReadOnlyError`, and the files must stay unmodified until the\n"   //
-    "index is gone.\n"                                                                       //
-    "Calls `usearch_dense_view_ram`.\n"                                                      //
-    "\n"                                                                                     //
-    "Args:\n"                                                                                //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.";
+static char const doc_DenseIndex_view_ram[] =                                                     //
+    "``view_ram(path, /, *, cpu_class_ceiling=None) -> DenseIndex``\n"                            //
+    "\n"                                                                                          //
+    "Serves a checkpoint in place through a memory mapping, as a read-only index: opening\n"      //
+    "costs the headers alone, and a traversal pays only for the pages it touches. Every\n"        //
+    "mutating verb raises `ReadOnlyError`, and the files must stay unmodified until the\n"        //
+    "index is gone.\n"                                                                            //
+    "Calls `usearch_dense_view_ram`.\n"                                                           //
+    "\n"                                                                                          //
+    "Args:\n"                                                                                     //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                   //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
 
-static PyObject* DenseIndex_view_ram(PyTypeObject* type, PyObject* path_object) {
+static PyObject* DenseIndex_view_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
+                                     PyObject* args_names_tuple) {
+    PyObject *path_object, *cpu_class_ceiling_object, *decoded = NULL, *result = NULL;
+    usearch_py_argument_t const arguments[] = {
+        {"path", &path_object},
+        {"cpu_class_ceiling", &cpu_class_ceiling_object},
+    };
     usearch_bytes_view_t path;
-    PyObject* decoded = NULL;
-    if (usearch_py_path_from_object(path_object, &path, &decoded) != 0) return NULL;
+    int cpu_class_ceiling = 0;
+    if (usearch_py_arguments_parse("view_ram", args, positional_args_count, args_names_tuple, 1, 1, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_path_from_object(path_object, &path, &decoded) != 0)
+        goto release;
+
     usearch_dense_index_t handle = NULL;
     usearch_outcome_t outcome = {0};
-    usearch_dense_view_ram_t arguments = {.index = &handle, .outcome = &outcome, .path = path};
+    usearch_dense_view_ram_t view_arguments = {
+        .index = &handle,
+        .outcome = &outcome,
+        .path = path,
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+    };
     Py_BEGIN_ALLOW_THREADS;
-    usearch_dense_view_ram(&arguments);
+    usearch_dense_view_ram(&view_arguments);
     Py_END_ALLOW_THREADS;
-    Py_DECREF(decoded);
-    return index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome);
+
+release:
+    Py_XDECREF(decoded);
+    return result;
 }
 
 static char const doc_DenseIndex_view_nvme[] =                                                    //
     "``view_nvme(path, /, *, paths=None, executor=None, cpu_class_ceiling=None,\n"                //
-    "key_table_domains=None) -> DenseIndex``\n"                                                   //
+    "key_table_limit=0) -> DenseIndex``\n"                                                        //
     "\n"                                                                                          //
     "Serves a checkpoint in place from NVMe drives as a read-only index. External-memory\n"       //
     "graphs are never modified in place, so bigger ones come from merging shards built in\n"      //
@@ -3081,36 +3128,34 @@ static char const doc_DenseIndex_view_nvme[] =                                  
     "    None reads them on the calling thread.\n"                                                //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
     "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
-    "  key_table_domains (Sequence[int], optional): NUMA node IDs of a key table held in\n"       //
-    "    RAM, which `count`, `get`, `sample`, `maxsim` and hinted searches read; an empty\n"      //
-    "    sequence derives them, and None holds none.";
+    "  key_table_limit (int, optional): Bytes of a key table held in RAM on the executor's\n"     //
+    "    memory domain, which `count`, `get`, `sample`, `maxsim` and hinted searches read;\n"     //
+    "    0 holds none, so those raise `UnsupportedError`.";
 
 static PyObject* DenseIndex_view_nvme(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                       PyObject* args_names_tuple) {
-    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *key_table_object,
+    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *key_table_limit_object,
         *decoded = NULL;
     usearch_py_argument_t const arguments[] = {
         {"path", &path_object},
         {"paths", &paths_object},
         {"executor", &executor_object},
         {"cpu_class_ceiling", &cpu_class_ceiling_object},
-        {"key_table_domains", &key_table_object},
+        {"key_table_limit", &key_table_limit_object},
     };
     usearch_bytes_view_t path;
     usearch_py_paths_t paths = {0};
     usearch_executor_t executor = NULL;
     int cpu_class_ceiling = 0;
-    int32_t* key_table_domains = NULL;
-    size_t key_table_domains_count = 0;
+    size_t key_table_limit = 0;
     PyObject* result = NULL;
     if (usearch_py_arguments_parse("view_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
         ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_paths_from_object(paths_object, &paths) != 0 ||
-        usearch_py_ordinals_from_object(key_table_object, "key_table_domains", &key_table_domains,
-                                        &key_table_domains_count) != 0)
+        usearch_py_paths_from_object(paths_object, &paths) != 0)
         goto release;
 
     usearch_dense_index_t handle = NULL;
@@ -3120,18 +3165,16 @@ static PyObject* DenseIndex_view_nvme(PyTypeObject* type, PyObject* const* args,
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .nvme = {paths.views, paths.count, (usearch_cpu_class_t)cpu_class_ceiling},
+        .nvme = {paths.views, paths.count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .key_table_limit = key_table_limit,
     };
-    usearch_ram_options_t const key_table = {key_table_domains, key_table_domains_count, 0,
-                                             (usearch_cpu_class_t)cpu_class_ceiling};
-    if (key_table_object && key_table_object != Py_None) view_arguments.ram = &key_table;
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_view_nvme(&view_arguments);
     Py_END_ALLOW_THREADS;
     result = index_adopt(type, handle, &outcome);
 
 release:
-    PyMem_Free(key_table_domains);
     usearch_py_paths_release(&paths);
     Py_XDECREF(decoded);
     return result;
@@ -3139,7 +3182,7 @@ release:
 
 static char const doc_DenseIndex_load_nvme[] =                                                    //
     "``load_nvme(path, /, *, paths=None, executor=None, cpu_class_ceiling=None,\n"                //
-    "key_table_domains=None) -> DenseIndex``\n"                                                   //
+    "key_table_limit=0) -> DenseIndex``\n"                                                        //
     "\n"                                                                                          //
     "Opens a checkpoint's manifest from NVMe drives as a writable index: it answers every\n"      //
     "read a view answers, and `refine` rewrites its parts one at a time, replacing the\n"         //
@@ -3155,35 +3198,33 @@ static char const doc_DenseIndex_load_nvme[] =                                  
     "    None reads them on the calling thread.\n"                                                //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
     "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
-    "  key_table_domains (Sequence[int], optional): NUMA node IDs of a key table held in\n"       //
-    "    RAM, as `view_nvme` takes them.";
+    "  key_table_limit (int, optional): Bytes of a key table held in RAM, as `view_nvme`\n"       //
+    "    takes them.";
 
 static PyObject* DenseIndex_load_nvme(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                       PyObject* args_names_tuple) {
-    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *key_table_object,
+    PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *key_table_limit_object,
         *decoded = NULL;
     usearch_py_argument_t const arguments[] = {
         {"path", &path_object},
         {"paths", &paths_object},
         {"executor", &executor_object},
         {"cpu_class_ceiling", &cpu_class_ceiling_object},
-        {"key_table_domains", &key_table_object},
+        {"key_table_limit", &key_table_limit_object},
     };
     usearch_bytes_view_t path;
     usearch_py_paths_t paths = {0};
     usearch_executor_t executor = NULL;
     int cpu_class_ceiling = 0;
-    int32_t* key_table_domains = NULL;
-    size_t key_table_domains_count = 0;
+    size_t key_table_limit = 0;
     PyObject* result = NULL;
     if (usearch_py_arguments_parse("load_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
         ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
-        usearch_py_paths_from_object(paths_object, &paths) != 0 ||
-        usearch_py_ordinals_from_object(key_table_object, "key_table_domains", &key_table_domains,
-                                        &key_table_domains_count) != 0)
+        usearch_py_paths_from_object(paths_object, &paths) != 0)
         goto release;
 
     usearch_dense_index_t handle = NULL;
@@ -3193,18 +3234,16 @@ static PyObject* DenseIndex_load_nvme(PyTypeObject* type, PyObject* const* args,
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .nvme = {paths.views, paths.count, (usearch_cpu_class_t)cpu_class_ceiling},
+        .nvme = {paths.views, paths.count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .key_table_limit = key_table_limit,
     };
-    usearch_ram_options_t const key_table = {key_table_domains, key_table_domains_count, 0,
-                                             (usearch_cpu_class_t)cpu_class_ceiling};
-    if (key_table_object && key_table_object != Py_None) load_arguments.ram = &key_table;
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_load_nvme(&load_arguments);
     Py_END_ALLOW_THREADS;
     result = index_adopt(type, handle, &outcome);
 
 release:
-    PyMem_Free(key_table_domains);
     usearch_py_paths_release(&paths);
     Py_XDECREF(decoded);
     return result;
@@ -3310,7 +3349,7 @@ static PyMethodDef DenseIndex_methods[] = {
     {"load_vram", (PyCFunction)DenseIndex_load_vram, usearch_py_method_flags_k | METH_CLASS, doc_DenseIndex_load_vram},
     {"load_vram_buffer", (PyCFunction)DenseIndex_load_vram_buffer, usearch_py_method_flags_k | METH_CLASS,
      doc_DenseIndex_load_vram_buffer},
-    {"view_ram", (PyCFunction)DenseIndex_view_ram, METH_O | METH_CLASS, doc_DenseIndex_view_ram},
+    {"view_ram", (PyCFunction)DenseIndex_view_ram, usearch_py_method_flags_k | METH_CLASS, doc_DenseIndex_view_ram},
     {"view_nvme", (PyCFunction)DenseIndex_view_nvme, usearch_py_method_flags_k | METH_CLASS, doc_DenseIndex_view_nvme},
     {"load_nvme", (PyCFunction)DenseIndex_load_nvme, usearch_py_method_flags_k | METH_CLASS, doc_DenseIndex_load_nvme},
     {"metadata_read", (PyCFunction)DenseIndex_metadata_read, usearch_py_method_flags_k | METH_STATIC,
@@ -3343,6 +3382,7 @@ static PyMethodDef DenseIndex_methods[] = {
 };
 
 static PyMethodDef DenseIndex_on_methods[] = {
+    {"cursor", (PyCFunction)DenseIndex_cursor, usearch_py_method_flags_k, doc_DenseIndex_cursor},
     {"search_stream", (PyCFunction)DenseIndex_search_stream, usearch_py_method_flags_k, doc_DenseIndex_search_stream},
     {"describe", (PyCFunction)DenseIndex_describe, METH_NOARGS, doc_DenseIndex_describe},
     {"reserve", (PyCFunction)DenseIndex_reserve, METH_O, doc_DenseIndex_reserve},

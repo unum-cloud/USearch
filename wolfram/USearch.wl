@@ -45,7 +45,7 @@ DenseLoadVram::usage = "DenseLoadVram[path] copies a checkpoint, a manifest or a
 DenseLoadRamBuffer::usage = "DenseLoadRamBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable index in host memory, taking the options of DenseLoadRam."
 DenseLoadVramBuffer::usage = "DenseLoadVramBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable index in device memory, taking the options of DenseLoadVram."
 DenseViewRam::usage = "DenseViewRam[path] serves a checkpoint in place through a memory mapping, as a read-only index."
-DenseViewNvme::usage = "DenseViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only index, which every later call reads through its executor. \"Executor\" runs the call, None meaning the calling thread, \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points; and \"KeyTableDomains\" lists the NUMA nodes of a key table held in RAM, which DenseCount, DenseGet, DenseMaxsim and hinted searches read, {} deriving them and None holding none."
+DenseViewNvme::usage = "DenseViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only index, which every later call reads through its executor. \"Executor\" runs the call, None meaning the calling thread, \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points; and \"KeyTableLimit\" bounds the bytes of a key table held on the executor's memory domain, which DenseCount, DenseGet, DenseMaxsim and hinted searches read, 0 holding none."
 DenseLoadNvme::usage = "DenseLoadNvme[path] opens a checkpoint's manifest from NVMe drives as a writable index: it answers every read a view answers, and DenseRefine and DenseReshard rewrite its parts one at a time. It takes the options of DenseViewNvme, with \"Paths\" naming none, and a lone monolith fails as \"unsupported\"."
 DenseMetadataRead::usage = "DenseMetadataRead[path] reads a checkpoint's geometry and metric without loading it. \"Executor\" runs the call, None meaning the calling thread."
 DenseMetadataReadBuffer::usage = "DenseMetadataReadBuffer[monolith] reads the geometry and metric of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of DenseMetadataRead."
@@ -76,7 +76,7 @@ SequenceLoadVram::usage = "SequenceLoadVram[path] copies a checkpoint into a new
 SequenceLoadRamBuffer::usage = "SequenceLoadRamBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable sequence index in host memory, taking the options of SequenceLoadRam."
 SequenceLoadVramBuffer::usage = "SequenceLoadVramBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable sequence index in device memory, taking the options of SequenceLoadVram."
 SequenceViewRam::usage = "SequenceViewRam[path] serves a checkpoint in place through a memory mapping, as a read-only sequence index."
-SequenceViewNvme::usage = "SequenceViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only sequence index. \"Executor\" runs the call, None meaning the calling thread; \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points."
+SequenceViewNvme::usage = "SequenceViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only sequence index. \"Executor\" runs the call, None meaning the calling thread; \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points; \"SketchBytes\" sketches each fetched sequence anew, 0 keeping the checkpoint's; and \"KeyTableLimit\" bounds the bytes of a key table held on the executor's memory domain, which SequenceCount and SequenceGet read, 0 holding none."
 SequenceMetadataRead::usage = "SequenceMetadataRead[path] reads a checkpoint's frozen \"Metric\", \"Connectivity\", \"Classes\", the classes its costs folded bytes into, 0 for a containment, and \"SketchBytes\", the bytes of the sketch in front of each stored sequence, without loading it. \"Executor\" runs the call, None meaning the calling thread."
 SequenceMetadataReadBuffer::usage = "SequenceMetadataReadBuffer[monolith] reads the frozen metric, connectivity and classes of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of SequenceMetadataRead."
 SequenceReserve::usage = "SequenceReserve[receiver, entries, payloadBytes] grows the index ahead of incoming sequences to entries in total, the current ones included, holding payloadBytes bytes in all, 0 by default."
@@ -101,7 +101,7 @@ ShapesLoadVram::usage = "ShapesLoadVram[path] copies a checkpoint into a new, mu
 ShapesLoadRamBuffer::usage = "ShapesLoadRamBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable shapes index in host memory, taking the options of ShapesLoadRam."
 ShapesLoadVramBuffer::usage = "ShapesLoadVramBuffer[monolith] copies a checkpoint held in a ByteArray or a byte NumericArray into a new, mutable shapes index in device memory, taking the options of ShapesLoadVram."
 ShapesViewRam::usage = "ShapesViewRam[path] serves a checkpoint in place through a memory mapping, as a read-only shapes index."
-ShapesViewNvme::usage = "ShapesViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only shapes index. \"Executor\" runs the call, None meaning the calling thread, and \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points."
+ShapesViewNvme::usage = "ShapesViewNvme[path] serves a checkpoint in place from NVMe drives as a read-only shapes index. \"Executor\" runs the call, None meaning the calling thread, \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points, and \"KeyTableLimit\" bounds the bytes of a key table held on the executor's memory domain, which ShapesCount and ShapesGet read, 0 holding none."
 ShapesMetadataRead::usage = "ShapesMetadataRead[path] reads a checkpoint's frozen \"Metric\", \"Quantization\", \"Points\" and \"Connectivity\" without loading it. \"Executor\" runs the call, None meaning the calling thread."
 ShapesMetadataReadBuffer::usage = "ShapesMetadataReadBuffer[monolith] reads the frozen geometry of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of ShapesMetadataRead."
 ShapesReserve::usage = "ShapesReserve[receiver, entries, points] grows the index ahead of incoming shapes to entries in total, the current ones included, holding points points in all, 0 by default."
@@ -176,9 +176,10 @@ pointsTape = Sequence[{Real, 2, "Shared"}, {Integer, 1, "Shared"}];
 observed = Sequence[{Real, 2, "Constant"}, {Integer, 2, "Constant"}];
 reshardLists = Sequence["DataStore", "DataStore", Integer, Integer, Integer, Integer];
 
-executorForRam = verb["ExecutorForRam", {Integer, "DataStore", Integer}];
+executorForRam = verb["ExecutorForRam", {Integer, "DataStore", Integer, Integer}];
 executorForVram = verb["ExecutorForVram", {Integer, "DataStore", "DataStore", Integer}];
-executorForNvme = verb["ExecutorForNvme", {Integer, "DataStore", Integer, "UTF8String", "UTF8String"}];
+executorForNvme =
+    verb["ExecutorForNvme", {Integer, "DataStore", Integer, "UTF8String", "UTF8String", "DataStore", Integer}];
 executorDrain = verb["ExecutorDrain", {Integer, "UTF8String"}];
 arenaInit = verb["ArenaInit", {Integer, Integer}];
 arenaDescribe = verb["ArenaDescribe", {Integer}];
@@ -186,17 +187,19 @@ deferredStatus = LibraryFunctionLoad[$library, "DeferredStatus", {Integer}, "UTF
 deferredWait = verb["DeferredWait", {Integer}];
 planProgress = verb["PlanProgress", {Integer}];
 
-denseInitRam = verb["DenseInitRam", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore"}];
-denseInitVram = verb["DenseInitVram", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore"}];
-denseLoadRam = verb["DenseLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer}];
-denseLoadVram = verb["DenseLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer}];
+denseInitRam =
+    verb["DenseInitRam", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore", Integer}];
+denseInitVram =
+    verb["DenseInitVram", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore", Integer}];
+denseLoadRam = verb["DenseLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
+denseLoadVram = verb["DenseLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
 denseLoadRamBuffer =
-    verb["DenseLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["DenseLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 denseLoadVramBuffer =
-    verb["DenseLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["DenseLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 denseViewRam = verb["DenseViewRam", {Integer, "UTF8String"}];
-denseViewNvme = verb["DenseViewNvme", {Integer, Integer, "UTF8String", "DataStore", "Boolean", "DataStore"}];
-denseLoadNvme = verb["DenseLoadNvme", {Integer, Integer, "UTF8String", "DataStore", "Boolean", "DataStore"}];
+denseViewNvme = verb["DenseViewNvme", {Integer, Integer, "UTF8String", "DataStore", Integer}];
+denseLoadNvme = verb["DenseLoadNvme", {Integer, Integer, "UTF8String", "DataStore", Integer}];
 denseMetadataRead = verb["DenseMetadataRead", {Integer, "UTF8String"}];
 denseMetadataReadBuffer = verb["DenseMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 denseReserve = receiving["DenseReserve", {Integer}];
@@ -219,16 +222,20 @@ denseMultiply = receivingRows["DenseMultiply", {}, {Integer, Integer, Integer}];
 denseValues = receivingRows["DenseValues", {passed}, {}];
 denseAttend = receivingRows["DenseAttend", {}, {passed, passed, "UTF8String", Integer, Integer, Integer, Integer, Real}];
 
-sequenceInitRam = verb["SequenceInitRam", {Integer, "UTF8String", costs, Integer, Integer, Integer, "DataStore"}];
-sequenceInitVram = verb["SequenceInitVram", {Integer, "UTF8String", costs, Integer, Integer, Integer, "DataStore"}];
-sequenceLoadRam = verb["SequenceLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer}];
-sequenceLoadVram = verb["SequenceLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer}];
-sequenceLoadRamBuffer =
-    verb["SequenceLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
-sequenceLoadVramBuffer =
-    verb["SequenceLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+sequenceInitRam =
+    verb["SequenceInitRam", {Integer, "UTF8String", costs, Integer, Integer, Integer, "DataStore", Integer}];
+sequenceInitVram =
+    verb["SequenceInitVram", {Integer, "UTF8String", costs, Integer, Integer, Integer, "DataStore", Integer}];
+sequenceLoadRam =
+    verb["SequenceLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer, Integer}];
+sequenceLoadVram =
+    verb["SequenceLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer, Integer}];
+sequenceLoadRamBuffer = verb["SequenceLoadRamBuffer",
+    {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer, Integer}];
+sequenceLoadVramBuffer = verb["SequenceLoadVramBuffer",
+    {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer, Integer}];
 sequenceViewRam = verb["SequenceViewRam", {Integer, "UTF8String"}];
-sequenceViewNvme = verb["SequenceViewNvme", {Integer, Integer, "UTF8String", "DataStore"}];
+sequenceViewNvme = verb["SequenceViewNvme", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer}];
 sequenceMetadataRead = verb["SequenceMetadataRead", {Integer, "UTF8String"}];
 sequenceMetadataReadBuffer = verb["SequenceMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 sequenceReserve = receiving["SequenceReserve", {Integer, Integer}];
@@ -246,16 +253,16 @@ sequenceSave = receiving["SequenceSave", {"UTF8String"}];
 sequenceSaveBuffer = receiving["SequenceSaveBuffer", {Integer}];
 sequenceDescribe = receiving["SequenceDescribe", {}];
 
-shapesInitRam = verb["ShapesInitRam", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore"}];
-shapesInitVram = verb["ShapesInitVram", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore"}];
-shapesLoadRam = verb["ShapesLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer}];
-shapesLoadVram = verb["ShapesLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer}];
+shapesInitRam = verb["ShapesInitRam", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore", Integer}];
+shapesInitVram = verb["ShapesInitVram", {Integer, "UTF8String", "UTF8String", Integer, Integer, Integer, "DataStore", Integer}];
+shapesLoadRam = verb["ShapesLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
+shapesLoadVram = verb["ShapesLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
 shapesLoadRamBuffer =
-    verb["ShapesLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["ShapesLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 shapesLoadVramBuffer =
-    verb["ShapesLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["ShapesLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 shapesViewRam = verb["ShapesViewRam", {Integer, "UTF8String"}];
-shapesViewNvme = verb["ShapesViewNvme", {Integer, Integer, "UTF8String", "DataStore"}];
+shapesViewNvme = verb["ShapesViewNvme", {Integer, Integer, "UTF8String", "DataStore", Integer}];
 shapesMetadataRead = verb["ShapesMetadataRead", {Integer, "UTF8String"}];
 shapesMetadataReadBuffer = verb["ShapesMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 shapesReserve = receiving["ShapesReserve", {Integer, Integer}];
@@ -273,16 +280,16 @@ shapesSave = receiving["ShapesSave", {"UTF8String"}];
 shapesSaveBuffer = receiving["ShapesSaveBuffer", {Integer}];
 shapesDescribe = receiving["ShapesDescribe", {}];
 
-geospatialInitRam = verb["GeospatialInitRam", {Integer, Integer, Integer, "DataStore"}];
-geospatialInitVram = verb["GeospatialInitVram", {Integer, Integer, Integer, "DataStore"}];
-geospatialLoadRam = verb["GeospatialLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer}];
-geospatialLoadVram = verb["GeospatialLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer}];
+geospatialInitRam = verb["GeospatialInitRam", {Integer, Integer, Integer, "DataStore", Integer}];
+geospatialInitVram = verb["GeospatialInitVram", {Integer, Integer, Integer, "DataStore", Integer}];
+geospatialLoadRam = verb["GeospatialLoadRam", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
+geospatialLoadVram = verb["GeospatialLoadVram", {Integer, Integer, "UTF8String", "DataStore", Integer, Integer, Integer}];
 geospatialLoadRamBuffer =
-    verb["GeospatialLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["GeospatialLoadRamBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 geospatialLoadVramBuffer =
-    verb["GeospatialLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer}];
+    verb["GeospatialLoadVramBuffer", {Integer, Integer, LibraryDataType[NumericArray], "DataStore", Integer, Integer, Integer}];
 geospatialViewRam = verb["GeospatialViewRam", {Integer, "UTF8String"}];
-geospatialViewNvme = verb["GeospatialViewNvme", {Integer, Integer, "UTF8String", "DataStore"}];
+geospatialViewNvme = verb["GeospatialViewNvme", {Integer, Integer, "UTF8String", "DataStore", Integer}];
 geospatialMetadataRead = verb["GeospatialMetadataRead", {Integer, "UTF8String"}];
 geospatialMetadataReadBuffer = verb["GeospatialMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 geospatialReserve = receiving["GeospatialReserve", {Integer}];
@@ -410,53 +417,59 @@ DeferredWait[deferred_DeferredCall] := call[deferredWait, {deferred}]
 PlanInit[] := CreateManagedLibraryExpression["Plan", Plan]
 PlanProgress[plan_Plan] := call[planProgress, {plan}]
 
-Options[ExecutorForRam] = {"MemoryDomains" -> {}, "Threads" -> 0};
+Options[ExecutorForRam] = {"MemoryDomains" -> {}, "Threads" -> 0, "ScratchLimit" -> 0};
 ExecutorForRam[OptionsPattern[]] := construct[Executor, executorForRam,
-    {store[OptionValue["MemoryDomains"]], OptionValue["Threads"]}]
+    {store[OptionValue["MemoryDomains"]], OptionValue["Threads"], OptionValue["ScratchLimit"]}]
 Options[ExecutorForVram] = {"Devices" -> {}, "Streams" -> {}, "ScratchLimit" -> 0};
 ExecutorForVram[OptionsPattern[]] := construct[Executor, executorForVram,
     {store[OptionValue["Devices"]], store[OptionValue["Streams"]], OptionValue["ScratchLimit"]}]
-Options[ExecutorForNvme] = {"Paths" -> {}, "Threads" -> 0, "CPUClassCeiling" -> None, "NVMeClass" -> None};
+Options[ExecutorForNvme] = {"Paths" -> {}, "Threads" -> 0, "CPUClassCeiling" -> None, "NVMeClass" -> None,
+    "MemoryDomains" -> {}, "ScratchLimit" -> 0};
 ExecutorForNvme[OptionsPattern[]] := construct[Executor, executorForNvme,
     {store[OptionValue["Paths"]], OptionValue["Threads"],
-        Replace[OptionValue["CPUClassCeiling"], None -> ""], Replace[OptionValue["NVMeClass"], None -> ""]}]
+        Replace[OptionValue["CPUClassCeiling"], None -> ""], Replace[OptionValue["NVMeClass"], None -> ""],
+        store[OptionValue["MemoryDomains"]], OptionValue["ScratchLimit"]}]
 ExecutorDrain[executor_Executor, mood_String : "parked"] := call[executorDrain, {executor, mood}]
 Options[ArenaInit] = {"Executor" -> None};
 ArenaInit[OptionsPattern[]] := construct[Arena, arenaInit, {OptionValue["Executor"]}]
 ArenaDescribe[arena_Arena] := Replace[call[arenaDescribe, {arena}],
     description_Association :> Join[description, Replace[description[[{"Device", "VendorOrdinal"}]], -1 -> None, {1}]]]
 
-Options[DenseInitRam] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}};
+Options[DenseInitRam] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}, "ShardCapacity" -> 0};
 DenseInitRam[metric_String : "angular", quantization_String : "bf16", dimensions_Integer, OptionsPattern[]] :=
     construct[DenseIndex, denseInitRam, {metric, quantization, dimensions, OptionValue["Connectivity"],
-        OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]]}]
-Options[DenseInitVram] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}};
+        OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]], OptionValue["ShardCapacity"]}]
+Options[DenseInitVram] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}, "ShardCapacity" -> 0};
 DenseInitVram[metric_String : "angular", quantization_String : "bf16", dimensions_Integer, OptionsPattern[]] :=
     construct[DenseIndex, denseInitVram, {metric, quantization, dimensions, OptionValue["Connectivity"],
-        OptionValue["ValuesPerKey"], store[OptionValue["Devices"]]}]
-Options[DenseLoadRam] = {"Executor" -> None, "MemoryDomains" -> {}, "ValuesPerKey" -> 0};
+        OptionValue["ValuesPerKey"], store[OptionValue["Devices"]], OptionValue["ShardCapacity"]}]
+Options[DenseLoadRam] = {"Executor" -> None, "MemoryDomains" -> {}, "ValuesPerKey" -> 0, "ShardCapacity" -> 0,
+    "Connectivity" -> 0};
 DenseLoadRam[path_String, OptionsPattern[]] := construct[DenseIndex, denseLoadRam,
-    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
-Options[DenseLoadVram] = {"Executor" -> None, "Devices" -> {}, "ValuesPerKey" -> 0};
+    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
+Options[DenseLoadVram] = {"Executor" -> None, "Devices" -> {}, "ValuesPerKey" -> 0, "ShardCapacity" -> 0,
+    "Connectivity" -> 0};
 DenseLoadVram[path_String, OptionsPattern[]] := construct[DenseIndex, denseLoadVram,
-    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
 Options[DenseLoadRamBuffer] = Options[DenseLoadRam];
 DenseLoadRamBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[DenseIndex, denseLoadRamBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 Options[DenseLoadVramBuffer] = Options[DenseLoadVram];
 DenseLoadVramBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[DenseIndex, denseLoadVramBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 DenseViewRam[path_String] := construct[DenseIndex, denseViewRam, {path}]
-Options[DenseViewNvme] = {"Executor" -> None, "Paths" -> {}, "KeyTableDomains" -> None};
+Options[DenseViewNvme] = {"Executor" -> None, "Paths" -> {}, "KeyTableLimit" -> 0};
 DenseViewNvme[path_String, OptionsPattern[]] := construct[DenseIndex, denseViewNvme,
-    {OptionValue["Executor"], path, store[OptionValue["Paths"]], ListQ[OptionValue["KeyTableDomains"]],
-        store[Replace[OptionValue["KeyTableDomains"], None -> {}]]}]
+    {OptionValue["Executor"], path, store[OptionValue["Paths"]], OptionValue["KeyTableLimit"]}]
 Options[DenseLoadNvme] = Options[DenseViewNvme];
 DenseLoadNvme[path_String, OptionsPattern[]] := construct[DenseIndex, denseLoadNvme,
-    {OptionValue["Executor"], path, store[OptionValue["Paths"]], ListQ[OptionValue["KeyTableDomains"]],
-        store[Replace[OptionValue["KeyTableDomains"], None -> {}]]}]
+    {OptionValue["Executor"], path, store[OptionValue["Paths"]], OptionValue["KeyTableLimit"]}]
 Options[DenseMetadataRead] = {"Executor" -> None};
 DenseMetadataRead[path_String, OptionsPattern[]] := call[denseMetadataRead, {OptionValue["Executor"], path}]
 Options[DenseMetadataReadBuffer] = {"Executor" -> None};
@@ -531,36 +544,43 @@ DenseAttend[receiver : dense, queries : ({__List} | _NumericArray), DenseValues[
             OptionValue["HeadCount"], OptionValue["ExpansionFactor"], N[OptionValue["ScoreScale"]]}]
 
 Options[SequenceInitRam] = {"Similarities" -> None, "Gap" -> 0, "Connectivity" -> 0,
-    "SketchBytes" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}};
+    "SketchBytes" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}, "ShardCapacity" -> 0};
 SequenceInitRam[metric_String : "utf8-containment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitRam,
     {metric, costsOf[OptionValue["Similarities"], OptionValue["Gap"]],
         OptionValue["Connectivity"], OptionValue["SketchBytes"], OptionValue["ValuesPerKey"],
-        store[OptionValue["MemoryDomains"]]}]
+        store[OptionValue["MemoryDomains"]], OptionValue["ShardCapacity"]}]
 Options[SequenceInitVram] = {"Similarities" -> None, "Gap" -> 0, "Connectivity" -> 0,
-    "SketchBytes" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}};
+    "SketchBytes" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}, "ShardCapacity" -> 0};
 SequenceInitVram[metric_String : "utf8-containment", OptionsPattern[]] := construct[SequenceIndex, sequenceInitVram,
     {metric, costsOf[OptionValue["Similarities"], OptionValue["Gap"]],
         OptionValue["Connectivity"], OptionValue["SketchBytes"], OptionValue["ValuesPerKey"],
-        store[OptionValue["Devices"]]}]
-Options[SequenceLoadRam] = {"Executor" -> None, "MemoryDomains" -> {}, "ValuesPerKey" -> 0};
+        store[OptionValue["Devices"]], OptionValue["ShardCapacity"]}]
+Options[SequenceLoadRam] = {"Executor" -> None, "MemoryDomains" -> {}, "ValuesPerKey" -> 0, "ShardCapacity" -> 0,
+    "Connectivity" -> 0, "SketchBytes" -> 0};
 SequenceLoadRam[path_String, OptionsPattern[]] := construct[SequenceIndex, sequenceLoadRam,
-    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
-Options[SequenceLoadVram] = {"Executor" -> None, "Devices" -> {}, "ValuesPerKey" -> 0};
+    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"], OptionValue["SketchBytes"]}]
+Options[SequenceLoadVram] = {"Executor" -> None, "Devices" -> {}, "ValuesPerKey" -> 0, "ShardCapacity" -> 0,
+    "Connectivity" -> 0, "SketchBytes" -> 0};
 SequenceLoadVram[path_String, OptionsPattern[]] := construct[SequenceIndex, sequenceLoadVram,
-    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"], OptionValue["SketchBytes"]}]
 Options[SequenceLoadRamBuffer] = Options[SequenceLoadRam];
 SequenceLoadRamBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[SequenceIndex, sequenceLoadRamBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"], OptionValue["SketchBytes"]}]
 Options[SequenceLoadVramBuffer] = Options[SequenceLoadVram];
 SequenceLoadVramBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[SequenceIndex, sequenceLoadVramBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"], OptionValue["SketchBytes"]}]
 Options[SequenceViewRam] = {};
 SequenceViewRam[path_String, OptionsPattern[]] := construct[SequenceIndex, sequenceViewRam, {path}]
-Options[SequenceViewNvme] = {"Executor" -> None, "Paths" -> {}};
+Options[SequenceViewNvme] = {"Executor" -> None, "Paths" -> {}, "SketchBytes" -> 0, "KeyTableLimit" -> 0};
 SequenceViewNvme[path_String, OptionsPattern[]] := construct[SequenceIndex, sequenceViewNvme,
-    {OptionValue["Executor"], path, store[OptionValue["Paths"]]}]
+    {OptionValue["Executor"], path, store[OptionValue["Paths"]], OptionValue["SketchBytes"],
+        OptionValue["KeyTableLimit"]}]
 Options[SequenceMetadataRead] = {"Executor" -> None};
 SequenceMetadataRead[path_String, OptionsPattern[]] := call[sequenceMetadataRead, {OptionValue["Executor"], path}]
 Options[SequenceMetadataReadBuffer] = {"Executor" -> None};
@@ -595,32 +615,38 @@ SequenceSave[receiver : sequence, path_String] := submit[receiver, sequenceSave,
 SequenceSaveBuffer[receiver : sequence, arena_Arena] := submit[receiver, sequenceSaveBuffer, {arena}]
 SequenceDescribe[receiver : sequence] := submit[receiver, sequenceDescribe, {}]
 
-Options[ShapesInitRam] = {"Points" -> 0, "Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}};
+Options[ShapesInitRam] = {"Points" -> 0, "Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {},
+    "ShardCapacity" -> 0};
 ShapesInitRam[metric_String : "chamfer", quantization_String : "f32", OptionsPattern[]] :=
     construct[ShapesIndex, shapesInitRam, {metric, quantization, OptionValue["Points"], OptionValue["Connectivity"],
-        OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]]}]
-Options[ShapesInitVram] = {"Points" -> 0, "Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}};
+        OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]], OptionValue["ShardCapacity"]}]
+Options[ShapesInitVram] = {"Points" -> 0, "Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {},
+    "ShardCapacity" -> 0};
 ShapesInitVram[metric_String : "chamfer", quantization_String : "f32", OptionsPattern[]] :=
     construct[ShapesIndex, shapesInitVram, {metric, quantization, OptionValue["Points"], OptionValue["Connectivity"],
-        OptionValue["ValuesPerKey"], store[OptionValue["Devices"]]}]
+        OptionValue["ValuesPerKey"], store[OptionValue["Devices"]], OptionValue["ShardCapacity"]}]
 Options[ShapesLoadRam] = Options[DenseLoadRam];
 ShapesLoadRam[path_String, OptionsPattern[]] := construct[ShapesIndex, shapesLoadRam,
-    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
 Options[ShapesLoadVram] = Options[DenseLoadVram];
 ShapesLoadVram[path_String, OptionsPattern[]] := construct[ShapesIndex, shapesLoadVram,
-    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
 Options[ShapesLoadRamBuffer] = Options[ShapesLoadRam];
 ShapesLoadRamBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[ShapesIndex, shapesLoadRamBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 Options[ShapesLoadVramBuffer] = Options[ShapesLoadVram];
 ShapesLoadVramBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[ShapesIndex, shapesLoadVramBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 ShapesViewRam[path_String] := construct[ShapesIndex, shapesViewRam, {path}]
-Options[ShapesViewNvme] = {"Executor" -> None, "Paths" -> {}};
+Options[ShapesViewNvme] = {"Executor" -> None, "Paths" -> {}, "KeyTableLimit" -> 0};
 ShapesViewNvme[path_String, OptionsPattern[]] := construct[ShapesIndex, shapesViewNvme,
-    {OptionValue["Executor"], path, store[OptionValue["Paths"]]}]
+    {OptionValue["Executor"], path, store[OptionValue["Paths"]], OptionValue["KeyTableLimit"]}]
 Options[ShapesMetadataRead] = {"Executor" -> None};
 ShapesMetadataRead[path_String, OptionsPattern[]] := call[shapesMetadataRead, {OptionValue["Executor"], path}]
 Options[ShapesMetadataReadBuffer] = {"Executor" -> None};
@@ -655,30 +681,36 @@ ShapesSave[receiver : shapes, path_String] := submit[receiver, shapesSave, {path
 ShapesSaveBuffer[receiver : shapes, arena_Arena] := submit[receiver, shapesSaveBuffer, {arena}]
 ShapesDescribe[receiver : shapes] := submit[receiver, shapesDescribe, {}]
 
-Options[GeospatialInitRam] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}};
+Options[GeospatialInitRam] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}, "ShardCapacity" -> 0};
 GeospatialInitRam[OptionsPattern[]] := construct[GeospatialIndex, geospatialInitRam,
-    {OptionValue["Connectivity"], OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]]}]
-Options[GeospatialInitVram] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}};
+    {OptionValue["Connectivity"], OptionValue["ValuesPerKey"], store[OptionValue["MemoryDomains"]],
+        OptionValue["ShardCapacity"]}]
+Options[GeospatialInitVram] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "Devices" -> {}, "ShardCapacity" -> 0};
 GeospatialInitVram[OptionsPattern[]] := construct[GeospatialIndex, geospatialInitVram,
-    {OptionValue["Connectivity"], OptionValue["ValuesPerKey"], store[OptionValue["Devices"]]}]
+    {OptionValue["Connectivity"], OptionValue["ValuesPerKey"], store[OptionValue["Devices"]],
+        OptionValue["ShardCapacity"]}]
 Options[GeospatialLoadRam] = Options[DenseLoadRam];
 GeospatialLoadRam[path_String, OptionsPattern[]] := construct[GeospatialIndex, geospatialLoadRam,
-    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
 Options[GeospatialLoadVram] = Options[DenseLoadVram];
 GeospatialLoadVram[path_String, OptionsPattern[]] := construct[GeospatialIndex, geospatialLoadVram,
-    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+    {OptionValue["Executor"], path, store[OptionValue["Devices"]], OptionValue["ValuesPerKey"],
+        OptionValue["ShardCapacity"], OptionValue["Connectivity"]}]
 Options[GeospatialLoadRamBuffer] = Options[GeospatialLoadRam];
 GeospatialLoadRamBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[GeospatialIndex, geospatialLoadRamBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["MemoryDomains"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 Options[GeospatialLoadVramBuffer] = Options[GeospatialLoadVram];
 GeospatialLoadVramBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] :=
     construct[GeospatialIndex, geospatialLoadVramBuffer, {OptionValue["Executor"], monolith[bytes],
-        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"]}]
+        store[OptionValue["Devices"]], OptionValue["ValuesPerKey"], OptionValue["ShardCapacity"],
+        OptionValue["Connectivity"]}]
 GeospatialViewRam[path_String] := construct[GeospatialIndex, geospatialViewRam, {path}]
 Options[GeospatialViewNvme] = Options[ShapesViewNvme];
 GeospatialViewNvme[path_String, OptionsPattern[]] := construct[GeospatialIndex, geospatialViewNvme,
-    {OptionValue["Executor"], path, store[OptionValue["Paths"]]}]
+    {OptionValue["Executor"], path, store[OptionValue["Paths"]], OptionValue["KeyTableLimit"]}]
 Options[GeospatialMetadataRead] = {"Executor" -> None};
 GeospatialMetadataRead[path_String, OptionsPattern[]] := call[geospatialMetadataRead, {OptionValue["Executor"], path}]
 Options[GeospatialMetadataReadBuffer] = {"Executor" -> None};

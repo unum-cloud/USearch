@@ -734,7 +734,7 @@ static napi_value usearch_js_executor_for_ram(napi_env env, napi_callback_info i
     if (!usearch_js_arguments(env, info, 1, &config) ||
         !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_ram.threads) ||
         !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
-                                         &for_ram.ram.cpu_class_ceiling) ||
+                                         &for_ram.cpu_class_ceiling) ||
         !usearch_js_ordinals_from_value(env, usearch_js_property(env, config, "memoryDomains"), "memoryDomains",
                                         &ordinals, &for_ram.ram.memory_domains_count))
         return NULL;
@@ -755,7 +755,7 @@ static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info 
         !usearch_js_size_from_value(env, usearch_js_property(env, config, "scratchLimit"), "scratchLimit",
                                     &for_vram.scratch_limit) ||
         !usearch_js_gpu_class_from_value(env, usearch_js_property(env, config, "gpuClassCeiling"),
-                                         &for_vram.vram.gpu_class_ceiling) ||
+                                         &for_vram.gpu_class_ceiling) ||
         !usearch_js_ordinals_from_value(env, usearch_js_property(env, config, "devices"), "devices", &ordinals,
                                         &for_vram.vram.devices_count))
         return NULL;
@@ -810,23 +810,32 @@ static bool usearch_js_nvme_class_from_value(napi_env env, napi_value value, use
     return true;
 }
 
-/** <tt>forNvme({paths, threads, cpuClassCeiling, nvmeClass})</tt> → one submission ring per worker. */
+/** <tt>forNvme({paths, threads, cpuClassCeiling, nvmeClass, memoryDomains})</tt> → one submission ring per
+ *  worker. */
 static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info info) {
     napi_value config = NULL;
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_executor_t handle = NULL;
     usearch_executor_for_nvme_t for_nvme = {.executor = &handle, .outcome = &outcome};
     usearch_js_paths_arena_t paths = {NULL, 0};
+    int32_t* ordinals = NULL;
     if (!usearch_js_arguments(env, info, 1, &config) ||
         !usearch_js_size_from_value(env, usearch_js_property(env, config, "threads"), "threads", &for_nvme.threads) ||
         !usearch_js_cpu_class_from_value(env, usearch_js_property(env, config, "cpuClassCeiling"),
-                                         &for_nvme.nvme.cpu_class_ceiling) ||
+                                         &for_nvme.cpu_class_ceiling) ||
         !usearch_js_nvme_class_from_value(env, usearch_js_property(env, config, "nvmeClass"), &for_nvme.nvme_class) ||
-        !usearch_js_paths_from_value(env, usearch_js_property(env, config, "paths"), "paths", &paths))
+        !usearch_js_ordinals_from_value(env, usearch_js_property(env, config, "memoryDomains"), "memoryDomains",
+                                        &ordinals, &for_nvme.ram.memory_domains_count))
         return NULL;
-    for_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count, for_nvme.nvme.cpu_class_ceiling};
+    if (!usearch_js_paths_from_value(env, usearch_js_property(env, config, "paths"), "paths", &paths)) {
+        free(ordinals);
+        return NULL;
+    }
+    for_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count};
+    for_nvme.ram.memory_domains = ordinals;
     usearch_executor_for_nvme(&for_nvme);
     usearch_js_paths_release(&paths);
+    free(ordinals);
     return usearch_js_executor_adopt(env, &outcome, handle);
 }
 

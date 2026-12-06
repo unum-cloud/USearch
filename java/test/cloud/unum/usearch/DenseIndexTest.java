@@ -438,7 +438,7 @@ public class DenseIndexTest {
         try (Executor drives = Executor.forNvme(new String[0], null, 1, null)) {
             Status refused = assertThrows(
                             USearchException.class,
-                            () -> DenseIndex.loadNvme(monolith.getAbsolutePath(), drives, new String[0], null, null))
+                            () -> DenseIndex.loadNvme(monolith.getAbsolutePath(), drives, new String[0], null, 0))
                     .status();
             assertEquals(Status.UNSUPPORTED, refused);
         }
@@ -777,22 +777,24 @@ public class DenseIndexTest {
         assertEquals(
                 2, DenseIndex.metadataReadBuffer(MemorySegment.ofArray(slab)).dimensions());
 
-        try (DenseIndex reopened = DenseIndex.loadRam(checkpoint.getAbsolutePath(), POOL, new int[0], null, 0, null)) {
+        try (DenseIndex reopened =
+                DenseIndex.loadRam(checkpoint.getAbsolutePath(), POOL, new int[0], null, 0, 0, 0, null)) {
             assertEquals(2, reopened.describe().size());
             assertEquals(2, reopened.describe().metadata().dimensions());
         }
 
         // The monolith lives in the arena, so it outlives the index that wrote it.
         try (arena;
-                DenseIndex reopened = DenseIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], null, 0, null)) {
+                DenseIndex reopened =
+                        DenseIndex.loadRamBuffer(monolith.segment(), POOL, new int[0], null, 0, 0, 0, null)) {
             assertEquals(2, reopened.describe().size());
         }
 
         // An NVMe view resolves keys only through the key table it was opened with.
         String path = checkpoint.getAbsolutePath();
         try (Executor drives = Executor.forNvme(new String[0], null, 1, null);
-                DenseIndex keyed = DenseIndex.viewNvme(path, drives, new String[0], null, new int[0]);
-                DenseIndex keyless = DenseIndex.viewNvme(path, drives, new String[0], null, null)) {
+                DenseIndex keyed = DenseIndex.viewNvme(path, drives, new String[0], null, Long.MAX_VALUE);
+                DenseIndex keyless = DenseIndex.viewNvme(path, drives, new String[0], null, 0)) {
             assertEquals(1, keyed.on(drives).count(Key.of(10)));
             assertEquals(
                     Status.UNSUPPORTED,

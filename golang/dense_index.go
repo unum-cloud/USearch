@@ -133,6 +133,9 @@ type DenseOptions struct {
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded. Above one is
 	// what late interaction needs, a document being one key holding its token rows.
 	ValuesPerKey uint
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains or devices; zero derives it.
+	ShardCapacity uint
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
@@ -227,6 +230,9 @@ type DenseLoadRamConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
@@ -251,6 +257,11 @@ type DenseLoadVramConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as DenseLoadRamConfig takes it.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the shards placed and stops wherever it says to.
@@ -269,6 +280,9 @@ type DenseLoadRamBufferConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// domains; zero derives it.
+	ShardCapacity uint
 	// Connectivity bounds the neighbor IDs per node, at least the checkpoint's, whose wider rows keep
 	// the stored neighbors and leave the rest empty for a refine to fill; zero keeps the checkpoint's.
 	Connectivity uint
@@ -291,6 +305,11 @@ type DenseLoadVramBufferConfig struct {
 	// device loads; a ceiling no named device loads is refused as unsupported; the zero value means no
 	// ceiling.
 	GPUClassCeiling GPUClass
+	// ShardCapacity is the entries one shard holds before the index opens another on the same
+	// devices; zero derives it.
+	ShardCapacity uint
+	// Connectivity bounds the neighbor IDs per node, as DenseLoadRamConfig takes it.
+	Connectivity uint
 	// ValuesPerKey bounds how many entries may share one key; zero is unbounded.
 	ValuesPerKey uint
 	// Progress reports the bytes placed and stops wherever it says to.
@@ -310,9 +329,9 @@ type DenseViewNvmeConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
-	// KeyTableDomains are the memory domains of a key table held in RAM, which Count, Get, Sample,
-	// MaxSim and hinted searches read; nil holds none, and an empty non-nil slice derives them.
-	KeyTableDomains []int32
+	// KeyTableLimit is the bytes of a key table held on the executor's memory domain, which Count,
+	// Get, Sample, MaxSim and hinted searches read; zero holds none.
+	KeyTableLimit uint
 }
 
 // DenseLoadNvmeConfig carries the optional settings of DenseLoadNvme.
@@ -326,9 +345,9 @@ type DenseLoadNvmeConfig struct {
 	// CPUClassCeiling is the newest class dispatch may pick, intersected with what the machine runs,
 	// so a class the machine lacks narrows rather than refuses; the zero value means no ceiling.
 	CPUClassCeiling CPUClass
-	// KeyTableDomains are the memory domains of a key table held in RAM, which Count, Get, Sample,
-	// MaxSim and hinted searches read; nil holds none, and an empty non-nil slice derives them.
-	KeyTableDomains []int32
+	// KeyTableLimit is the bytes of a key table held on the executor's memory domain, which Count,
+	// Get, Sample, MaxSim and hinted searches read; zero holds none.
+	KeyTableLimit uint
 }
 
 // DenseMetadataReadConfig holds the optional settings of DenseMetadataRead.
@@ -736,14 +755,16 @@ func DenseInitRam(options DenseOptions, memoryDomains []int32) (*DenseIndex, err
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_init_ram_t](&call)
 	*arguments = C.usearch_dense_init_ram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		metric:         C.usearch_dense_metric_t(options.Metric),
-		quantization:   C.usearch_scalar_t(options.Quantization),
-		dimensions:     C.size_t(options.Dimensions),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		ram:            call.ram(memoryDomains, options.CPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		metric:            C.usearch_dense_metric_t(options.Metric),
+		quantization:      C.usearch_scalar_t(options.Quantization),
+		dimensions:        C.size_t(options.Dimensions),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		ram:               call.ram(memoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_dense_init_ram(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -755,14 +776,16 @@ func DenseInitVram(options DenseOptions, devices []int32) (*DenseIndex, error) {
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_init_vram_t](&call)
 	*arguments = C.usearch_dense_init_vram_t{
-		index:          call.result,
-		outcome:        call.outcome(),
-		metric:         C.usearch_dense_metric_t(options.Metric),
-		quantization:   C.usearch_scalar_t(options.Quantization),
-		dimensions:     C.size_t(options.Dimensions),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		vram:           call.vram(devices, options.GPUClassCeiling),
+		index:             call.result,
+		outcome:           call.outcome(),
+		metric:            C.usearch_dense_metric_t(options.Metric),
+		quantization:      C.usearch_scalar_t(options.Quantization),
+		dimensions:        C.size_t(options.Dimensions),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		vram:              call.vram(devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
 	}
 	C.usearch_dense_init_vram(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -779,14 +802,16 @@ func DenseLoadRam(path string, config *DenseLoadRamConfig) (*DenseIndex, error) 
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_load_ram_t](&call)
 	*arguments = C.usearch_dense_load_ram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_ram(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -803,13 +828,16 @@ func DenseLoadVram(path string, config *DenseLoadVramConfig) (*DenseIndex, error
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_load_vram_t](&call)
 	*arguments = C.usearch_dense_load_vram_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		path:           call.text(path),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_vram(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -826,14 +854,16 @@ func DenseLoadRamBuffer(buffer []byte, config *DenseLoadRamBufferConfig) (*Dense
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_load_ram_buffer_t](&call)
 	*arguments = C.usearch_dense_load_ram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		ram:            call.ram(options.MemoryDomains, options.CPUClassCeiling),
-		connectivity:   C.size_t(options.Connectivity),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		ram:               call.ram(options.MemoryDomains),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_ram_buffer(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -849,13 +879,16 @@ func DenseLoadVramBuffer(buffer []byte, config *DenseLoadVramBufferConfig) (*Den
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_load_vram_buffer_t](&call)
 	*arguments = C.usearch_dense_load_vram_buffer_t{
-		index:          call.result,
-		executor:       executor,
-		outcome:        call.outcome(),
-		buffer:         call.bytes(buffer),
-		vram:           call.vram(options.Devices, options.GPUClassCeiling),
-		values_per_key: C.size_t(options.ValuesPerKey),
-		progress:       call.progress(options.Progress, options.ProgressSteps),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		buffer:            call.bytes(buffer),
+		vram:              call.vram(options.Devices),
+		gpu_class_ceiling: C.usearch_gpu_class_t(options.GPUClassCeiling),
+		shard_capacity:    C.size_t(options.ShardCapacity),
+		connectivity:      C.size_t(options.Connectivity),
+		values_per_key:    C.size_t(options.ValuesPerKey),
+		progress:          call.progress(options.Progress, options.ProgressSteps),
 	}
 	C.usearch_dense_load_vram_buffer(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -886,12 +919,13 @@ func DenseViewNvme(path string, config *DenseViewNvmeConfig) (*DenseIndex, error
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_view_nvme_t](&call)
 	*arguments = C.usearch_dense_view_nvme_t{
-		index:    call.result,
-		executor: executor,
-		outcome:  call.outcome(),
-		path:     call.text(path),
-		nvme:     call.nvme(options.Paths, options.CPUClassCeiling),
-		ram:      call.ramPlacement(options.KeyTableDomains, options.CPUClassCeiling, 0),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		nvme:              call.nvme(options.Paths),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		key_table_limit:   C.size_t(options.KeyTableLimit),
 	}
 	C.usearch_dense_view_nvme(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -909,12 +943,13 @@ func DenseLoadNvme(path string, config *DenseLoadNvmeConfig) (*DenseIndex, error
 	var call callWithResult[C.usearch_dense_index_t]
 	arguments := open[C.usearch_dense_load_nvme_t](&call)
 	*arguments = C.usearch_dense_load_nvme_t{
-		index:    call.result,
-		executor: executor,
-		outcome:  call.outcome(),
-		path:     call.text(path),
-		nvme:     call.nvme(options.Paths, options.CPUClassCeiling),
-		ram:      call.ramPlacement(options.KeyTableDomains, options.CPUClassCeiling, 0),
+		index:             call.result,
+		executor:          executor,
+		outcome:           call.outcome(),
+		path:              call.text(path),
+		nvme:              call.nvme(options.Paths),
+		cpu_class_ceiling: C.usearch_cpu_class_t(options.CPUClassCeiling),
+		key_table_limit:   C.size_t(options.KeyTableLimit),
 	}
 	C.usearch_dense_load_nvme(arguments)
 	return denseIndexOf(block(&call, nil))
@@ -1663,17 +1698,18 @@ func (receiver denseReceiver) reshard(call *callWithResult[RefineReport], comple
 	sourceHandles, targetHandles := denseHandles(sources), denseHandles(targets)
 	plan, phase := options.Plan.lower(&call.pinner)
 	*arguments = C.usearch_dense_reshard_t{
-		sources_count: C.size_t(len(sourceHandles)),
-		sources:       (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
-		targets_count: C.size_t(len(targetHandles)),
-		targets:       (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(targetHandles)), len(targetHandles))),
-		executor:      executor,
-		outcome:       call.outcome(),
-		completion:    completion,
-		ram:           call.ramPlacement(options.MemoryDomains, CPUClassUnknown, options.ShardCapacity),
-		vram:          call.vramPlacement(options.Devices, options.ShardCapacity),
-		nvme:          call.nvmePlacement(options.Paths),
-		report:        (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
+		sources_count:  C.size_t(len(sourceHandles)),
+		sources:        (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
+		targets_count:  C.size_t(len(targetHandles)),
+		targets:        (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(targetHandles)), len(targetHandles))),
+		executor:       executor,
+		outcome:        call.outcome(),
+		completion:     completion,
+		ram:            call.ramPlacement(options.MemoryDomains),
+		vram:           call.vramPlacement(options.Devices),
+		nvme:           call.nvmePlacement(options.Paths),
+		shard_capacity: C.size_t(options.ShardCapacity),
+		report:         (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 		refine: C.usearch_refine_options_t{
 			expansion_factor: C.size_t(options.ExpansionFactor),
 			memory_limit:     C.size_t(options.MemoryLimit),

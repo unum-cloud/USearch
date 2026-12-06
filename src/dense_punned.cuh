@@ -112,13 +112,14 @@ struct dense_verbs {
     /** Appends one shard on a device, or on RAM on @p memory_domain. */
     util::status_t (*emplace)(void* index, arena_residency_t residency, fu_memory_domain_id_t memory_domain) noexcept;
 
-    /** Opens a checkpoint in place, with @p ram a key table in its limit filled on @p executor. */
+    /** Opens a checkpoint in place, with a nonzero @p key_table_limit a key table in that many
+     *  bytes filled on @p executor, on its memory domain. */
     util::status_t (*view)(void* index, std::string_view path, std::span<std::string_view const> paths,
-                           usearch_ram_options_t const* ram, usearch_executor_t executor) noexcept;
+                           std::size_t key_table_limit, usearch_executor_t executor) noexcept;
 
-    /** Opens a checkpoint's manifest as a writable index, with @p ram a key table as @c view holds
-     *  one; only the NVMe table opens one. */
-    util::status_t (*load_nvme)(void* index, std::string_view path, usearch_ram_options_t const* ram,
+    /** Opens a checkpoint's manifest as a writable index, with a key table as @c view holds one;
+     *  only the NVMe table opens one. */
+    util::status_t (*load_nvme)(void* index, std::string_view path, std::size_t key_table_limit,
                                 usearch_executor_t executor) noexcept;
 
     // Shape

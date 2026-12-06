@@ -248,11 +248,11 @@ final class BasicCalls {
         }
     }
 
-    /** Members of {@code shared}, then {@code last}, which handles of {@code shared} address. */
-    static StructLayout followedBy(StructLayout shared, MemoryLayout last) {
+    /** Members of {@code shared}, then {@code tail}, which handles of {@code shared} address. */
+    static StructLayout followedBy(StructLayout shared, MemoryLayout... tail) {
         MemoryLayout[] members = shared.memberLayouts()
-                .toArray(new MemoryLayout[shared.memberLayouts().size() + 1]);
-        members[members.length - 1] = last;
+                .toArray(new MemoryLayout[shared.memberLayouts().size() + tail.length]);
+        System.arraycopy(tail, 0, members, shared.memberLayouts().size(), tail.length);
         return MemoryLayout.structLayout(members);
     }
 

@@ -155,7 +155,6 @@ static void expect_predicate(handle<dense_verbs_t>& index, usearch_rows_view_t r
 static void expect_reshard_in_place(handle<dense_verbs_t>& index, std::size_t count) {
     usearch_outcome_t outcome {};
     usearch_ram_options_t ram {};
-    ram.shard_capacity = count;
     usearch_refine_report_t report {};
     usearch_dense_reshard_plan_t plan = nullptr;
     usearch_dense_index_t const self = index.get();
@@ -163,7 +162,7 @@ static void expect_reshard_in_place(handle<dense_verbs_t>& index, std::size_t co
         usearch_dense_reshard_t reshard {};
         reshard.sources_count = 1, reshard.sources = &self, reshard.targets_count = 1, reshard.targets = &self;
         reshard.executor = index.executor(), reshard.outcome = &outcome;
-        reshard.ram = &ram, reshard.report = &report, reshard.progress = progress;
+        reshard.ram = &ram, reshard.shard_capacity = count, reshard.report = &report, reshard.progress = progress;
         reshard.plan = &plan, reshard.phase = phase;
         usearch_dense_reshard(&reshard);
     });
@@ -199,7 +198,8 @@ static void test_dense_foreign_magic() {
     std::string_view const foreign {"SAFEGRPX\0\0\0\0\0\0\0\0", 16};
     dense_verbs_t::index_t index = nullptr;
     usearch_outcome_t outcome {};
-    dense_verbs_t::load_ram_buffer(&index, nullptr, bytes_view(foreign), {}, {}, &outcome);
+    dense_verbs_t::load_ram_buffer(&index, nullptr, bytes_view(foreign), {}, usearch_cpu_class_unknown_k, 0, {},
+                                   &outcome);
     expect_status(outcome, usearch_status_malformed_k);
     expect_true(outcome.message && std::strcmp(outcome.message, "Header is not a JSON object") == 0);
     expect_true(index == nullptr);
@@ -247,11 +247,11 @@ static case_result_t test_dense_dtypes_left_out() {
         usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, scalar, 64, 0};
         usearch_dense_index_t index = nullptr;
         usearch_outcome_t outcome {};
-        dense_verbs_t::init_ram(&index, geometry, {}, &outcome);
+        dense_verbs_t::init_ram(&index, geometry, {}, usearch_cpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
         std::int32_t const device = 0;
-        dense_verbs_t::init_vram(&index, geometry, {&device, 1, 0, usearch_gpu_class_unknown_k}, &outcome);
+        dense_verbs_t::init_vram(&index, geometry, {&device, 1}, usearch_gpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
     }

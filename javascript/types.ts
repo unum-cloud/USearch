@@ -426,6 +426,9 @@ export interface ExecutorForNvmeConfig {
   /** The I/O engine every ring submits through, by canonical name such as "linux-uring", opened
    *  exactly or refused; absent tries io_uring, then AIO, then blocking reads. */
   nvmeClass?: string;
+  /** NUMA node IDs the workers and their scratch sit on, the first winning over the devices' own;
+   *  absent takes the devices' node. */
+  memoryDomains?: number[];
 }
 
 /** The workers a fanned-out verb runs on, shared across indexes.

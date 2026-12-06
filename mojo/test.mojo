@@ -683,8 +683,7 @@ def test_nvme_views_resolve_keys_through_their_key_table() raises:
     var path = directory + "/nvme.safegraphs"
     index.save(path)
     var drives = Executor.for_nvme(library, threads=1)
-    var domains = List[Int32]()
-    var keyed = DenseIndex.view_nvme(drives, path, key_table=RamOptions.on(domains))
+    var keyed = DenseIndex.view_nvme(drives, path, key_table_limit=Int.MAX)
     assert_equal(keyed.on(drives).count(Key(integer=1)), 1, "a keyed view counts a saved key")
     var keyless = DenseIndex.view_nvme(drives, path)
     var status = Status.SUCCESS
@@ -698,7 +697,7 @@ def test_nvme_views_resolve_keys_through_their_key_table() raises:
 
 
 def test_nvme_executors_open_the_named_engine() raises:
-    """An NVMe executor opens the engine it names, and its options carry the ceiling across."""
+    """An NVMe executor opens the engine it names, and carries its ceiling across."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -706,7 +705,7 @@ def test_nvme_executors_open_the_named_engine() raises:
     _ = Executor.for_nvme(library, threads=1, nvme_class=NVMeClass.POSIX)
     var status = Status.SUCCESS
     try:
-        _ = Executor.for_nvme(library, NvmeOptions(cpu_class_ceiling=CPUClass(11)))
+        _ = Executor.for_nvme(library, cpu_class_ceiling=CPUClass(11))
     except error:
         status = error.status
     assert_true(status == Status.INVALID_ARGUMENT, "a ceiling no class takes is refused")
@@ -720,9 +719,7 @@ def test_reshards_in_place_and_loads_only_manifests() raises:
     var library = Library()
     var parts = List[DenseIndex]()
     parts.append(_basis(library))
-    var placement = RamOptions()
-    placement.shard_capacity = c_size_t(8)
-    _ = dense_reshard(Executor(library), parts, parts, DenseReshardConfig(ram=placement))
+    _ = dense_reshard(Executor(library), parts, parts, DenseReshardConfig(ram=RamOptions(), shard_capacity=8))
     assert_equal(Int(parts[0].describe().size), 2, "every entry stays")
     var directory = mkdtemp(prefix="usearch-mojo-")
     var path = directory + "/monolith.safegraphs"

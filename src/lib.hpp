@@ -194,6 +194,13 @@ inline util::forkunion_allocator_t host_allocator_of(residency_options_type_ con
     else return util::forkunion_allocator_t {util::no_memory_domain_k};
 }
 
+/** The host allocator of the RAM placement a RAM init or load names. */
+template <typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.ram; }
+inline util::forkunion_allocator_t host_allocator_of(arguments_type_ const& arguments) noexcept {
+    return host_allocator_of(arguments.ram);
+}
+
 /** Whether a result holds traversal telemetry - one probe both crossings read. */
 template <typename value_type_>
 concept a_telemetry_holder = requires(value_type_ const& value) { value.visited_members; } ||
@@ -397,12 +404,13 @@ using dense::refine_config_t;
 using dense::search_config_t;
 
 /** What a reshard asks beside its handles, as the C layer lowers it: the placement a handle recut
- *  in place takes, each @c NULL to keep its own, the closing rounds' spending, and the seed a
- *  split draws its part roots from. */
+ *  in place takes, each @c NULL to keep its own, the shard capacity it recuts under, the closing
+ *  rounds' spending, and the seed a split draws its part roots from. */
 struct reshard_options_t {
     usearch_ram_options_t const* ram = nullptr;
     usearch_vram_options_t const* vram = nullptr;
     usearch_nvme_options_t const* nvme = nullptr;
+    std::size_t shard_capacity = 0;
     refine_config_t refine {};
     util::u64_t seed = 0;
 };
@@ -1156,9 +1164,11 @@ inline gpu_runtime_t::gpu_runtime_t() noexcept {
     }
 }
 
-/** Resolves the devices @p vram names against this process's listing. */
-inline util::expected<gpu_placement_t> resolve_placement(usearch_vram_options_t const& vram) noexcept {
-    return resolve_placement(gpu_devices(), gpu_classes_loaded(), vram);
+/** Resolves the devices @p vram names against this process's listing, under
+ *  @p gpu_class_ceiling. */
+inline util::expected<gpu_placement_t> resolve_placement(usearch_vram_options_t const& vram,
+                                                         usearch_gpu_class_t gpu_class_ceiling) noexcept {
+    return resolve_placement(gpu_devices(), gpu_classes_loaded(), vram, gpu_class_ceiling);
 }
 
 /** The checkpoint in @p bytes and where it sits: on the NVIDIA or AMD device whose memory holds it,
@@ -2107,11 +2117,16 @@ inline util::ram_executor<fu::pool_t>* threads_of(usearch_executor_handle_t& exe
     return nullptr;
 }
 
+/** The memory domain the first of @p threads sits on; none without threads. */
+inline fu_memory_domain_id_t memory_domain_of(util::ram_executor<fu::pool_t> const& threads) noexcept {
+    return threads.size() ? threads.memory_domain(0) : util::no_memory_domain_k;
+}
+
 /** The memory domain @p executor 's first thread sits on, where a handle opened on it keeps its
  *  long-lived state; none for a @c NULL or a VRAM executor. */
 inline fu_memory_domain_id_t memory_domain_of(usearch_executor_t executor) noexcept {
     util::ram_executor<fu::pool_t> const* const threads = executor ? threads_of(*executor) : nullptr;
-    return threads && threads->size() ? threads->memory_domain(0) : util::no_memory_domain_k;
+    return threads ? memory_domain_of(*threads) : util::no_memory_domain_k;
 }
 
 /** Whether @p executor hands deferred calls to its thread 0: a caller-exclusive pool does, while an

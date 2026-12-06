@@ -22,11 +22,11 @@ import pytest
 
 import usearch
 from usearch import (
-    Arena,
     DenseIndex,
     DenseMetric,
     Executor,
     GeospatialRelation,
+    On,
     Scalar,
     SequenceMetric,
     ShapesMetric,
@@ -311,11 +311,11 @@ def build_index(
 
 
 def measured_recall(
-    index: DenseIndex, vectors, queries, wanted: int, executor: Executor, *, metric: DenseMetric
+    receiver: DenseIndex | On[DenseIndex], vectors, queries, wanted: int, *, metric: DenseMetric
 ) -> float:
     """The share of true nearest neighbors the index returned, against the NumKong oracle."""
     truth = exact_matches(vectors, queries, wanted, metric=metric)
-    found = keys_to_integers(index.on(executor).search(queries, wanted, Arena(executor)).keys)
+    found = keys_to_integers(receiver.search(queries, wanted).keys)
     hits = sum(len(set(found[query]) & set(truth[query])) for query in range(len(truth)))
     return hits / (len(truth) * wanted)
 

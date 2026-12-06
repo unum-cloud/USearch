@@ -253,18 +253,15 @@ final class DenseCalls {
             call.size(DenseIndex.RESHARD_TARGETS_COUNT, targets.length);
             call.pointer(DenseIndex.RESHARD_TARGETS, handles(call, targets));
             if (config.memoryDomains != null) {
-                MemorySegment ram = call.output(DenseIndex.RESHARD_RAM, Library.RAM_OPTIONS);
-                call.ram(ram, 0, config.memoryDomains, null);
-                Library.RAM_SHARD_CAPACITY.set(ram, 0L, Call.count(config.shardCapacity));
+                call.ram(call.output(DenseIndex.RESHARD_RAM, Library.RAM_OPTIONS), 0, config.memoryDomains);
             }
             if (config.devices != null) {
-                MemorySegment vram = call.output(DenseIndex.RESHARD_VRAM, Library.VRAM_OPTIONS);
-                call.vram(vram, 0, config.devices, null);
-                Library.VRAM_SHARD_CAPACITY.set(vram, 0L, Call.count(config.shardCapacity));
+                call.vram(call.output(DenseIndex.RESHARD_VRAM, Library.VRAM_OPTIONS), 0, config.devices);
             }
             if (config.paths != null) {
-                call.nvme(call.output(DenseIndex.RESHARD_NVME, Library.NVME_OPTIONS), 0, config.paths, null);
+                call.nvme(call.output(DenseIndex.RESHARD_NVME, Library.NVME_OPTIONS), 0, config.paths);
             }
+            call.size(DenseIndex.RESHARD_SHARD_CAPACITY, config.shardCapacity);
             MemorySegment report = call.output(DenseIndex.RESHARD_REPORT, DenseIndex.REPORT);
             call.size(DenseIndex.RESHARD_EXPANSION_FACTOR, config.expansionFactor);
             call.size(DenseIndex.RESHARD_MEMORY_LIMIT, config.memoryLimit);

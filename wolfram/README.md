@@ -165,12 +165,12 @@ DenseInitVram["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
 DenseLoadRam["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
 DenseLoadVram["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
 DenseViewRam["index.safegraphs"]                                   (* read-only, served from the mapping *)
-DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableDomains"->{0}]
+DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
 ```
 
 `DenseInitRam[dimensions]` makes an angular index of bf16 vectors.
 A viewed index is read-only, and every mutating verb on it fails as `read-only`.
-`"KeyTableDomains"` holds a key table in RAM beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
+A nonzero `"KeyTableLimit"` holds a key table of up to that many bytes on the executor's memory domain beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
 `DenseLoadNvme[path]` takes the options of `DenseViewNvme` and opens a manifest writable, so `DenseRefine` and `DenseReshard` rewrite its parts one at a time, while a lone monolith fails as `unsupported`.
 
 ## Serialization

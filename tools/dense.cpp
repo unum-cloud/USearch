@@ -229,6 +229,7 @@ static bool dense_session_for_ram(world_t const& world, count_t const& threads, 
     usearch_executor_for_ram_t executor {.executor = &session.executor,
                                          .outcome = &outcome,
                                          .ram = session.ram_options(1, domains),
+                                         .cpu_class_ceiling = session.cpu_class_ceiling,
                                          .threads = threads.value};
     usearch_executor_for_ram(&executor);
     return !dense_failed(world, outcome, "creating the CPU executor");
@@ -466,7 +467,8 @@ static bool dense_insert_setup(world_t const& world, dense_settings_t const& set
         st::vector<std::int32_t> ordinals;
         usearch_executor_for_vram_t executor {.executor = &session.executor,
                                               .outcome = &outcome,
-                                              .vram = session.vram_options(1, ordinals)};
+                                              .vram = session.vram_options(1, ordinals),
+                                              .gpu_class_ceiling = session.gpu_class_ceiling};
         usearch_executor_for_vram(&executor);
         if (dense_failed(world, outcome, "creating the GPU executor")) return false;
     }

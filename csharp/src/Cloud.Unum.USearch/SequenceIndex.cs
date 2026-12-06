@@ -133,6 +133,9 @@ public readonly struct SequenceOptions
     /// <summary>The upper bound on entries sharing one key; zero is unbounded.</summary>
     public ulong ValuesPerKey { get; init; }
 
+    /// <summary>The entries one shard may hold before another opens; zero holds 2^32 - 2.</summary>
+    public ulong ShardCapacity { get; init; }
+
     /// <summary>A UTF-8 containment index, with every optional field derived.</summary>
     public static SequenceOptions Default => new() { Metric = SequenceMetric.Utf8Containment };
 }
@@ -241,8 +244,9 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Ram = new NativeRamOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 },
+                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_sequence_init_ram(&arguments);
         }
@@ -274,8 +278,9 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Vram = new NativeVramOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
-                    GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
                 },
+                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)options.ShardCapacity,
             };
             usearch_sequence_init_vram(&arguments);
         }
@@ -290,10 +295,17 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the read fans out over; null reads on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
+    /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
+    /// 2^32 - 2.</param>
+    /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
+    /// checkpoint's.</param>
+    /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
+    /// four, written afresh as the sequences load; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static SequenceIndex LoadRam(
         string path, ReadOnlySpan<int> memoryDomains = default,
-        ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null)
+        ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
+        ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -308,8 +320,10 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Ram = new NativeRamOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 },
+                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)shardCapacity,
+                Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_sequence_load_ram(&arguments);
@@ -325,10 +339,17 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
+    /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
+    /// 2^32 - 2.</param>
+    /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
+    /// checkpoint's.</param>
+    /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
+    /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static SequenceIndex LoadVram(
         string path, ReadOnlySpan<int> devices = default, ulong valuesPerKey = 0,
-        Executor? executor = null, GPUClass? gpuClassCeiling = null)
+        Executor? executor = null, GPUClass? gpuClassCeiling = null,
+        ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -343,8 +364,10 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Vram = new NativeVramOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
-                    GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
                 },
+                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)shardCapacity,
+                Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_sequence_load_vram(&arguments);
@@ -360,10 +383,17 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the copy fans out over; null copies on the caller's thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
+    /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
+    /// 2^32 - 2.</param>
+    /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
+    /// checkpoint's.</param>
+    /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
+    /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static SequenceIndex LoadRamBuffer(
         ReadOnlySpan<byte> buffer, ReadOnlySpan<int> memoryDomains = default,
-        ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null)
+        ulong valuesPerKey = 0, Executor? executor = null, CPUClass? cpuClassCeiling = null,
+        ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         IntPtr created = IntPtr.Zero;
@@ -377,8 +407,10 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Ram = new NativeRamOptions
                 {
                     MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
                 },
+                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)shardCapacity,
+                Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_sequence_load_ram_buffer(&arguments);
@@ -394,10 +426,17 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="valuesPerKey">The upper bound on entries sharing one key; zero is unbounded.</param>
     /// <param name="executor">The workers the upload runs on; null uploads on the caller's thread.</param>
     /// <param name="gpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
+    /// <param name="shardCapacity">The entries one shard may hold before another opens; zero holds
+    /// 2^32 - 2.</param>
+    /// <param name="connectivity">The neighbor IDs per node, at least the checkpoint's; zero keeps the
+    /// checkpoint's.</param>
+    /// <param name="sketchBytes">The bytes of the sketch in front of each stored sequence, a multiple of
+    /// four; zero keeps the checkpoint's.</param>
     /// <returns>The new index.</returns>
     public static SequenceIndex LoadVramBuffer(
         ReadOnlySpan<byte> buffer, ReadOnlySpan<int> devices = default,
-        ulong valuesPerKey = 0, Executor? executor = null, GPUClass? gpuClassCeiling = null)
+        ulong valuesPerKey = 0, Executor? executor = null, GPUClass? gpuClassCeiling = null,
+        ulong shardCapacity = 0, ulong connectivity = 0, ulong sketchBytes = 0)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         IntPtr created = IntPtr.Zero;
@@ -411,8 +450,10 @@ public sealed unsafe class SequenceIndex : IDisposable
                 Vram = new NativeVramOptions
                 {
                     Devices = (IntPtr)ordinals, DevicesCount = (nuint)devices.Length,
-                    GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
                 },
+                GpuClassCeiling = (int)(gpuClassCeiling ?? 0),
+                ShardCapacity = (nuint)shardCapacity,
+                Connectivity = (nuint)connectivity, SketchBytes = (nuint)sketchBytes,
                 ValuesPerKey = (nuint)valuesPerKey,
             };
             usearch_sequence_load_vram_buffer(&arguments);
@@ -424,27 +465,19 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <summary>Serves a checkpoint in place through a memory mapping, as a read-only index. Calls
     /// <c>usearch_sequence_view_ram</c>.</summary>
     /// <param name="path">The checkpoint to serve.</param>
-    /// <param name="memoryDomains">Where the parts are served from; empty derives.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
     /// <returns>The read-only index.</returns>
-    public static SequenceIndex ViewRam(
-        string path, ReadOnlySpan<int> memoryDomains = default,
-        CPUClass? cpuClassCeiling = null)
+    public static SequenceIndex ViewRam(string path, CPUClass? cpuClassCeiling = null)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
         fixed (byte* data = encoded)
-        fixed (int* domains = memoryDomains)
         {
             NativeSequenceViewRam arguments = new()
             {
                 Index = &created, Outcome = &outcome, Path = View(data, encoded.Length),
-                Ram = new NativeRamOptions
-                {
-                    MemoryDomains = (IntPtr)domains, MemoryDomainsCount = (nuint)memoryDomains.Length,
-                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
-                },
+                CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
             };
             usearch_sequence_view_ram(&arguments);
         }
@@ -460,10 +493,14 @@ public sealed unsafe class SequenceIndex : IDisposable
     /// <param name="executor">The NVMe executor whose rings read the headers; null reads on the caller's
     /// thread.</param>
     /// <param name="cpuClassCeiling">The newest class dispatch may pick; null means no ceiling.</param>
+    /// <param name="keyTableLimit">Bytes of a key table held on the executor's memory domain, which
+    /// counts, reads, samples and a cursor's start keys need; zero holds none.</param>
+    /// <param name="sketchBytes">The bytes of the sketch each fetched sequence is sketched into as it
+    /// lands, a multiple of four; zero keeps the checkpoint's.</param>
     /// <returns>The read-only index.</returns>
     public static SequenceIndex ViewNvme(
         string path, ReadOnlySpan<string> paths = default, Executor? executor = null,
-        CPUClass? cpuClassCeiling = null)
+        CPUClass? cpuClassCeiling = null, ulong keyTableLimit = 0, ulong sketchBytes = 0)
     {
         byte[] encoded = Encoding.UTF8.GetBytes(path);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
@@ -477,11 +514,10 @@ public sealed unsafe class SequenceIndex : IDisposable
                 NativeSequenceViewNvme arguments = new()
                 {
                     Index = &created, Executor = pool.Pointer, Outcome = &outcome, Path = View(data, encoded.Length),
-                    Nvme = new NativeNvmeOptions
-                    {
-                        Paths = (IntPtr)views, PathsCount = (nuint)paths.Length,
-                        CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
-                    },
+                    Nvme = new NativeNvmeOptions { Paths = (IntPtr)views, PathsCount = (nuint)paths.Length },
+                    CpuClassCeiling = (int)(cpuClassCeiling ?? 0),
+                    SketchBytes = (nuint)sketchBytes,
+                    KeyTableLimit = (nuint)keyTableLimit,
                 };
                 usearch_sequence_view_nvme(&arguments);
             }
@@ -1590,6 +1626,9 @@ internal unsafe struct NativeSequenceInitRam
     public nuint SketchBytes;
     public nuint ValuesPerKey;
     public NativeRamOptions Ram;
+    public int CpuClassCeiling;
+    public nuint ShardCapacity;
+    public nuint MemoryLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1603,6 +1642,8 @@ internal unsafe struct NativeSequenceInitVram
     public nuint SketchBytes;
     public nuint ValuesPerKey;
     public NativeVramOptions Vram;
+    public int GpuClassCeiling;
+    public nuint ShardCapacity;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1614,6 +1655,9 @@ internal unsafe struct NativeSequenceLoadRam
     public Completion Completion;
     public NativeBytesView Path;
     public NativeRamOptions Ram;
+    public int CpuClassCeiling;
+    public nuint ShardCapacity;
+    public nuint MemoryLimit;
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
@@ -1629,6 +1673,9 @@ internal unsafe struct NativeSequenceLoadRamBuffer
     public Completion Completion;
     public NativeBytesView Buffer;
     public NativeRamOptions Ram;
+    public int CpuClassCeiling;
+    public nuint ShardCapacity;
+    public nuint MemoryLimit;
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
@@ -1644,6 +1691,8 @@ internal unsafe struct NativeSequenceLoadVram
     public Completion Completion;
     public NativeBytesView Path;
     public NativeVramOptions Vram;
+    public int GpuClassCeiling;
+    public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
@@ -1659,6 +1708,8 @@ internal unsafe struct NativeSequenceLoadVramBuffer
     public Completion Completion;
     public NativeBytesView Buffer;
     public NativeVramOptions Vram;
+    public int GpuClassCeiling;
+    public nuint ShardCapacity;
     public nuint Connectivity;
     public nuint SketchBytes;
     public nuint ValuesPerKey;
@@ -1671,7 +1722,7 @@ internal unsafe struct NativeSequenceViewRam
     public IntPtr* Index;
     public NativeOutcome* Outcome;
     public NativeBytesView Path;
-    public NativeRamOptions Ram;
+    public int CpuClassCeiling;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1683,7 +1734,9 @@ internal unsafe struct NativeSequenceViewNvme
     public Completion Completion;
     public NativeBytesView Path;
     public NativeNvmeOptions Nvme;
+    public int CpuClassCeiling;
     public nuint SketchBytes;
+    public nuint KeyTableLimit;
 }
 
 [StructLayout(LayoutKind.Sequential)]

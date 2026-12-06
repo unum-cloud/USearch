@@ -67,6 +67,8 @@ public struct DenseOptions: Sendable {
     public var connectivity: Int
     /// The bound on entries sharing one key; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; nil means no ceiling.
     public var cpuClassCeiling: CPUClass?
@@ -81,6 +83,7 @@ public struct DenseOptions: Sendable {
         quantization: Scalar = .bf16,
         connectivity: Int = 0,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
     ) {
@@ -89,6 +92,7 @@ public struct DenseOptions: Sendable {
         self.quantization = quantization
         self.connectivity = connectivity
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
     }
@@ -488,7 +492,8 @@ public struct DenseReshardConfig {
     public var devices: [Int32]?
     /// Drives of an NVMe placement, one shard per drive at least.
     public var paths: [String]?
-    /// Entries per shard of the RAM or VRAM placement; zero keeps the handle's own bound.
+    /// Entries per shard of a RAM handle recut in place; zero keeps the handle's own bound, and
+    /// VRAM handles take none.
     public var shardCapacity: Int
     /// Picks the part roots of a source split among several targets: equal seeds over an unchanged
     /// source split equally.
@@ -661,6 +666,11 @@ public struct DenseLoadRamConfig {
     public var cpuClassCeiling: CPUClass?
     /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
+    /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
+    /// keeps the checkpoint's.
+    public var connectivity: Int
     /// Called with shards placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -671,6 +681,8 @@ public struct DenseLoadRamConfig {
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
+        connectivity: Int = 0,
         progress: Progress? = nil,
         progressSteps: Int = 0
     ) {
@@ -678,6 +690,8 @@ public struct DenseLoadRamConfig {
         self.memoryDomains = memoryDomains
         self.cpuClassCeiling = cpuClassCeiling
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
+        self.connectivity = connectivity
         self.progress = progress
         self.progressSteps = progressSteps
     }
@@ -695,6 +709,11 @@ public struct DenseLoadVramConfig {
     public var gpuClassCeiling: GPUClass?
     /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
+    /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
+    /// keeps the checkpoint's.
+    public var connectivity: Int
     /// Called with shards placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -705,6 +724,8 @@ public struct DenseLoadVramConfig {
         devices: [Int32] = [],
         gpuClassCeiling: GPUClass? = nil,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
+        connectivity: Int = 0,
         progress: Progress? = nil,
         progressSteps: Int = 0
     ) {
@@ -712,6 +733,8 @@ public struct DenseLoadVramConfig {
         self.devices = devices
         self.gpuClassCeiling = gpuClassCeiling
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
+        self.connectivity = connectivity
         self.progress = progress
         self.progressSteps = progressSteps
     }
@@ -728,6 +751,11 @@ public struct DenseLoadRamBufferConfig {
     public var cpuClassCeiling: CPUClass?
     /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
+    /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
+    /// keeps the checkpoint's.
+    public var connectivity: Int
     /// Called with bytes placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -738,6 +766,8 @@ public struct DenseLoadRamBufferConfig {
         memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
+        connectivity: Int = 0,
         progress: Progress? = nil,
         progressSteps: Int = 0
     ) {
@@ -745,6 +775,8 @@ public struct DenseLoadRamBufferConfig {
         self.memoryDomains = memoryDomains
         self.cpuClassCeiling = cpuClassCeiling
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
+        self.connectivity = connectivity
         self.progress = progress
         self.progressSteps = progressSteps
     }
@@ -761,6 +793,11 @@ public struct DenseLoadVramBufferConfig {
     public var gpuClassCeiling: GPUClass?
     /// The bound on entries sharing one key, which no checkpoint records; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
+    /// Neighbor IDs per node, at least the checkpoint's, whose wider rows a refine fills; zero
+    /// keeps the checkpoint's.
+    public var connectivity: Int
     /// Called with bytes placed.
     public var progress: Progress?
     /// Reports the call makes at most, the last at completion; zero derives to ten.
@@ -771,6 +808,8 @@ public struct DenseLoadVramBufferConfig {
         devices: [Int32] = [],
         gpuClassCeiling: GPUClass? = nil,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
+        connectivity: Int = 0,
         progress: Progress? = nil,
         progressSteps: Int = 0
     ) {
@@ -778,6 +817,8 @@ public struct DenseLoadVramBufferConfig {
         self.devices = devices
         self.gpuClassCeiling = gpuClassCeiling
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
+        self.connectivity = connectivity
         self.progress = progress
         self.progressSteps = progressSteps
     }
@@ -793,20 +834,20 @@ public struct DenseViewNvmeConfig {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; nil means no ceiling.
     public var cpuClassCeiling: CPUClass?
-    /// Memory domains of a key table held in RAM, which `count`, `get`, `sample`, MaxSim and hinted
-    /// searches read; empty derives them, and nil holds none.
-    public var keyTableDomains: [Int32]?
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get`, `sample`,
+    /// MaxSim and hinted searches read; zero holds none.
+    public var keyTableLimit: Int
 
     public init(
         executor: Executor? = nil,
         paths: [String] = [],
         cpuClassCeiling: CPUClass? = nil,
-        keyTableDomains: [Int32]? = nil
+        keyTableLimit: Int = 0
     ) {
         self.executor = executor
         self.paths = paths
         self.cpuClassCeiling = cpuClassCeiling
-        self.keyTableDomains = keyTableDomains
+        self.keyTableLimit = keyTableLimit
     }
 }
 
@@ -1027,13 +1068,10 @@ public final class DenseIndex: @unchecked Sendable {
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
                 values_per_key: options.valuesPerKey,
-                ram: usearch_ram_options_t(
-                    memory_domains: domains,
-                    memory_domains_count: memoryDomains.count,
-                    shard_capacity: 0,
-                    cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                    memory_limit: 0
-                )
+                ram: ramOptions(domains, memoryDomains.count),
+                cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                shard_capacity: options.shardCapacity,
+                memory_limit: 0
             )
             usearch_dense_init_ram(&arguments)
         }
@@ -1054,12 +1092,9 @@ public final class DenseIndex: @unchecked Sendable {
                 dimensions: options.dimensions,
                 connectivity: options.connectivity,
                 values_per_key: options.valuesPerKey,
-                vram: usearch_vram_options_t(
-                    devices: passedDevices,
-                    devices_count: devices.count,
-                    shard_capacity: 0,
-                    gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k
-                )
+                vram: vramOptions(passedDevices, devices.count),
+                gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                shard_capacity: options.shardCapacity
             )
             usearch_dense_init_vram(&arguments)
         }
@@ -1086,14 +1121,11 @@ public final class DenseIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    ram: usearch_ram_options_t(
-                        memory_domains: domains,
-                        memory_domains_count: config.memoryDomains.count,
-                        shard_capacity: 0,
-                        cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                        memory_limit: 0
-                    ),
-                    connectivity: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -1120,13 +1152,10 @@ public final class DenseIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    vram: usearch_vram_options_t(
-                        devices: devices,
-                        devices_count: config.devices.count,
-                        shard_capacity: 0,
-                        gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k
-                    ),
-                    connectivity: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -1152,14 +1181,11 @@ public final class DenseIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    ram: usearch_ram_options_t(
-                        memory_domains: domains,
-                        memory_domains_count: config.memoryDomains.count,
-                        shard_capacity: 0,
-                        cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                        memory_limit: 0
-                    ),
-                    connectivity: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -1186,13 +1212,10 @@ public final class DenseIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    vram: usearch_vram_options_t(
-                        devices: devices,
-                        devices_count: config.devices.count,
-                        shard_capacity: 0,
-                        gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k
-                    ),
-                    connectivity: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -1204,11 +1227,16 @@ public final class DenseIndex: @unchecked Sendable {
 
     /// Serves a checkpoint in place through a memory mapping, as a read-only index whose mutating
     /// verbs report `readOnly`; the files must stay unmodified while it lives.
-    public static func viewRam(_ path: String) throws(USearchError) -> DenseIndex {
+    public static func viewRam(_ path: String, cpuClassCeiling: CPUClass? = nil) throws(USearchError) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
         try callState.pass(path) { (path) throws(USearchError) in
-            var arguments = usearch_dense_view_ram_t(index: index, outcome: callState.outcome, path: path)
+            var arguments = usearch_dense_view_ram_t(
+                index: index,
+                outcome: callState.outcome,
+                path: path,
+                cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k
+            )
             usearch_dense_view_ram(&arguments)
         }
         return try adopted(index, callState)
@@ -1222,30 +1250,19 @@ public final class DenseIndex: @unchecked Sendable {
     ) throws(USearchError) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        let keyTableDomains = config.keyTableDomains ?? []
         try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(keyTableDomains) { (domains) throws(USearchError) in
-                let keyTable = usearch_ram_options_t(
-                    memory_domains: domains,
-                    memory_domains_count: keyTableDomains.count,
-                    shard_capacity: 0,
+            withPaths(config.paths) { nvme in
+                var arguments = usearch_dense_view_nvme_t(
+                    index: index,
+                    executor: config.executor?.raw,
+                    outcome: callState.outcome,
+                    completion: callState.completion,
+                    path: path,
+                    nvme: nvme,
                     cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                    memory_limit: 0
+                    key_table_limit: config.keyTableLimit
                 )
-                withUnsafePointer(to: keyTable) { keyTable in
-                    withPaths(config.paths, config.cpuClassCeiling) { nvme in
-                        var arguments = usearch_dense_view_nvme_t(
-                            index: index,
-                            executor: config.executor?.raw,
-                            outcome: callState.outcome,
-                            completion: callState.completion,
-                            path: path,
-                            nvme: nvme,
-                            ram: config.keyTableDomains == nil ? nil : keyTable
-                        )
-                        usearch_dense_view_nvme(&arguments)
-                    }
-                }
+                usearch_dense_view_nvme(&arguments)
             }
         }
         return try adopted(index, callState)
@@ -1260,30 +1277,19 @@ public final class DenseIndex: @unchecked Sendable {
     ) throws(USearchError) -> DenseIndex {
         let callState = CallState()
         let index = callState.slots(usearch_dense_index_t?.none)
-        let keyTableDomains = config.keyTableDomains ?? []
         try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(keyTableDomains) { (domains) throws(USearchError) in
-                let keyTable = usearch_ram_options_t(
-                    memory_domains: domains,
-                    memory_domains_count: keyTableDomains.count,
-                    shard_capacity: 0,
+            withPaths(config.paths) { nvme in
+                var arguments = usearch_dense_load_nvme_t(
+                    index: index,
+                    executor: config.executor?.raw,
+                    outcome: callState.outcome,
+                    completion: callState.completion,
+                    path: path,
+                    nvme: nvme,
                     cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-                    memory_limit: 0
+                    key_table_limit: config.keyTableLimit
                 )
-                withUnsafePointer(to: keyTable) { keyTable in
-                    withPaths(config.paths, config.cpuClassCeiling) { nvme in
-                        var arguments = usearch_dense_load_nvme_t(
-                            index: index,
-                            executor: config.executor?.raw,
-                            outcome: callState.outcome,
-                            completion: callState.completion,
-                            path: path,
-                            nvme: nvme,
-                            ram: config.keyTableDomains == nil ? nil : keyTable
-                        )
-                        usearch_dense_load_nvme(&arguments)
-                    }
-                }
+                usearch_dense_load_nvme(&arguments)
             }
         }
         return try adopted(index, callState)
@@ -2212,25 +2218,10 @@ struct DenseCall {
         callState.anchor(config.plan)
         let report = callState.slots(DenseRefineReport())
         let ram = config.memoryDomains.map { domains in
-            callState.slots(
-                usearch_ram_options_t(
-                    memory_domains: callState.copied(domains),
-                    memory_domains_count: domains.count,
-                    shard_capacity: config.shardCapacity,
-                    cpu_class_ceiling: usearch_cpu_class_unknown_k,
-                    memory_limit: 0
-                )
-            )
+            callState.slots(ramOptions(callState.copied(domains), domains.count))
         }
         let vram = config.devices.map { devices in
-            callState.slots(
-                usearch_vram_options_t(
-                    devices: callState.copied(devices),
-                    devices_count: devices.count,
-                    shard_capacity: config.shardCapacity,
-                    gpu_class_ceiling: usearch_gpu_class_unknown_k
-                )
-            )
+            callState.slots(vramOptions(callState.copied(devices), devices.count))
         }
         let nvme = config.paths.map { paths in
             let bytes = callState.copied(paths.flatMap(\.utf8))
@@ -2240,11 +2231,7 @@ struct DenseCall {
                 return usearch_bytes_view_t(data: bytes.map { UnsafePointer($0 + offset) }, length: path.utf8.count)
             }
             return callState.slots(
-                usearch_nvme_options_t(
-                    paths: callState.copied(views),
-                    paths_count: views.count,
-                    cpu_class_ceiling: usearch_cpu_class_unknown_k
-                )
+                usearch_nvme_options_t(paths: callState.copied(views), paths_count: views.count)
             )
         }
         var arguments = usearch_dense_reshard_t(
@@ -2258,6 +2245,9 @@ struct DenseCall {
             ram: ram,
             vram: vram,
             nvme: nvme,
+            cpu_class_ceiling: usearch_cpu_class_unknown_k,
+            gpu_class_ceiling: usearch_gpu_class_unknown_k,
+            shard_capacity: config.shardCapacity,
             report: report.pointer(to: \.raw)!,
             refine: usearch_refine_options_t(
                 expansion_factor: config.expansionFactor,

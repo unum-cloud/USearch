@@ -1071,18 +1071,6 @@ typedef struct usearch_ram_options_t {
 
     /** Number of entries in @c memory_domains; zero derives. */
     size_t memory_domains_count;
-
-    /** Entries one shard may hold before the index opens another shard generation on the same
-     *  domains; zero, or anything past the 32-bit ID space, means 2^32 - 2. */
-    size_t shard_capacity;
-
-    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
-     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
-    usearch_cpu_class_t cpu_class_ceiling;
-
-    /** Bytes an NVMe view's key table may hold, on the first named domain or the heap without one;
-     *  zero sets no ceiling. */
-    size_t memory_limit;
 } usearch_ram_options_t;
 
 /**
@@ -1112,15 +1100,6 @@ typedef struct usearch_vram_options_t {
 
     /** Number of entries in @c devices; zero derives. */
     size_t devices_count;
-
-    /** Entries one shard may hold before the index opens another shard generation on the same
-     *  devices, while their memory lasts; zero, or anything past the 32-bit ID space, means
-     *  2^32 - 2. */
-    size_t shard_capacity;
-
-    /** The newest class dispatch may pick, capping the best class every named device loads, so a
-     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
-    usearch_gpu_class_t gpu_class_ceiling;
 } usearch_vram_options_t;
 
 /**
@@ -1150,10 +1129,6 @@ typedef struct usearch_nvme_options_t {
 
     /** Number of entries in @c paths; zero derives. */
     size_t paths_count;
-
-    /** The newest class dispatch may pick, intersected with what the CPU runs, so a class the CPU
-     *  lacks narrows the pick rather than refusing it; @c usearch_cpu_class_unknown_k sets none. */
-    usearch_cpu_class_t cpu_class_ceiling;
 } usearch_nvme_options_t;
 
 /** Whether a predicate admits one candidate key or passes over it. */
@@ -1336,6 +1311,11 @@ typedef struct usearch_executor_for_ram_t {
      *  it once the call returns. */
     usearch_ram_options_t ram;
 
+    /** The newest class the threads' waiters and atomics may pick, intersected with what the CPU
+     *  runs, so a class the CPU lacks narrows the pick rather than refusing it;
+     *  @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
+
     /** Threads to spawn; zero takes 7/8 of the cores those domains hold. */
     size_t threads;
 
@@ -1373,6 +1353,10 @@ typedef struct usearch_executor_for_vram_t {
     /** The devices of the indexes it will drive; copied at creation, so the caller may free it once
      *  the call returns. */
     usearch_vram_options_t vram;
+
+    /** The newest class dispatch may pick, capping the best class every named device loads, so a
+     *  ceiling no named device loads is refused; @c usearch_gpu_class_unknown_k sets none. */
+    usearch_gpu_class_t gpu_class_ceiling;
 
     /** The @b optional streams to adopt, one per entry of @c vram.devices and on that device, an
      *  @c id<MTLCommandQueue> on Apple. On success a CUDA or HIP stream becomes the executor's,
@@ -1483,11 +1467,15 @@ typedef struct usearch_executor_for_nvme_t {
      *  the call returns. */
     usearch_nvme_options_t nvme;
 
-    /** The memory domains its threads and their scratch sit on, whose first entry wins over the
-     *  domain the devices sit on; @c NULL takes the devices' domain when the caller may run on a
-     *  core of it. Only @c memory_domains is read: @c shard_capacity, @c memory_limit and
-     *  @c cpu_class_ceiling belong to RAM indexes, while @c nvme.cpu_class_ceiling caps threads. */
+    /** The memory domains its threads, their scratch and the key tables of views opened on it sit
+     *  on, whose first entry wins over the domain the devices sit on; @c NULL takes the devices'
+     *  domain when the caller may run on a core of it. */
     usearch_ram_options_t ram;
+
+    /** The newest class the threads' waiters and atomics may pick, intersected with what the CPU
+     *  runs, so a class the CPU lacks narrows the pick rather than refusing it;
+     *  @c usearch_cpu_class_unknown_k sets none. */
+    usearch_cpu_class_t cpu_class_ceiling;
 
     /** Threads to spawn, one submission ring apiece; zero derives from the devices' queue capabilities. */
     size_t threads;

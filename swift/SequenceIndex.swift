@@ -100,6 +100,8 @@ public struct SequenceOptions: Sendable {
     public var sketchBytes: Int
     /// The bound on entries sharing one key; zero is unbounded.
     public var valuesPerKey: Int
+    /// Entries one shard may hold before the index opens another shard; zero derives.
+    public var shardCapacity: Int
     /// The newest class dispatch may pick, intersected with what the machine runs; nil means no
     /// ceiling.
     public var cpuClassCeiling: CPUClass?
@@ -113,6 +115,7 @@ public struct SequenceOptions: Sendable {
         connectivity: Int = 0,
         sketchBytes: Int = 0,
         valuesPerKey: Int = 0,
+        shardCapacity: Int = 0,
         cpuClassCeiling: CPUClass? = nil,
         gpuClassCeiling: GPUClass? = nil
     ) {
@@ -121,6 +124,7 @@ public struct SequenceOptions: Sendable {
         self.connectivity = connectivity
         self.sketchBytes = sketchBytes
         self.valuesPerKey = valuesPerKey
+        self.shardCapacity = shardCapacity
         self.cpuClassCeiling = cpuClassCeiling
         self.gpuClassCeiling = gpuClassCeiling
     }
@@ -262,7 +266,10 @@ public final class SequenceIndex: @unchecked Sendable {
                     connectivity: options.connectivity,
                     sketch_bytes: options.sketchBytes,
                     values_per_key: options.valuesPerKey,
-                    ram: ramOptions(domains, memoryDomains.count, options.cpuClassCeiling)
+                    ram: ramOptions(domains, memoryDomains.count),
+                    cpu_class_ceiling: options.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: options.shardCapacity,
+                    memory_limit: 0
                 )
                 usearch_sequence_init_ram(&arguments)
             }
@@ -287,7 +294,9 @@ public final class SequenceIndex: @unchecked Sendable {
                     connectivity: options.connectivity,
                     sketch_bytes: options.sketchBytes,
                     values_per_key: options.valuesPerKey,
-                    vram: vramOptions(passedDevices, devices.count, options.gpuClassCeiling)
+                    vram: vramOptions(passedDevices, devices.count),
+                    gpu_class_ceiling: options.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: options.shardCapacity
                 )
                 usearch_sequence_init_vram(&arguments)
             }
@@ -299,7 +308,8 @@ public final class SequenceIndex: @unchecked Sendable {
     /// costs. A cancelled or failed load creates no index.
     public static func loadRam(
         _ path: String,
-        config: DenseLoadRamConfig = DenseLoadRamConfig()
+        config: DenseLoadRamConfig = DenseLoadRamConfig(),
+        sketchBytes: Int = 0
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
@@ -312,9 +322,12 @@ public final class SequenceIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    ram: ramOptions(domains, config.memoryDomains.count, config.cpuClassCeiling),
-                    connectivity: 0,
-                    sketch_bytes: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
+                    sketch_bytes: sketchBytes,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -327,7 +340,8 @@ public final class SequenceIndex: @unchecked Sendable {
     /// Copies a checkpoint into a new, mutable index in device memory.
     public static func loadVram(
         _ path: String,
-        config: DenseLoadVramConfig = DenseLoadVramConfig()
+        config: DenseLoadVramConfig = DenseLoadVramConfig(),
+        sketchBytes: Int = 0
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
@@ -340,9 +354,11 @@ public final class SequenceIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     path: path,
-                    vram: vramOptions(devices, config.devices.count, config.gpuClassCeiling),
-                    connectivity: 0,
-                    sketch_bytes: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
+                    sketch_bytes: sketchBytes,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -355,7 +371,8 @@ public final class SequenceIndex: @unchecked Sendable {
     /// Copies a checkpoint from a buffer into a new index in host memory, as `loadRam` does a path.
     public static func loadRamBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig()
+        config: DenseLoadRamBufferConfig = DenseLoadRamBufferConfig(),
+        sketchBytes: Int = 0
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
@@ -368,9 +385,12 @@ public final class SequenceIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    ram: ramOptions(domains, config.memoryDomains.count, config.cpuClassCeiling),
-                    connectivity: 0,
-                    sketch_bytes: 0,
+                    ram: ramOptions(domains, config.memoryDomains.count),
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    memory_limit: 0,
+                    connectivity: config.connectivity,
+                    sketch_bytes: sketchBytes,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -384,7 +404,8 @@ public final class SequenceIndex: @unchecked Sendable {
     /// path.
     public static func loadVramBuffer(
         _ buffer: RawSpan,
-        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig()
+        config: DenseLoadVramBufferConfig = DenseLoadVramBufferConfig(),
+        sketchBytes: Int = 0
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
@@ -397,9 +418,11 @@ public final class SequenceIndex: @unchecked Sendable {
                     outcome: callState.outcome,
                     completion: callState.completion,
                     buffer: usearch_bytes_view_t(bytes),
-                    vram: vramOptions(devices, config.devices.count, config.gpuClassCeiling),
-                    connectivity: 0,
-                    sketch_bytes: 0,
+                    vram: vramOptions(devices, config.devices.count),
+                    gpu_class_ceiling: config.gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k,
+                    shard_capacity: config.shardCapacity,
+                    connectivity: config.connectivity,
+                    sketch_bytes: sketchBytes,
                     values_per_key: config.valuesPerKey,
                     progress: progress
                 )
@@ -412,35 +435,34 @@ public final class SequenceIndex: @unchecked Sendable {
     /// Serves a checkpoint in place through a memory mapping, as a read-only index.
     public static func viewRam(
         _ path: String,
-        memoryDomains: [Int32] = [],
         cpuClassCeiling: CPUClass? = nil
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         try callState.pass(path) { (path) throws(USearchError) in
-            try callState.pass(memoryDomains) { (domains) throws(USearchError) in
-                var arguments = usearch_sequence_view_ram_t(
-                    index: index,
-                    outcome: callState.outcome,
-                    path: path,
-                    ram: ramOptions(domains, memoryDomains.count, cpuClassCeiling)
-                )
-                usearch_sequence_view_ram(&arguments)
-            }
+            var arguments = usearch_sequence_view_ram_t(
+                index: index,
+                outcome: callState.outcome,
+                path: path,
+                cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k
+            )
+            usearch_sequence_view_ram(&arguments)
         }
         return try adopted(index, callState)
     }
 
     /// Serves a checkpoint in place from NVMe drives, read through the executor's submission rings,
-    /// as a read-only index.
+    /// as a read-only index; `sketchBytes` sketches each fetched sequence anew, zero keeping the
+    /// checkpoint's.
     public static func viewNvme(
         _ path: String,
-        config: BasicViewNvmeConfig = BasicViewNvmeConfig()
+        config: BasicViewNvmeConfig = BasicViewNvmeConfig(),
+        sketchBytes: Int = 0
     ) throws(USearchError) -> SequenceIndex {
         let callState = CallState()
         let index = callState.slots(usearch_sequence_index_t?.none)
         try callState.pass(path) { (path) throws(USearchError) in
-            withPaths(config.paths, config.cpuClassCeiling) { nvme in
+            withPaths(config.paths) { nvme in
                 var arguments = usearch_sequence_view_nvme_t(
                     index: index,
                     executor: config.executor?.raw,
@@ -448,7 +470,9 @@ public final class SequenceIndex: @unchecked Sendable {
                     completion: callState.completion,
                     path: path,
                     nvme: nvme,
-                    sketch_bytes: 0
+                    cpu_class_ceiling: config.cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
+                    sketch_bytes: sketchBytes,
+                    key_table_limit: config.keyTableLimit
                 )
                 usearch_sequence_view_nvme(&arguments)
             }

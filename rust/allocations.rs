@@ -197,7 +197,7 @@ fn main() -> Result<()> {
     }
     let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
     index.insert([Key::from(1u64), Key::from(2u64)], &rows(&SLAB, 4)?)?;
-    let executor = Executor::for_ram(&[], None, 0)?;
+    let executor = Executor::for_ram(&[], None, 0, 0)?;
     let mut arena = Arena::new_in(&executor)?;
 
     round(&index, &executor, &mut arena)?;

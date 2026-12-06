@@ -245,9 +245,10 @@ struct basic_verbs {
     util::status_t (*emplace)(void* variant, arena_residency_t residency, fu_memory_domain_id_t memory_domain) noexcept;
 
     /** Serves a checkpoint in place, an NVMe view through @p executor, which a host variant does
-     *  without. */
+     *  without, holding a key table of at most @p key_table_limit bytes on its memory domain when
+     *  the limit is nonzero. */
     util::status_t (*view)(void* variant, std::string_view path, std::span<std::string_view const> paths,
-                           executor_t* executor) noexcept;
+                           std::size_t key_table_limit, executor_t* executor) noexcept;
 
     // Shape
 

@@ -1525,14 +1525,15 @@ void expect_checkpoint_round_trip(handle<verbs_type_>& index, std::string_view s
     st::vector<std::int32_t> placement;
     typename verbs_type_::index_t copy = nullptr;
     verbs_type_::load_ram(&copy, session.executor_for(usearch_residency_ram_k), bytes_view(path),
-                          session.ram_options(0, placement), index.geometry, &outcome);
+                          session.ram_options(0, placement), session.cpu_class_ceiling, session.shard_capacity,
+                          index.geometry, &outcome);
     expect_success(outcome);
     judge_copy(copy, usearch_residency_ram_k, formatted("{}-ram", stem));
 
     if (!session.devices.empty()) {
         copy = nullptr;
         verbs_type_::load_vram(&copy, session.executor, bytes_view(path), session.vram_options(parts, placement),
-                               index.geometry, &outcome);
+                               session.gpu_class_ceiling, session.shard_capacity, index.geometry, &outcome);
         expect_success(outcome);
         judge_copy(copy, usearch_residency_vram_k, formatted("{}-vram", stem));
     }
@@ -1540,7 +1541,7 @@ void expect_checkpoint_round_trip(handle<verbs_type_>& index, std::string_view s
     if (session.storage) {
         copy = nullptr;
         verbs_type_::view_nvme(&copy, session.storage, bytes_view(path), session.nvme_options(),
-                               session.nvme_ram_options(), index.geometry, &outcome);
+                               session.cpu_class_ceiling, session.key_table_limit, index.geometry, &outcome);
         expect_success(outcome);
         judge_copy(copy, usearch_residency_nvme_k, formatted("{}-nvme", stem));
     }
@@ -1639,7 +1640,8 @@ void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::querie
     st::vector<std::int32_t> placement;
     typename verbs_type_::index_t copy = nullptr;
     verbs_type_::load_ram(&copy, session.executor_for(usearch_residency_ram_k), bytes_view(path),
-                          session.ram_options(0, placement), index.geometry, &outcome);
+                          session.ram_options(0, placement), session.cpu_class_ceiling, session.shard_capacity,
+                          index.geometry, &outcome);
     for (sz::string_t const& file : files_starting_with(stem)) std::remove(file.c_str());
     if (!expect_success(outcome)) return;
     handle<verbs_type_> reloaded {copy, session, usearch_residency_ram_k, index.geometry};
@@ -1982,7 +1984,8 @@ void expect_buffer_round_trip(handle<verbs_type_>& index, typename verbs_type_::
     st::vector<std::int32_t> placement;
     typename verbs_type_::index_t copy = nullptr;
     verbs_type_::load_ram_buffer(&copy, index.session->executor_for(usearch_residency_ram_k), bytes_view(bytes),
-                                 index.session->ram_options(0, placement), index.geometry, &outcome);
+                                 index.session->ram_options(0, placement), index.session->cpu_class_ceiling,
+                                 index.session->shard_capacity, index.geometry, &outcome);
     expect_success(outcome);
     handle<verbs_type_> reloaded {copy, *index.session, usearch_residency_ram_k, index.geometry};
     if (!reloaded) return void(expect_true(false));
@@ -2067,10 +2070,11 @@ void expect_widened(handle<verbs_type_>& index, std::string const& stem) {
         usearch_outcome_t loading {};
         if (residency == usearch_residency_ram_k)
             verbs_type_::load_ram(&opened, session.executor_for(residency), bytes_view(from),
-                                  session.ram_options(0, placement), geometry, &loading);
+                                  session.ram_options(0, placement), session.cpu_class_ceiling, session.shard_capacity,
+                                  geometry, &loading);
         else
             verbs_type_::load_vram(&opened, session.executor, bytes_view(from), session.vram_options(parts, placement),
-                                   geometry, &loading);
+                                   session.gpu_class_ceiling, session.shard_capacity, geometry, &loading);
         loaded = {opened, session, residency, geometry};
         return loading;
     };

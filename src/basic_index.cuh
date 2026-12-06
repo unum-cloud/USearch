@@ -120,16 +120,16 @@ inline void const* address_of(usearch_tape_view_t const& tape) noexcept { return
 inline void const* address_of(void const* values) noexcept { return values; }
 
 /**
- *  @brief Bounds every shard of a RAM variant at @p ram 's shard capacity, then places one shard
- *      per memory domain it names.
+ *  @brief Bounds every shard of a RAM variant at @p shard_capacity, then places one shard per
+ *      memory domain @p ram names.
  *
  *  Naming none places one shard per memory domain the process may allocate on, as a dense index
  *  does.
  */
 template <typename traits_type_, vendored_residency_t residency_>
 util::status_t place_shards(punned_basic_index<traits_type_, residency_> const& punned,
-                            usearch_ram_options_t const& ram) noexcept {
-    punned.verbs.bound_shards(punned.variant, ram.shard_capacity);
+                            usearch_ram_options_t const& ram, std::size_t shard_capacity) noexcept {
+    punned.verbs.bound_shards(punned.variant, shard_capacity);
     if (!ram.memory_domains || !ram.memory_domains_count)
         return emplace_on_every_domain([&](fu_memory_domain_id_t domain) noexcept {
             return punned.verbs.emplace(punned.variant, ram_residency_k, domain);
@@ -181,16 +181,17 @@ basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<c
  *      @p handle_type_ the ladder picks, then hands it to @p fill, as
  *      <tt>fill(punned_basic_index) → bool</tt>; null once @p outcome records why not.
  *
- *  The variant's class is one the machine runs under @p ram 's class ceiling, and it serves
- *  the geometry. A RAM variant places its shards as @p ram names.
+ *  The variant's class is one the machine runs under @p cpu_class_ceiling, and it serves the
+ *  geometry. A RAM variant places its shards as @p ram names, each bounded at @p shard_capacity.
  */
 template <typename handle_type_, vendored_residency_t residency_, typename arguments_type_, typename fill_type_>
 handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t& geometry,
                                     arguments_type_ const& arguments, usearch_ram_options_t const& ram,
+                                    usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
                                     usearch_outcome_t* outcome, fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
     if (!traits_t::admits(geometry, arguments, outcome)) return nullptr;
-    auto const [ceiling, pick_status] = pick_cpu_ceiling(ram.cpu_class_ceiling);
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), nullptr;
     basic_verbs<traits_t, residency_> const* const verbs = pick_basic_cpu_variant<traits_t, residency_>(
         cpu_ladder_t {}, geometry, ceiling);
@@ -207,7 +208,7 @@ handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t&
     punned_basic_index<traits_t, residency_> const punned {*verbs, created};
     // A view reads its shards from its files, so only a RAM variant places any.
     if constexpr (residency_ == vendored_residency_t::ram_k)
-        if (util::status_t const placed = place_shards(punned, ram); failed(placed))
+        if (util::status_t const placed = place_shards(punned, ram, shard_capacity); failed(placed))
             return propagate_error(placed, outcome), delete handle, nullptr;
     if (!fill(punned)) return delete handle, nullptr;
     return handle;
@@ -225,7 +226,8 @@ void basic_init_ram(arguments_type_* arguments) noexcept {
     typename handle_t::traits_t::geometry_t geometry;
     if (!handle_t::traits_t::state(*arguments, geometry, outcome)) return;
     handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
-        geometry, *arguments, arguments->ram, outcome, [](auto const&) noexcept { return true; });
+        geometry, *arguments, arguments->ram, arguments->cpu_class_ceiling, arguments->shard_capacity, outcome,
+        [](auto const&) noexcept { return true; });
     if (!index) return;
     *arguments->index = index;
     propagate_error(usearch_status_success_k, outcome, nullptr);
@@ -255,13 +257,13 @@ bool basic_load_variant(punned_basic_index<traits_type_, residency_> punned, che
 
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
 
-/** Bounds every shard of a GPU variant at @p vram 's shard capacity, then places one shard per
- *  named device, on that device's vendor ordinal; the caller checked every named ordinal against
+/** Bounds every shard of a GPU variant at @p shard_capacity, then places one shard per device
+ *  @p vram names, on that device's vendor ordinal; the caller checked every named ordinal against
  *  the listing. */
 template <typename traits_type_, vendored_residency_t residency_>
 util::status_t place_shards(punned_basic_index<traits_type_, residency_> const& punned,
-                            usearch_vram_options_t const& vram) noexcept {
-    punned.verbs.bound_shards(punned.variant, vram.shard_capacity);
+                            usearch_vram_options_t const& vram, std::size_t shard_capacity) noexcept {
+    punned.verbs.bound_shards(punned.variant, shard_capacity);
     std::span<util::gpu_device_t const> const devices = gpu_devices();
     for (std::size_t shard = 0; shard != named_count(vram); ++shard)
         if (util::status_t const placed = punned.verbs.emplace(
@@ -292,7 +294,7 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
     if (arguments.values_per_key)
         return propagate_error(usearch_status_unsupported_k, outcome, "A GPU index bounds no key's entries"), nullptr;
     usearch_vram_options_t const& vram = arguments.vram;
-    auto const [placement, placed_status] = resolve_placement(vram);
+    auto const [placement, placed_status] = resolve_placement(vram, arguments.gpu_class_ceiling);
     if (failed(placed_status)) return propagate_error(placed_status, outcome), nullptr;
     // Each vendor's ladder serves only its own devices, so at most one of them picks a variant.
     handle_type_* index = nullptr;
@@ -311,7 +313,7 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
             return verbs->destroy(created),
                    propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), void();
         punned_basic_index<traits_t, residency_> const punned {*verbs, created};
-        if (util::status_t const placed = place_shards(punned, vram); failed(placed))
+        if (util::status_t const placed = place_shards(punned, vram, arguments.shard_capacity); failed(placed))
             return propagate_error(placed, outcome), delete std::exchange(index, nullptr), void();
         if (!fill(punned)) delete std::exchange(index, nullptr);
     };
@@ -367,8 +369,8 @@ void basic_load_ram(arguments_type_* arguments, checkpoint_type_ checkpoint) noe
     auto load = [&](auto const& punned) noexcept {
         return basic_load_variant(punned, checkpoint, *arguments, outcome);
     };
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(geometry, *arguments,
-                                                                                         arguments->ram, outcome, load);
+    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
+        geometry, *arguments, arguments->ram, arguments->cpu_class_ceiling, arguments->shard_capacity, outcome, load);
     if (index) *arguments->index = index;
 }
 
@@ -425,12 +427,10 @@ void basic_view_ram(arguments_type_* arguments) noexcept {
     if (util::status_t const recalled = handle_t::traits_t::recall(path, geometry); failed(recalled))
         return propagate_error(recalled, outcome), void();
     auto view = [&](auto const& punned) noexcept {
-        return propagate_error(punned.verbs.view(punned.variant, path, {}, nullptr), outcome);
+        return propagate_error(punned.verbs.view(punned.variant, path, {}, 0, nullptr), outcome);
     };
-    usearch_ram_options_t pinned {};
-    pinned.cpu_class_ceiling = arguments->ram.cpu_class_ceiling;
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(geometry, *arguments, pinned,
-                                                                                         outcome, view);
+    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
+        geometry, *arguments, usearch_ram_options_t {}, arguments->cpu_class_ceiling, 0, outcome, view);
     if (index) *arguments->index = index;
 }
 
@@ -462,12 +462,12 @@ void basic_view_nvme(arguments_type_* arguments) noexcept {
     auto view = [&](auto punned) noexcept {
         nvme_executor_t call_executor;
         nvme_executor_t* const executor = executor_of(punned, arguments->executor, call_executor, outcome);
-        return executor && propagate_error(punned.verbs.view(punned.variant, path, to_span(paths), executor), outcome);
+        return executor && propagate_error(punned.verbs.view(punned.variant, path, to_span(paths),
+                                                             arguments->key_table_limit, executor),
+                                           outcome);
     };
-    usearch_ram_options_t pinned {};
-    pinned.cpu_class_ceiling = nvme.cpu_class_ceiling;
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::nvme_k>(geometry, *arguments, pinned,
-                                                                                          outcome, view);
+    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::nvme_k>(
+        geometry, *arguments, usearch_ram_options_t {}, arguments->cpu_class_ceiling, 0, outcome, view);
     if (index) *arguments->index = index;
 }
 
@@ -592,7 +592,7 @@ void basic_reshard(arguments_type_* arguments) noexcept {
             typename punned_basic_index<traits_t, residency_>::executor_t* const executor = executor_of(
                 punned, arguments->executor, call_executor, outcome);
             if (!executor) return;
-            reshard_options_t const options {nullptr, nullptr, nullptr, refine_config_of(arguments->refine),
+            reshard_options_t const options {nullptr,        nullptr, nullptr, 0, refine_config_of(arguments->refine),
                                              arguments->seed};
             progress_ticks_t ticks {arguments->progress, 0};
             auto const open_plan = [&]() noexcept {

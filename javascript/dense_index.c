@@ -207,15 +207,15 @@ bool usearch_js_static_arguments(napi_env env, napi_callback_info info, size_t w
 
 /**
  *  @brief <tt>initRam(dimensions, metric, quantization, connectivity, valuesPerKey,
- *      memoryDomains, cpuClassCeiling)</tt> and <tt>initVram(..., devices, gpuClassCeiling)</tt>
- *      → an empty, mutable index.
+ *      memoryDomains, cpuClassCeiling, shardCapacity)</tt> and <tt>initVram(..., devices,
+ *      gpuClassCeiling, shardCapacity)</tt> → an empty, mutable index.
  *
  *  The breadth of the candidates is not here: it rides every call, which lets a recall sweep run
  *  against one immutable index with no mutation between points.
  */
 static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, usearch_residency_t residency) {
-    napi_value arguments[7];
-    size_t dimensions = 0, connectivity = 0, values_per_key = 0;
+    napi_value arguments[8];
+    size_t dimensions = 0, connectivity = 0, values_per_key = 0, shard_capacity = 0;
     usearch_dense_metric_t metric = usearch_dense_metric_unknown_k;
     usearch_scalar_t quantization = usearch_scalar_unknown_k;
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
@@ -224,7 +224,7 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
     size_t ordinals_count = 0;
     bool const vram = residency == usearch_residency_vram_k;
     char const* const field = vram ? "devices" : "memoryDomains";
-    if (!usearch_js_static_arguments(env, info, 7, arguments) ||
+    if (!usearch_js_static_arguments(env, info, 8, arguments) ||
         !(vram ? usearch_js_gpu_class_from_value(env, arguments[6], &gpu_class_ceiling)
                : usearch_js_cpu_class_from_value(env, arguments[6], &cpu_class_ceiling)) ||
         !usearch_js_size_from_value(env, arguments[0], "dimensions", &dimensions) ||
@@ -232,6 +232,7 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
         !usearch_js_scalar_from_value(env, arguments[2], "quantization", &quantization) ||
         !usearch_js_size_from_value(env, arguments[3], "connectivity", &connectivity) ||
         !usearch_js_size_from_value(env, arguments[4], "valuesPerKey", &values_per_key) ||
+        !usearch_js_size_from_value(env, arguments[7], "shardCapacity", &shard_capacity) ||
         !usearch_js_ordinals_from_value(env, arguments[5], field, &ordinals, &ordinals_count))
         return NULL;
 
@@ -245,7 +246,9 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
                                           .dimensions = dimensions,
                                           .connectivity = connectivity,
                                           .values_per_key = values_per_key,
-                                          .vram = {ordinals, ordinals_count, 0, gpu_class_ceiling}};
+                                          .vram = {ordinals, ordinals_count},
+                                          .gpu_class_ceiling = gpu_class_ceiling,
+                                          .shard_capacity = shard_capacity};
         usearch_dense_init_vram(&init);
     }
     else {
@@ -256,7 +259,9 @@ static napi_value usearch_js_index_init(napi_env env, napi_callback_info info, u
                                          .dimensions = dimensions,
                                          .connectivity = connectivity,
                                          .values_per_key = values_per_key,
-                                         .ram = {ordinals, ordinals_count, 0, cpu_class_ceiling}};
+                                         .ram = {ordinals, ordinals_count},
+                                         .cpu_class_ceiling = cpu_class_ceiling,
+                                         .shard_capacity = shard_capacity};
         usearch_dense_init_ram(&init);
     }
     free(ordinals);
@@ -271,19 +276,19 @@ static napi_value usearch_js_index_init_vram(napi_env env, napi_callback_info in
     return usearch_js_index_init(env, info, usearch_residency_vram_k);
 }
 
-/** <tt>loadRam(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling)</tt>,
- *  <tt>loadVram(path, executor, devices, valuesPerKey, gpuClassCeiling)</tt>, and their @c Buffer
- *  twins taking any @c TypedArray → a new, mutable index. */
+/** <tt>loadRam(path, executor, memoryDomains, valuesPerKey, cpuClassCeiling, shardCapacity,
+ *  connectivity)</tt>, <tt>loadVram(path, executor, devices, valuesPerKey, gpuClassCeiling, ...)</tt>,
+ *  and their @c Buffer twins taking any @c TypedArray → a new, mutable index. */
 static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, usearch_residency_t residency,
                                         usearch_js_source_t source) {
-    napi_value arguments[5];
-    if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
+    napi_value arguments[7];
+    if (!usearch_js_static_arguments(env, info, 7, arguments)) return NULL;
 
     char* path = NULL;
     void* buffer = NULL;
     usearch_bytes_view_t bytes = {NULL, 0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0;
+    size_t values_per_key = 0, shard_capacity = 0, connectivity = 0;
     int32_t* ordinals = NULL;
     size_t ordinals_count = 0;
     usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
@@ -298,6 +303,8 @@ static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, u
         !(residency == usearch_residency_vram_k
               ? usearch_js_gpu_class_from_value(env, arguments[4], &gpu_class_ceiling)
               : usearch_js_cpu_class_from_value(env, arguments[4], &cpu_class_ceiling)) ||
+        !usearch_js_size_from_value(env, arguments[5], "shardCapacity", &shard_capacity) ||
+        !usearch_js_size_from_value(env, arguments[6], "connectivity", &connectivity) ||
         !usearch_js_ordinals_from_value(env, arguments[2], field, &ordinals, &ordinals_count)) {
         free(path);
         return NULL;
@@ -305,14 +312,17 @@ static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, u
 
     usearch_dense_index_t handle = NULL;
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    usearch_ram_options_t const ram = {ordinals, ordinals_count, 0, cpu_class_ceiling};
-    usearch_vram_options_t const vram = {ordinals, ordinals_count, 0, gpu_class_ceiling};
+    usearch_ram_options_t const ram = {ordinals, ordinals_count};
+    usearch_vram_options_t const vram = {ordinals, ordinals_count};
     if (residency == usearch_residency_vram_k && source == usearch_js_source_path_k) {
         usearch_dense_load_vram_t load = {.index = &handle,
                                           .executor = executor,
                                           .outcome = &outcome,
                                           .path = bytes,
                                           .vram = vram,
+                                          .gpu_class_ceiling = gpu_class_ceiling,
+                                          .shard_capacity = shard_capacity,
+                                          .connectivity = connectivity,
                                           .values_per_key = values_per_key};
         usearch_dense_load_vram(&load);
     }
@@ -322,6 +332,9 @@ static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, u
                                                  .outcome = &outcome,
                                                  .buffer = bytes,
                                                  .vram = vram,
+                                                 .gpu_class_ceiling = gpu_class_ceiling,
+                                                 .shard_capacity = shard_capacity,
+                                                 .connectivity = connectivity,
                                                  .values_per_key = values_per_key};
         usearch_dense_load_vram_buffer(&load);
     }
@@ -331,6 +344,9 @@ static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, u
                                          .outcome = &outcome,
                                          .path = bytes,
                                          .ram = ram,
+                                         .cpu_class_ceiling = cpu_class_ceiling,
+                                         .shard_capacity = shard_capacity,
+                                         .connectivity = connectivity,
                                          .values_per_key = values_per_key};
         usearch_dense_load_ram(&load);
     }
@@ -340,6 +356,9 @@ static napi_value usearch_js_index_load(napi_env env, napi_callback_info info, u
                                                 .outcome = &outcome,
                                                 .buffer = bytes,
                                                 .ram = ram,
+                                                .cpu_class_ceiling = cpu_class_ceiling,
+                                                .shard_capacity = shard_capacity,
+                                                .connectivity = connectivity,
                                                 .values_per_key = values_per_key};
         usearch_dense_load_ram_buffer(&load);
     }
@@ -364,12 +383,15 @@ static napi_value usearch_js_index_load_vram_buffer(napi_env env, napi_callback_
     return usearch_js_index_load(env, info, usearch_residency_vram_k, usearch_js_source_buffer_k);
 }
 
-/** @c viewRam(path) → a read-only index serving the checkpoint through a memory mapping. */
+/** <tt>viewRam(path, cpuClassCeiling)</tt> → a read-only index serving the checkpoint through a memory
+ *  mapping. */
 static napi_value usearch_js_index_view_ram(napi_env env, napi_callback_info info) {
-    napi_value argument = NULL;
+    napi_value arguments[2];
     usearch_dense_view_ram_t view_ram = {0};
-    if (!usearch_js_static_arguments(env, info, 1, &argument)) return NULL;
-    char* const path = usearch_js_string_from_value(env, argument, "path", &view_ram.path);
+    if (!usearch_js_static_arguments(env, info, 2, arguments) ||
+        !usearch_js_cpu_class_from_value(env, arguments[1], &view_ram.cpu_class_ceiling))
+        return NULL;
+    char* const path = usearch_js_string_from_value(env, arguments[0], "path", &view_ram.path);
     if (!path) return NULL;
 
     usearch_dense_index_t handle = NULL;
@@ -381,23 +403,18 @@ static napi_value usearch_js_index_view_ram(napi_env env, napi_callback_info inf
     return usearch_js_index_adopt(env, &outcome, handle);
 }
 
-/** <tt>viewNvme(path, executor, paths, cpuClassCeiling, keyTableDomains)</tt> → a read-only index
+/** <tt>viewNvme(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a read-only index
  *  served from NVMe drives. */
 static napi_value usearch_js_index_view_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[5];
     usearch_dense_view_nvme_t view_nvme = {0};
     usearch_js_paths_arena_t paths = {NULL, 0};
-    usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
-    int32_t* key_table_domains = NULL;
-    size_t key_table_domains_count = 0;
     if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
     char* const path = usearch_js_string_from_value(env, arguments[0], "path", &view_nvme.path);
     if (!path || !usearch_js_executor_from_value(env, arguments[1], &view_nvme.executor) ||
-        !usearch_js_cpu_class_from_value(env, arguments[3], &cpu_class_ceiling) ||
-        !usearch_js_ordinals_from_value(env, arguments[4], "keyTableDomains", &key_table_domains,
-                                        &key_table_domains_count) ||
+        !usearch_js_cpu_class_from_value(env, arguments[3], &view_nvme.cpu_class_ceiling) ||
+        !usearch_js_size_from_value(env, arguments[4], "keyTableLimit", &view_nvme.key_table_limit) ||
         !usearch_js_paths_from_value(env, arguments[2], "paths", &paths)) {
-        free(key_table_domains);
         free(path);
         return NULL;
     }
@@ -406,33 +423,25 @@ static napi_value usearch_js_index_view_nvme(napi_env env, napi_callback_info in
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     view_nvme.index = &handle;
     view_nvme.outcome = &outcome;
-    view_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count, cpu_class_ceiling};
-    usearch_ram_options_t const key_table = {key_table_domains, key_table_domains_count, 0, cpu_class_ceiling, 0};
-    if (!usearch_js_value_absent(env, arguments[4])) view_nvme.ram = &key_table;
+    view_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count};
     usearch_dense_view_nvme(&view_nvme);
     usearch_js_paths_release(&paths);
-    free(key_table_domains);
     free(path);
     return usearch_js_index_adopt(env, &outcome, handle);
 }
 
-/** <tt>loadNvme(path, executor, paths, cpuClassCeiling, keyTableDomains)</tt> → a writable index
+/** <tt>loadNvme(path, executor, paths, cpuClassCeiling, keyTableLimit)</tt> → a writable index
  *  over a manifest on NVMe drives. */
 static napi_value usearch_js_index_load_nvme(napi_env env, napi_callback_info info) {
     napi_value arguments[5];
     usearch_dense_load_nvme_t load_nvme = {0};
     usearch_js_paths_arena_t paths = {NULL, 0};
-    usearch_cpu_class_t cpu_class_ceiling = usearch_cpu_class_unknown_k;
-    int32_t* key_table_domains = NULL;
-    size_t key_table_domains_count = 0;
     if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
     char* const path = usearch_js_string_from_value(env, arguments[0], "path", &load_nvme.path);
     if (!path || !usearch_js_executor_from_value(env, arguments[1], &load_nvme.executor) ||
-        !usearch_js_cpu_class_from_value(env, arguments[3], &cpu_class_ceiling) ||
-        !usearch_js_ordinals_from_value(env, arguments[4], "keyTableDomains", &key_table_domains,
-                                        &key_table_domains_count) ||
+        !usearch_js_cpu_class_from_value(env, arguments[3], &load_nvme.cpu_class_ceiling) ||
+        !usearch_js_size_from_value(env, arguments[4], "keyTableLimit", &load_nvme.key_table_limit) ||
         !usearch_js_paths_from_value(env, arguments[2], "paths", &paths)) {
-        free(key_table_domains);
         free(path);
         return NULL;
     }
@@ -441,12 +450,9 @@ static napi_value usearch_js_index_load_nvme(napi_env env, napi_callback_info in
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     load_nvme.index = &handle;
     load_nvme.outcome = &outcome;
-    load_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count, cpu_class_ceiling};
-    usearch_ram_options_t const key_table = {key_table_domains, key_table_domains_count, 0, cpu_class_ceiling, 0};
-    if (!usearch_js_value_absent(env, arguments[4])) load_nvme.ram = &key_table;
+    load_nvme.nvme = (usearch_nvme_options_t) {paths.views, paths.count};
     usearch_dense_load_nvme(&load_nvme);
     usearch_js_paths_release(&paths);
-    free(key_table_domains);
     free(path);
     return usearch_js_index_adopt(env, &outcome, handle);
 }
@@ -1027,7 +1033,7 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
     if (!call) return NULL;
     uint32_t sources_count = 0, targets_count = 0;
     int32_t *memory_domains = NULL, *devices = NULL;
-    size_t memory_domains_count = 0, devices_count = 0, shard_capacity = 0, seed = 0;
+    size_t memory_domains_count = 0, devices_count = 0, seed = 0;
     usearch_js_paths_arena_t paths = {NULL, 0};
     usearch_js_plan_t* plan = NULL;
     bool const counted = usearch_js_handles_count(env, arguments[2], "sources", &sources_count) &&
@@ -1052,7 +1058,7 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
     call->header.owned[2] = devices;
     call->header.owned[3] = paths.views;
     if (counted && !handles) usearch_js_throw(env, usearch_status_out_of_memory_k, "Could not gather the handles");
-    if (!parsed || !usearch_js_size_from_value(env, arguments[7], "shardCapacity", &shard_capacity) ||
+    if (!parsed || !usearch_js_size_from_value(env, arguments[7], "shardCapacity", &reshard.shard_capacity) ||
         !usearch_js_size_from_value(env, arguments[8], "seed", &seed) ||
         !usearch_js_size_from_value(env, arguments[9], "expansionFactor", &reshard.refine.expansion_factor) ||
         !usearch_js_size_from_value(env, arguments[10], "memoryLimit", &reshard.refine.memory_limit) ||
@@ -1061,8 +1067,8 @@ static napi_value usearch_js_index_reshard(napi_env env, napi_callback_info info
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    call->ram = (usearch_ram_options_t) {memory_domains, memory_domains_count, shard_capacity};
-    call->vram = (usearch_vram_options_t) {devices, devices_count, shard_capacity};
+    call->ram = (usearch_ram_options_t) {memory_domains, memory_domains_count};
+    call->vram = (usearch_vram_options_t) {devices, devices_count};
     call->nvme = (usearch_nvme_options_t) {paths.views, paths.count};
     if (!usearch_js_value_absent(env, arguments[4])) reshard.ram = &call->ram;
     if (!usearch_js_value_absent(env, arguments[5])) reshard.vram = &call->vram;

@@ -2375,21 +2375,11 @@ PyTypeObject BatchType = {
 
 #pragma region Receivers and Deferred Calls
 
-/** An index bound to the executor its verbs run on; its type alone chooses how they complete. */
-typedef struct On {
-    PyObject ob_base;
-
-    /** The index the verbs address, held. */
-    PyObject* index;
-
-    /** The @c Executor the calls run on, held. */
-    PyObject* executor;
-} On;
-
 static char const doc_On[] =                                                                   //
-    "On[Index]\n"                                                                              //
+    "On[Target]\n"                                                                             //
     "\n"                                                                                       //
-    "An index bound to the executor its verbs block on, as `index.on(executor)` answers it.\n" //
+    "An index bound to the executor its verbs block on, as `index.on(executor)` answers it,\n" //
+    "or a cursor bound to the executor its pulls block on, as `cursor.on(executor)` does.\n"   //
     "\n"                                                                                       //
     "Offers the verbs of the index with the same arguments and answers; each call holds\n"     //
     "the executor while it runs, and one finding it held raises `ContendedError`. It\n"        //
@@ -2401,7 +2391,7 @@ static char const doc_On[] =                                                    
     "  0";
 
 static char const doc_DeferredOn[] =                                                          //
-    "DeferredOn[Index]\n"                                                                     //
+    "DeferredOn[Target]\n"                                                                    //
     "\n"                                                                                      //
     "An index bound to the executor its verbs submit to, as `index.deferred(executor)`\n"     //
     "answers it.\n"                                                                           //
@@ -2451,8 +2441,10 @@ static PyObject* On_repr(On* self) {
 
 /** Every index or cursor type a receiver may hold, beside the verbs its receivers offer. */
 static usearch_py_receiver_verbs_t const* const receiver_verbs[] = {
-    &usearch_py_dense_receiver_verbs,  &usearch_py_dense_cursor_receiver_verbs, &usearch_py_sequence_receiver_verbs,
-    &usearch_py_shapes_receiver_verbs, &usearch_py_geospatial_receiver_verbs,
+    &usearch_py_dense_receiver_verbs,      &usearch_py_dense_cursor_receiver_verbs,
+    &usearch_py_sequence_receiver_verbs,   &usearch_py_sequence_cursor_receiver_verbs,
+    &usearch_py_shapes_receiver_verbs,     &usearch_py_shapes_cursor_receiver_verbs,
+    &usearch_py_geospatial_receiver_verbs, &usearch_py_geospatial_cursor_receiver_verbs,
 };
 
 /** Binds the verb @p name of the index the receiver holds, as its type's table names it; anything
@@ -2469,8 +2461,9 @@ static PyObject* On_getattro(PyObject* self, PyObject* name) {
     return PyObject_GenericGetAttr(self, name);
 }
 
-static char const doc_receiver_class_getitem[] =
-    "Names the index the receiver addresses, as `On[DenseIndex]` or `DeferredOn[ShapesIndex]`.";
+static char const doc_receiver_class_getitem[] =                                                    //
+    "Names the index or cursor the receiver addresses, as `On[DenseIndex]`, `On[DenseCursor]` or\n" //
+    "`DeferredOn[ShapesIndex]`.";
 
 static PyMethodDef On_methods[] = {
     {"__class_getitem__", Py_GenericAlias, METH_O | METH_CLASS, doc_receiver_class_getitem},
@@ -2810,12 +2803,12 @@ static PyObject* Executor_for_ram(PyTypeObject* type, PyObject* const* args, Py_
 
     usearch_executor_t handle = NULL;
     usearch_outcome_t outcome = {0};
-    usearch_executor_for_ram_t executor_arguments = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
-        .threads = threads,
-        .scratch_limit = scratch_limit};
+    usearch_executor_for_ram_t executor_arguments = {.executor = &handle,
+                                                     .outcome = &outcome,
+                                                     .ram = {memory_domains, memory_domains_count},
+                                                     .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+                                                     .threads = threads,
+                                                     .scratch_limit = scratch_limit};
     Py_BEGIN_ALLOW_THREADS;
     usearch_executor_for_ram(&executor_arguments);
     Py_END_ALLOW_THREADS;
@@ -2826,7 +2819,7 @@ static PyObject* Executor_for_ram(PyTypeObject* type, PyObject* const* args, Py_
 }
 
 static char const doc_Executor_for_vram[] =                                                          //
-    "for_vram(*, devices=None, gpu_class_ceiling=None) -> Executor\n"                                //
+    "for_vram(*, devices=None, gpu_class_ceiling=None, scratch_limit=0) -> Executor\n"               //
     "\n"                                                                                             //
     "Opens one non-blocking stream per device for a VRAM-resident index, created and\n"              //
     "destroyed with the executor.\n"                                                                 //
@@ -2840,22 +2833,26 @@ static char const doc_Executor_for_vram[] =                                     
     "    listed device of the first vendor with a known class.\n"                                    //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n"   //
     "    every device the best class every device loads, else unsupported; None means no ceiling.\n" //
+    "  scratch_limit (int, optional): The ceiling on each stream's run of scratch and output\n"      //
+    "    bytes, per device, past which a call raises out of memory; 0 lets it grow.\n"               //
     "\n"                                                                                             //
     "Example:\n"                                                                                     //
     "  >>> pool = usearch.Executor.for_vram(devices=[0, 1])   # doctest: +SKIP";
 
 static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                    PyObject* args_names_tuple) {
-    PyObject *devices_object, *gpu_class_ceiling_object;
+    PyObject *devices_object, *gpu_class_ceiling_object, *scratch_limit_object;
     usearch_py_argument_t const arguments[] = {
         {"devices", &devices_object},
         {"gpu_class_ceiling", &gpu_class_ceiling_object},
+        {"scratch_limit", &scratch_limit_object},
     };
     int gpu_class_ceiling = usearch_gpu_class_unknown_k;
     int32_t* devices = NULL;
-    size_t devices_count = 0;
+    size_t devices_count = 0, scratch_limit = 0;
     if (usearch_py_arguments_parse("for_vram", args, positional_args_count, args_names_tuple, 0, 0, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
+        usearch_py_size_from_object(scratch_limit_object, "scratch_limit", &scratch_limit) != 0 ||
         (gpu_class_ceiling_object && gpu_class_ceiling_object != Py_None &&
          usearch_py_enum_from_object(gpu_class_ceiling_object, "gpu_class_ceiling", &usearch_py_gpu_class,
                                      &gpu_class_ceiling) != 0) ||
@@ -2864,10 +2861,11 @@ static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py
 
     usearch_executor_t handle = NULL;
     usearch_outcome_t outcome = {0};
-    usearch_executor_for_vram_t executor_arguments = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling}};
+    usearch_executor_for_vram_t executor_arguments = {.executor = &handle,
+                                                      .outcome = &outcome,
+                                                      .vram = {devices, devices_count},
+                                                      .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+                                                      .scratch_limit = scratch_limit};
     Py_BEGIN_ALLOW_THREADS;
     usearch_executor_for_vram(&executor_arguments);
     Py_END_ALLOW_THREADS;
@@ -2877,40 +2875,47 @@ static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py
     return executor_adopt(type, handle);
 }
 
-static char const doc_Executor_for_nvme[] =                                                               //
-    "``for_nvme(threads=0, *, paths=None, nvme_class=None, cpu_class_ceiling=None, scratch_limit=0)``\n"  //
-    "\n"                                                                                                  //
-    "Opens one submission ring per worker for an NVMe-resident index.\n"                                  //
-    "Calls `usearch_executor_for_nvme`.\n"                                                                //
-    "\n"                                                                                                  //
-    "Args:\n"                                                                                             //
-    "  threads (int, optional): Rings to open; 0 derives from the hardware.\n"                            //
-    "  paths (Sequence[str | bytes | PathLike], optional): Devices or directories to\n"                   //
-    "    stripe shards across; None leaves every shard where its manifest points. A\n"                    //
-    "    path may name a kernel device, a transport identifier, or a FUSE mount.\n"                       //
-    "  nvme_class (NVMeClass, optional): The engine to submit through; None derives\n"                    //
-    "    the newest the host and the media admit.\n"                                                      //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"         //
-    "    machine runs, with what the machine runs, so a class it lacks narrows; None means no ceiling.\n" //
-    "  scratch_limit (int, optional): The ceiling on each worker's scratch bytes, past which\n"           //
-    "    a call raises out of memory; 0 takes 1 GiB.\n"                                                   //
-    "\n"                                                                                                  //
-    "Example:\n"                                                                                          //
+static char const doc_Executor_for_nvme[] =                                                                //
+    "``for_nvme(threads=0, *, paths=None, memory_domains=None, nvme_class=None, cpu_class_ceiling=None,\n" //
+    "scratch_limit=0)``\n"                                                                                 //
+    "\n"                                                                                                   //
+    "Opens one submission ring per worker for an NVMe-resident index.\n"                                   //
+    "Calls `usearch_executor_for_nvme`.\n"                                                                 //
+    "\n"                                                                                                   //
+    "Args:\n"                                                                                              //
+    "  threads (int, optional): Rings to open; 0 derives from the hardware.\n"                             //
+    "  paths (Sequence[str | bytes | PathLike], optional): Devices or directories to\n"                    //
+    "    stripe shards across; None leaves every shard where its manifest points. A\n"                     //
+    "    path may name a kernel device, a transport identifier, or a FUSE mount.\n"                        //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs the workers and their scratch\n"            //
+    "    sit on, the first winning; None takes the devices' node.\n"                                       //
+    "  nvme_class (NVMeClass, optional): The engine to submit through; None derives\n"                     //
+    "    the newest the host and the media admit.\n"                                                       //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"          //
+    "    machine runs, with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"  //
+    "  scratch_limit (int, optional): The ceiling on each worker's scratch bytes, past which\n"            //
+    "    a call raises out of memory; 0 takes 1 GiB.\n"                                                    //
+    "\n"                                                                                                   //
+    "Example:\n"                                                                                           //
     "  >>> pool = usearch.Executor.for_nvme(threads=8, paths=['/mnt/nvme0'])  # doctest: +SKIP";
 
 static PyObject* Executor_for_nvme(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                    PyObject* args_names_tuple) {
-    PyObject *threads_object, *paths_object, *nvme_class_object, *cpu_class_ceiling_object, *scratch_limit_object;
+    PyObject *threads_object, *paths_object, *memory_domains_object, *nvme_class_object, *cpu_class_ceiling_object,
+        *scratch_limit_object;
     usearch_py_argument_t const arguments[] = {
         {"threads", &threads_object},
         {"paths", &paths_object},
+        {"memory_domains", &memory_domains_object},
         {"nvme_class", &nvme_class_object},
         {"cpu_class_ceiling", &cpu_class_ceiling_object},
         {"scratch_limit", &scratch_limit_object},
     };
     size_t threads = 0, scratch_limit = 0;
     int nvme_class = usearch_nvme_class_unknown_k, cpu_class_ceiling = usearch_cpu_class_unknown_k;
-    usearch_py_paths_t paths;
+    usearch_py_paths_t paths = {0};
+    int32_t* memory_domains = NULL;
+    size_t memory_domains_count = 0;
     if (usearch_py_arguments_parse("for_nvme", args, positional_args_count, args_names_tuple, 0, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_size_from_object(threads_object, "threads", &threads) != 0 ||
@@ -2920,22 +2925,28 @@ static PyObject* Executor_for_nvme(PyTypeObject* type, PyObject* const* args, Py
         (cpu_class_ceiling_object && cpu_class_ceiling_object != Py_None &&
          usearch_py_enum_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
                                      &cpu_class_ceiling) != 0) ||
-        usearch_py_paths_from_object(paths_object, &paths) != 0)
+        usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
+                                        &memory_domains_count) != 0 ||
+        usearch_py_paths_from_object(paths_object, &paths) != 0) {
+        PyMem_Free(memory_domains);
         return NULL;
+    }
 
     usearch_executor_t handle = NULL;
     usearch_outcome_t outcome = {0};
-    usearch_executor_for_nvme_t executor_arguments = {
-        .executor = &handle,
-        .outcome = &outcome,
-        .nvme = {paths.views, paths.count, (usearch_cpu_class_t)cpu_class_ceiling},
-        .threads = threads,
-        .nvme_class = (usearch_nvme_class_t)nvme_class,
-        .scratch_limit = scratch_limit};
+    usearch_executor_for_nvme_t executor_arguments = {.executor = &handle,
+                                                      .outcome = &outcome,
+                                                      .nvme = {paths.views, paths.count},
+                                                      .ram = {memory_domains, memory_domains_count},
+                                                      .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+                                                      .threads = threads,
+                                                      .nvme_class = (usearch_nvme_class_t)nvme_class,
+                                                      .scratch_limit = scratch_limit};
     Py_BEGIN_ALLOW_THREADS;
     usearch_executor_for_nvme(&executor_arguments);
     Py_END_ALLOW_THREADS;
     usearch_py_paths_release(&paths);
+    PyMem_Free(memory_domains);
 
     if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
     return executor_adopt(type, handle);

@@ -134,7 +134,11 @@ static void expect_within(handle<geospatial_verbs_t>& index, geospatial_queries_
 
 /** One cell, as the file's docblock describes. */
 static void test_geospatial_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
-    session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
+    // A view holds a key table, so its key verbs probe it rather than refuse.
+    settings_t cell_settings = settings_of(session_settings(), cell);
+    if (cell.residency == usearch_residency_nvme_k)
+        cell_settings.nvme_ram.value = (std::numeric_limits<std::size_t>::max)();
+    session_t session = open_session(cell_settings, cell.cpu_class);
     if (!expect_true(bool(session))) return;
     handle<geospatial_verbs_t> index = open_index<geospatial_verbs_t>(session, geospatial_geometry_t {}, cell.shards);
     if (!expect_true(bool(index))) return;
@@ -181,11 +185,11 @@ static case_result_t test_geospatial_relations_left_out(sweep_cell_t const& cell
     if (!compiled) {
         geospatial_verbs_t::index_t index = nullptr;
         usearch_outcome_t outcome {};
-        geospatial_verbs_t::init_ram(&index, geospatial_geometry_t {}, {}, &outcome);
+        geospatial_verbs_t::init_ram(&index, geospatial_geometry_t {}, {}, usearch_cpu_class_unknown_k, 0, &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);
         std::int32_t const device = 0;
-        geospatial_verbs_t::init_vram(&index, geospatial_geometry_t {}, {&device, 1, 0, usearch_gpu_class_unknown_k},
+        geospatial_verbs_t::init_vram(&index, geospatial_geometry_t {}, {&device, 1}, usearch_gpu_class_unknown_k, 0,
                                       &outcome);
         expect_status(outcome, usearch_status_unsupported_k);
         expect_true(index == nullptr);

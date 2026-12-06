@@ -18,10 +18,24 @@
 
 #pragma region Handles
 
+/** A terrain as the handle reads it, beside the heights buffer and fill handler behind it. */
+typedef struct terrain_t {
+    usearch_geospatial_terrain_t lowered;
+
+    /** The exported heights, zeroed for a filled terrain. */
+    usearch_py_buffer_backing_t heights;
+
+    /** The fill handler, held; NULL for a terrain of heights. */
+    PyObject* callback;
+} terrain_t;
+
 /** An owned index handle. */
 typedef struct GeospatialIndex {
     PyObject ob_base;
     usearch_geospatial_index_t handle;
+
+    /** The terrain the handle reads for as long as it lives, freed after it; NULL for none. */
+    terrain_t* terrain;
 } GeospatialIndex;
 
 /** A live index's frozen metadata and current counters, the slot @c describe writes them into. */
@@ -139,6 +153,139 @@ static int tolerance_parse(PyObject* metres_object, PyObject* seconds_object,
     return 0;
 }
 
+/** Releases @p terrain and what it holds; NULL is a no-op. */
+static void terrain_free(terrain_t* terrain) {
+    if (!terrain) return;
+    usearch_py_buffer_release(&terrain->heights);
+    Py_XDECREF(terrain->callback);
+    PyMem_Free(terrain);
+}
+
+/**
+ *  @brief Re-enters Python to fill one window of a terrain, from whichever library thread tests a
+ *      sight line, handing the handler a writable (rows, columns) float32 memoryview of the window.
+ *
+ *  The window starts as NaN, which never blocks a sight line, so a handler that raises, which
+ *  reports through the unraisable hook, leaves every cell it did not write open.
+ */
+static void terrain_trampoline(size_t first_row, size_t first_column, size_t rows, size_t columns, float* heights,
+                               size_t heights_stride, void* state) {
+    PyObject* const callback = (PyObject*)state;
+    size_t const stride = heights_stride ? heights_stride : columns * sizeof(float);
+    for (size_t row = 0; row != rows; ++row)
+        for (size_t column = 0; column != columns; ++column) ((float*)((char*)heights + row * stride))[column] = NAN;
+    PyGILState_STATE const gil_state = PyGILState_Ensure();
+    Py_ssize_t shape[2] = {(Py_ssize_t)rows, (Py_ssize_t)columns};
+    Py_ssize_t strides[2] = {(Py_ssize_t)stride, (Py_ssize_t)sizeof(float)};
+    Py_buffer window = {.buf = heights,
+                        .len = (Py_ssize_t)(rows * columns * sizeof(float)),
+                        .itemsize = sizeof(float),
+                        .ndim = 2,
+                        .format = "f",
+                        .shape = shape,
+                        .strides = strides};
+    PyObject* const view = PyMemoryView_FromBuffer(&window);
+    PyObject* const first_row_object = view ? PyLong_FromSize_t(first_row) : NULL;
+    PyObject* const first_column_object = first_row_object ? PyLong_FromSize_t(first_column) : NULL;
+    PyObject* const arguments[3] = {first_row_object, first_column_object, view};
+    PyObject* const answered = first_column_object ? PyObject_Vectorcall(callback, arguments, 3, NULL) : NULL;
+    if (!answered) PyErr_WriteUnraisable(callback);
+    Py_XDECREF(answered);
+    Py_XDECREF(first_column_object);
+    Py_XDECREF(first_row_object);
+    if (view) {
+        PyObject* const released = PyObject_CallMethod(view, "release", NULL);
+        if (!released) PyErr_WriteUnraisable(callback);
+        Py_XDECREF(released);
+        Py_DECREF(view);
+    }
+    PyGILState_Release(gil_state);
+}
+
+/** The keys a terrain dict may hold, named as the fields of @c usearch_geospatial_terrain_t. */
+static char const* const terrain_fields[] = {
+    "heights",
+    "callback",
+    "rows",
+    "columns",
+    "north_latitude_degrees",
+    "west_longitude_degrees",
+    "row_step_degrees",
+    "column_step_degrees",
+};
+
+/**
+ *  @brief Reads the optional terrain dict @p object: the four placement fields in degrees beside
+ *      @c heights, a grid of float32 rows read in place, or @c callback, a handler filling windows
+ *      of a grid of @c rows by @c columns.
+ *  @param[out] terrain A new terrain to free with @c terrain_free, NULL for None or NULL.
+ *  @return 0 on success, -1 with an exception set and nothing held otherwise.
+ */
+static int terrain_parse(PyObject* object, terrain_t** terrain) {
+    *terrain = NULL;
+    if (!object || object == Py_None) return 0;
+    if (!PyDict_Check(object)) {
+        PyErr_Format(PyExc_TypeError, "the 'terrain' option takes a dict or None, got %S", Py_TYPE(object));
+        return -1;
+    }
+    PyObject* values[usearch_py_table_size_(terrain_fields)];
+    Py_ssize_t found = 0;
+    for (size_t field = 0; field != usearch_py_table_size_(terrain_fields); ++field)
+        found += (values[field] = PyDict_GetItemString(object, terrain_fields[field])) != NULL;
+    if (found != PyDict_Size(object)) {
+        PyErr_SetString(PyExc_TypeError,
+                        "the 'terrain' option takes only the keys heights, callback, rows, columns, " //
+                        "north_latitude_degrees, west_longitude_degrees, row_step_degrees and "       //
+                        "column_step_degrees");
+        return -1;
+    }
+    if (values[1] && !PyCallable_Check(values[1])) {
+        PyErr_Format(PyExc_TypeError, "the terrain 'callback' must be callable, got %S", Py_TYPE(values[1]));
+        return -1;
+    }
+
+    terrain_t* const parsed = (terrain_t*)PyMem_Calloc(1, sizeof(terrain_t));
+    if (!parsed) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    usearch_geospatial_terrain_t* const lowered = &parsed->lowered;
+    double* const degrees[4] = {&lowered->north_latitude_degrees, &lowered->west_longitude_degrees,
+                                &lowered->row_step_degrees, &lowered->column_step_degrees};
+    for (size_t field = 0; field != 4; ++field)
+        if (values[4 + field] && (*degrees[field] = PyFloat_AsDouble(values[4 + field])) == -1.0 && PyErr_Occurred())
+            goto failed;
+    if (usearch_py_size_from_object(values[2], "rows", &lowered->rows) != 0 ||
+        usearch_py_size_from_object(values[3], "columns", &lowered->columns) != 0)
+        goto failed;
+    if (values[1]) {
+        parsed->callback = Py_NewRef(values[1]);
+        lowered->callback = terrain_trampoline;
+        lowered->state = parsed->callback;
+    }
+    if (values[0]) {
+        usearch_matrix_view_t grid;
+        if (usearch_py_matrix_from_object(values[0], NULL, usearch_scalar_f32_k, &grid, &parsed->heights) != 0)
+            goto failed;
+        // The library reads as many heights as these name, which only the grid can tell.
+        if ((values[2] && lowered->rows != grid.rows) || (values[3] && lowered->columns != grid.columns)) {
+            usearch_py_raise(usearch_status_shape_mismatch_k, "a terrain of %zu × %zu heights names %zu × %zu",
+                             grid.rows, grid.columns, lowered->rows, lowered->columns);
+            goto failed;
+        }
+        lowered->rows = grid.rows;
+        lowered->columns = grid.columns;
+        lowered->heights = (float const*)grid.data;
+        lowered->heights_stride = grid.stride;
+    }
+    *terrain = parsed;
+    return 0;
+
+failed:
+    terrain_free(parsed);
+    return -1;
+}
+
 #pragma endregion Handles
 
 #pragma region Construction
@@ -168,6 +315,8 @@ static char const doc_GeospatialIndex[] =                                       
 typedef struct geospatial_geometry_t {
     size_t connectivity;
     size_t values_per_key;
+    size_t shard_capacity;
+    terrain_t* terrain;
 } geospatial_geometry_t;
 
 /** The keyword a verb names its class ceiling by: @c cpu_class_ceiling for host placements,
@@ -179,44 +328,55 @@ static char const* ceiling_name(usearch_py_enum_t const* ceiling_classes) {
 /**
  *  @brief Reads the geometry both creation verbs take, every setting by name, and the residency arm
  *      @p arm_name into @p arm.
- *  @return 0 on success, -1 with an exception set otherwise.
+ *  @return 0 on success, -1 with an exception set and no terrain held otherwise.
  */
 static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                           PyObject* args_names_tuple, char const* arm_name, PyObject** arm,
                           usearch_py_enum_t const* ceiling_classes, int* ceiling, geospatial_geometry_t* geometry) {
-    PyObject *connectivity_object, *values_per_key_object, *ceiling_object;
+    PyObject *connectivity_object, *values_per_key_object, *ceiling_object, *shard_capacity_object, *terrain_object;
     usearch_py_argument_t const arguments[] = {
         {"connectivity", &connectivity_object},
         {"values_per_key", &values_per_key_object},
         {arm_name, arm},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
+        {"terrain", &terrain_object},
     };
     memset(geometry, 0, sizeof(*geometry));
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 0, 0, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_size_from_object(connectivity_object, "connectivity", &geometry->connectivity) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", &geometry->values_per_key) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &geometry->shard_capacity) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
-    return 0;
+    return terrain_parse(terrain_object, &geometry->terrain);
+}
+
+/** The terrain @p terrain lowers to, zeroed for none. */
+static usearch_geospatial_terrain_t terrain_lowered(terrain_t const* terrain) {
+    usearch_geospatial_terrain_t const none = {0};
+    return terrain ? terrain->lowered : none;
 }
 
 /**
- *  @brief Wraps the handle a lifecycle verb produced, or frees it when it failed or the wrapper
- *      cannot be allocated.
+ *  @brief Wraps the handle a lifecycle verb produced with the @p terrain it reads, taking the
+ *      terrain over, or frees the handle and leaves the terrain to the caller when it failed or
+ *      the wrapper cannot be allocated.
  *  @return A new reference, or NULL with an exception set.
  */
-static PyObject* index_adopt(PyTypeObject* type, usearch_geospatial_index_t handle, usearch_outcome_t const* outcome) {
-    if (usearch_py_raise_on_outcome(outcome) != 0) {
-        usearch_geospatial_free(handle);
-        return NULL;
-    }
-    GeospatialIndex* const instance = (GeospatialIndex*)type->tp_alloc(type, 0);
+static PyObject* index_adopt(PyTypeObject* type, usearch_geospatial_index_t handle, usearch_outcome_t const* outcome,
+                             terrain_t** terrain) {
+    GeospatialIndex* const instance = usearch_py_raise_on_outcome(outcome) != 0
+                                          ? NULL
+                                          : (GeospatialIndex*)type->tp_alloc(type, 0);
     if (!instance) {
         usearch_geospatial_free(handle);
         return NULL;
     }
     instance->handle = handle;
+    instance->terrain = *terrain;
+    *terrain = NULL;
     return (PyObject*)instance;
 }
 
@@ -226,8 +386,8 @@ static PyObject* GeospatialIndex_tp_new(PyTypeObject* type, PyObject* args, PyOb
 }
 
 static char const doc_GeospatialIndex_init_ram[] =                                                   //
-    "``init_ram(*, connectivity=0, values_per_key=0, memory_domains=None, cpu_class_ceiling=None)\n" //
-    "-> GeospatialIndex``\n"                                                                         //
+    "``init_ram(*, connectivity=0, values_per_key=0, memory_domains=None, cpu_class_ceiling=None,\n" //
+    "shard_capacity=0, terrain=None) -> GeospatialIndex``\n"                                         //
     "\n"                                                                                             //
     "Starts an empty, mutable graph in host memory, one shard per named NUMA node.\n"                //
     "Calls `usearch_geospatial_init_ram`.\n"                                                         //
@@ -239,7 +399,17 @@ static char const doc_GeospatialIndex_init_ram[] =                              
     "  memory_domains (Sequence[int], optional): NUMA node IDs to shard across; None derives\n"      //
     "    every node.\n"                                                                              //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"    //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"          //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n"   //
+    "    domains; 0 derives 2^32 - 2.\n"                                                             //
+    "  terrain (dict, optional): The north-up grid of heights, in metres above the WGS-84\n"         //
+    "    ellipsoid, that lines of sight are tested over and the index holds while it lives: the\n"   //
+    "    `north_latitude_degrees` and `west_longitude_degrees` of cell [0, 0], the positive\n"       //
+    "    `row_step_degrees` and `column_step_degrees`, and either `heights`, a (rows, columns)\n"    //
+    "    float32 grid read in place, or `callback`, called as `callback(first_row, first_column,\n"  //
+    "    window)` from the executor's threads to fill a writable float32 memoryview window of a\n"   //
+    "    `rows` × `columns` grid, a raising one reported to `sys.unraisablehook` and leaving its\n"  //
+    "    cells NaN, which never block. None tests no terrain, so `VISIBLE` raises.";
 
 static PyObject* GeospatialIndex_init_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                           PyObject* args_names_tuple) {
@@ -249,30 +419,38 @@ static PyObject* GeospatialIndex_init_ram(PyTypeObject* type, PyObject* const* a
     size_t memory_domains_count = 0;
     int cpu_class_ceiling = 0;
     if (geometry_parse("init_ram", args, positional_args_count, args_names_tuple, "memory_domains",
-                       &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &geometry) != 0 ||
-        usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
-                                        &memory_domains_count) != 0)
+                       &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &geometry) != 0)
         return NULL;
+    if (usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
+                                        &memory_domains_count) != 0) {
+        terrain_free(geometry.terrain);
+        return NULL;
+    }
 
     usearch_geospatial_index_t handle = NULL;
     usearch_outcome_t outcome = {0};
     usearch_geospatial_init_ram_t arguments = {
         .index = &handle,
         .outcome = &outcome,
+        .terrain = terrain_lowered(geometry.terrain),
         .connectivity = geometry.connectivity,
         .values_per_key = geometry.values_per_key,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = geometry.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_init_ram(&arguments);
     Py_END_ALLOW_THREADS;
     PyMem_Free(memory_domains);
-    return index_adopt(type, handle, &outcome);
+    PyObject* const result = index_adopt(type, handle, &outcome, &geometry.terrain);
+    terrain_free(geometry.terrain);
+    return result;
 }
 
 static char const doc_GeospatialIndex_init_vram[] =                                                //
-    "``init_vram(*, connectivity=0, values_per_key=0, devices=None, gpu_class_ceiling=None)\n"     //
-    "-> GeospatialIndex``\n"                                                                       //
+    "``init_vram(*, connectivity=0, values_per_key=0, devices=None, gpu_class_ceiling=None,\n"     //
+    "shard_capacity=0, terrain=None) -> GeospatialIndex``\n"                                       //
     "\n"                                                                                           //
     "Starts an empty, mutable graph on GPU devices, one shard per named ordinal.\n"                //
     "Calls `usearch_geospatial_init_vram`.\n"                                                      //
@@ -282,7 +460,11 @@ static char const doc_GeospatialIndex_init_vram[] =                             
     "  values_per_key (int, optional): Observations sharing one key; 0 is unbounded.\n"            //
     "  devices (Sequence[int], optional): GPU ordinals to shard across.\n"                         //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens on the same\n" //
+    "    devices, while their memory lasts; 0 derives 2^32 - 2.\n"                                 //
+    "  terrain (dict, optional): The grid of heights, as `init_ram` takes it; a `callback`\n"      //
+    "    raises `UnsupportedError`, as no device calls the host.";
 
 static PyObject* GeospatialIndex_init_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                            PyObject* args_names_tuple) {
@@ -292,24 +474,32 @@ static PyObject* GeospatialIndex_init_vram(PyTypeObject* type, PyObject* const* 
     size_t devices_count = 0;
     int gpu_class_ceiling = 0;
     if (geometry_parse("init_vram", args, positional_args_count, args_names_tuple, "devices", &devices_object,
-                       &usearch_py_gpu_class, &gpu_class_ceiling, &geometry) != 0 ||
-        usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
+                       &usearch_py_gpu_class, &gpu_class_ceiling, &geometry) != 0)
         return NULL;
+    if (usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0) {
+        terrain_free(geometry.terrain);
+        return NULL;
+    }
 
     usearch_geospatial_index_t handle = NULL;
     usearch_outcome_t outcome = {0};
     usearch_geospatial_init_vram_t arguments = {
         .index = &handle,
         .outcome = &outcome,
+        .terrain = terrain_lowered(geometry.terrain),
         .connectivity = geometry.connectivity,
         .values_per_key = geometry.values_per_key,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = geometry.shard_capacity,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_init_vram(&arguments);
     Py_END_ALLOW_THREADS;
     PyMem_Free(devices);
-    return index_adopt(type, handle, &outcome);
+    PyObject* const result = index_adopt(type, handle, &outcome, &geometry.terrain);
+    terrain_free(geometry.terrain);
+    return result;
 }
 
 static void GeospatialIndex_dealloc(GeospatialIndex* self) {
@@ -317,6 +507,7 @@ static void GeospatialIndex_dealloc(GeospatialIndex* self) {
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_free(self->handle);
     Py_END_ALLOW_THREADS;
+    terrain_free(self->terrain);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
@@ -1502,16 +1693,17 @@ static PyObject* GeospatialIndex_save_buffer(PyObject* self, PyObject* const* ar
 
 /**
  *  @brief Reads what every load takes beside its source: the residency arm @p arm_name, the
- *      @p executor, @p values_per_key, @p progress and @p progress_steps, the source itself written
- *      to @p source.
+ *      @p executor, @p values_per_key, @p progress, @p progress_steps, @p shard_capacity,
+ *      @p connectivity and @p terrain, the source itself written to @p source.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positional_args_count,
                       PyObject* args_names_tuple, char const* source_name, PyObject** source, char const* arm_name,
                       PyObject** arm, usearch_py_enum_t const* ceiling_classes, int* ceiling,
-                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress,
-                      size_t* progress_steps) {
+                      usearch_executor_t* executor, size_t* values_per_key, PyObject** progress, size_t* progress_steps,
+                      size_t* shard_capacity, size_t* connectivity, terrain_t** terrain) {
     PyObject *executor_object, *values_per_key_object, *progress_object, *progress_steps_object, *ceiling_object;
+    PyObject *shard_capacity_object, *connectivity_object, *terrain_object;
     usearch_py_argument_t const arguments[] = {
         {source_name, source},
         {arm_name, arm},
@@ -1520,20 +1712,27 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
         {"progress", &progress_object},
         {"progress_steps", &progress_steps_object},
         {ceiling_name(ceiling_classes), &ceiling_object},
+        {"shard_capacity", &shard_capacity_object},
+        {"connectivity", &connectivity_object},
+        {"terrain", &terrain_object},
     };
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
-        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0)
+        usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
+        usearch_py_size_from_object(shard_capacity_object, "shard_capacity", shard_capacity) != 0 ||
+        usearch_py_size_from_object(connectivity_object, "connectivity", connectivity) != 0 ||
+        usearch_py_callable_from_object(progress_object, "progress", progress) != 0)
         return -1;
-    return usearch_py_callable_from_object(progress_object, "progress", progress);
+    return terrain_parse(terrain_object, terrain);
 }
 
 static char const doc_GeospatialIndex_load_ram[] =                                                  //
     "``load_ram(path, /, *, memory_domains=None, executor=None, values_per_key=0, progress=None,\n" //
-    "progress_steps=0, cpu_class_ceiling=None) -> GeospatialIndex``\n"                              //
+    "progress_steps=0, cpu_class_ceiling=None, shard_capacity=0, connectivity=0, terrain=None)\n"   //
+    "-> GeospatialIndex``\n"                                                                        //
     "\n"                                                                                            //
     "Copies a checkpoint into a new, mutable index in host memory, its geometry read from the\n"    //
     "checkpoint's own headers. Name the `.safegraphs.json` manifest, never one of its parts.\n"     //
@@ -1549,7 +1748,12 @@ static char const doc_GeospatialIndex_load_ram[] =                              
     "    stops the read and raises `CancelledError`, creating no index.\n"                          //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"         //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"   //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"         //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n"  //
+    "  connectivity (int, optional): Neighbors per node, at least the checkpoint's, the wider\n"    //
+    "    rows left for a refine to fill; 0 keeps the checkpoint's.\n"                               //
+    "  terrain (dict, optional): The grid of heights, as `init_ram` takes it, which no\n"           //
+    "    checkpoint holds.";
 
 static PyObject* GeospatialIndex_load_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                           PyObject* args_names_tuple) {
@@ -1557,7 +1761,8 @@ static PyObject* GeospatialIndex_load_ram(PyTypeObject* type, PyObject* const* a
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    terrain_t* terrain = NULL;
     usearch_bytes_view_t path;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
@@ -1565,7 +1770,7 @@ static PyObject* GeospatialIndex_load_ram(PyTypeObject* type, PyObject* const* a
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram", args, positional_args_count, args_names_tuple, "path", &path_object, "memory_domains",
                    &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1577,39 +1782,48 @@ static PyObject* GeospatialIndex_load_ram(PyTypeObject* type, PyObject* const* a
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .terrain = terrain_lowered(terrain),
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_load_ram(&arguments);
     Py_END_ALLOW_THREADS;
-    result = index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
 
 release:
+    terrain_free(terrain);
     PyMem_Free(memory_domains);
     Py_XDECREF(decoded);
     Py_XDECREF(progress);
     return result;
 }
 
-static char const doc_GeospatialIndex_load_ram_buffer[] =                                         //
-    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"     //
-    "progress=None, progress_steps=0, cpu_class_ceiling=None) -> GeospatialIndex``\n"             //
-    "\n"                                                                                          //
-    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"          //
-    "`load_ram` does from a path.\n"                                                              //
-    "Calls `usearch_geospatial_load_ram_buffer`.\n"                                               //
-    "\n"                                                                                          //
-    "Args:\n"                                                                                     //
-    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"              //
-    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"             //
-    "  executor (Executor, optional): The workers the copy fans out over.\n"                      //
-    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                //
-    "  progress (callable, optional): Called with (completed, total) parts.\n"                    //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"       //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+static char const doc_GeospatialIndex_load_ram_buffer[] =                                          //
+    "``load_ram_buffer(buffer, /, *, memory_domains=None, executor=None, values_per_key=0,\n"      //
+    "progress=None, progress_steps=0, cpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, terrain=None) -> GeospatialIndex``\n"                                         //
+    "\n"                                                                                           //
+    "Copies a checkpoint out of a buffer into a new, mutable index in host memory, as\n"           //
+    "`load_ram` does from a path.\n"                                                               //
+    "Calls `usearch_geospatial_load_ram_buffer`.\n"                                                //
+    "\n"                                                                                           //
+    "Args:\n"                                                                                      //
+    "  buffer (buffer): One serialized checkpoint, such as `save_buffer` returns.\n"               //
+    "  memory_domains (Sequence[int], optional): NUMA node IDs to place shards on.\n"              //
+    "  executor (Executor, optional): The workers the copy fans out over.\n"                       //
+    "  values_per_key (int, optional): Entries sharing one key; 0 is unbounded.\n"                 //
+    "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"  //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"        //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  terrain (dict, optional): The grid of heights, as `init_ram` takes it.";
 
 static PyObject* GeospatialIndex_load_ram_buffer(PyTypeObject* type, PyObject* const* args,
                                                  Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -1618,14 +1832,15 @@ static PyObject* GeospatialIndex_load_ram_buffer(PyTypeObject* type, PyObject* c
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    terrain_t* terrain = NULL;
     int32_t* memory_domains = NULL;
     size_t memory_domains_count = 0;
     PyObject* result = NULL;
     int cpu_class_ceiling = 0;
     if (load_parse("load_ram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "memory_domains", &memory_domains_object, &usearch_py_cpu_class, &cpu_class_ceiling, &executor,
-                   &values_per_key, &progress, &progress_steps) != 0 ||
+                   &values_per_key, &progress, &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
@@ -1637,16 +1852,21 @@ static PyObject* GeospatialIndex_load_ram_buffer(PyTypeObject* type, PyObject* c
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .ram = {memory_domains, memory_domains_count, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .ram = {memory_domains, memory_domains_count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .terrain = terrain_lowered(terrain),
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_load_ram_buffer(&arguments);
     Py_END_ALLOW_THREADS;
-    result = index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
 
 release:
+    terrain_free(terrain);
     PyMem_Free(memory_domains);
     usearch_py_buffer_release(&backing);
     Py_XDECREF(progress);
@@ -1655,7 +1875,8 @@ release:
 
 static char const doc_GeospatialIndex_load_vram[] =                                                //
     "``load_vram(path, /, *, devices=None, executor=None, values_per_key=0, progress=None,\n"      //
-    "progress_steps=0, gpu_class_ceiling=None) -> GeospatialIndex``\n"                             //
+    "progress_steps=0, gpu_class_ceiling=None, shard_capacity=0, connectivity=0,\n"                //
+    "terrain=None) -> GeospatialIndex``\n"                                                         //
     "\n"                                                                                           //
     "Copies a checkpoint into a new, mutable index on GPU devices, with the placement rules\n"     //
     "of `load_ram`.\n"                                                                             //
@@ -1669,7 +1890,10 @@ static char const doc_GeospatialIndex_load_vram[] =                             
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  terrain (dict, optional): The grid of heights, as `init_vram` takes it.";
 
 static PyObject* GeospatialIndex_load_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                            PyObject* args_names_tuple) {
@@ -1677,7 +1901,8 @@ static PyObject* GeospatialIndex_load_vram(PyTypeObject* type, PyObject* const* 
     usearch_outcome_t outcome = {0};
     PyObject* progress = NULL;
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    terrain_t* terrain = NULL;
     usearch_bytes_view_t path;
     int32_t* devices = NULL;
     size_t devices_count = 0;
@@ -1685,7 +1910,7 @@ static PyObject* GeospatialIndex_load_vram(PyTypeObject* type, PyObject* const* 
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram", args, positional_args_count, args_names_tuple, "path", &path_object, "devices",
                    &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key, &progress,
-                   &progress_steps) != 0 ||
+                   &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -1696,16 +1921,21 @@ static PyObject* GeospatialIndex_load_vram(PyTypeObject* type, PyObject* const* 
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .terrain = terrain_lowered(terrain),
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_load_vram(&arguments);
     Py_END_ALLOW_THREADS;
-    result = index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
 
 release:
+    terrain_free(terrain);
     PyMem_Free(devices);
     Py_XDECREF(decoded);
     Py_XDECREF(progress);
@@ -1714,7 +1944,8 @@ release:
 
 static char const doc_GeospatialIndex_load_vram_buffer[] =                                         //
     "``load_vram_buffer(buffer, /, *, devices=None, executor=None, values_per_key=0,\n"            //
-    "progress=None, progress_steps=0, gpu_class_ceiling=None) -> GeospatialIndex``\n"              //
+    "progress=None, progress_steps=0, gpu_class_ceiling=None, shard_capacity=0,\n"                 //
+    "connectivity=0, terrain=None) -> GeospatialIndex``\n"                                         //
     "\n"                                                                                           //
     "Copies a checkpoint out of a host buffer into a new, mutable index on GPU devices.\n"         //
     "Calls `usearch_geospatial_load_vram_buffer`.\n"                                               //
@@ -1727,7 +1958,10 @@ static char const doc_GeospatialIndex_load_vram_buffer[] =                      
     "  progress (callable, optional): Called with (completed, total) parts.\n"                     //
     "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"        //
     "  gpu_class_ceiling (GPUClass, optional): The newest class dispatch may pick, capped below\n" //
-    "    the best class every device loads, else unsupported; None means no ceiling.";
+    "    the best class every device loads, else unsupported; None means no ceiling.\n"            //
+    "  shard_capacity (int, optional): Entries one shard holds before another opens; 0 derives.\n" //
+    "  connectivity (int, optional): Neighbors per node, as `load_ram` takes it.\n"                //
+    "  terrain (dict, optional): The grid of heights, as `init_vram` takes it.";
 
 static PyObject* GeospatialIndex_load_vram_buffer(PyTypeObject* type, PyObject* const* args,
                                                   Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -1736,14 +1970,15 @@ static PyObject* GeospatialIndex_load_vram_buffer(PyTypeObject* type, PyObject* 
     PyObject* progress = NULL;
     usearch_py_buffer_backing_t backing = {0};
     usearch_executor_t executor = NULL;
-    size_t values_per_key = 0, progress_steps = 0;
+    size_t values_per_key = 0, progress_steps = 0, shard_capacity = 0, connectivity = 0;
+    terrain_t* terrain = NULL;
     int32_t* devices = NULL;
     size_t devices_count = 0;
     PyObject* result = NULL;
     int gpu_class_ceiling = 0;
     if (load_parse("load_vram_buffer", args, positional_args_count, args_names_tuple, "buffer", &buffer_object,
                    "devices", &devices_object, &usearch_py_gpu_class, &gpu_class_ceiling, &executor, &values_per_key,
-                   &progress, &progress_steps) != 0 ||
+                   &progress, &progress_steps, &shard_capacity, &connectivity, &terrain) != 0 ||
         usearch_py_checkpoint_from_object(buffer_object, &backing) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         goto release;
@@ -1754,16 +1989,21 @@ static PyObject* GeospatialIndex_load_vram_buffer(PyTypeObject* type, PyObject* 
         .executor = executor,
         .outcome = &outcome,
         .buffer = {(uint8_t const*)backing.buffer.buf, (size_t)backing.buffer.len},
-        .vram = {devices, devices_count, 0, (usearch_gpu_class_t)gpu_class_ceiling},
+        .vram = {devices, devices_count},
+        .gpu_class_ceiling = (usearch_gpu_class_t)gpu_class_ceiling,
+        .shard_capacity = shard_capacity,
+        .connectivity = connectivity,
+        .terrain = terrain_lowered(terrain),
         .values_per_key = values_per_key,
         .progress = usearch_py_progress_registered(progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_load_vram_buffer(&arguments);
     Py_END_ALLOW_THREADS;
-    result = index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
 
 release:
+    terrain_free(terrain);
     PyMem_Free(devices);
     usearch_py_buffer_release(&backing);
     Py_XDECREF(progress);
@@ -1771,7 +2011,7 @@ release:
 }
 
 static char const doc_GeospatialIndex_view_ram[] =                                                //
-    "``view_ram(path, /, *, cpu_class_ceiling=None) -> GeospatialIndex``\n"                       //
+    "``view_ram(path, /, *, cpu_class_ceiling=None, terrain=None) -> GeospatialIndex``\n"         //
     "\n"                                                                                          //
     "Serves a checkpoint in place through a memory mapping, as a read-only index whose every\n"   //
     "mutating verb raises `ReadOnlyError`.\n"                                                     //
@@ -1780,23 +2020,27 @@ static char const doc_GeospatialIndex_view_ram[] =                              
     "Args:\n"                                                                                     //
     "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                   //
     "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
+    "  terrain (dict, optional): The grid of heights, as `init_ram` takes it, which no\n"         //
+    "    checkpoint holds.";
 
 static PyObject* GeospatialIndex_view_ram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                           PyObject* args_names_tuple) {
-    PyObject *path_object, *cpu_class_ceiling_object, *decoded = NULL;
+    PyObject *path_object, *cpu_class_ceiling_object, *terrain_object, *decoded = NULL, *result = NULL;
     usearch_py_argument_t const arguments[] = {
         {"path", &path_object},
         {"cpu_class_ceiling", &cpu_class_ceiling_object},
+        {"terrain", &terrain_object},
     };
     usearch_bytes_view_t path;
     int cpu_class_ceiling = 0;
+    terrain_t* terrain = NULL;
     if (usearch_py_arguments_parse("view_ram", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
                                      &cpu_class_ceiling) != 0 ||
-        usearch_py_path_from_object(path_object, &path, &decoded) != 0)
-        return NULL;
+        terrain_parse(terrain_object, &terrain) != 0 || usearch_py_path_from_object(path_object, &path, &decoded) != 0)
+        goto release;
 
     usearch_geospatial_index_t handle = NULL;
     usearch_outcome_t outcome = {0};
@@ -1804,48 +2048,63 @@ static PyObject* GeospatialIndex_view_ram(PyTypeObject* type, PyObject* const* a
         .index = &handle,
         .outcome = &outcome,
         .path = path,
-        .ram = {NULL, 0, 0, (usearch_cpu_class_t)cpu_class_ceiling},
+        .terrain = terrain_lowered(terrain),
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_view_ram(&view_arguments);
     Py_END_ALLOW_THREADS;
-    Py_DECREF(decoded);
-    return index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
+
+release:
+    terrain_free(terrain);
+    Py_XDECREF(decoded);
+    return result;
 }
 
-static char const doc_GeospatialIndex_view_nvme[] =                                                     //
-    "``view_nvme(path, /, *, paths=None, executor=None, cpu_class_ceiling=None) -> GeospatialIndex``\n" //
-    "\n"                                                                                                //
-    "Serves a checkpoint in place from NVMe drives as a read-only index, every later call\n"            //
-    "reading it through its executor's engines.\n"                                                      //
-    "Calls `usearch_geospatial_view_nvme`.\n"                                                           //
-    "\n"                                                                                                //
-    "Args:\n"                                                                                           //
-    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                         //
-    "  paths (Sequence[str | bytes | PathLike], optional): Devices or directories to serve\n"           //
-    "    the parts from; None serves each where its manifest points.\n"                                 //
-    "  executor (Executor, optional): The NVMe executor whose rings read the headers.\n"                //
-    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n"       //
-    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.";
+static char const doc_GeospatialIndex_view_nvme[] =                                               //
+    "``view_nvme(path, /, *, paths=None, executor=None, cpu_class_ceiling=None, terrain=None,\n"  //
+    "key_table_limit=0) -> GeospatialIndex``\n"                                                   //
+    "\n"                                                                                          //
+    "Serves a checkpoint in place from NVMe drives as a read-only index, every later call\n"      //
+    "reading it through its executor's engines.\n"                                                //
+    "Calls `usearch_geospatial_view_nvme`.\n"                                                     //
+    "\n"                                                                                          //
+    "Args:\n"                                                                                     //
+    "  path (str | bytes | os.PathLike): The manifest, or a single monolith.\n"                   //
+    "  paths (Sequence[str | bytes | PathLike], optional): Devices or directories to serve\n"     //
+    "    the parts from; None serves each where its manifest points.\n"                           //
+    "  executor (Executor, optional): The NVMe executor whose rings read the headers.\n"          //
+    "  cpu_class_ceiling (CPUClass, optional): The newest class dispatch may pick, intersected\n" //
+    "    with what the machine runs, so a class it lacks narrows; None means no ceiling.\n"       //
+    "  terrain (dict, optional): The grid of heights, as `init_ram` takes it, which no\n"         //
+    "    checkpoint holds.\n"                                                                     //
+    "  key_table_limit (int, optional): Bytes of a key table held in RAM on the executor's\n"     //
+    "    memory domain, which `count`, `get` and `sample` read; 0 holds none, so those raise\n"   //
+    "    `UnsupportedError`.";
 
 static PyObject* GeospatialIndex_view_nvme(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                            PyObject* args_names_tuple) {
     PyObject *path_object, *paths_object, *executor_object, *cpu_class_ceiling_object, *decoded = NULL, *result = NULL;
+    PyObject *terrain_object, *key_table_limit_object;
     usearch_py_argument_t const arguments[] = {
-        {"path", &path_object},
-        {"paths", &paths_object},
-        {"executor", &executor_object},
-        {"cpu_class_ceiling", &cpu_class_ceiling_object},
+        {"path", &path_object},         {"paths", &paths_object},
+        {"executor", &executor_object}, {"cpu_class_ceiling", &cpu_class_ceiling_object},
+        {"terrain", &terrain_object},   {"key_table_limit", &key_table_limit_object},
     };
     usearch_bytes_view_t path;
     usearch_py_paths_t paths = {0};
     usearch_executor_t executor = NULL;
     int cpu_class_ceiling = 0;
+    size_t key_table_limit = 0;
+    terrain_t* terrain = NULL;
     if (usearch_py_arguments_parse("view_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
         usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
                                      &cpu_class_ceiling) != 0 ||
+        usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
+        terrain_parse(terrain_object, &terrain) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_paths_from_object(paths_object, &paths) != 0)
         goto release;
@@ -1857,14 +2116,18 @@ static PyObject* GeospatialIndex_view_nvme(PyTypeObject* type, PyObject* const* 
         .executor = executor,
         .outcome = &outcome,
         .path = path,
-        .nvme = {paths.views, paths.count, (usearch_cpu_class_t)cpu_class_ceiling},
+        .nvme = {paths.views, paths.count},
+        .cpu_class_ceiling = (usearch_cpu_class_t)cpu_class_ceiling,
+        .terrain = terrain_lowered(terrain),
+        .key_table_limit = key_table_limit,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_view_nvme(&view_arguments);
     Py_END_ALLOW_THREADS;
-    result = index_adopt(type, handle, &outcome);
+    result = index_adopt(type, handle, &outcome, &terrain);
 
 release:
+    terrain_free(terrain);
     usearch_py_paths_release(&paths);
     Py_XDECREF(decoded);
     return result;
@@ -1958,6 +2221,316 @@ static PyObject* GeospatialIndex_metadata_read_buffer(PyObject* type, PyObject* 
 
 #pragma endregion Serialization
 
+#pragma region Sampling
+
+static char const doc_GeospatialIndex_sample[] =                                                     //
+    "``sample(wanted, /, arena=None, *, shown=None, shown_coordinates=None, focus=None, seed=0,\n"   //
+    "expansion_factor=0, progress=None, progress_steps=0, stats=None) -> Sample``\n"                 //
+    "\n"                                                                                             //
+    "Draws keys around `focus`, or across the whole index, each hanging from a shown or\n"           //
+    "earlier draw and placed in three dimensions beside the shown ones, as `DenseIndex.sample`\n"    //
+    "does. Equal seeds, shown keys and focus over an unchanged index draw equally, and a\n"          //
+    "larger `wanted` draws a superset.\n"                                                            //
+    "Calls `usearch_geospatial_sample`.\n"                                                           //
+    "\n"                                                                                             //
+    "Args:\n"                                                                                        //
+    "  wanted (int): The upper bound on draws.\n"                                                    //
+    "  arena (Arena, optional): Where the draws are written, rewound by the call; None makes one\n"  //
+    "    the result owns.\n"                                                                         //
+    "  shown (Sequence[Key | int] | buffer, optional): The keys already shown, never drawn again.\n" //
+    "  shown_coordinates (tensor, optional): (len(shown), 3) float32 places of the shown\n"          //
+    "    keys, the points later draws are placed against.\n"                                         //
+    "  focus (Sequence[Key | int] | buffer, optional): The keys to look around; None looks\n"        //
+    "    across the index.\n"                                                                        //
+    "  seed (int, optional): The draw; equal seeds draw equally.\n"                                  //
+    "  expansion_factor (int, optional): Breadth of the walks behind the draws; 0 derives.\n"        //
+    "  progress (callable, optional): Called with (written, wanted) draws.\n"                        //
+    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"          //
+    "  stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.\n"             //
+    "\n"                                                                                             //
+    "Returns:\n"                                                                                     //
+    "  Sample: The keys, entry ordinals, parents and coordinates of the draws, fewer than\n"         //
+    "    `wanted` only once the region is exhausted.";
+
+static PyObject* GeospatialIndex_sample(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                        PyObject* args_names_tuple) {
+    PyObject *wanted_object, *arena_object, *shown_object, *coordinates_object, *focus_object, *seed_object,
+        *expansion_object, *progress_object, *progress_steps_object, *stats_object;
+    usearch_py_argument_t const arguments[] = {
+        {"wanted", &wanted_object},
+        {"arena", &arena_object},
+        {"shown", &shown_object},
+        {"shown_coordinates", &coordinates_object},
+        {"focus", &focus_object},
+        {"seed", &seed_object},
+        {"expansion_factor", &expansion_object},
+        {"progress", &progress_object},
+        {"progress_steps", &progress_steps_object},
+        {"stats", &stats_object},
+    };
+    usearch_py_receiver_t receiver;
+    usearch_geospatial_index_t handle = NULL;
+    size_t wanted = 0, expansion_factor = 0, progress_steps = 0;
+    uint64_t seed = 0;
+    usearch_py_call_t stack;
+    usearch_py_call_t* call = NULL;
+    if (usearch_py_arguments_parse("sample", args, positional_args_count, args_names_tuple, 1, 2, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        receiver_from_object(self, &receiver, &handle) != 0 ||
+        usearch_py_size_from_object(wanted_object, "wanted", &wanted) != 0 ||
+        usearch_py_size_from_object(expansion_object, "expansion_factor", &expansion_factor) != 0 ||
+        usearch_py_size_from_object(progress_steps_object, "progress_steps", &progress_steps) != 0 ||
+        usearch_py_seed_from_object(seed_object, &seed) != 0 || !(call = usearch_py_call_open(&receiver, &stack)))
+        return NULL;
+
+    usearch_matrix_view_t coordinates = {0};
+    size_t shown_count = 0, focus_count = 0;
+    Sample* sample = NULL;
+    if ((coordinates_object && coordinates_object != Py_None &&
+         usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
+                                       &call->buffers[0]) != 0) ||
+        usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
+        usearch_py_optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
+        walk_parse(call, progress_object, stats_object) != 0 ||
+        !(sample = usearch_py_call_arena(&receiver, call, arena_object, &SampleType)))
+        return usearch_py_call_discard(&receiver, call);
+    // The library reads as many coordinates as shown keys, which only these two arguments can tell.
+    if (shown_count != coordinates.rows) {
+        PyErr_Format(PyExc_ValueError, "%zu shown keys need as many coordinates, got %zu", shown_count,
+                     coordinates.rows);
+        return usearch_py_call_discard(&receiver, call);
+    }
+
+    usearch_geospatial_sample_t* const arguments_sample = (usearch_geospatial_sample_t*)call->arguments;
+    *arguments_sample = (usearch_geospatial_sample_t) {
+        .index = handle,
+        .executor = receiver.executor,
+        .outcome = &call->outcome,
+        .completion = receiver.completion,
+        .shown_count = shown_count,
+        .shown = {call->keys[0].keys, sizeof(usearch_key_t)},
+        .shown_coordinates = {coordinates.data, coordinates.stride, coordinates.columns, coordinates.scalar},
+        .focus_count = focus_count,
+        .focus = {call->keys[1].keys, sizeof(usearch_key_t)},
+        .keys = &sample->keys,
+        .entry_ordinals = &sample->entry_ordinals,
+        .parents = &sample->parents,
+        .coordinates = &sample->coordinates,
+        .written = &sample->written,
+        .arena = usearch_py_arena_handle(call->arena),
+        .wanted = wanted,
+        .seed = seed,
+        .expansion_factor = expansion_factor,
+        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .stats = walk_stats(call),
+    };
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_geospatial_sample(arguments_sample);
+    Py_END_ALLOW_THREADS;
+    return usearch_py_call_finish(&receiver, call);
+}
+
+#pragma endregion Sampling
+
+#pragma region Iteration
+
+/** A sequential scan over the entries a geospatial index holds, in batches. */
+typedef struct GeospatialCursor {
+    PyObject ob_base;
+
+    /** The engine cursor; NULL once closed. */
+    _Atomic(usearch_geospatial_cursor_t) handle;
+
+    /** The index the walk covers, held so the cursor cannot outlive it. */
+    PyObject* index;
+} GeospatialCursor;
+
+static char const doc_GeospatialCursor[] =                                                        //
+    "A sequential scan over the entries a geospatial index holds, pulled in batches by `next`,\n" //
+    "as `DenseCursor` walks a dense one.\n"                                                       //
+    "\n"                                                                                          //
+    "One step runs at a time; an overlapping step raises `ContendedError`. The cursor keeps\n"    //
+    "no executor: `next` runs on the calling thread, and `cursor.on(executor).next` blocks\n"     //
+    "on that executor. `close()`, or the end of a `with` block, releases the scan before the\n"   //
+    "cursor is collected.";
+
+/** Releases the engine cursor of @p self once, whichever thread closes it first. */
+static void cursor_close(GeospatialCursor* self) {
+    usearch_geospatial_cursor_t const handle = atomic_exchange(&self->handle, NULL);
+    if (!handle) return;
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_geospatial_cursor_free(handle);
+    Py_END_ALLOW_THREADS;
+}
+
+static void GeospatialCursor_dealloc(GeospatialCursor* self) {
+    cursor_close(self);
+    Py_XDECREF(self->index);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static char const doc_GeospatialCursor_next[] =                                                  //
+    "``next(wanted, /, arena=None, *, links=False) -> DenseBatch``\n"                            //
+    "\n"                                                                                         //
+    "The next batch of at most `wanted` entries, in `arena`, and an empty one, so falsy, once\n" //
+    "the scan is drained. Blocks on the calling thread, or, through `cursor.on(executor)`, on\n" //
+    "that executor.\n"                                                                           //
+    "Calls `usearch_geospatial_cursor_next`.\n"                                                  //
+    "\n"                                                                                         //
+    "Args:\n"                                                                                    //
+    "  wanted (int): The most entries the batch holds.\n"                                        //
+    "  arena (Arena, optional): Where the batch lands, rewound by the step; None makes one\n"    //
+    "    the result owns.\n"                                                                     //
+    "  links (bool): Also export the identities each entry links to; the observations\n"         //
+    "    themselves come from `get`.\n"                                                          //
+    "\n"                                                                                         //
+    "Raises:\n"                                                                                  //
+    "  InvalidArgumentError: When the cursor was closed.";
+
+static PyObject* GeospatialCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                       PyObject* args_names_tuple) {
+    PyObject *wanted_object, *arena_object, *links_object;
+    usearch_py_argument_t const arguments[] = {
+        {"wanted", &wanted_object},
+        {"arena", &arena_object},
+        {"links", &links_object},
+    };
+    usearch_py_receiver_t receiver;
+    PyObject* arena = NULL;
+    size_t wanted = 0;
+    int with_links = 0;
+    if (usearch_py_arguments_parse("next", args, positional_args_count, args_names_tuple, 1, 2, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        usearch_py_size_from_object(wanted_object, "wanted", &wanted) != 0 ||
+        (links_object && (with_links = PyObject_IsTrue(links_object)) < 0) ||
+        usearch_py_receiver_from_object(self, &receiver) != 0 ||
+        !(arena = usearch_py_arena_for_call(&receiver, arena_object)))
+        return NULL;
+    GeospatialCursor* const cursor = (GeospatialCursor*)receiver.index;
+
+    usearch_keys_view_t keys = {0};
+    usearch_keys_tape_view_t links = {0};
+    size_t written = 0;
+    usearch_outcome_t outcome = {0};
+    usearch_geospatial_cursor_next_t step = {
+        .index = ((GeospatialIndex*)cursor->index)->handle,
+        .executor = receiver.executor,
+        .outcome = &outcome,
+        .cursor = atomic_load(&cursor->handle),
+        .keys = &keys,
+        .links = with_links ? &links : NULL,
+        .written = &written,
+        .arena = usearch_py_arena_handle(arena),
+        .wanted = wanted,
+    };
+    // The step's claim makes the next generation; a racing claim can only make it read stale
+    uint64_t const generation = usearch_arena_generation(step.arena) + 1;
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_geospatial_cursor_next(&step);
+    Py_END_ALLOW_THREADS;
+    PyObject* const batch = usearch_py_raise_on_outcome(&outcome) != 0
+                                ? NULL
+                                : usearch_py_batch_new(arena, generation, &keys,
+                                                       with_links && links.offsets ? &links : NULL, written);
+    Py_DECREF(arena);
+    return batch;
+}
+
+static PyObject* GeospatialCursor_close(PyObject* self, PyObject* unused) {
+    cursor_close((GeospatialCursor*)self);
+    Py_RETURN_NONE;
+}
+
+static char const doc_GeospatialCursor_on[] =                                                 //
+    "on(executor, /) -> On[GeospatialCursor]\n"                                               //
+    "\n"                                                                                      //
+    "The receiver whose `next` blocks on `executor`, named again for every pull, since the\n" //
+    "cursor keeps none.";
+
+static PyObject* GeospatialCursor_on(PyObject* self, PyObject* executor) {
+    return usearch_py_on_new(&OnType, self, executor);
+}
+
+static PyObject* GeospatialCursor_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* GeospatialCursor_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return GeospatialCursor_close(self, NULL);
+}
+
+static PyMethodDef GeospatialCursor_methods[] = {
+    {"on", (PyCFunction)GeospatialCursor_on, METH_O, doc_GeospatialCursor_on},
+    {"next", (PyCFunction)GeospatialCursor_next, usearch_py_method_flags_k, doc_GeospatialCursor_next},
+    {"close", (PyCFunction)GeospatialCursor_close, METH_NOARGS,
+     "Releases the scan before the cursor is collected. Calls `usearch_geospatial_cursor_free`."},
+    {"__enter__", (PyCFunction)GeospatialCursor_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)GeospatialCursor_exit, METH_FASTCALL, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+PyTypeObject GeospatialCursorType = {
+    PyVarObject_HEAD_INIT(NULL, 0) //
+        .tp_name = "usearch.GeospatialCursor",
+    .tp_doc = doc_GeospatialCursor,
+    .tp_basicsize = sizeof(GeospatialCursor),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_new = NULL, // Returned by `cursor`, never constructed by name.
+    .tp_dealloc = (destructor)GeospatialCursor_dealloc,
+    .tp_methods = GeospatialCursor_methods,
+};
+
+static char const doc_GeospatialIndex_cursor[] =                                                   //
+    "cursor(starts=None) -> GeospatialCursor\n"                                                    //
+    "\n"                                                                                           //
+    "Opens a walk over the index, which `GeospatialCursor.next` pulls in batches, each into the\n" //
+    "arena that pull names. Without `starts` it yields every entry as stored; with them, the\n"    //
+    "start keys' own entries first in order, then the entries those link to breadth-first, each\n" //
+    "once. Every pull blocks, on the calling thread or on `cursor.on(executor)`, which\n"          //
+    "`index.on(executor).cursor()` answers, its state on that executor's domain.\n"                //
+    "Calls `usearch_geospatial_cursor_init`.";
+
+static PyObject* GeospatialIndex_cursor(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
+                                        PyObject* args_names_tuple) {
+    PyObject* starts_object;
+    usearch_py_argument_t const arguments[] = {{"starts", &starts_object}};
+    usearch_py_receiver_t receiver;
+    usearch_geospatial_index_t handle = NULL;
+    usearch_py_keys_t starts = {0};
+    size_t starts_count = 0;
+    if (usearch_py_arguments_parse("cursor", args, positional_args_count, args_names_tuple, 0, 1, arguments,
+                                   usearch_py_table_size_(arguments)) != 0 ||
+        receiver_from_object(self, &receiver, &handle) != 0 ||
+        usearch_py_optional_keys_from_object(starts_object, &starts_count, &starts) != 0)
+        return NULL;
+
+    usearch_geospatial_cursor_t cursor_handle = NULL;
+    usearch_outcome_t outcome = {0};
+    usearch_geospatial_cursor_init_t arguments_init = {.index = handle,
+                                                       .executor = receiver.executor,
+                                                       .outcome = &outcome,
+                                                       .starts_count = starts_count,
+                                                       .starts = starts.keys,
+                                                       .cursor = &cursor_handle};
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_geospatial_cursor_init(&arguments_init);
+    Py_END_ALLOW_THREADS;
+    usearch_py_keys_release(&starts);
+    if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
+
+    GeospatialCursor* const cursor = PyObject_New(GeospatialCursor, &GeospatialCursorType);
+    if (!cursor) {
+        usearch_geospatial_cursor_free(cursor_handle);
+        return NULL;
+    }
+    atomic_init(&cursor->handle, cursor_handle);
+    cursor->index = Py_NewRef(receiver.index);
+    if (!receiver.executor) return (PyObject*)cursor;
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    Py_DECREF(cursor);
+    return on;
+}
+
+#pragma endregion Iteration
+
 #pragma region Registration
 
 static PyMethodDef GeospatialIndex_methods[] = {
@@ -1983,6 +2556,7 @@ static PyMethodDef GeospatialIndex_methods[] = {
      doc_GeospatialIndex_metadata_read_buffer},
     {"on", (PyCFunction)GeospatialIndex_on, METH_O, doc_GeospatialIndex_on},
     {"deferred", (PyCFunction)GeospatialIndex_deferred, METH_O, doc_GeospatialIndex_deferred},
+    {"cursor", (PyCFunction)GeospatialIndex_cursor, usearch_py_method_flags_k, doc_GeospatialIndex_cursor},
     {"describe", (PyCFunction)GeospatialIndex_describe, METH_NOARGS, doc_GeospatialIndex_describe},
     {"reserve", (PyCFunction)GeospatialIndex_reserve, METH_O, doc_GeospatialIndex_reserve},
     {"clear", (PyCFunction)GeospatialIndex_clear, METH_NOARGS, doc_GeospatialIndex_clear},
@@ -1998,15 +2572,15 @@ static PyMethodDef GeospatialIndex_methods[] = {
      doc_GeospatialIndex_refine_plan_finish},
     {"reshard_plan_finish", (PyCFunction)GeospatialIndex_reshard_plan_finish, METH_O,
      doc_GeospatialIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)GeospatialIndex_sample, usearch_py_method_flags_k, doc_GeospatialIndex_sample},
     {"save", (PyCFunction)GeospatialIndex_save, usearch_py_method_flags_k, doc_GeospatialIndex_save},
     {"save_buffer", (PyCFunction)GeospatialIndex_save_buffer, usearch_py_method_flags_k,
      doc_GeospatialIndex_save_buffer},
     {NULL, NULL, 0, NULL},
 };
 
-/** Every verb a receiver runs on its executor, the same for an @c On and a @c DeferredOn, since no
- *  geospatial verb answers an iterator. */
-static PyMethodDef GeospatialIndex_receiver_methods[] = {
+static PyMethodDef GeospatialIndex_on_methods[] = {
+    {"cursor", (PyCFunction)GeospatialIndex_cursor, usearch_py_method_flags_k, doc_GeospatialIndex_cursor},
     {"describe", (PyCFunction)GeospatialIndex_describe, METH_NOARGS, doc_GeospatialIndex_describe},
     {"reserve", (PyCFunction)GeospatialIndex_reserve, METH_O, doc_GeospatialIndex_reserve},
     {"clear", (PyCFunction)GeospatialIndex_clear, METH_NOARGS, doc_GeospatialIndex_clear},
@@ -2022,6 +2596,31 @@ static PyMethodDef GeospatialIndex_receiver_methods[] = {
      doc_GeospatialIndex_refine_plan_finish},
     {"reshard_plan_finish", (PyCFunction)GeospatialIndex_reshard_plan_finish, METH_O,
      doc_GeospatialIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)GeospatialIndex_sample, usearch_py_method_flags_k, doc_GeospatialIndex_sample},
+    {"save", (PyCFunction)GeospatialIndex_save, usearch_py_method_flags_k, doc_GeospatialIndex_save},
+    {"save_buffer", (PyCFunction)GeospatialIndex_save_buffer, usearch_py_method_flags_k,
+     doc_GeospatialIndex_save_buffer},
+    {NULL, NULL, 0, NULL},
+};
+
+/** The verbs a @c DeferredOn submits: the blocking ones but @c cursor, whose every pull blocks. */
+static PyMethodDef GeospatialIndex_deferred_on_methods[] = {
+    {"describe", (PyCFunction)GeospatialIndex_describe, METH_NOARGS, doc_GeospatialIndex_describe},
+    {"reserve", (PyCFunction)GeospatialIndex_reserve, METH_O, doc_GeospatialIndex_reserve},
+    {"clear", (PyCFunction)GeospatialIndex_clear, METH_NOARGS, doc_GeospatialIndex_clear},
+    {"insert", (PyCFunction)GeospatialIndex_insert, usearch_py_method_flags_k, doc_GeospatialIndex_insert},
+    {"refine", (PyCFunction)GeospatialIndex_refine, usearch_py_method_flags_k, doc_GeospatialIndex_refine},
+    {"health", (PyCFunction)GeospatialIndex_health, METH_NOARGS, doc_GeospatialIndex_health},
+    {"search", (PyCFunction)GeospatialIndex_search, usearch_py_method_flags_k, doc_GeospatialIndex_search},
+    {"within", (PyCFunction)GeospatialIndex_within, usearch_py_method_flags_k, doc_GeospatialIndex_within},
+    {"count", (PyCFunction)GeospatialIndex_count, METH_O, doc_GeospatialIndex_count},
+    {"get", (PyCFunction)GeospatialIndex_get, usearch_py_method_flags_k, doc_GeospatialIndex_get},
+    {"reshard", (PyCFunction)GeospatialIndex_reshard, usearch_py_method_flags_k, doc_GeospatialIndex_reshard},
+    {"refine_plan_finish", (PyCFunction)GeospatialIndex_refine_plan_finish, METH_O,
+     doc_GeospatialIndex_refine_plan_finish},
+    {"reshard_plan_finish", (PyCFunction)GeospatialIndex_reshard_plan_finish, METH_O,
+     doc_GeospatialIndex_reshard_plan_finish},
+    {"sample", (PyCFunction)GeospatialIndex_sample, usearch_py_method_flags_k, doc_GeospatialIndex_sample},
     {"save", (PyCFunction)GeospatialIndex_save, usearch_py_method_flags_k, doc_GeospatialIndex_save},
     {"save_buffer", (PyCFunction)GeospatialIndex_save_buffer, usearch_py_method_flags_k,
      doc_GeospatialIndex_save_buffer},
@@ -2029,7 +2628,18 @@ static PyMethodDef GeospatialIndex_receiver_methods[] = {
 };
 
 usearch_py_receiver_verbs_t const usearch_py_geospatial_receiver_verbs = {
-    &GeospatialIndexType, GeospatialIndex_receiver_methods, GeospatialIndex_receiver_methods};
+    &GeospatialIndexType, GeospatialIndex_on_methods, GeospatialIndex_deferred_on_methods};
+
+/** The pulls a cursor's @c On offers; a cursor's pulls block, so its @c DeferredOn offers none. */
+static PyMethodDef GeospatialCursor_on_methods[] = {
+    {"next", (PyCFunction)GeospatialCursor_next, usearch_py_method_flags_k, doc_GeospatialCursor_next},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyMethodDef GeospatialCursor_deferred_on_methods[] = {{NULL, NULL, 0, NULL}};
+
+usearch_py_receiver_verbs_t const usearch_py_geospatial_cursor_receiver_verbs = {
+    &GeospatialCursorType, GeospatialCursor_on_methods, GeospatialCursor_deferred_on_methods};
 
 static PyGetSetDef GeospatialIndex_getset[] = {
     {"capacity", (getter)GeospatialIndex_get_counter, NULL,

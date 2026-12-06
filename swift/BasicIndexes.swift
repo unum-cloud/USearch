@@ -175,43 +175,33 @@ public struct BasicViewNvmeConfig {
     /// The newest class dispatch may pick, intersected with what the machine runs, so a class the
     /// machine lacks narrows rather than refuses; nil means no ceiling.
     public var cpuClassCeiling: CPUClass?
+    /// Bytes of a key table held on the executor's memory domain, which `count`, `get` and `sample`
+    /// read; zero holds none.
+    public var keyTableLimit: Int
 
-    public init(executor: Executor? = nil, paths: [String] = [], cpuClassCeiling: CPUClass? = nil) {
+    public init(
+        executor: Executor? = nil,
+        paths: [String] = [],
+        cpuClassCeiling: CPUClass? = nil,
+        keyTableLimit: Int = 0
+    ) {
         self.executor = executor
         self.paths = paths
         self.cpuClassCeiling = cpuClassCeiling
+        self.keyTableLimit = keyTableLimit
     }
 }
 
 // MARK: - Placements
 
 /// The host placement every RAM lifecycle verb takes, viewing `domains` for the call.
-func ramOptions(
-    _ domains: UnsafePointer<Int32>?,
-    _ count: Int,
-    _ cpuClassCeiling: CPUClass?
-) -> usearch_ram_options_t {
-    usearch_ram_options_t(
-        memory_domains: domains,
-        memory_domains_count: count,
-        shard_capacity: 0,
-        cpu_class_ceiling: cpuClassCeiling?.raw ?? usearch_cpu_class_unknown_k,
-        memory_limit: 0
-    )
+func ramOptions(_ domains: UnsafePointer<Int32>?, _ count: Int) -> usearch_ram_options_t {
+    usearch_ram_options_t(memory_domains: domains, memory_domains_count: count)
 }
 
 /// The device placement every VRAM lifecycle verb takes, viewing `devices` for the call.
-func vramOptions(
-    _ devices: UnsafePointer<Int32>?,
-    _ count: Int,
-    _ gpuClassCeiling: GPUClass?
-) -> usearch_vram_options_t {
-    usearch_vram_options_t(
-        devices: devices,
-        devices_count: count,
-        shard_capacity: 0,
-        gpu_class_ceiling: gpuClassCeiling?.raw ?? usearch_gpu_class_unknown_k
-    )
+func vramOptions(_ devices: UnsafePointer<Int32>?, _ count: Int) -> usearch_vram_options_t {
+    usearch_vram_options_t(devices: devices, devices_count: count)
 }
 
 /// Views a key run as the strided keys every batch verb takes.
