@@ -32,11 +32,12 @@
 #include <cstring> // `std::memcpy`, `std::memset`
 
 #include <charconv>     // `std::from_chars`, for the keys of a file address
+#include <limits>       // `std::numeric_limits`
 #include <memory>       // `std::allocator`, `std::allocator_traits`
 #include <span>         // `std::span`
 #include <string_view>  // `std::string_view`
 #include <system_error> // `std::errc`
-#include <utility>      // `std::exchange`
+#include <utility>      // `std::exchange`, `std::in_range`
 
 #include <forkunion/topology.hpp> // `fu::ram_page_size` - the alignment of a direct transfer
 
@@ -105,6 +106,9 @@ inline constexpr std::size_t native_transfer_bytes_k = std::size_t {1} << 30;
  *  offset. */
 using native_file_t = HANDLE;
 
+/** The furthest offset a positional transfer or a resize reaches. */
+inline constexpr u64_t native_file_offset_max_k = static_cast<u64_t>((std::numeric_limits<LONGLONG>::max)());
+
 /** The handle no open file holds. */
 inline native_file_t const invalid_native_file_k = INVALID_HANDLE_VALUE;
 
@@ -135,6 +139,9 @@ class native_file_event_t {
 
 /** What the platform calls an open file: a descriptor. */
 using native_file_t = int;
+
+/** The furthest offset a positional transfer or a resize reaches. */
+inline constexpr u64_t native_file_offset_max_k = static_cast<u64_t>((std::numeric_limits<off_t>::max)());
 
 /** The descriptor no open file holds. */
 inline constexpr native_file_t invalid_native_file_k = -1;
@@ -261,6 +268,7 @@ inline i64_t read_native_file(native_file_t file, native_file_event_t const& eve
     if (!event.handle()) return -EIO;
     std::size_t moved = 0;
     while (moved != destination.size()) {
+        if (offset > native_file_offset_max_k || moved > native_file_offset_max_k - offset) return -EOVERFLOW;
         OVERLAPPED overlapped {};
         overlapped.Offset = static_cast<DWORD>(offset + moved);
         overlapped.OffsetHigh = static_cast<DWORD>((offset + moved) >> 32);
@@ -286,6 +294,8 @@ inline i64_t read_native_file(native_file_t file, native_file_event_t const& eve
  *  moved or a negated @c errno, @c ENOSPC once the volume is full. */
 inline i64_t write_native_file(native_file_t file, native_file_event_t const& event, bytes_view_t source,
                                u64_t offset) noexcept {
+    if (!source.empty() && (offset > native_file_offset_max_k || source.size() > native_file_offset_max_k - offset))
+        return -EOVERFLOW;
     if (!event.handle()) return -EIO;
     std::size_t moved = 0;
     while (moved != source.size()) {
@@ -337,6 +347,7 @@ inline i64_t read_native_file(native_file_t file, native_file_event_t const&, by
                               u64_t offset) noexcept {
     std::size_t moved = 0;
     while (moved != destination.size()) {
+        if (offset > native_file_offset_max_k || moved > native_file_offset_max_k - offset) return -EOVERFLOW;
         std::size_t const asked = min_of(destination.size() - moved, native_transfer_bytes_k);
         ssize_t transferred = ::pread(file, destination.data() + moved, asked, static_cast<off_t>(offset + moved));
         // A pipe or a terminal has no offsets, and reads in order.
@@ -353,6 +364,8 @@ inline i64_t read_native_file(native_file_t file, native_file_event_t const&, by
  *  @c errno, @c ENOSPC once the volume is full. */
 inline i64_t write_native_file(native_file_t file, native_file_event_t const&, bytes_view_t source,
                                u64_t offset) noexcept {
+    if (!source.empty() && (offset > native_file_offset_max_k || source.size() > native_file_offset_max_k - offset))
+        return -EOVERFLOW;
     std::size_t moved = 0;
     while (moved != source.size()) {
         std::size_t const asked = min_of(source.size() - moved, native_transfer_bytes_k);
@@ -604,17 +617,25 @@ struct seekable_file_t {
      *  @par Statuses:
      *  - @c overflow_k A device ends before its base plus @p bytes.
      *  - @c overflow_k @p bytes passes the length the address bounded the part to.
+     *  - @c overflow_k Its base plus @p bytes passes @ref native_file_offset_max_k.
      */
     status_t truncate(std::size_t bytes) noexcept;
 
-    /** Writes every byte of @p source at @p offset, looping over short writes. */
+    /**
+     *  @brief Writes every byte of @p source at @p offset, looping over short writes.
+     *
+     *  @par Statuses:
+     *  - @c io_k A write fails or comes up short.
+     *  - @c overflow_k Its base plus @p offset passes @ref native_file_offset_max_k.
+     */
     status_t write_at(std::size_t offset, bytes_view_t source) noexcept;
 
     /**
-     *  Reads exactly @p destination.size() bytes at @p offset; a short read answers @c io_k.
+     *  @brief Reads exactly @p destination.size() bytes at @p offset; a short read answers @c io_k.
      *
      *  @par Statuses:
      *  - @c io_k The read reaches the end of the file first.
+     *  - @c overflow_k Its base plus @p offset passes @ref native_file_offset_max_k.
      */
     status_t read_at(std::size_t offset, bytes_span_t destination) const noexcept;
 
@@ -664,25 +685,35 @@ struct seekable_file_t {
 };
 
 inline status_t seekable_file_t::write_at(std::size_t offset, bytes_view_t source) noexcept {
+    if (byte_base_ > native_file_offset_max_k || offset > native_file_offset_max_k - byte_base_)
+        return status_code_t::overflow_k;
     i64_t const moved = write_native_file(descriptor_, native_file_event_t {}, source, byte_base_ + offset);
+    if (moved == -EOVERFLOW) return status_code_t::overflow_k;
     return moved == static_cast<i64_t>(source.size()) ? status_code_t::success_k : status_code_t::io_k;
 }
 
 inline status_t seekable_file_t::read_at(std::size_t offset, bytes_span_t destination) const noexcept {
+    if (byte_base_ > native_file_offset_max_k || offset > native_file_offset_max_k - byte_base_)
+        return status_code_t::overflow_k;
     i64_t const moved = read_native_file(descriptor_, native_file_event_t {}, destination, byte_base_ + offset);
+    if (moved == -EOVERFLOW) return status_code_t::overflow_k;
     return moved == static_cast<i64_t>(destination.size()) ? status_code_t::success_k : status_code_t::io_k;
 }
 
 inline expected<std::size_t> seekable_file_t::length() const noexcept {
     auto const [bytes, capacity_status] = native_file_capacity(descriptor_);
     if (failed(capacity_status)) return {0, capacity_status};
-    return {static_cast<std::size_t>(bytes - min_of(bytes, byte_base_)), status_code_t::success_k};
+    u64_t const length = bytes - min_of(bytes, byte_base_);
+    if (!std::in_range<std::size_t>(length)) return {0, status_code_t::overflow_k};
+    return {static_cast<std::size_t>(length), status_code_t::success_k};
 }
 
 #if USEARCH_OS_WINDOWS_
 
 inline status_t seekable_file_t::truncate(std::size_t bytes) noexcept {
     if (byte_limit_ && bytes > byte_limit_) return status_code_t::overflow_k;
+    if (byte_base_ > native_file_offset_max_k || bytes > native_file_offset_max_k - byte_base_)
+        return status_code_t::overflow_k;
     LARGE_INTEGER distance;
     distance.QuadPart = static_cast<LONGLONG>(byte_base_ + bytes);
     if (!::SetFilePointerEx(descriptor_, distance, nullptr, FILE_BEGIN)) return status_code_t::io_k;
@@ -693,6 +724,8 @@ inline status_t seekable_file_t::truncate(std::size_t bytes) noexcept {
 
 inline status_t seekable_file_t::truncate(std::size_t bytes) noexcept {
     if (byte_limit_ && bytes > byte_limit_) return status_code_t::overflow_k;
+    if (byte_base_ > native_file_offset_max_k || bytes > native_file_offset_max_k - byte_base_)
+        return status_code_t::overflow_k;
     struct stat description;
     if (::fstat(descriptor_, &description) != 0) return status_code_t::io_k;
     if (S_ISBLK(description.st_mode))
@@ -1262,6 +1295,7 @@ inline status_t replace_file_durably_(char const* target, char const* staged, ch
  *  @par Statuses:
  *  - @c invalid_argument_k @p path is empty, or names a directory, a device or anything but a
  *    regular file.
+ *  - @c unsupported_k On WASI, always.
  *  - @c out_of_memory_k The names could not be terminated.
  *  - @c io_k A write, a flush, the rename or the directory's flush failed.
  */
@@ -1270,6 +1304,7 @@ status_t replace_file_durably(std::string_view path, bytes_view_t bytes, allocat
     constexpr std::string_view suffix = ".tmp";
     constexpr std::string_view separators = USEARCH_OS_WINDOWS_ ? "/\\" : "/";
     if (path.empty()) return status_code_t::invalid_argument_k;
+    if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
     std::size_t const separator = path.find_last_of(separators);
     std::string_view const parent = separator == std::string_view::npos
                                         ? std::string_view {"."}

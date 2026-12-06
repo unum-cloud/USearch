@@ -43,7 +43,7 @@
 #include <limits>      // `std::numeric_limits` - the distance a failed round reports
 #include <span>        // `std::span`
 #include <type_traits> // `std::is_same_v` - the dtype of a superposition's math
-#include <utility>     // `std::swap` - the median's partitions
+#include <utility>     // `std::swap` - the median's partitions, `std::in_range`
 
 #include <numkong/cast.h>       // `nk_cast_serial` & kin - the kits' scalar casts
 #include <numkong/shapes.h>     // `nk_shapes_pack_f16_neon` & kin - the per-backend kernels
@@ -761,7 +761,7 @@ class superposition_pair {
         u64_t total = 0;
         for (std::size_t slice = 0; slice != bytes.size(); ++slice)
             offsets[slice] = total, total += round_up_to_multiple(bytes[slice], u64_t {nk_default_alignment_k});
-        if (total > (std::numeric_limits<std::size_t>::max)()) return status_code_t::overflow_k;
+        if (!std::in_range<std::size_t>(total)) return status_code_t::overflow_k;
         byte_t* const slice = reinterpret_cast<byte_t*>(
             arena.allocate(static_cast<std::size_t>(total), nk_default_alignment_k));
         if (!slice) return status_code_t::out_of_memory_k;

@@ -298,6 +298,7 @@ struct [[nodiscard]] shard_save_plan {
      *  refused opening ends the save there.
      *
      *  @par Statuses:
+     *  - @c unsupported_k On WASI, more than one live shard.
      *  - @c uninitialized_k No shard is placed, or on VRAM a shard never grew.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
      *  - @c config_mismatch_k @p config does not validate, a shard's columns cannot hold its rows,
@@ -500,6 +501,7 @@ struct [[nodiscard]] shard_save_plan {
     status_t open_files_(save_config_t const& config) noexcept {
         if (status_t const framed = frame_parts_(config); failed(framed)) return framed;
         std::size_t const parts = headers_.size();
+        if (USEARCH_OS_WASI_ && parts > 1) return status_code_t::unsupported_k;
         if (failed(mappings_.reserve_exactly(parts))) return status_code_t::out_of_memory_k;
         std::string_view const path = to_string_view(path_);
         std::string_view const stem = safegraphs_stem(path);

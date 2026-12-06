@@ -731,9 +731,8 @@ struct ram_index {
 
     /** Ceiling on dispensable node IDs: every ID the type holds but the all-ones sentinel, and no
      *  more records than the address space holds. */
-    inline static constexpr std::size_t max_node_count_k = static_cast<std::size_t>(
-        min_of<u64_t>(min_of<u64_t>((std::numeric_limits<node_id_t>::max)(), (std::numeric_limits<std::size_t>::max)()),
-                      (u64_t {1} << address_bits_k) / sizeof(node_t)));
+    inline static constexpr std::size_t max_node_count_k = saturating_narrow<std::size_t>(
+        min_of<u64_t>((std::numeric_limits<node_id_t>::max)(), (u64_t {1} << address_bits_k) / sizeof(node_t)));
 
   private:
 

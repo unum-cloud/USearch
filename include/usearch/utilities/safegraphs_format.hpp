@@ -32,7 +32,7 @@
 #include <optional>    // `std::optional` - a column's prefix sums, present or absent
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <utility>     // `std::forward`, `std::move`
+#include <utility>     // `std::forward`, `std::move`, `std::in_range`
 #include <variant>     // `std::variant` - the interchange's three row shapes
 
 #include <yyjson.h> // The JSON reader & writer - exceptions-free C
@@ -287,7 +287,7 @@ struct safegraphs_header_t {
  *  checkpoint written where pointers are wider may name an extent past @c size_t, and
  *  truncating it would pass every later check holding a plausible wrong number. */
 inline bool safegraphs_addressable_(u64_t value, std::size_t& extent) noexcept {
-    if (value > (std::numeric_limits<std::size_t>::max)()) return false;
+    if (!std::in_range<std::size_t>(value)) return false;
     extent = static_cast<std::size_t>(value);
     return true;
 }
@@ -921,8 +921,8 @@ expected<safegraphs_metadata_t> safegraphs_read_manifest(std::string_view path, 
  *      new one whole.
  *
  *  @par Statuses:
- *  - @c invalid_argument_k The path does not parse, or addresses a device or a span of one, which
- *    has no room for the sibling a replacement stages in.
+ *  - @c invalid_argument_k The path does not parse, or addresses a device or a span of one.
+ *  - @c unsupported_k On WASI, always.
  *  - @c io_k The manifest could not be written, flushed or moved into place.
  */
 template <typename callback_type_, typename allocator_type_ = std::allocator<byte_t>>
@@ -1036,15 +1036,16 @@ struct safegraphs_manifest_lock_t {
      *  the lock then rides on the new file.
      *
      *  @par Statuses:
+     *  - @c unsupported_k On WASI, always.
      *  - @c contended_k Another process holds the staged file's lock; nothing moved.
      *  - @c out_of_memory_k The names the OS demands terminated could not be formed.
-     *  - @c io_k The staged file could not be written, flushed or moved over the path, which still
-     *    names the old manifest; or the directory could not be flushed after the move, which leaves
-     *    the new manifest in place and this lock on it.
+     *  - @c io_k The staged file could not be written, flushed or moved over the path, or the
+     *    directory could not be flushed after the move.
      */
     template <typename callback_type_, typename allocator_type_ = std::allocator<byte_t>>
     status_t replace(std::string_view path, std::size_t parts, callback_type_&& part_at,
                      allocator_type_ allocator = {}) noexcept {
+        if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
         safegraphs_yyjson_allocator_<allocator_type_> trampoline {allocator};
         yyjson_alc const allocator_abi = trampoline.c_abi();
         auto stage_and_move = [&](std::string_view json) noexcept -> status_t {

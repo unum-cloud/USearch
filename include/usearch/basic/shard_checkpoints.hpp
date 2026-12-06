@@ -197,6 +197,7 @@ struct shard_columns {
  *  refusal of @p codec passes through.
  *
  *  @par Statuses:
+ *  - @c unsupported_k On WASI, more than one live shard.
  *  - @c uninitialized_k No shard is live, a shard's plan is spent, or the pool of @p executor
  *    has no workers.
  *  - @c contended_k A mutator, a batch or an open plan holds a shard, or the pool of
@@ -221,6 +222,7 @@ status_t save_shards(shards_type_& shards, residency_type_ residency, std::strin
         view_t view {shards, residency, retired};
         return safegraphs_write_index(path, view, codec, executor, config, metric, progress);
     }
+    if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
 
     // Each part is sized, mapped and written whole before the next, so a stopped save leaves parts
     // no manifest names.

@@ -17,7 +17,7 @@
 
 #include <cassert> // `assert` - a run expanded within its own entries
 #include <cstddef> // `std::size_t`, `std::to_integer` - a padding fill
-#include <cstdint> // `SIZE_MAX`, `std::uint8_t`
+#include <cstdint> // `std::uint8_t`
 #include <cstring> // `std::memcpy`, `std::memset`, `std::memmove` - a fresh chunk starts zeroed
 
 #include <array>       // `std::array` - batch-of-four overloads, the chunk directories, the arena's runs
@@ -60,9 +60,7 @@ constexpr std::size_t ceil2(std::size_t value) noexcept {
     value |= value >> 4;
     value |= value >> 8;
     value |= value >> 16;
-#if SIZE_MAX > 0xFFFFFFFFu
-    value |= value >> 32;
-#endif
+    value |= value >> (std::numeric_limits<std::size_t>::digits / 2);
     value++;
     return value;
 }
@@ -1076,7 +1074,7 @@ struct chunk_schedule {
      *  which no allocation reaches. */
     static constexpr std::size_t nodes_in(std::size_t chunk) noexcept {
         u64_t const nodes = u64_t {1} << (chunk < doubling_chunks_k ? first_nodes_log2_ + chunk : slab_nodes_log2_);
-        return static_cast<std::size_t>(min_of<u64_t>(nodes, (std::numeric_limits<std::size_t>::max)()));
+        return saturating_narrow<std::size_t>(nodes);
     }
 
     /** Chunks that hold the first @p nodes nodes. */

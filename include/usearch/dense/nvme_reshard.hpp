@@ -88,6 +88,7 @@ struct nvme_refine_plan;
  *  @par Statuses:
  *  - @c invalid_argument_k No source, a @c NULL source, an empty @p target, or a target part path
  *    that does not parse.
+ *  - @c unsupported_k On WASI, always.
  *  - @c uninitialized_k A first source viewing nothing, or sources holding no rows.
  *  - @c config_mismatch_k @p save names an alignment below the floor or not a power of two or a
  *    reserved provenance field, or a source walks by another kernel or differs in geometry or
@@ -117,6 +118,7 @@ expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_*
  *  - @c config_mismatch_k @p save names an alignment below the floor or not a power of two or a
  *    reserved provenance field, or a part of @p source differs in geometry or key width.
  *  - @c invalid_argument_k An empty @p target, or a target part path that does not parse.
+ *  - @c unsupported_k On WASI, always.
  *  - @c out_of_memory_k @p workspace cannot hold one row of some phase.
  *  - @c overflow_k A target part of zero rows or past the node ID space, or a device ending before
  *    its base plus a part.
@@ -145,7 +147,7 @@ expected<nvme_reshard_plan<indexes_type_>> plan_refine(indexes_type_ const& sour
  *  - @c config_mismatch_k A source part disagrees with the others or with this instantiation, or
  *    @p save names an alignment below the floor or not a power of two or a reserved provenance
  *    field.
- *  - @c unsupported_k A transport ID in a build without SPDK.
+ *  - @c unsupported_k A transport ID in a build without SPDK, or on WASI, always.
  *  - @c unknown_kind_k A kernel the stored scalar's kits cannot finalize.
  *  - @c overflow_k A target part of zero rows or past the node ID space, or a device ending before
  *    its base plus a part.
@@ -636,6 +638,7 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  running its rounds of linking. */
     status_t open_scattered_(std::span<indexes_t* const> sources, std::span<indexes_t* const> receivers,
                              reshard_config_t const& config) noexcept {
+        if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
         indexes_t& source = *sources[0];
         std::size_t const count = receivers.size();
         std::size_t widest = 0, parts = 0;
@@ -946,6 +949,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     status_t open_(std::string_view target, bytes_span_t workspace, reshard_config_t const& config,
                    save_config_t const& save, indexes_t const& view) noexcept {
         if (target.empty()) return status_code_t::invalid_argument_k;
+        if (USEARCH_OS_WASI_) return status_code_t::unsupported_k;
         if (status_t const opened = open_workspace_(workspace, config, save, view); failed(opened)) return opened;
         if (failed(keep_path_(manifest_, target)) || failed(keep_path_(stem_, safegraphs_stem(target))))
             return status_code_t::out_of_memory_k;
@@ -2959,6 +2963,7 @@ expected<reshard_report_t> nvme_drain_(expected<plan_type_>&& planned,
  *  @par Statuses:
  *  - @c invalid_argument_k No source, a @c NULL source, an empty @p target, or a target part or
  *    manifest path that does not parse.
+ *  - @c unsupported_k On WASI, always.
  *  - @c uninitialized_k A first source viewing nothing, sources holding no rows, or @p executor
  *    holds no pool or workers.
  *  - @c config_mismatch_k @p save names an alignment below the floor or not a power of two or a
@@ -2989,6 +2994,7 @@ expected<reshard_report_t> reshard(std::span<indexes_type_* const> sources, std:
  *    rebuilt in RAM disagrees with its rows, a medium the queues cannot read, or a bad header.
  *  - @c invalid_argument_k An empty @p target, or a target part or manifest path that does not
  *    parse.
+ *  - @c unsupported_k On WASI, always.
  *  - @c out_of_memory_k @p workspace cannot hold one row of some phase.
  *  - @c overflow_k A target part of zero rows or past the node ID space, a part rebuilt in RAM
  *    passing a bound, a staging region's byte count, or a write past a device's end.
@@ -3018,7 +3024,7 @@ expected<reshard_report_t> refine(indexes_type_ const& source, iota_view<std::si
  *    @p save names an alignment below the floor or not a power of two or a reserved provenance
  *    field, a part rebuilt in RAM disagrees with its rows, a medium the queues cannot read, or a
  *    part header does not fit before its data.
- *  - @c unsupported_k A transport ID in a build without SPDK.
+ *  - @c unsupported_k A transport ID in a build without SPDK, or on WASI, always.
  *  - @c unknown_kind_k A kernel the stored scalar's kits cannot finalize, or a part rebuilt in RAM
  *    cannot finalize its kernel.
  *  - @c overflow_k A target part of zero rows or past the node ID space, a part rebuilt in RAM

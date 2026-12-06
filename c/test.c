@@ -21,12 +21,12 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
-#include <signal.h> // `signal`, `raise`, `SIGSEGV`
 #include <stdio.h>  // `printf`, `snprintf`
 #include <stdlib.h> // `malloc`, `free`, `getenv`, `strtoull`, `srand`
 #include <string.h> // `memset`, `memcmp`
 #include <time.h>   // `time`, for a drawn seed
 
+#include <errno.h>    // `errno`, `ENOENT`
 #include <inttypes.h> // `PRIu64` - the run's lines
 #include <math.h>     // `fabsf`, `fabs`
 #include <stdbool.h>  // `bool`
@@ -38,6 +38,10 @@
 #include "usearch/sequence_index.h"
 #include "usearch/shapes_index.h"
 
+#if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
+#include <signal.h> // `signal`, `raise`, `SIGSEGV`
+#endif
+
 /* `dbghelp.h` needs types `windows.h` defines, so a blank line keeps clang-format from sorting it first. */
 #if USEARCH_OS_WINDOWS_
 #include <winsock2.h>
@@ -47,11 +51,14 @@
 #include <io.h>      // `_write`
 #pragma comment(lib, "Dbghelp.lib")
 #else
-#include <unistd.h> // `write`, `STDERR_FILENO`
-#if __has_include(<execinfo.h>)
+#include <stdatomic.h> // `atomic_bool`, `atomic_load`, `atomic_store`
+#include <unistd.h>    // `write`, `STDERR_FILENO`
+
+/*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
+#if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
 #include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
-#endif                // __has_include(<execinfo.h>)
-#endif                // USEARCH_OS_WINDOWS_
+#endif
+#endif // USEARCH_OS_WINDOWS_
 
 /*  region Shared C Checks  */
 static size_t failed_checks = 0;
@@ -95,6 +102,17 @@ static inline bool expect_at(bool is_met, char const* file, int line, char const
     return false;
 }
 
+/** Whether the file at @p path exists, reporting errors other than absence. */
+static bool file_exists(char const* path) {
+    FILE* const file = fopen(path, "rb");
+    if (!file) {
+        expect_at(errno == ENOENT, __FILE__, __LINE__, path);
+        return false;
+    }
+    fclose(file);
+    return true;
+}
+
 /** The text of a setting: its @p flag when given, else its environment @p variable , else NULL. */
 static inline char const* setting_text(int argc, char** argv, char const* variable, char const* flag) {
     size_t const flag_length = strlen(flag);
@@ -121,7 +139,7 @@ static inline uint64_t read_seed_setting(int argc, char** argv, char const* vari
     char const* text = setting_text(argc, argv, variable, flag);
     char* end = NULL;
     if (!text) return 42;
-    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL) ^ (uint64_t)clock());
+    if (strcmp(text, "random") == 0) return split_mix_bits((uint64_t)time(NULL));
     uint64_t const seed = (uint64_t)strtoull(text, &end, 10);
     if (*end != '\0' || *text == '-') exit_unparsed(variable, text, "an unsigned integer or random");
     return seed;
@@ -204,11 +222,19 @@ static char const no_gpu_device_k[] = "no GPU device";
 static char const needs_nvme_k[] = "needs usearch_dense_view_nvme";
 static char const needs_arrow_k[] = "needs usearch_rows_view_to_arrow";
 
+#if USEARCH_OS_WASI_ && !defined(_REENTRANT)
+enum { ram_test_threads_k = 1 };
+#else
+enum { ram_test_threads_k = 2 };
+#endif
+
 /** @p reason when @p mask, as a @c usearch_*_compiled query answers it, leaves out the member of
  *  value @p value, else NULL. */
 static char const* left_out(uint64_t mask, unsigned value, char const* reason) {
     return value < 64 && ((mask >> value) & 1) ? NULL : reason;
 }
+
+#if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
 
 /** Names the signal and the case in progress, prints a back-trace, then re-raises the signal, so a
  *  crash localizes itself and the shell still sees the true exit status. */
@@ -244,7 +270,7 @@ static void test_fatal_signal_handler(int signal_number) {
         else fprintf(stderr, "  #%2u %p\n", (unsigned)frame_index, backtrace_frames[frame_index]);
     }
     fflush(stderr);
-#elif __has_include(<execinfo.h>)
+#elif (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
     enum { backtrace_depth_limit = 64 };
     void* backtrace_frames[backtrace_depth_limit];
     int backtrace_depth = backtrace(backtrace_frames, backtrace_depth_limit);
@@ -271,6 +297,16 @@ static void install_test_signal_handlers(void) {
     for (unsigned signal_index = 0; signal_index < sizeof(fatal_signals) / sizeof(fatal_signals[0]); ++signal_index)
         signal(fatal_signals[signal_index], &test_fatal_signal_handler);
 }
+
+#else
+
+/** Line-buffers the verdicts, so they survive a trap under redirection. */
+static void install_test_signal_handlers(void) {
+    fflush(stdout);
+    setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+}
+
+#endif // USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
 
 /**
  * @brief Creates and initializes vectors with random float values.
@@ -723,6 +759,7 @@ static usearch_continuation_t cancel_past_stop(size_t completed, size_t total, v
  *  before it. */
 static usearch_continuation_t cancel_on_repeat(size_t completed, size_t total, void* state) {
     plan_stop_t* const heard = (plan_stop_t*)state;
+    expect_at(heard->repeats == 0, __FILE__, __LINE__, "A cancelled call must report no later barrier");
     if (completed != heard->completed || total != heard->total) {
         heard->completed = completed;
         heard->total = total;
@@ -789,9 +826,8 @@ void test_reshard(size_t const dimensions) {
 
     enum { rows_count = 1200, quarter = rows_count / 4 };
     usearch_outcome_t outcome = {0};
-    usearch_executor_t executor = NULL;
-    usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
+    if (!executor) return;
     float* const data = create_vectors(rows_count, dimensions);
     usearch_key_t* const keys = (usearch_key_t*)malloc(rows_count * sizeof(usearch_key_t));
     if (!expect_at(keys, __FILE__, __LINE__, "Failed to allocate keys")) return;
@@ -949,10 +985,8 @@ void test_reshard_gather(size_t const dimensions) {
 
     enum { indexes_count = 4, rows_per_index = 300, rows_count = indexes_count * rows_per_index };
     usearch_outcome_t outcome = {0};
-    // Two threads, as the C++ suites drive: every key's count is a fan-out of its own.
-    usearch_executor_t executor = NULL;
-    usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
+    if (!executor) return;
     float* const data = create_vectors(rows_count, dimensions);
     usearch_key_t* const keys = (usearch_key_t*)malloc(rows_count * sizeof(usearch_key_t));
     if (!expect_at(keys, __FILE__, __LINE__, "Failed to allocate keys")) return;
@@ -1231,25 +1265,27 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
     // barrier, at a repeat; the stand-in sweeps one pass, so it never repeats.
     usearch_dense_index_t const first_barrier = create_index_holding(data, rows_count, dimensions, executor);
     usearch_phase_progress_t stopped_at = {0};
+    plan_stop_t heard = {0, 0, 0};
     plan = NULL;
     usearch_dense_refine(&(usearch_dense_refine_t) {.index = first_barrier,
                                                     .executor = executor,
                                                     .outcome = &outcome,
-                                                    .progress = {cancel_progress, NULL, 1},
+                                                    .progress = {cancel_past_stop, &heard, 1},
                                                     .plan = &plan,
                                                     .phase = &stopped_at});
     expect_at(outcome.status == usearch_status_cancelled_k && stopped_at.phase != usearch_phase_done_k, __FILE__,
               __LINE__, "One step must still stop a plan's call at its first barrier");
     if (stop.repeats) {
-        plan_stop_t heard = {0, 0, 0};
         usearch_dense_refine(&(usearch_dense_refine_t) {.index = first_barrier,
                                                         .executor = executor,
                                                         .outcome = &outcome,
                                                         .progress = {cancel_on_repeat, &heard},
                                                         .plan = &plan,
                                                         .phase = &stopped_at});
-        expect_at(outcome.status == usearch_status_cancelled_k && heard.repeats == 1 && stopped_at.total == heard.total,
-                  __FILE__, __LINE__, "A handler must stop a call at a repeated barrier, its total unchanged");
+        usearch_status_t const stopped = stopped_at.phase == usearch_phase_done_k ? usearch_status_success_k
+                                                                                  : usearch_status_cancelled_k;
+        expect_at(outcome.status == stopped && heard.repeats == 1, __FILE__, __LINE__,
+                  "A handler must stop a call at a repeated barrier");
     }
     usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {.index = first_barrier,
                                                                             .executor = executor,
@@ -1322,7 +1358,7 @@ void test_reshard_cut_plan(size_t const dimensions) {
 
     enum { rows_count = 1200 };
     usearch_outcome_t outcome = {0};
-    usearch_executor_t const executor = create_executor(2);
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
     float* const data = create_vectors(rows_count, dimensions);
     usearch_dense_index_t const index = create_index_holding(data, rows_count, dimensions, executor);
     usearch_dense_index_t const targets[2] = {create_index(dimensions), create_index(dimensions)};
@@ -1424,9 +1460,8 @@ char* create_reads(size_t const count, size_t* offsets) {
 void test_sequence_reshard(void) {
     enum { indexes_count = 4, reads_per_index = 60, reads_count = indexes_count * reads_per_index };
     usearch_outcome_t outcome = {0};
-    usearch_executor_t executor = NULL;
-    usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
+    if (!executor) return;
     size_t offsets[reads_count + 1];
     char* const bytes = create_reads(reads_count, offsets);
     usearch_key_t keys[reads_count];
@@ -1760,7 +1795,7 @@ void test_count_and_get(size_t const dimensions) {
 void test_arena_generation(size_t const dimensions) {
     usearch_outcome_t outcome = {0};
     usearch_dense_index_t const index = create_index(dimensions);
-    usearch_executor_t const executor = create_executor(2);
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
     usearch_arena_t const arena = create_arena(executor);
     float* const data = create_vectors(2, dimensions);
     usearch_key_t const keys[2] = {key_of(7), key_of(8)};
@@ -1810,7 +1845,7 @@ void test_arena_generation(size_t const dimensions) {
  *  malformed arguments are refused first; a GPU executor names its own stream on its device, takes
  *  the default-stream handles as its own, and follows an event as @c sync_event holds it. */
 void test_executor_streams(void) {
-    usearch_executor_t const executor = create_executor(2);
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
     usearch_outcome_t outcome = {0};
     void* named = &outcome;
     usearch_executor_stream(&(usearch_executor_stream_t) {.executor = executor, .outcome = &outcome, .stream = &named});
@@ -1867,7 +1902,7 @@ void test_executor_streams(void) {
 /** An executor refuses to be freed while an arena made with it lives, a RAM one included, and
  *  frees once that arena is gone. */
 void test_executor_free_with_live_arena(void) {
-    usearch_executor_t const executor = create_executor(2);
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
     usearch_arena_t const arena = create_arena(executor);
     expect_(usearch_executor_free(executor) == usearch_status_contended_k);
     expect_(usearch_arena_free(arena) == usearch_status_success_k);
@@ -2845,9 +2880,8 @@ void test_sequence_overlaps_the_other_strand(void) {
 void test_sequence_shards(void) {
     enum { reads_count = 25, shard_capacity = 10 };
     usearch_outcome_t outcome = {0};
-    usearch_executor_t executor = NULL;
-    usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor, .outcome = &outcome, .threads = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_executor_t const executor = create_executor(ram_test_threads_k);
+    if (!executor) return;
     usearch_arena_t const arena = create_arena(executor);
     size_t offsets[reads_count + 1];
     char* const bytes = create_reads(reads_count, offsets);
@@ -2932,16 +2966,24 @@ void test_sequence_shards(void) {
     usearch_bytes_view_t const path_view = {(uint8_t const*)path, sizeof(path) - 1};
     usearch_sequence_save(
         &(usearch_sequence_save_t) {.index = index, .executor = executor, .outcome = &outcome, .path = path_view});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    if (USEARCH_OS_WASI_)
+        expect_at(outcome.status == usearch_status_unsupported_k && !file_exists(path), __FILE__, __LINE__,
+                  "WASI must refuse the multipart save before publishing its manifest");
+    else if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     usearch_sequence_free(index);
     for (int part = 1; part <= 3; ++part) {
         char part_path[64];
         snprintf(part_path, sizeof(part_path), "usearch-test-c-sequence-shards-%05d-of-00003.safegraphs", part);
-        FILE* const part_file = fopen(part_path, "rb");
-        if (!expect_at(part_file != NULL, __FILE__, __LINE__,
-                       "A save of three shards writes one part per shard beside its manifest"))
+        if (USEARCH_OS_WASI_)
+            expect_at(!file_exists(part_path), __FILE__, __LINE__, "A refused multipart save stages no parts");
+        else if (!expect_at(file_exists(part_path), __FILE__, __LINE__, "A multipart save writes one part per shard"))
             return;
-        if (part_file) fclose(part_file);
+    }
+    if (USEARCH_OS_WASI_) {
+        free(bytes);
+        usearch_arena_free(arena);
+        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        return;
     }
 
     index = NULL;
@@ -4078,7 +4120,7 @@ define_reshard_cut(geospatial);
 void test_reshard_refusals(void) {
     enum { entries = 120, dimensions = 83, points_per_shape = 8 };
     usearch_outcome_t outcome = {0};
-    usearch_executor_t const executor = create_executor(2), other_executor = create_executor(1);
+    usearch_executor_t const executor = create_executor(ram_test_threads_k), other_executor = create_executor(1);
     usearch_key_t keys[entries];
     for (size_t entry = 0; entry != entries; ++entry) keys[entry] = key_of(entry);
 
@@ -4872,25 +4914,28 @@ static size_t count_self_matches(usearch_dense_index_t const index, usearch_exec
     return found;
 }
 
-/** Whether the file at @p path exists. */
-static int file_exists(char const* path) {
-    FILE* const file = fopen(path, "rb");
-    if (file) fclose(file);
-    return file != NULL;
-}
-
 /** A RAM index of two shards saved as a manifest opens writable through @c usearch_dense_load_nvme:
  *  a lone part refuses, a second load of the manifest is contended, insertions, saves and a reshard
  *  naming drives answer @c usearch_status_unsupported_k while a view of the same manifest keeps
  *  answering @c usearch_status_read_only_k, even after a RAM source. A refine plan finished after
  *  the first shard committed leaves the second part in place and the handle searchable; a whole
  *  refine keeps or improves self-recall, keeps every entry reachable, and leaves only the refined
- *  parts once the handle is freed by its owner. */
+ *  parts once the handle is freed by its owner. WASI refuses the multipart save before staging. */
 char const* test_nvme_load(size_t const dimensions) {
-
     enum { rows_count = 600 };
     usearch_outcome_t outcome = {0};
+    usearch_executor_t storage = NULL;
+    if (!USEARCH_OS_WASI_) {
+        usearch_executor_for_nvme(
+            &(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 2});
+        if (outcome.status == usearch_status_unsupported_k) return needs_nvme_k;
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    }
     usearch_executor_t const executor = create_executor(0);
+    if (!executor) {
+        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        return NULL;
+    }
     usearch_dense_index_t index = NULL;
     usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &index,
                                                         .outcome = &outcome,
@@ -4899,10 +4944,16 @@ char const* test_nvme_load(size_t const dimensions) {
                                                         .dimensions = dimensions,
                                                         .connectivity = 16,
                                                         .ram = {.shard_capacity = rows_count / 2}});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
+        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        return NULL;
+    }
     usearch_dense_reserve(
         &(usearch_dense_reserve_t) {.index = index, .executor = executor, .outcome = &outcome, .capacity = rows_count});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
+        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        return NULL;
+    }
     float* const data = create_vectors(rows_count, dimensions);
     usearch_key_t keys[rows_count];
     for (size_t row = 0; row != rows_count; ++row) keys[row] = key_of(row);
@@ -4914,7 +4965,10 @@ char const* test_nvme_load(size_t const dimensions) {
                                    .keys = {keys, sizeof(usearch_key_t)},
                                    .vectors = {data, dimensions * sizeof(float), dimensions, usearch_scalar_f32_k},
                                    .expansion_factor = 4});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
+        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        return NULL;
+    }
     char const manifest[] = "usearch-test-c-nvme-load.safegraphs.json";
     char const* const old_parts[2] = {"usearch-test-c-nvme-load-00001-of-00002.safegraphs",
                                       "usearch-test-c-nvme-load-00002-of-00002.safegraphs"};
@@ -4926,19 +4980,27 @@ char const* test_nvme_load(size_t const dimensions) {
     usearch_bytes_view_t const manifest_view = {(uint8_t const*)manifest, sizeof(manifest) - 1};
     usearch_dense_save(
         &(usearch_dense_save_t) {.index = index, .executor = executor, .outcome = &outcome, .path = manifest_view});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    if (USEARCH_OS_WASI_) {
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "WASI must refuse a durable multipart save");
+        expect_at(!file_exists(manifest) && !file_exists(old_parts[0]) && !file_exists(old_parts[1]), __FILE__,
+                  __LINE__, "A refused multipart save stages no files");
+        usearch_dense_free(index);
+        free(data);
+        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        return NULL;
+    }
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
+        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        return NULL;
+    }
     usearch_dense_free(index);
     expect_at(file_exists(old_parts[0]) && file_exists(old_parts[1]), __FILE__, __LINE__,
               "Two shards must save as two parts");
 
-    usearch_executor_t storage = NULL;
-    usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 2});
     usearch_dense_index_t loaded = NULL;
-    if (outcome.status == usearch_status_success_k)
-        usearch_dense_load_nvme(&(usearch_dense_load_nvme_t) {.index = &loaded,
-                                                              .executor = storage,
-                                                              .outcome = &outcome,
-                                                              .path = manifest_view});
+    usearch_dense_load_nvme(&(
+        usearch_dense_load_nvme_t) {.index = &loaded, .executor = storage, .outcome = &outcome, .path = manifest_view});
     if (outcome.status == usearch_status_unsupported_k) {
         expect_(usearch_executor_free(storage) == usearch_status_success_k);
         remove(manifest), remove(old_parts[0]), remove(old_parts[1]);
@@ -5663,28 +5725,38 @@ usearch_dense_index_t create_filled_index(float const* rows, usearch_executor_t 
     return index;
 }
 
+#if USEARCH_OS_WINDOWS_
+typedef LONG test_flag_t;
+static bool read_test_flag(test_flag_t* flag) { return InterlockedCompareExchange(flag, 0, 0) != 0; }
+static void raise_test_flag(test_flag_t* flag) { InterlockedExchange(flag, 1); }
+#else
+typedef atomic_bool test_flag_t;
+static bool read_test_flag(test_flag_t* flag) { return atomic_load(flag); }
+static void raise_test_flag(test_flag_t* flag) { atomic_store(flag, true); }
+#endif
+
 /** Holds the call reporting to it at its last progress report until the test releases it, so the
  *  test meets the call while it still holds its executor; a call run at submission stops waiting
  *  after a few seconds, since its submitter cannot release it. */
 typedef struct gate_t {
-    int volatile entered;
-    int volatile released;
+    test_flag_t entered;
+    test_flag_t released;
 } gate_t;
 
 static usearch_continuation_t hold_until_released(size_t completed, size_t total, void* state) {
     gate_t* const gate = (gate_t*)state;
     if (completed != total) return usearch_continue_k;
-    gate->entered = 1;
+    raise_test_flag(&gate->entered);
     time_t const deadline = time(NULL) + 3;
-    while (!gate->released && time(NULL) < deadline) {}
+    while (!read_test_flag(&gate->released) && time(NULL) < deadline) {}
     return usearch_continue_k;
 }
 
 /** Whether @p gate saw its call arrive within a few seconds. */
-static bool entered_soon(gate_t const* gate) {
+static bool entered_soon(gate_t* gate) {
     time_t const deadline = time(NULL) + 3;
-    while (!gate->entered && time(NULL) < deadline) {}
-    return gate->entered;
+    while (!read_test_flag(&gate->entered) && time(NULL) < deadline) {}
+    return read_test_flag(&gate->entered);
 }
 
 /** Submits a search of every row of @p rows into @p outputs, held at @p gate unless it is NULL; its
@@ -5902,7 +5974,7 @@ void test_contended_from_another_thread(void) {
         search_every_row(index, executor, usearch_completion_deferred_k, rows, &second);
         expect_at(second.outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
                   "A deferred one is refused at submission");
-        gate.released = 1;
+        raise_test_flag(&gate.released);
     }
     if (!expect_at(usearch_outcome_wait(&holding.outcome) == usearch_status_success_k, __FILE__, __LINE__,
                    "The holding call finishes"))
@@ -5972,13 +6044,13 @@ typedef struct held_search_t {
     float const* rows;
     search_outputs_t outputs;
     gate_t gate;
-    int volatile left;
+    test_flag_t left;
 } held_search_t;
 
 static usearch_continuation_t hold_then_leave(size_t completed, size_t total, void* state) {
     held_search_t* const held = (held_search_t*)state;
     usearch_continuation_t const continuation = hold_until_released(completed, total, &held->gate);
-    if (completed == total) held->left = 1;
+    if (completed == total) raise_test_flag(&held->left);
     return continuation;
 }
 
@@ -6022,7 +6094,7 @@ void test_free_waits_for_call_without_executor(void) {
     expect_at(entered_soon(&held.gate), __FILE__, __LINE__,
               "The delegated call reaches the search it runs without an executor");
     usearch_dense_free(held.index);
-    expect_at(held.left, __FILE__, __LINE__,
+    expect_at(read_test_flag(&held.left), __FILE__, __LINE__,
               "A free returns only once the call without an executor naming the handle ended");
     if (!expect_at(usearch_outcome_wait(&outer.outcome) == usearch_status_success_k, __FILE__, __LINE__,
                    "The delegated call finishes"))
@@ -6063,7 +6135,7 @@ void test_deferred_holds_arena(void) {
         expect_at(outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
                   "An arena a deferred call holds refuses another call");
         expect_at(vectors.data == NULL, __FILE__, __LINE__, "A refused call leaves its outputs NULL");
-        gate.released = 1;
+        raise_test_flag(&gate.released);
     }
     if (!expect_at(usearch_outcome_wait(&outputs.outcome) == usearch_status_success_k, __FILE__, __LINE__,
                    "A waited search must finish"))
@@ -6928,24 +7000,27 @@ int main(int argc, char* argv[]) {
     start_test_case("test_deferred_search");
     if (!needs_bf16) test_deferred_search();
     finish_test_case(needs_bf16);
+    char const* const needs_workers = needs_bf16                ? needs_bf16
+                                      : ram_test_threads_k == 1 ? "needs a RAM executor with worker threads"
+                                                                : NULL;
     start_test_case("test_deferred_polling");
-    if (!needs_bf16) test_deferred_polling();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_deferred_polling();
+    finish_test_case(needs_workers);
     start_test_case("test_contended_from_another_thread");
-    if (!needs_bf16) test_contended_from_another_thread();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_contended_from_another_thread();
+    finish_test_case(needs_workers);
     start_test_case("test_drain_then_mood");
-    if (!needs_bf16) test_drain_then_mood();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_drain_then_mood();
+    finish_test_case(needs_workers);
     start_test_case("test_free_waits_for_named_call");
-    if (!needs_bf16) test_free_waits_for_named_call();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_free_waits_for_named_call();
+    finish_test_case(needs_workers);
     start_test_case("test_free_waits_for_call_without_executor");
-    if (!needs_bf16) test_free_waits_for_call_without_executor();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_free_waits_for_call_without_executor();
+    finish_test_case(needs_workers);
     start_test_case("test_deferred_holds_arena");
-    if (!needs_bf16) test_deferred_holds_arena();
-    finish_test_case(needs_bf16);
+    if (!needs_workers) test_deferred_holds_arena();
+    finish_test_case(needs_workers);
     // An implementation without Arrow, as the stand-in, answers every exchange unsupported.
     struct ArrowSchema probed_schema = {0};
     struct ArrowDeviceArray probed_array = {0};

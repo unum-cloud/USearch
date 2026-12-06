@@ -25,7 +25,7 @@
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::type_identity_t`, `std::conditional_t` - the kit cascades
-#include <utility>     // `std::make_index_sequence` - a round's tail at its static extent, `std::to_underlying`
+#include <utility>     // `std::make_index_sequence` - a round's static tail, `std::to_underlying`, `std::in_range`
 
 #include "usearch/types.h"                  // `usearch_status_t` and the `USEARCH_OS_*_` identity
 #include "usearch/utilities/sanitizers.hpp" // `annotate_lock_shared_started` - the gate's TSan annotations
@@ -950,6 +950,13 @@ constexpr u32_t saturating_multiply(u32_t first, u32_t second) noexcept {
     u64_t const product = u64_t {first} * second;
     return product > (std::numeric_limits<u32_t>::max)() ? (std::numeric_limits<u32_t>::max)()
                                                          : static_cast<u32_t>(product);
+}
+
+/** @p value narrowed to @p narrow_type_, saturating at the greatest value it holds. */
+template <std::unsigned_integral narrow_type_>
+constexpr narrow_type_ saturating_narrow(std::uint64_t value) noexcept {
+    return std::in_range<narrow_type_>(value) ? static_cast<narrow_type_>(value)
+                                              : (std::numeric_limits<narrow_type_>::max)();
 }
 
 /** Nodes whose neighbors fill a walk's @p expansion candidates at @p connectivity neighbors per

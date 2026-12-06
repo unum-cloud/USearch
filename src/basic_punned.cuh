@@ -19,10 +19,10 @@
 
 #include <array>       // `std::array` - the devices a GPU executor spans
 #include <charconv>    // `std::to_chars`, `std::from_chars` - the metadata a checkpoint records as text
-#include <limits>      // `std::numeric_limits` - the widths of a tape's offsets
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view` - entries, tokens and paths
 #include <type_traits> // `std::type_identity_t`
+#include <utility>     // `std::in_range` - an offset this host addresses
 #include <variant>     // `std::monostate` - a verb a modality takes no input for
 
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_index_metadata` - a checkpoint's fields
@@ -65,7 +65,7 @@ inline bool known_layout(usearch_tape_layout_t layout) noexcept {
 template <typename offset_type_>
 util::status_t widen_offsets(offset_type_ const* source, std::span<std::size_t> widened) noexcept {
     for (std::size_t& offset : widened) {
-        if (*source > (std::numeric_limits<std::size_t>::max)()) return util::status_code_t::overflow_k;
+        if (!std::in_range<std::size_t>(*source)) return util::status_code_t::overflow_k;
         offset = static_cast<std::size_t>(*source++);
     }
     return util::status_code_t::success_k;

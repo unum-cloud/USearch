@@ -18,7 +18,6 @@
  */
 #pragma once
 
-#include <csignal> // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
 #include <cctype>  // `std::tolower` - a setting's flag spelling
 #include <cmath>   // `std::fabs`, `std::fmax`, `std::pow`, `std::sqrt`, `std::llround` - error statistics, scaling
 #include <cstdio>  // `std::FILE`, `std::fflush`, `std::remove` - the run's lines, a viewed checkpoint's files
@@ -60,14 +59,16 @@
 #include "abi.hpp" // `tools::settings_t`, `tools::copied_matches_t` - what every suite shares
 
 #if USEARCH_OS_WINDOWS_
-#include <io.h> // `_write`
-#else
+#include <csignal> // `std::signal`, `std::raise`, `SIGTRAP`
+#include <io.h>    // `_write`
+#elif USEARCH_OS_POSIX_
+#include <csignal>  // `std::signal`, `std::raise`, `SIGTRAP`
 #include <unistd.h> // `write`, `STDERR_FILENO`
-#endif
 /*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
 #if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
 #include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
 #endif
+#endif // USEARCH_OS_WINDOWS_
 
 namespace util = unum::usearch::utilities;
 
@@ -98,8 +99,10 @@ namespace unum::usearch::test {
 inline void trap_into_debugger() noexcept {
 #if USEARCH_OS_WINDOWS_
     __debugbreak();
-#else
+#elif USEARCH_OS_POSIX_
     std::raise(SIGTRAP);
+#else
+    std::abort();
 #endif
 }
 
@@ -648,6 +651,8 @@ constexpr char const* constant_of(usearch_cpu_class_t value) noexcept {
     }
 }
 
+#if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
+
 /**
  *  @brief Names the signal and the case in progress, prints a backtrace, then re-raises the signal,
  *      so a crash localizes itself rather than dying silently under CI's output redirection.
@@ -695,6 +700,12 @@ inline void install_test_signal_handlers() noexcept {
     std::signal(SIGBUS, test_fatal_signal_handler);
 #endif
 }
+
+#else
+
+inline void install_test_signal_handlers() noexcept {}
+
+#endif // USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
 
 /**
  *  @brief A format string bundled with the @c std::source_location of the call that spelled it.

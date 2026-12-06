@@ -8,7 +8,6 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
-#include <csignal> // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
 #include <cctype>  // `std::tolower` - a setting's flag spelling
 #include <cmath>   // `std::abs`, `std::llround`, `std::isfinite`
 #include <cstdint> // `std::uint8_t`, `std::uint64_t`
@@ -37,14 +36,16 @@
 #include "usearch/usearch.hpp" // `us::dense_index_t`, `us::deferred`, `us::awaiter` and the other modalities
 
 #if USEARCH_OS_WINDOWS_
-#include <io.h> // `_write`
-#else
+#include <csignal> // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
+#include <io.h>    // `_write`
+#elif USEARCH_OS_POSIX_
+#include <csignal>  // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
 #include <unistd.h> // `write`, `STDERR_FILENO`
-#endif
 /*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
 #if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
 #include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
 #endif
+#endif // USEARCH_OS_WINDOWS_
 
 namespace us = unum::usearch;
 
@@ -52,8 +53,10 @@ namespace us = unum::usearch;
 inline void trap_into_debugger() noexcept {
 #if USEARCH_OS_WINDOWS_
     __debugbreak();
-#else
+#elif USEARCH_OS_POSIX_
     std::raise(SIGTRAP);
+#else
+    std::abort();
 #endif
 }
 
@@ -436,6 +439,8 @@ inline test_settings_t read_test_settings(int argc, char** argv) noexcept {
     return settings;
 }
 
+#if USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
+
 /** Names the signal and the case in progress, prints a backtrace, then re-raises the signal;
  *  writes through a raw @c write, since the crashing thread may already hold the stdio lock. */
 inline void test_fatal_signal_handler(int signal_number) noexcept {
@@ -477,6 +482,12 @@ inline void install_test_signal_handlers() noexcept {
     std::signal(SIGBUS, test_fatal_signal_handler);
 #endif
 }
+
+#else
+
+inline void install_test_signal_handlers() noexcept {}
+
+#endif // USEARCH_OS_POSIX_ || USEARCH_OS_WINDOWS_
 
 /**
  *  @brief A format string bundled with the @c std::source_location of the call that spelled it.

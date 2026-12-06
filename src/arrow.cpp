@@ -18,6 +18,7 @@
 #include <span>             // `std::span`
 #include <string_view>      // `std::string_view`
 #include <type_traits>      // `std::is_same_v`
+#include <utility>          // `std::in_range`
 #include <variant>          // `std::monostate`, `std::visit`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the count of live nested structures
@@ -179,8 +180,7 @@ static usearch_status_t check_column(ArrowSchema const& schema, ArrowArray const
         return usearch_status_malformed_k;
     // A count of -1 is unknown, so only a missing validity buffer rules nulls out
     if (array.null_count > 0 || (array.null_count < 0 && array.buffers[0])) return usearch_status_invalid_argument_k;
-    if (static_cast<std::uint64_t>(array.length) > (std::numeric_limits<std::size_t>::max)())
-        return usearch_status_overflow_k;
+    if (!std::in_range<std::size_t>(array.length)) return usearch_status_overflow_k;
     return usearch_status_success_k;
 }
 
