@@ -72,11 +72,12 @@ __device__ __forceinline__ void hip_sketch_window(spectrum_view_t const& tables,
                                                   u32_t (&sums)[hip_spectrum_lane_columns_k],
                                                   u32_t (&angles)[hip_spectrum_lane_columns_k],
                                                   u32_t const (&deltas)[hip_spectrum_lane_columns_k]) noexcept {
-    constexpr u32_t share_k = hip_spectrum_lane_columns_k;
+    constexpr u32_t share_k = hip_spectrum_lane_columns_k, words_k = share_k / 2;
     spectrum_head_t const& head = *tables.head;
-#pragma unroll
-    for (u32_t column = 0; column != share_k; column += 2) {
-        if (column >= owned) break;
+#pragma unroll words_k
+    for (u32_t word = 0; word != words_k; ++word) {
+        u32_t const column = 2 * word;
+        if (column >= owned) continue;
         // Two phases ride one word, and the masked add keeps a carry out of the upper one.
         u32_t phases = (angles[column] >> 16) | (angles[column + 1] & 0xFFFF0000u);
         for (u32_t place = 0; place != head.width; ++place) {
@@ -112,7 +113,7 @@ __device__ __forceinline__ void hip_sketch_packed(spectrum_view_t const& tables,
         u32_t const first = pass + lane * share_k;
         u32_t const owned = first < columns ? min_of(columns - first, share_k) : 0;
         u32_t sums[share_k] = {}, angles[share_k] = {}, deltas[share_k] = {};
-#pragma unroll
+#pragma unroll share_k
         for (u32_t column = 0; column != share_k; ++column)
             if (column < owned && windows)
                 deltas[column] = static_cast<u32_t>(tables.steps[first + column] * span / windows);
@@ -124,9 +125,9 @@ __device__ __forceinline__ void hip_sketch_packed(spectrum_view_t const& tables,
             hip_sketch_window(tables, classes, first, owned, sums, angles, deltas);
         }
         i8_t* const shares = reinterpret_cast<i8_t*>(sketch) + first;
-#pragma unroll
+#pragma unroll share_k
         for (u32_t column = 0; column != share_k; ++column) {
-            if (column >= owned) break;
+            if (column >= owned) continue;
             i32_t const scaled = static_cast<i32_t>(sums[column] + rounding) >> head.shift;
             shares[column] = static_cast<i8_t>(scaled < -128 ? -128 : scaled > 127 ? 127 : scaled);
         }
@@ -143,7 +144,7 @@ __device__ __forceinline__ distance_t hip_smooth_distance(byte_t const* first, b
     u32_t sum = 0;
     for (u32_t word = 0; word != bytes / sizeof(u32_t); ++word) {
         u32_t const first_word = first_words[word], second_word = second_words[word];
-#pragma unroll
+#pragma unroll sizeof(u32_t)
         for (u32_t byte = 0; byte != sizeof(u32_t); ++byte) {
             i32_t const difference = static_cast<i8_t>(first_word >> (8 * byte)) -
                                      static_cast<i8_t>(second_word >> (8 * byte));
@@ -888,7 +889,7 @@ __device__ __noinline__ distance_t hip_alignment_score(hip_alignment_query_t que
                     last_cell = (rows - 1 - first_row) % rows_per_lane;
         bool const closing = stripe + 1 == stripes;
         u32_t cells[rows_];
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell) cells[cell] = (lane_first + cell + 1) * gap;
         u64_t const* const stripe_profile = profile + stripe * alignment_classes_k * lanes_k + lane;
         // The first lane's top cell of a column and the next column's code, a column to a lane.
@@ -917,7 +918,7 @@ __device__ __noinline__ distance_t hip_alignment_score(hip_alignment_query_t que
             // Lanes past the stripe, or outside it at this step, hand the cell above on unchanged.
             bool const scoring = lane < active && step >= lane && column <= columns;
             u32_t above = top, diagonal = diagonal_above;
-#pragma unroll
+#pragma unroll rows_
             for (u32_t cell = 0; cell != rows_; ++cell) {
                 bool const live = scoring && cell < rows_per_lane;
                 u32_t const substitution = static_cast<u32_t>(costs_word >> (8 * cell)) & 0xFFu;
@@ -930,7 +931,7 @@ __device__ __noinline__ distance_t hip_alignment_score(hip_alignment_query_t que
             if (scoring && !closing && lane == lanes_k - 1)
                 boundary[column] = above, bottom_minimum = min_of(bottom_minimum, above);
             u32_t closing_cell = result;
-#pragma unroll
+#pragma unroll rows_
             for (u32_t cell = 0; cell != rows_; ++cell) closing_cell = cell == last_cell ? cells[cell] : closing_cell;
             if (scoring && closing && lane == last_lane && column == columns) result = closing_cell;
             handed = above << 5 | next_code, costs_word = next_costs_word;
@@ -965,7 +966,7 @@ template <u32_t rows_>
 __device__ __forceinline__ u32_t hip_alignment_column_pair(u32_t (&cells)[rows_], u32_t rows_per_lane,
                                                            u64_t first_costs, u64_t second_costs, u32_t gaps,
                                                            u32_t diagonal, u32_t above, u32_t halves) noexcept {
-#pragma unroll
+#pragma unroll rows_
     for (u32_t cell = 0; cell != rows_; ++cell) {
         bool const live = cell < rows_per_lane;
         u32_t const substitutions = (static_cast<u32_t>(first_costs >> (8 * cell)) & 0xFFu) |
@@ -1018,7 +1019,7 @@ __device__ __noinline__ basic::vram_distance_pair_t hip_alignment_score_pair(
                     last_cell = (rows - 1 - first_row) % rows_per_lane;
         bool const closing = stripe + 1 == stripes;
         u32_t cells[rows_];
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell) cells[cell] = (lane_first + cell + 1) * gaps;
         u64_t const* const stripe_profile = profile + stripe * alignment_classes_k * lanes_k + lane;
         // The halves a lane scores at a column: the candidates still running that reach it.
@@ -1074,7 +1075,7 @@ __device__ __noinline__ basic::vram_distance_pair_t hip_alignment_score_pair(
         warp_t::sync();
         // A running candidate's half froze at its last column, so its last row's cell is its cost.
         u32_t last_row = 0;
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell) last_row = cell == last_cell ? cells[cell] : last_row;
         if (closing) {
             u32_t const results = warp_t::shuffle(last_row, last_lane);

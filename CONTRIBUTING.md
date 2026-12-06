@@ -967,6 +967,72 @@ A vendor switch, `USEARCH_ARCH_CUDA_`, `USEARCH_ARCH_ROCM_` or `USEARCH_ARCH_MET
 `USEARCH_NVME_PATHS` names NVMe namespaces the same way, comma-separated in the grammar of `usearch_nvme_options_t::paths`: files, block devices or SPDK transport IDs like `trtype:PCIe traddr:0000:01:00.0`.
 Unset, the SPDK suite saves `usearch-nvme-spdk.safegraphs` under `TMPDIR` for a rig to copy onto a namespace, and the next run, naming that namespace, views the copy, as [SPDK Builds](#spdk-builds) shows.
 
+### Loop Unrolling
+
+Every unrolled loop follows six rules, so the same source means the same thing to every GPU compiler.
+
+__Every directive states its count, and the count is the loop's bound token.__
+The loop is then visibly compile-time-sized.
+
+```c
+#pragma unroll                       // Before
+#pragma unroll batch_k               // After
+for (unsigned slot = 0; slot != batch_k; ++slot)
+```
+
+__A bound check on the counter is a `continue`, never a `break`.__
+Data exits, like a ballot that found a match or a state that died, keep their `break` or `return`.
+
+```c
+if (index >= count) break;           // Before
+if (index >= count) continue;        // After
+```
+
+__Bounds are constants at the loop.__
+When the real count is only known at runtime, the loop runs to the array's capacity and guards each step.
+
+```c
+for (unsigned word = 0; word != words_per_lane; ++word) {      // Before
+for (unsigned word = 0; word != words_max_k; ++word) {         // After
+    if (word >= words_per_lane) continue;
+```
+
+__Partial depths are named constants.__
+The doc comment names the hardware property the depth trades.
+
+```c
+#pragma unroll 16                    // Before
+#pragma unroll band_loads_in_flight_k // After, documented as the loads kept ahead of the ordered sum
+```
+
+__Each language has one spelling.__
+GPU code writes `#pragma unroll K`, or `_Pragma("unroll K")` inside macros, with no parentheses.
+CPU C headers write `#pragma GCC unroll K`, with no `clang loop` and no pairs gated on the compiler.
+
+```c
+#if defined(__clang__)               // Before
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 64
+#endif
+#pragma GCC unroll class_count_k     // After
+```
+
+__`#pragma unroll 1` keeps a one-line reason.__
+
+```c
+#pragma unroll 1 // The body spills when replicated.
+```
+
+The same pragma means different things on NVCC, HIP's Clang and Metal.
+A bound check after `#pragma unroll 16` makes NVCC unroll at runtime and spill to a stack frame, while `continue` unrolls fully everywhere.
+Metal only records a hint and decides when the pipeline is created.
+
+The pre-commit hook judges these rules on every changed line.
+Clang turns a failed requested unroll into an error with `-Werror=pass-failed`, under the repository's `WERROR` option.
+For kernels, check by hand that Clang's `-Rpass=loop-unroll -Rpass-missed=loop-unroll` reports "completely unrolled" for each loop, and that `ptxas -v` shows no new stack frame.
+Metal unrolls are judged by benchmark only.
+
 ### Private Surface Waivers
 
 These test files include a header from `src/`, which no public header declares, each for what that surface lacks:

@@ -283,7 +283,7 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
         set(dependencies_ -MD -MF ${bundle_}.d)
         set(dependencies_only_)
     else ()
-        set(device_only_ "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c")
+        set(device_only_ "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c;$<$<BOOL:${USEARCH_WERROR}>:-Werror=pass-failed>")
         set(optimization_ "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
         set(host_only_ "-xhip;--cuda-host-only;-nogpulib")
         # ROCm's Clang ignores `-MF` under `--cuda-device-only`, so a preprocessing pass writes the depfile first.

@@ -63,11 +63,12 @@ __device__ __forceinline__ void cuda_sketch_window_ampere(
     spectrum_view_t const& tables, u8_t const (&classes)[spectrum_width_max_k], u32_t first, u32_t owned,
     u32_t (&sums)[cuda_spectrum_lane_columns_k], u32_t (&angles)[cuda_spectrum_lane_columns_k],
     u32_t const (&deltas)[cuda_spectrum_lane_columns_k]) noexcept {
-    constexpr u32_t share_k = cuda_spectrum_lane_columns_k;
+    constexpr u32_t share_k = cuda_spectrum_lane_columns_k, words_k = share_k / 2;
     spectrum_head_t const& head = *tables.head;
-#pragma unroll
-    for (u32_t column = 0; column != share_k; column += 2) {
-        if (column >= owned) break;
+#pragma unroll words_k
+    for (u32_t word = 0; word != words_k; ++word) {
+        u32_t const column = 2 * word;
+        if (column >= owned) continue;
         // Two phases ride one word, and the masked add keeps a carry out of the upper one.
         u32_t phases = (angles[column] >> 16) | (angles[column + 1] & 0xFFFF0000u);
         for (u32_t place = 0; place != head.width; ++place) {
@@ -102,7 +103,7 @@ __device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const&
         u32_t const first = pass + lane * share_k;
         u32_t const owned = first < columns ? min_of(columns - first, share_k) : 0;
         u32_t sums[share_k] = {}, angles[share_k] = {}, deltas[share_k] = {};
-#pragma unroll
+#pragma unroll share_k
         for (u32_t column = 0; column != share_k; ++column)
             if (column < owned && windows)
                 deltas[column] = static_cast<u32_t>(tables.steps[first + column] * span / windows);
@@ -114,9 +115,9 @@ __device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const&
             cuda_sketch_window_ampere(tables, classes, first, owned, sums, angles, deltas);
         }
         i8_t* const shares = reinterpret_cast<i8_t*>(sketch) + first;
-#pragma unroll
+#pragma unroll share_k
         for (u32_t column = 0; column != share_k; ++column) {
-            if (column >= owned) break;
+            if (column >= owned) continue;
             i32_t const scaled = static_cast<i32_t>(sums[column] + rounding) >> head.shift;
             shares[column] = static_cast<i8_t>(scaled < -128 ? -128 : scaled > 127 ? 127 : scaled);
         }
@@ -133,7 +134,7 @@ __device__ __forceinline__ distance_t cuda_smooth_distance_ampere(byte_t const* 
     u32_t sum = 0;
     for (u32_t word = 0; word != bytes / sizeof(u32_t); ++word) {
         u32_t const first_word = first_words[word], second_word = second_words[word];
-#pragma unroll
+#pragma unroll sizeof(u32_t)
         for (u32_t byte = 0; byte != sizeof(u32_t); ++byte) {
             i32_t const difference = static_cast<i8_t>(first_word >> (8 * byte)) -
                                      static_cast<i8_t>(second_word >> (8 * byte));
@@ -647,7 +648,7 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_ampere(u32_t const (&cells)[
                                                            u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     u32_t front = held ? min_of(above, bottom_minimum) : bottom_minimum;
-#pragma unroll
+#pragma unroll rows_
     for (u32_t cell = 0; cell != rows_; ++cell)
         if (cell < held) front = min_of(front, cells[cell]);
     u32_t least = __reduce_min_sync(warp_t::all_k, front);
@@ -677,7 +678,7 @@ template <u32_t rows_>
 __device__ __forceinline__ u32_t cuda_alignment_column_pair_ampere(u32_t (&cells)[rows_], u32_t rows_per_lane,
                                                                    u64_t first_costs, u64_t second_costs, u32_t gaps,
                                                                    u32_t diagonal, u32_t above, u32_t halves) noexcept {
-#pragma unroll
+#pragma unroll rows_
     for (u32_t cell = 0; cell != rows_; ++cell) {
         if (cell >= rows_per_lane) continue;
         // Each candidate's cost byte with a zero above it, through PTX's sign-replicating permute,
@@ -710,7 +711,7 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&ce
     using warp_t = cuda_warp_t;
     constexpr u32_t half_k = (std::numeric_limits<u16_t>::max)();
     u32_t front = held ? __vminu2(above, bottom_minimum) : bottom_minimum;
-#pragma unroll
+#pragma unroll rows_
     for (u32_t cell = 0; cell != rows_; ++cell)
         if (cell < held) front = __vminu2(front, cells[cell]);
     u32_t first_least = __reduce_min_sync(warp_t::all_k, front & half_k);
@@ -768,7 +769,7 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
         bool const closing = stripe + 1 == stripes;
         u32_t const held = lane < active ? min_of(rows_per_lane, rows - lane_first) : 0u;
         u32_t cells[rows_];
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell) cells[cell] = (lane_first + cell + 1) * gap;
         u64_t const* const stripe_profile = profile + stripe * alignment_classes_k * lanes_k + lane;
         // The first lane's top cell of a column and the next column's code, a column to a lane.
@@ -804,7 +805,7 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
             u32_t above = top;
             if (lane < active && step >= lane && column <= columns) {
                 u32_t diagonal = diagonal_above;
-#pragma unroll
+#pragma unroll rows_
                 for (u32_t cell = 0; cell != rows_; ++cell)
                     if (cell < rows_per_lane) {
                         u32_t const substitution = static_cast<u32_t>(costs_word >> (8 * cell)) & 0xFFu;
@@ -816,7 +817,7 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
                 if (!closing && lane == lanes_k - 1)
                     boundary[column] = above, bottom_minimum = min_of(bottom_minimum, above);
                 if (closing && lane == last_lane && column == columns)
-#pragma unroll
+#pragma unroll rows_
                     for (u32_t cell = 0; cell != rows_; ++cell)
                         if (cell == last_cell) result = cells[cell];
             }
@@ -870,7 +871,7 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
         bool const closing = stripe + 1 == stripes;
         u32_t const held = lane < active ? min_of(rows_per_lane, rows - lane_first) : 0u;
         u32_t cells[rows_];
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell) cells[cell] = (lane_first + cell + 1) * gaps;
         u64_t const* const stripe_profile = profile + stripe * alignment_classes_k * lanes_k + lane;
         // The halves a lane scores at a column: the candidates still running that reach it.
@@ -945,7 +946,7 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
         warp_t::sync();
         // A running candidate's half froze at its last column, so its last row's cell is its cost.
         u32_t last_row = 0;
-#pragma unroll
+#pragma unroll rows_
         for (u32_t cell = 0; cell != rows_; ++cell)
             if (cell == last_cell) last_row = cells[cell];
         if (closing) {

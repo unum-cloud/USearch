@@ -42,6 +42,8 @@ using cuda_atomic_ref = cuda::atomic_ref<value_type_, cuda::thread_scope_device>
 struct cuda_warp_t {
     using mask_t = u32_t;
     inline static constexpr u32_t width_k = 32;
+    inline static constexpr u32_t width_log2_k = 5;
+    static_assert((1u << width_log2_k) == width_k, "A warp spans two to the width_log2_k lanes");
     inline static constexpr mask_t all_k = 0xFFFFFFFFu;
 
     template <typename value_type_>

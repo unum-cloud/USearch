@@ -28,6 +28,8 @@ namespace unum::usearch::utilities {
 struct metal_warp_t {
     using mask_t = uint;
     static constexpr constant uint width_k = metal_simdgroup_width_k;
+    static constexpr constant uint width_log2_k = 5;
+    static_assert((1u << width_log2_k) == width_k, "A simdgroup spans two to the width_log2_k lanes");
 
     static mask_t ballot(bool has_vote) { return mask_t(simd_vote::vote_t(simd_ballot(has_vote))); }
 
@@ -151,8 +153,13 @@ inline bool metal_expanded(ulong node) { return (node & metal_expanded_bit_k) !=
 
 /** Full bitonic sort of one 32-lane vector of nodes, ascending by lane. */
 inline ulong metal_sort_lanes(ulong value, uint lane) {
-    for (uint stage = 2; stage <= metal_warp_t::width_k; stage <<= 1)
-        for (uint stride = stage >> 1; stride; stride >>= 1) {
+#pragma unroll metal_warp_t::width_log2_k
+    for (uint stage_log2 = 0; stage_log2 != metal_warp_t::width_log2_k; ++stage_log2)
+#pragma unroll metal_warp_t::width_log2_k
+        for (uint step = 0; step != metal_warp_t::width_log2_k; ++step) {
+            // Stage `s` spans `s + 1` strides, a count that folds once the stages unroll.
+            if (step > stage_log2) continue;
+            uint const stage = 2u << stage_log2, stride = 1u << (stage_log2 - step);
             ulong const partner = metal_warp_t::shuffle_xor(value, stride);
             bool const ascending = (lane & stage) == 0, lower = (lane & stride) == 0;
             ulong const nearer = value < partner ? value : partner, further = value < partner ? partner : value;
@@ -265,8 +272,10 @@ struct metal_sorted_candidates {
             if (rank == slots_ * metal_warp_t::width_k) continue;
             // Highest slot first, so each slot's old last lane moves up before anything
             // rewrites the slot.
-            for (uint slot = slots_; slot-- != 0;) {
-                // Lower slots keep their ranks.
+#pragma unroll slots_
+            for (uint step = 0; step != slots_; ++step) {
+                uint const slot = slots_ - 1 - step;
+                // Lower slots keep their ranks, and leaving skips their shuffles.
                 if ((slot + 1) * metal_warp_t::width_k <= rank) break;
                 ulong const carried = slot ? metal_warp_t::shuffle(entries[slot - 1], metal_warp_t::width_k - 1)
                                            : metal_sentinel_k;
@@ -769,7 +778,9 @@ inline void metal_expand_round(thread walk_type_& walk, thread frontier_& fronti
     while (more) {
         metal_gathered_links_t window;
         window.loads = 0;
-        for (uint load = 0; load != metal_max_gathers_in_flight_k && more; ++load) {
+#pragma unroll metal_max_gathers_in_flight_k
+        for (uint load = 0; load != metal_max_gathers_in_flight_k; ++load) {
+            if (!more) continue;
             uint const owner = metal_id_of(metal_warp_t::shuffle(expanded_entry, owner_lane));
             uint const word = metal_warp_t::shuffle(lock_value, owner_lane);
             uint const slot = slot_base + lane;

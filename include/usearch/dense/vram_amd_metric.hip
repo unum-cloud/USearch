@@ -103,7 +103,7 @@ __device__ __forceinline__ float2 hip_bf16x2_to_f32x2_rocm(u32_t pair) noexcept 
  *  products, since an 11-bit significand squared fits in a float's 24. */
 __device__ __forceinline__ f32_t hip_dot_f16x8_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values_a = hip_f16x2_to_f32x2_rocm(words_a[word]);
         float2 const values_b = hip_f16x2_to_f32x2_rocm(words_b[word]);
@@ -116,7 +116,7 @@ __device__ __forceinline__ f32_t hip_dot_f16x8_rocm(uint4 a, uint4 b, f32_t sum)
 /** An @c f16 fragment's sum & sum of squares, widened to f32. */
 __device__ __forceinline__ float2 hip_moments_f16x8_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = hip_f16x2_to_f32x2_rocm(words[word]);
         moments.x += values.x + values.y;
@@ -129,7 +129,7 @@ __device__ __forceinline__ float2 hip_moments_f16x8_rocm(uint4 a, float2 moments
 __device__ __forceinline__ std::array<f32_t, 8> hip_weighted_f16x8_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = hip_f16x2_to_f32x2_rocm(words[word]);
         sums[2 * word] += weight * values.x;
@@ -141,7 +141,7 @@ __device__ __forceinline__ std::array<f32_t, 8> hip_weighted_f16x8_rocm( //
 /** The @c bf16 twin of @ref hip_dot_f16x8_rocm. */
 __device__ __forceinline__ f32_t hip_dot_bf16x8_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values_a = hip_bf16x2_to_f32x2_rocm(words_a[word]);
         float2 const values_b = hip_bf16x2_to_f32x2_rocm(words_b[word]);
@@ -154,7 +154,7 @@ __device__ __forceinline__ f32_t hip_dot_bf16x8_rocm(uint4 a, uint4 b, f32_t sum
 /** The @c bf16 twin of @ref hip_moments_f16x8_rocm. */
 __device__ __forceinline__ float2 hip_moments_bf16x8_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = hip_bf16x2_to_f32x2_rocm(words[word]);
         moments.x += values.x + values.y;
@@ -167,7 +167,7 @@ __device__ __forceinline__ float2 hip_moments_bf16x8_rocm(uint4 a, float2 moment
 __device__ __forceinline__ std::array<f32_t, 8> hip_weighted_bf16x8_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = hip_bf16x2_to_f32x2_rocm(words[word]);
         sums[2 * word] += weight * values.x;
@@ -245,7 +245,7 @@ struct bf16_rocm_quads_kit_t {
 /** Eight @c f16 products of a fragment pair, two per @c v_dot2_f32_f16 into the f32 sum. */
 __device__ __forceinline__ f32_t hip_dot_f16x8_cdna3(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
         sum = __builtin_amdgcn_fdot2(std::bit_cast<hip_f16x2_t>(words_a[word]),
                                      std::bit_cast<hip_f16x2_t>(words_b[word]), sum, false);
@@ -288,7 +288,7 @@ struct f16_cdna3_quads_kit_t {
 /** Eight @c bf16 products of a fragment pair, two per @c v_dot2_f32_bf16 into the f32 sum. */
 __device__ __forceinline__ f32_t hip_dot_bf16x8_cdna4(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
         sum = __builtin_amdgcn_fdot2_f32_bf16(std::bit_cast<hip_bf16x2_t>(words_a[word]),
                                               std::bit_cast<hip_bf16x2_t>(words_b[word]), sum, false);
@@ -347,7 +347,7 @@ __device__ __forceinline__ u32_t hip_dot_u8x16_rocm(uint4 a, uint4 b, u32_t sum)
 /** A @c u8 fragment's sum & sum of squares, through the same dot against splat-one and self. */
 __device__ __forceinline__ uint2 hip_moments_u8x16_rocm(uint4 a, uint2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         moments.x = __builtin_amdgcn_udot4(words[word], 0x01010101u, moments.x, false);
         moments.y = __builtin_amdgcn_udot4(words[word], words[word], moments.y, false);
@@ -359,7 +359,7 @@ __device__ __forceinline__ uint2 hip_moments_u8x16_rocm(uint4 a, uint2 moments) 
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_i8x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 16
     for (u32_t byte = 0; byte != 16; ++byte)
         sums[byte] += weight * static_cast<f32_t>(static_cast<i8_t>(words[byte / 4] >> (8 * (byte % 4))));
     return sums;
@@ -369,7 +369,7 @@ __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_i8x16_rocm( //
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_u8x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 16
     for (u32_t byte = 0; byte != 16; ++byte)
         sums[byte] += weight * static_cast<f32_t>(static_cast<u8_t>(words[byte / 4] >> (8 * (byte % 4))));
     return sums;
@@ -392,7 +392,7 @@ __device__ __forceinline__ int hip_dot_i8x16_rocm(uint4 a, uint4 b, int sum) noe
  *  self. */
 __device__ __forceinline__ int2 hip_moments_i8x16_rocm(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         moments.x = hip_dot_i8x4_rocm(words[word], 0x01010101u, moments.x);
         moments.y = hip_dot_i8x4_rocm(words[word], words[word], moments.y);
@@ -450,7 +450,7 @@ __device__ __forceinline__ int hip_dot_i8x16_cdna3(uint4 a, uint4 b, int sum) no
  *  self. */
 __device__ __forceinline__ int2 hip_moments_i8x16_cdna3(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         moments.x = hip_dot_i8x4_cdna3(words[word], 0x01010101u, moments.x);
         moments.y = hip_dot_i8x4_cdna3(words[word], words[word], moments.y);
@@ -508,7 +508,7 @@ __device__ __forceinline__ int hip_dot_i8x16_cdna5(uint4 a, uint4 b, int sum) no
  *  self. */
 __device__ __forceinline__ int2 hip_moments_i8x16_cdna5(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         moments.x = hip_dot_i8x4_cdna5(words[word], 0x01010101u, moments.x);
         moments.y = hip_dot_i8x4_cdna5(words[word], words[word], moments.y);
@@ -634,9 +634,9 @@ __device__ __forceinline__ float2 hip_e2m3x2_to_f32x2_rocm(u32_t packed_pair) no
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair widened in software. */
 __device__ __forceinline__ f32_t hip_dot_e5m2x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e5m2x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e5m2x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
@@ -649,9 +649,9 @@ __device__ __forceinline__ f32_t hip_dot_e5m2x16_rocm(uint4 a, uint4 b, f32_t su
 /** An @c e5m2 fragment's sum & sum of squares, widened in software. */
 __device__ __forceinline__ float2 hip_moments_e5m2x16_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e5m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -664,9 +664,9 @@ __device__ __forceinline__ float2 hip_moments_e5m2x16_rocm(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e5m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -678,9 +678,9 @@ __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_rocm( //
 /** The @c e4m3 twin of @ref hip_dot_e5m2x16_rocm. */
 __device__ __forceinline__ f32_t hip_dot_e4m3x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e4m3x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e4m3x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
@@ -693,9 +693,9 @@ __device__ __forceinline__ f32_t hip_dot_e4m3x16_rocm(uint4 a, uint4 b, f32_t su
 /** The @c e4m3 twin of @ref hip_moments_e5m2x16_rocm. */
 __device__ __forceinline__ float2 hip_moments_e4m3x16_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e4m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -708,9 +708,9 @@ __device__ __forceinline__ float2 hip_moments_e4m3x16_rocm(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e4m3x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e4m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -722,9 +722,9 @@ __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e4m3x16_rocm( //
 /** The @c e3m2 twin of @ref hip_dot_e5m2x16_rocm. */
 __device__ __forceinline__ f32_t hip_dot_e3m2x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e3m2x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e3m2x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
@@ -737,9 +737,9 @@ __device__ __forceinline__ f32_t hip_dot_e3m2x16_rocm(uint4 a, uint4 b, f32_t su
 /** The @c e3m2 twin of @ref hip_moments_e5m2x16_rocm. */
 __device__ __forceinline__ float2 hip_moments_e3m2x16_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e3m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -752,9 +752,9 @@ __device__ __forceinline__ float2 hip_moments_e3m2x16_rocm(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e3m2x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e3m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -766,9 +766,9 @@ __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e3m2x16_rocm( //
 /** The @c e2m3 twin of @ref hip_dot_e5m2x16_rocm. */
 __device__ __forceinline__ f32_t hip_dot_e2m3x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e2m3x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e2m3x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
@@ -781,9 +781,9 @@ __device__ __forceinline__ f32_t hip_dot_e2m3x16_rocm(uint4 a, uint4 b, f32_t su
 /** The @c e2m3 twin of @ref hip_moments_e5m2x16_rocm. */
 __device__ __forceinline__ float2 hip_moments_e2m3x16_rocm(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e2m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -796,9 +796,9 @@ __device__ __forceinline__ float2 hip_moments_e2m3x16_rocm(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e2m3x16_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e2m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -955,9 +955,9 @@ __device__ __forceinline__ float2 hip_e5m2x2_to_f32x2_cdna4(u32_t packed_pair) n
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair widened through the conversion. */
 __device__ __forceinline__ f32_t hip_dot_e5m2x16_cdna4(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e5m2x2_to_f32x2_cdna4(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e5m2x2_to_f32x2_cdna4(words_b[word] >> (16 * pair));
@@ -970,9 +970,9 @@ __device__ __forceinline__ f32_t hip_dot_e5m2x16_cdna4(uint4 a, uint4 b, f32_t s
 /** An @c e5m2 fragment's sum & sum of squares, widened through the conversion. */
 __device__ __forceinline__ float2 hip_moments_e5m2x16_cdna4(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e5m2x2_to_f32x2_cdna4(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -986,9 +986,9 @@ __device__ __forceinline__ float2 hip_moments_e5m2x16_cdna4(uint4 a, float2 mome
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_cdna4( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e5m2x2_to_f32x2_cdna4(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1000,9 +1000,9 @@ __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_cdna4( //
 /** The @c e4m3 twin of @ref hip_dot_e5m2x16_cdna4. */
 __device__ __forceinline__ f32_t hip_dot_e4m3x16_cdna4(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e4m3x2_to_f32x2_cdna4(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e4m3x2_to_f32x2_cdna4(words_b[word] >> (16 * pair));
@@ -1015,9 +1015,9 @@ __device__ __forceinline__ f32_t hip_dot_e4m3x16_cdna4(uint4 a, uint4 b, f32_t s
 /** The @c e4m3 twin of @ref hip_moments_e5m2x16_cdna4. */
 __device__ __forceinline__ float2 hip_moments_e4m3x16_cdna4(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e4m3x2_to_f32x2_cdna4(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -1030,9 +1030,9 @@ __device__ __forceinline__ float2 hip_moments_e4m3x16_cdna4(uint4 a, float2 mome
 __device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e4m3x16_cdna4( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = hip_e4m3x2_to_f32x2_cdna4(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1127,7 +1127,7 @@ __device__ __forceinline__ uint2 hip_unpack_u4x8_rocm(u32_t word) noexcept {
 /** Thirty-two unsigned @c u4 products of a fragment pair, two @c v_dot4_u32_u8 per source word. */
 __device__ __forceinline__ u32_t hip_dot_u4x32_rocm(uint4 a, uint4 b, u32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = hip_unpack_u4x8_rocm(words_a[word]);
         uint2 const unpacked_b = hip_unpack_u4x8_rocm(words_b[word]);
@@ -1140,7 +1140,7 @@ __device__ __forceinline__ u32_t hip_dot_u4x32_rocm(uint4 a, uint4 b, u32_t sum)
 /** A @c u4 fragment's sum & sum of squares. */
 __device__ __forceinline__ uint2 hip_moments_u4x32_rocm(uint4 a, uint2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_u4x8_rocm(words[word]);
         moments.x = __builtin_amdgcn_udot4(unpacked.x, 0x01010101u, moments.x, false);
@@ -1156,10 +1156,10 @@ __device__ __forceinline__ uint2 hip_moments_u4x32_rocm(uint4 a, uint2 moments) 
 __device__ __forceinline__ std::array<f32_t, 32> hip_weighted_i4x32_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
-#pragma unroll
+#pragma unroll 4
         for (u32_t byte = 0; byte != 4; ++byte) {
             sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.y >> (8 * byte)));
             sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.x >> (8 * byte)));
@@ -1172,10 +1172,10 @@ __device__ __forceinline__ std::array<f32_t, 32> hip_weighted_i4x32_rocm( //
 __device__ __forceinline__ std::array<f32_t, 32> hip_weighted_u4x32_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_u4x8_rocm(words[word]);
-#pragma unroll
+#pragma unroll 4
         for (u32_t byte = 0; byte != 4; ++byte) {
             sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.y >> (8 * byte)));
             sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.x >> (8 * byte)));
@@ -1188,7 +1188,7 @@ __device__ __forceinline__ std::array<f32_t, 32> hip_weighted_u4x32_rocm( //
  *  word. */
 __device__ __forceinline__ int hip_dot_i4x32_rocm(uint4 a, uint4 b, int sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = hip_unpack_i4x8_rocm(words_a[word]);
         uint2 const unpacked_b = hip_unpack_i4x8_rocm(words_b[word]);
@@ -1201,7 +1201,7 @@ __device__ __forceinline__ int hip_dot_i4x32_rocm(uint4 a, uint4 b, int sum) noe
 /** An @c i4 fragment's sum & sum of squares, through @ref hip_dot_i8x4_rocm. */
 __device__ __forceinline__ int2 hip_moments_i4x32_rocm(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
         moments.x = hip_dot_i8x4_rocm(unpacked.x, 0x01010101u, moments.x);
@@ -1248,7 +1248,7 @@ struct i4x2_rocm_quads_kit_t {
 /** Thirty-two signed @c i4 products of a fragment pair, two @c v_dot4_i32_i8 per source word. */
 __device__ __forceinline__ int hip_dot_i4x32_cdna3(uint4 a, uint4 b, int sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = hip_unpack_i4x8_rocm(words_a[word]);
         uint2 const unpacked_b = hip_unpack_i4x8_rocm(words_b[word]);
@@ -1261,7 +1261,7 @@ __device__ __forceinline__ int hip_dot_i4x32_cdna3(uint4 a, uint4 b, int sum) no
 /** An @c i4 fragment's sum & sum of squares, through @c v_dot4_i32_i8. */
 __device__ __forceinline__ int2 hip_moments_i4x32_cdna3(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
         moments.x = hip_dot_i8x4_cdna3(unpacked.x, 0x01010101u, moments.x);
@@ -1308,7 +1308,7 @@ struct i4x2_cdna3_quads_kit_t {
 /** Thirty-two signed @c i4 products of a fragment pair, two @c v_dot4_i32_iu8 per source word. */
 __device__ __forceinline__ int hip_dot_i4x32_cdna5(uint4 a, uint4 b, int sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = hip_unpack_i4x8_rocm(words_a[word]);
         uint2 const unpacked_b = hip_unpack_i4x8_rocm(words_b[word]);
@@ -1321,7 +1321,7 @@ __device__ __forceinline__ int hip_dot_i4x32_cdna5(uint4 a, uint4 b, int sum) no
 /** An @c i4 fragment's sum & sum of squares, through @c v_dot4_i32_iu8. */
 __device__ __forceinline__ int2 hip_moments_i4x32_cdna5(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
         moments.x = hip_dot_i8x4_cdna5(unpacked.x, 0x01010101u, moments.x);
@@ -1414,7 +1414,7 @@ __device__ __forceinline__ u32_t hip_intersect_u1x128_rocm(uint4 a, uint4 b) noe
 __device__ __forceinline__ std::array<f32_t, 128> hip_weighted_u1x128_rocm( //
     uint4 a, f32_t weight, std::array<f32_t, 128> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 128
     for (u32_t bit = 0; bit != 128; ++bit)
         sums[bit] += weight * static_cast<f32_t>((words[bit / 32] >> (8 * (bit / 8 % 4) + 7 - bit % 8)) & 1u);
     return sums;
@@ -1486,6 +1486,13 @@ struct rocm_registers_schedule_t {
     using warp_t = hip_warp<64>;
     using scan_t = rocm_scan_t;
     inline static constexpr u32_t stages_k = 1;
+    inline static constexpr u32_t fragments_per_load_k = 1;
+
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
 
     /** Nothing shared: the copies are plain stores. */
     struct shared_t {};
@@ -1498,7 +1505,7 @@ struct rocm_registers_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return vram_score_batch<kit_, warp_t, resident_blocks_>( //
+        return vram_score_batch<kit_, rocm_registers_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
     }
 
@@ -1531,6 +1538,13 @@ struct cdna5_registers_schedule_t {
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
     inline static constexpr u32_t stages_k = 1;
+    inline static constexpr u32_t fragments_per_load_k = 1;
+
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
 
     /** Nothing shared: the copies are plain stores. */
     struct shared_t {};
@@ -1543,7 +1557,7 @@ struct cdna5_registers_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return vram_score_batch<kit_, warp_t, resident_blocks_>( //
+        return vram_score_batch<kit_, cdna5_registers_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
     }
 
@@ -1592,6 +1606,13 @@ struct cdna3_lds_schedule_t {
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
     inline static constexpr u32_t stages_k = 1;
+    inline static constexpr u32_t fragments_per_load_k = 1;
+
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
 
     /** Nothing shared: the copies count on the wavefront's own @c vmcnt. */
     struct shared_t {};
@@ -1604,7 +1625,7 @@ struct cdna3_lds_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return vram_score_batch<kit_, warp_t, resident_blocks_>( //
+        return vram_score_batch<kit_, cdna3_lds_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
     }
 
@@ -1648,6 +1669,13 @@ struct cdna4_lds_schedule_t {
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
     inline static constexpr u32_t stages_k = 1;
+    inline static constexpr u32_t fragments_per_load_k = 1;
+
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
 
     /** Nothing shared: the copies count on the wavefront's own @c vmcnt. */
     struct shared_t {};
@@ -1660,7 +1688,7 @@ struct cdna4_lds_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return vram_score_batch<kit_, warp_t, resident_blocks_>( //
+        return vram_score_batch<kit_, cdna4_lds_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
     }
 

@@ -207,19 +207,19 @@ __device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t con
         u32_t const fragment = span * 4 + quarter;
         bool const in_row = fragment < row_fragments;
         fragment_t query_pieces[2][2], pieces[4];
-#pragma unroll
+#pragma unroll 2
         for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
             for (u32_t half = 0; half != 2; ++half)
                 query_pieces[tile][half] = in_row ? query_rows[tile][half][fragment] : fragment_t {};
-#pragma unroll
+#pragma unroll 4
         for (u32_t tile = 0; tile != 4; ++tile) pieces[tile] = in_row ? rows[tile][fragment] : fragment_t {};
         if constexpr (requires(tile_t tile) { kit_::accumulate_tile(fragment_t {}, uint2 {}, tile); }) {
-#pragma unroll
+#pragma unroll 2
             for (u32_t query_tile = 0; query_tile != 2; ++query_tile) {
                 fragment_t const top = query_pieces[query_tile][0], bottom = query_pieces[query_tile][1];
                 fragment_t const first {top.x, bottom.x, top.y, bottom.y}, second {top.z, bottom.z, top.w, bottom.w};
-#pragma unroll
+#pragma unroll 4
                 for (u32_t row_tile = 0; row_tile != 4; ++row_tile) {
                     fragment_t const row = pieces[row_tile];
                     tile_t& tile = tiles[query_tile][row_tile];
@@ -229,12 +229,12 @@ __device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t con
             }
         }
         else {
-#pragma unroll
+#pragma unroll 4
             for (u32_t holder = 0; holder != 4; ++holder) {
                 fragment_t queries[2][2];
-#pragma unroll
+#pragma unroll 2
                 for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
-#pragma unroll
+#pragma unroll 2
                     for (u32_t half = 0; half != 2; ++half) {
                         fragment_t const piece = query_pieces[query_tile][half];
                         u32_t const source = group * 4 + holder;
@@ -242,18 +242,18 @@ __device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t con
                             cuda_warp_t::shuffle(piece.x, source), cuda_warp_t::shuffle(piece.y, source),
                             cuda_warp_t::shuffle(piece.z, source), cuda_warp_t::shuffle(piece.w, source)};
                     }
-#pragma unroll
+#pragma unroll 4
                 for (u32_t row_tile = 0; row_tile != 4; ++row_tile)
-#pragma unroll
+#pragma unroll 2
                     for (u32_t column = 0; column != 2; ++column) {
                         fragment_t const piece = pieces[row_tile];
                         u32_t const source = (quarter * 2 + column) * 4 + holder;
                         fragment_t const row {
                             cuda_warp_t::shuffle(piece.x, source), cuda_warp_t::shuffle(piece.y, source),
                             cuda_warp_t::shuffle(piece.z, source), cuda_warp_t::shuffle(piece.w, source)};
-#pragma unroll
+#pragma unroll 2
                         for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
-#pragma unroll
+#pragma unroll 2
                             for (u32_t half = 0; half != 2; ++half) {
                                 dot_t& dot = tiles[query_tile][row_tile][half * 2 + column];
                                 dot = kit_::accumulate_dot(queries[query_tile][half], row, dot);
@@ -349,9 +349,9 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
         fragment_t const* query_rows[2][2];
         norms_t lane_norms[2][2];
         f32_t radii[2][2];
-#pragma unroll
+#pragma unroll 2
         for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
             for (u32_t half = 0; half != 2; ++half) {
                 u32_t const local = warp_queries + tile * 16 + half * 8 + group;
                 query_rows[tile][half] = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
@@ -370,7 +370,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                         matches + (std::size_t {first_query + local} * ranges + range) * count;
                     vram_scored_node<node_id_t> const* const candidates = staged + local * staging_k;
                     u32_t places[rounds_k];
-#pragma unroll
+#pragma unroll rounds_k
                     for (u32_t round = 0; round != rounds_k; ++round) {
                         u32_t const index = round * width_k + lane;
                         places[round] = 0;
@@ -392,7 +392,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                         cuda_warp_t::sync();
                         top = first;
                     }
-#pragma unroll
+#pragma unroll rounds_k
                     for (u32_t round = 0; round != rounds_k; ++round) {
                         u32_t const index = round * width_k + lane;
                         if (index < pending && places[round] < count) kept[places[round]] = candidates[index];
@@ -406,9 +406,9 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                 }
                 __syncthreads();
                 // The widest distance the worst match covers, or NaN until the matches fill.
-#pragma unroll
+#pragma unroll 2
                 for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
                     for (u32_t half = 0; half != 2; ++half) {
                         u32_t const widest = worst[warp_queries + tile * 16 + half * 8 + group].distance_bits() << 1 |
                                              1u;
@@ -422,24 +422,24 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
 
             fragment_t const* rows[4];
             norms_t row_norms[4][2];
-#pragma unroll
+#pragma unroll 4
             for (u32_t tile = 0; tile != 4; ++tile) {
                 rows[tile] = storage.vector_span_for(min_of(base + warp_rows + tile * 8 + group, end_row - 1));
                 // Requested ahead of the products, which hide their latency from the epilogue.
-#pragma unroll
+#pragma unroll 2
                 for (u32_t column = 0; column != 2; ++column)
                     row_norms[tile][column] = storage.norm_for(
                         min_of(base + warp_rows + tile * 8 + quarter * 2 + column, end_row - 1));
             }
             tile_t tiles[2][4] = {};
             cuda_scan_products<kit_>(query_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
-#pragma unroll
+#pragma unroll 2
             for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
-#pragma unroll
+#pragma unroll 2
                 for (u32_t half = 0; half != 2; ++half)
-#pragma unroll
+#pragma unroll 4
                     for (u32_t row_tile = 0; row_tile != 4; ++row_tile)
-#pragma unroll
+#pragma unroll 2
                         for (u32_t column = 0; column != 2; ++column) {
                             u32_t const row = base + warp_rows + row_tile * 8 + quarter * 2 + column;
                             dot_t const dot = tiles[query_tile][row_tile][half * 2 + column];
@@ -499,12 +499,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                 }
                 vram_scored_node<node_id_t> const held = chosen < ranges ? heads[chosen]
                                                                          : vram_scored_node<node_id_t>::sentinel();
-                vram_scored_node<node_id_t> least = held;
-#pragma unroll
-                for (u32_t mask = width_k / 2; mask; mask >>= 1) {
-                    vram_scored_node<node_id_t> const other = shuffle_xor<cuda_warp_t>(least, mask);
-                    if (other < least) least = other;
-                }
+                vram_scored_node<node_id_t> const least = vram_reduce_least<cuda_warp_t>(held);
                 if (lane == 0) {
                     ids_row[rank] = least.id();
                     if (distances_row) distances_row[rank] = kit_::convert_to_distance(sink.kernel, least.distance());
@@ -520,6 +515,33 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                 }
             }
         }
+    }
+}
+
+/** Writes to @p nearest_rows, for each of a lane's eight rows, the nearest of the four hubs from
+ *  @p first_hub it scored in @p tiles, folded with the seven lanes holding the same rows; only the
+ *  lanes of group zero write. */
+template <a_vram_quads_kit kit_, nk_kernel_kind_t kernel_>
+__device__ __forceinline__ void cuda_fold_nearest_hubs( //
+    std::array<typename kit_::dot_t, 4> const (&tiles)[2][4], typename kit_::norms_t const (&row_norms)[4][2],
+    typename kit_::norms_t const (&hub_norms)[2][2], u32_t first_hub, u32_t hubs, u32_t group,
+    vram_scored_node<node_id_t>* nearest_rows) noexcept {
+    using scored_t = vram_scored_node<node_id_t>;
+#pragma unroll 8
+    for (u32_t row = 0; row != 8; ++row) {
+        u32_t const row_tile = row / 2, column = row % 2;
+        scored_t kept = scored_t::sentinel();
+#pragma unroll 4
+        for (u32_t hub_slot = 0; hub_slot != 4; ++hub_slot) {
+            u32_t const hub_tile = hub_slot / 2, half = hub_slot % 2, hub = first_hub + hub_slot * 8;
+            if (hub >= hubs) continue;
+            scored_t const scored = vram_scored_pair<kit_>(kernel_, tiles[hub_tile][row_tile][half * 2 + column],
+                                                           row_norms[row_tile][column], hub_norms[hub_tile][half], hub);
+            if (scored < kept) kept = scored;
+        }
+        // The eight lanes holding these rows differ in bits 2 to 4.
+        kept = vram_reduce_least<cuda_warp_t, 2>(kept);
+        if (group == 0) nearest_rows[row_tile * 8 + column] = kept;
     }
 }
 
@@ -567,10 +589,10 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_gather_neighborho
             // A lane loads rows `group` of its row tiles and keeps rows `2 * quarter` and the next.
             fragment_t const* rows[4];
             norms_t row_norms[4][2];
-#pragma unroll
+#pragma unroll 4
             for (u32_t tile = 0; tile != 4; ++tile) {
                 rows[tile] = storage.vector_span_for(node_of(base + warp_rows + tile * 8 + group));
-#pragma unroll
+#pragma unroll 2
                 for (u32_t column = 0; column != 2; ++column)
                     row_norms[tile][column] = storage.norm_for(
                         node_of(base + warp_rows + tile * 8 + quarter * 2 + column));
@@ -579,9 +601,9 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_gather_neighborho
             for (u32_t hub_base = 0; hub_base < run.hubs; hub_base += tile_k) {
                 fragment_t const* hub_rows[2][2];
                 norms_t hub_norms[2][2];
-#pragma unroll
+#pragma unroll 2
                 for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
                     for (u32_t half = 0; half != 2; ++half) {
                         u32_t const hub = min_of(hub_base + warp_hubs + tile * 16 + half * 8 + group, run.hubs - 1);
                         hub_rows[tile][half] = storage.vector_span_for(hub_nodes[hub]);
@@ -589,30 +611,8 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_gather_neighborho
                     }
                 tile_t tiles[2][4] = {};
                 cuda_scan_products<kit_>(hub_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
-#pragma unroll
-                for (u32_t row_tile = 0; row_tile != 4; ++row_tile)
-#pragma unroll
-                    for (u32_t column = 0; column != 2; ++column) {
-                        scored_t kept = scored_t::sentinel();
-#pragma unroll
-                        for (u32_t hub_tile = 0; hub_tile != 2; ++hub_tile)
-#pragma unroll
-                            for (u32_t half = 0; half != 2; ++half) {
-                                u32_t const hub = hub_base + warp_hubs + hub_tile * 16 + half * 8 + group;
-                                if (hub >= run.hubs) continue;
-                                scored_t const scored = vram_scored_pair<kit_>(
-                                    kernel_, tiles[hub_tile][row_tile][half * 2 + column], row_norms[row_tile][column],
-                                    hub_norms[hub_tile][half], hub);
-                                if (scored < kept) kept = scored;
-                            }
-                    // The eight lanes holding these rows differ in bits 2 to 4.
-#pragma unroll
-                        for (u32_t mask = 4; mask != width_k; mask <<= 1) {
-                            scored_t const other = shuffle_xor<cuda_warp_t>(kept, mask);
-                            if (other < kept) kept = other;
-                        }
-                        if (group == 0) halves[warp >> 1][warp_rows + row_tile * 8 + quarter * 2 + column] = kept;
-                    }
+                cuda_fold_nearest_hubs<kit_, kernel_>(tiles, row_norms, hub_norms, hub_base + warp_hubs + group,
+                                                      run.hubs, group, halves[warp >> 1] + warp_rows + quarter * 2);
                 __syncthreads();
                 if (threadIdx.x < tile_k) {
                     scored_t kept = nearest[threadIdx.x];
@@ -690,9 +690,9 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
         if (threadIdx.x < 3) staging_full[threadIdx.x] = 0;
         fragment_t const* query_rows[2][2];
         norms_t query_norms[2][2];
-#pragma unroll
+#pragma unroll 2
         for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
             for (u32_t half = 0; half != 2; ++half) {
                 u32_t const node = entry_of(first_query + warp_queries + tile * 16 + half * 8 + group);
                 query_rows[tile][half] = storage.vector_span_for(node);
@@ -709,7 +709,7 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
                     scored_t* const kept = mates + std::size_t {first_query + local} * connectivity;
                     scored_t const* const candidates = staged + local * staging_k;
                     u32_t places[rounds_k];
-#pragma unroll
+#pragma unroll rounds_k
                     for (u32_t round = 0; round != rounds_k; ++round) {
                         u32_t const index = round * width_k + lane;
                         places[round] = 0;
@@ -730,7 +730,7 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
                         cuda_warp_t::sync();
                         top = first;
                     }
-#pragma unroll
+#pragma unroll rounds_k
                     for (u32_t round = 0; round != rounds_k; ++round) {
                         u32_t const index = round * width_k + lane;
                         if (index < pending && places[round] < connectivity) kept[places[round]] = candidates[index];
@@ -749,23 +749,23 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
             if (threadIdx.x == 0) staging_full[(step + 1) % 3] = 0;
             fragment_t const* rows[4];
             norms_t row_norms[4][2];
-#pragma unroll
+#pragma unroll 4
             for (u32_t tile = 0; tile != 4; ++tile) {
                 rows[tile] = storage.vector_span_for(entry_of(base + warp_rows + tile * 8 + group));
-#pragma unroll
+#pragma unroll 2
                 for (u32_t column = 0; column != 2; ++column)
                     row_norms[tile][column] = storage.norm_for(
                         entry_of(base + warp_rows + tile * 8 + quarter * 2 + column));
             }
             tile_t tiles[2][4] = {};
             cuda_scan_products<kit_>(query_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
-#pragma unroll
+#pragma unroll 2
             for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
-#pragma unroll
+#pragma unroll 2
                 for (u32_t half = 0; half != 2; ++half)
-#pragma unroll
+#pragma unroll 4
                     for (u32_t row_tile = 0; row_tile != 4; ++row_tile)
-#pragma unroll
+#pragma unroll 2
                         for (u32_t column = 0; column != 2; ++column) {
                             u32_t const row = base + warp_rows + row_tile * 8 + quarter * 2 + column;
                             u32_t const local = warp_queries + query_tile * 16 + half * 8 + group;
@@ -937,7 +937,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k && a_floating_scalar<typename kit_t::scalar_t>)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
                                                                    vram_view<kit_t>(arguments.search_sink),
-                                                                   vram_view<kit_t, warp_t>(arguments.rescoring));
+                                                                   vram_view<kit_t, schedule_t>(arguments.rescoring));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});

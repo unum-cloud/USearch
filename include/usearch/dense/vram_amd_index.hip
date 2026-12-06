@@ -172,7 +172,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
     if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k && a_floating_scalar<typename kit_t::scalar_t>)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
                                                                    vram_view<kit_t>(arguments.search_sink),
-                                                                   vram_view<kit_t, warp_t>(arguments.rescoring));
+                                                                   vram_view<kit_t, schedule_t>(arguments.rescoring));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});

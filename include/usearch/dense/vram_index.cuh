@@ -119,8 +119,9 @@ __device__ __forceinline__ pair_type_ vram_reduce_norms(pair_type_ partial) noex
         partial.y = scan_type_::warp_sum(partial.y);
     }
     else {
-#pragma unroll
-        for (u32_t offset = warp_type_::width_k / 2; offset; offset >>= 1) {
+#pragma unroll warp_type_::width_log2_k
+        for (u32_t step = 0; step != warp_type_::width_log2_k; ++step) {
+            u32_t const offset = warp_type_::width_k >> (step + 1);
             partial.x += warp_type_::shuffle_down(partial.x, offset);
             partial.y += warp_type_::shuffle_down(partial.y, offset);
         }
@@ -330,28 +331,31 @@ struct vram_multiply_fold {
  *
  *  @return This lane's scored entry, or the sentinel on lanes past @p gathered_count.
  */
-template <a_vram_quads_kit kit_, typename warp_type_, u32_t resident_blocks_, u32_t fragments_per_load_ = 1,
-          typename storage_>
+template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_,
+          u32_t fragments_per_load_ = schedule_::fragments_per_load_k, typename storage_>
 __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
     storage_ const& storage, typename kit_::fragment_t const* query_span, typename kit_::norms_t query_state,
-    u32_t const* batch_ids, u32_t gathered_count, vram_gathered<kit_, warp_type_>& gathered, u32_t lane) noexcept {
+    u32_t const* batch_ids, u32_t gathered_count, vram_gathered<kit_, typename schedule_::warp_t>& gathered,
+    u32_t lane) noexcept {
 
-    using warp_t = warp_type_;
+    using warp_t = typename schedule_::warp_t;
     using fragment_t = typename kit_::fragment_t;
     using dot_t = typename kit_::dot_t;
     if constexpr (fragments_per_load_ != 1)
         if (storage.geometry.row_fragments % fragments_per_load_ != 0)
-            return vram_score_batch<kit_, warp_t, resident_blocks_>(storage, query_span, query_state, batch_ids,
-                                                                    gathered_count, gathered, lane);
+            return vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, query_span, query_state, batch_ids,
+                                                                          gathered_count, gathered, lane);
 
     // Aligned to its own size, so the compiler issues each lane's load as one request.
     struct alignas(sizeof(fragment_t) * fragments_per_load_) load_t {
         fragment_t fragments[fragments_per_load_];
     };
-    // 128 concurrent random gathers of a fragment saturate the memory path, so the window is 128
-    // fragments over the resident warps, which a wider load fills with fewer gathers.
-    constexpr u32_t gathers_in_flight_k =
-        min_of(vram_max_gathers_in_flight_k, 128u / (vram_warps_per_block_k * resident_blocks_)) / fragments_per_load_;
+    // The schedule's concurrent random gathers of a fragment saturate the memory path, so the
+    // window spreads them over the resident warps, which a wider load fills with fewer gathers.
+    constexpr u32_t gathers_in_flight_k = min_of(vram_max_gathers_in_flight_k,
+                                                 schedule_::concurrent_gathers_k /
+                                                     (vram_warps_per_block_k * resident_blocks_)) /
+                                          fragments_per_load_;
     u32_t const lanes_per_row = storage.geometry.lanes_per_row >= storage.geometry.row_fragments
                                     ? storage.geometry.lanes_per_row / fragments_per_load_
                                     : storage.geometry.lanes_per_row;
@@ -371,37 +375,37 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
 #pragma unroll 1
     for (u32_t first_slot = 0; first_slot < live_slots; first_slot += gathers_in_flight_k) {
         fragment_t const* rows[gathers_in_flight_k];
-#pragma unroll
+#pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) {
             u32_t const row = (first_slot + slot) * rows_per_gather + subwarp;
             rows[slot] = storage.vector_span_for(batch_ids[row < gathered_count ? row : 0]) +
                          lane_in_row * fragments_per_load_;
         }
         dot_t accumulators[gathers_in_flight_k];
-#pragma unroll
+#pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) accumulators[slot] = {};
 #pragma unroll 1
         for (u32_t step = 0; step != steps_per_row; ++step) {
             if (lane_in_row + (step << lanes_log2) < row_loads) {
                 u32_t const offset = (step << lanes_log2) * fragments_per_load_;
                 load_t loaded[gathers_in_flight_k];
-#pragma unroll
+#pragma unroll gathers_in_flight_k
                 for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot)
                     loaded[slot] = *reinterpret_cast<load_t const*>(rows[slot] + offset);
-#pragma unroll
+#pragma unroll fragments_per_load_
                 for (u32_t fragment = 0; fragment != fragments_per_load_; ++fragment) {
                     fragment_t const query_value = query[offset + fragment];
-#pragma unroll
+#pragma unroll gathers_in_flight_k
                     for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot)
                         accumulators[slot] = kit_::accumulate_dot(loaded[slot].fragments[fragment], query_value,
                                                                   accumulators[slot]);
                 }
             }
         }
-#pragma unroll
+#pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) {
             // Warp-uniform, so the reduction's full-mask shuffles stay legal.
-            if (first_slot + slot >= live_slots) break;
+            if (first_slot + slot >= live_slots) continue;
             dot_t const dot = vram_reduce<warp_t>(accumulators[slot], lanes_per_row);
             u32_t const row = (first_slot + slot) * rows_per_gather + subwarp;
             if (lane_in_row == 0 && row < gathered_count) gathered.dots[row] = dot;
@@ -425,7 +429,9 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
  *  @c keep_diverse runs the greedy diversity prefix @ref unum::usearch::dense::vram_keep_diverse
  *  runs, on the kit's tensor-core tiles where the vendor has them. A schedule is one warp's state
  *  over its @c shared_t in static shared memory, picked by the class like the kit, and names its
- *  warp policy as @c warp_t and its generation's scan kit as @c scan_t. */
+ *  warp policy as @c warp_t and its generation's scan kit as @c scan_t. It states its load width as
+ *  @c fragments_per_load_k, and its depths as @c concurrent_gathers_k and
+ *  @c pairwise_fragments_in_flight_k. */
 template <typename schedule_, typename kit_>
 concept a_vram_schedule = requires(
     schedule_& schedule, u32_t rows, vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
@@ -437,7 +443,10 @@ concept a_vram_schedule = requires(
     typename schedule_::shared_t;
     typename schedule_::warp_t;
     typename schedule_::scan_t;
-    requires std::is_convertible_v<decltype(schedule_::stages_k), u32_t>;
+    { schedule_::stages_k } -> std::convertible_to<u32_t>;
+    { schedule_::fragments_per_load_k } -> std::convertible_to<u32_t>;
+    { schedule_::concurrent_gathers_k } -> std::convertible_to<u32_t>;
+    { schedule_::pairwise_fragments_in_flight_k } -> std::convertible_to<u32_t>;
     schedule.await_rows(rows);
     {
         schedule_::template score_batch<kit_, 1>(storage, query_span, query_state, gathered, rows, lane)
@@ -483,9 +492,9 @@ struct vram_single_zero_rescoring {
 
 /** Indexer heads as a device rescoring: each scored dot becomes the score Σₕ wₕ · ReLU(qₕ · k) and its distance
  *  1 − score, the warp scoring the batch once per head exactly as it scored the navigating query. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, typename schedule_>
 struct vram_indexer_rescoring {
-    using warp_t = warp_type_;
+    using warp_t = typename schedule_::warp_t;
     using fragment_t = typename kit_::fragment_t;
 
     /** Every query's heads as staged rows, @b [queries·heads,row_fragments], device-resident. */
@@ -517,9 +526,9 @@ struct vram_indexer_rescoring {
         bool const live = lane < gathered_count;
         f32_t indexed = 0;
         for (u32_t head = 0; head != heads_count; ++head) {
-            vram_score_batch<kit_, warp_t, resident_blocks_>(storage, heads + head * row_fragments,
-                                                             typename kit_::norms_t {}, gathered.ids, gathered_count,
-                                                             gathered, lane);
+            vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, heads + head * row_fragments,
+                                                                   typename kit_::norms_t {}, gathered.ids,
+                                                                   gathered_count, gathered, lane);
             if (live) indexed += weights[head] * fmaxf(static_cast<f32_t>(gathered.dots[lane]), 0.f);
             // The next head's scoring overwrites the dots, so every lane reads its own first.
             warp_t::sync();
@@ -768,7 +777,7 @@ __device__ __forceinline__ u32_t vram_keep_diverse( //
                 typename kit_::dot_t accumulator {};
                 // Unrolled deeper, the pairwise loops grow the builders by thousands of
                 // `accumulate_dot` copies.
-#pragma unroll 4
+#pragma unroll schedule_::pairwise_fragments_in_flight_k
                 for (u32_t fragment = 0; fragment != storage.geometry.row_fragments; ++fragment)
                     accumulator = kit_::accumulate_dot(candidate_row[fragment], kept_row[fragment], accumulator);
                 f32_t const between = kit_::distance(storage.geometry.kernel, accumulator,
@@ -1085,7 +1094,7 @@ __device__ __forceinline__ u32_t vram_rank_diverse( //
     vram_sorted_buffer<warp_t, node_id_t> sorted_candidates {selection.scored_entries, 0, query_row};
     for (u32_t base = 0; base < candidates_count; base += warp_t::width_k) {
         u32_t const position = base + lane, batch_count = min_of(candidates_count - base, warp_t::width_k);
-        vram_scored_node<node_id_t> const scored = vram_score_batch<kit_, warp_t, resident_blocks_>( //
+        vram_scored_node<node_id_t> const scored = vram_score_batch<kit_, schedule_, resident_blocks_, 1>( //
             storage, node_span, query_state, candidate_ids + base, batch_count, gathered, lane);
         vram_scored_node<node_id_t> const sorted_batch = sort_lanes<warp_t>(
             lane < batch_count
@@ -2104,8 +2113,8 @@ template <a_vram_quads_kit kit_, typename warp_type_>
 __device__ __forceinline__ vram_multiply_sink<kit_, warp_type_> vram_view(vram_multiply_sink_t const& sink) noexcept {
     return {sink.ids, reinterpret_cast<typename kit_::dot_t*>(sink.products), sink.counts, sink.wanted};
 }
-template <a_vram_quads_kit kit_, typename warp_type_>
-__device__ __forceinline__ vram_indexer_rescoring<kit_, warp_type_> vram_view(
+template <a_vram_quads_kit kit_, typename schedule_>
+__device__ __forceinline__ vram_indexer_rescoring<kit_, schedule_> vram_view(
     vram_rescoring_t const& rescoring) noexcept {
     return {reinterpret_cast<typename kit_::fragment_t const*>(rescoring.heads), rescoring.weights,
             rescoring.heads_count, rescoring.row_fragments};
@@ -2414,11 +2423,11 @@ __device__ __forceinline__ void vram_gather_weighted_rows( //
                 // The sums round-trip through the scratch row, fully unrolled so they never go to
                 // local or private memory.
                 typename kit_::weighted_t sums;
-#pragma unroll
+#pragma unroll columns_per_fragment_k
                 for (u32_t column = 0; column != columns_per_fragment_k; ++column)
                     sums[column] = column < fragment_columns ? slot[column] : 0;
                 sums = kit_::accumulate_weighted(value, weight, sums);
-#pragma unroll
+#pragma unroll columns_per_fragment_k
                 for (u32_t column = 0; column != columns_per_fragment_k; ++column)
                     if (column < fragment_columns) slot[column] = sums[column];
             }

@@ -227,10 +227,13 @@ template <typename warp_type_, typename node_id_type_>
 __device__ __forceinline__ vram_scored_node<node_id_type_> sort_lanes(vram_scored_node<node_id_type_> value,
                                                                       u32_t lane) noexcept {
     using scored_node_t = vram_scored_node<node_id_type_>;
-#pragma unroll
-    for (u32_t stage_width = 2; stage_width <= warp_type_::width_k; stage_width <<= 1)
-#pragma unroll
-        for (u32_t partner_stride = stage_width >> 1; partner_stride; partner_stride >>= 1) {
+#pragma unroll warp_type_::width_log2_k
+    for (u32_t stage = 0; stage != warp_type_::width_log2_k; ++stage)
+#pragma unroll warp_type_::width_log2_k
+        for (u32_t step = 0; step != warp_type_::width_log2_k; ++step) {
+            // Stage `s` spans `s + 1` strides, a count that folds once the stages unroll.
+            if (step > stage) continue;
+            u32_t const stage_width = 2u << stage, partner_stride = 1u << (stage - step);
             scored_node_t const partner = shuffle_xor<warp_type_>(value, partner_stride);
             bool const ascending = (lane & stage_width) == 0;
             bool const lower = (lane & partner_stride) == 0;
@@ -264,7 +267,7 @@ struct vram_sorted_candidates {
     static_assert((slots_ & (slots_ - 1)) == 0, "The fold-merge network needs a power-of-two slot count");
 
     __device__ __forceinline__ void clear() noexcept {
-#pragma unroll
+#pragma unroll slots_
         for (u32_t slot = 0; slot != slots_; ++slot) entries_[slot] = scored_node_t::sentinel();
     }
 
@@ -298,8 +301,8 @@ struct vram_sorted_candidates {
 #pragma unroll 1
         for (u32_t partner_stride = width_k / 2; partner_stride; partner_stride >>= 1) {
             bool const lower = (lane & partner_stride) == 0;
-#pragma unroll
-            for (u32_t slot = 0; slot < slots_; ++slot) {
+#pragma unroll slots_
+            for (u32_t slot = 0; slot != slots_; ++slot) {
                 scored_node_t const partner = shuffle_xor<warp_t>(entries_[slot], partner_stride);
                 entries_[slot] = lower == (entries_[slot] < partner) ? entries_[slot] : partner;
             }
@@ -317,14 +320,16 @@ struct vram_sorted_candidates {
             scored_node_t const value = shuffle_from<warp_t>(staged, warp_t::first(admitted));
             admitted &= admitted - 1;
             u32_t rank = 0;
-#pragma unroll
+#pragma unroll slots_
             for (u32_t slot = 0; slot != slots_; ++slot) rank += warp_t::count(warp_t::ballot(entries_[slot] < value));
             if (rank == capacity_k) continue; // An earlier entry of this batch already pushed the worst below it.
             // Highest slot first, so each slot's old last lane moves up before that slot
             // is rewritten.
-#pragma unroll
-            for (u32_t slot = slots_; slot-- != 0;) {
-                if ((slot + 1) * width_k <= rank) break; // Lower slots keep their ranks.
+#pragma unroll slots_
+            for (u32_t step = 0; step != slots_; ++step) {
+                u32_t const slot = slots_ - 1 - step;
+                // Lower slots keep their ranks, and leaving skips their shuffles.
+                if ((slot + 1) * width_k <= rank) break;
                 scored_node_t const carried = slot ? shuffle_from<warp_t>(entries_[slot - 1], width_k - 1)
                                                    : scored_node_t::sentinel();
                 scored_node_t const shifted = shuffle_up<warp_t>(entries_[slot], 1);
@@ -352,8 +357,8 @@ struct vram_sorted_candidates {
      *  keeps every slot index compile-time. Duplicates cannot arise: the exact
      *  visited set admits every ID into the walk exactly once. */
     __device__ __forceinline__ void mark_expanded_at(scored_node_t entry) noexcept {
-#pragma unroll
-        for (u32_t slot = 0; slot < slots_; ++slot)
+#pragma unroll slots_
+        for (u32_t slot = 0; slot != slots_; ++slot)
             if (entries_[slot] == entry) entries_[slot].mark_expanded();
     }
 
@@ -373,12 +378,12 @@ struct vram_sorted_candidates {
     __device__ __forceinline__ scored_node_t deduplicate(scored_node_t staged, u32_t lane) const noexcept {
         node_id_type_ const staged_id = staged.id();
         bool resident = false;
-#pragma unroll
-        for (u32_t probe = 0; probe < width_k; ++probe) {
+#pragma unroll width_k
+        for (u32_t probe = 0; probe != width_k; ++probe) {
             node_id_type_ const probe_id = warp_t::shuffle(staged_id, probe);
             bool holds = false;
-#pragma unroll
-            for (u32_t slot = 0; slot < slots_; ++slot)
+#pragma unroll slots_
+            for (u32_t slot = 0; slot != slots_; ++slot)
                 // An empty slot's all-ones ID matches only a sentinel probe, itself a sentinel.
                 holds |= entries_[slot].id() == probe_id;
             if (warp_t::any(holds) && lane == probe) resident = true;
@@ -389,8 +394,8 @@ struct vram_sorted_candidates {
     /** Entry at @p rank, valid on every lane. */
     __device__ __forceinline__ scored_node_t rank_entry(u32_t rank) const noexcept {
         scored_node_t result = scored_node_t::sentinel();
-#pragma unroll
-        for (u32_t slot = 0; slot < slots_; ++slot)
+#pragma unroll slots_
+        for (u32_t slot = 0; slot != slots_; ++slot)
             if (slot == rank / width_k) result = entries_[slot];
         return shuffle_from<warp_t>(result, rank % width_k);
     }
@@ -493,8 +498,8 @@ struct vram_register_frontier {
     __device__ __forceinline__ void for_each_rank(u32_t count, u32_t lane, emit_type_&& emit) const noexcept {
         // Slot by slot at compile time keeps every rung's candidates in registers, which a rolled
         // loop over runtime ranks spills to local memory.
-#pragma unroll
-        for (u32_t slot = 0; slot < slots_; ++slot)
+#pragma unroll slots_
+        for (u32_t slot = 0; slot != slots_; ++slot)
             if (slot * warp_t::width_k < count) emit(slot * warp_t::width_k + lane, ranks_.entries_[slot]);
         for (u32_t base = slots_ * warp_t::width_k; base < count; base += warp_t::width_k)
             emit(base + lane, scored_node_t::sentinel());
@@ -635,19 +640,19 @@ struct vram_arena_frontier {
                 u32_t const key = entry.distance_bits(), digit = (key >> shift) & 0xFFu;
                 typename warp_t::mask_t own = warp_t::ballot(!(entry == scored_node_t::sentinel()) &&
                                                              (key & prefix_mask) == prefix);
-#pragma unroll
+#pragma unroll lane_bits_k
                 for (u32_t bit = 0; bit != lane_bits_k; ++bit) {
                     typename warp_t::mask_t const set = warp_t::ballot((digit >> bit) & 1u);
                     own &= (lane >> bit) & 1u ? set : ~set;
                 }
                 typename warp_t::mask_t high[high_bits_k];
-#pragma unroll
+#pragma unroll high_bits_k
                 for (u32_t bit = 0; bit != high_bits_k; ++bit)
                     high[bit] = warp_t::ballot((digit >> (lane_bits_k + bit)) & 1u);
-#pragma unroll
+#pragma unroll bins_k
                 for (u32_t bin = 0; bin != bins_k; ++bin) {
                     typename warp_t::mask_t matching = own;
-#pragma unroll
+#pragma unroll high_bits_k
                     for (u32_t bit = 0; bit != high_bits_k; ++bit)
                         matching &= (bin >> bit) & 1u ? high[bit] : ~high[bit];
                     bins[bin] += warp_t::count(matching);
@@ -658,7 +663,7 @@ struct vram_arena_frontier {
             // the warp-uniform guard keeps every vote full-mask.
             u32_t below = 0;
             bool found = false;
-#pragma unroll
+#pragma unroll bins_k
             for (u32_t bin = 0; bin != bins_k; ++bin) {
                 u32_t const inclusive = scan_t::warp_inclusive_sum(bins[bin], lane);
                 u32_t const total = warp_t::shuffle(inclusive, warp_t::width_k - 1);
@@ -1017,9 +1022,9 @@ __device__ __forceinline__ walk_demand_t vram_expand_round( //
     while (more) {
         node_id_type_ neighbor_ids[window_k];
         u32_t loads = 0;
-#pragma unroll
+#pragma unroll window_k
         for (u32_t load = 0; load != window_k; ++load) {
-            if (!more) break;
+            if (!more) continue;
             node_id_type_ const owner = warp_t::shuffle(row_entry.id(), row);
             node_id_type_ const word = warp_t::shuffle(row_value, row);
             u32_t const slot = slot_base + lane;
@@ -1249,11 +1254,14 @@ __device__ __forceinline__ u32_t vram_reduce_sum(u32_t value) noexcept {
     return value;
 }
 
-/** The nearest of every lane's @p value, the lower ID among equals. */
-template <typename warp_type_>
+/** The nearest of @p value over the lanes that differ from this one only at lane bits from
+ *  @p lowest_lane_bit_ up, the lower ID among equals. */
+template <typename warp_type_, u32_t lowest_lane_bit_ = 0>
 __device__ __forceinline__ vram_scored_node<u32_t> vram_reduce_least(vram_scored_node<u32_t> value) noexcept {
-    for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1) {
-        vram_scored_node<u32_t> const other = shuffle_xor<warp_type_>(value, mask);
+    constexpr u32_t lane_bits_k = warp_type_::width_log2_k - lowest_lane_bit_;
+#pragma unroll lane_bits_k
+    for (u32_t bit = 0; bit != lane_bits_k; ++bit) {
+        vram_scored_node<u32_t> const other = shuffle_xor<warp_type_>(value, warp_type_::width_k >> (bit + 1));
         if (other < value) value = other;
     }
     return value;

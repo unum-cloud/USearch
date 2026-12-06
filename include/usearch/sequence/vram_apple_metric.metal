@@ -207,8 +207,9 @@ inline void metal_sketch_window(metal_spectrum_view_t tables, thread uchar const
                                 thread uint const (&deltas)[metal_spectrum_lane_columns_k]) {
     constexpr uint share_k = metal_spectrum_lane_columns_k;
     device metal_spectrum_head_t const& head = *tables.head;
+#pragma unroll share_k
     for (uint column = 0; column != share_k; ++column) {
-        if (column >= owned) break;
+        if (column >= owned) continue;
         uint phase = angles[column] >> 16;
         for (uint place = 0; place != head.width; ++place) {
             ulong const row = ulong(place * head.classes + classes[place]) * head.columns;
@@ -248,8 +249,9 @@ inline void metal_sketch_packed(metal_spectrum_view_t tables, device uchar const
             if (index + 1 < width || !owned) continue;
             metal_sketch_window(tables, classes, first, owned, sums, angles, deltas);
         }
+#pragma unroll share_k
         for (uint column = 0; column != share_k; ++column) {
-            if (column >= owned) break;
+            if (column >= owned) continue;
             sketch[first + column] = uchar(char(clamp(int(sums[column] + rounding) >> head.shift, -128, 127)));
         }
     }

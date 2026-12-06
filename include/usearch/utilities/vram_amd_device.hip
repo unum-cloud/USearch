@@ -37,6 +37,7 @@ static_assert(sizeof(hip_allocation_properties_t) == 32 && sizeof(hip_access_des
 template <u32_t width_>
 struct hip_warp {
     inline static constexpr u32_t width_k = width_;
+    inline static constexpr u32_t width_log2_k = std::countr_zero(width_);
     using mask_t = std::conditional_t<width_k == 64, u64_t, u32_t>;
     inline static constexpr mask_t all_k = ~mask_t(0);
 

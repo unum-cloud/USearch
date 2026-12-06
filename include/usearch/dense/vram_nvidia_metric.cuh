@@ -106,7 +106,7 @@ __device__ __forceinline__ distance_t cuda_convert_to_distance(nk_kernel_kind_t 
  *  fragment so no half-range overflow can accumulate. */
 __device__ __forceinline__ f32_t cuda_dot_f16x8_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const products = __half22float2(__hmul2(*reinterpret_cast<__half2 const*>(&words_a[word]),
                                                        *reinterpret_cast<__half2 const*>(&words_b[word])));
@@ -118,7 +118,7 @@ __device__ __forceinline__ f32_t cuda_dot_f16x8_ampere(uint4 a, uint4 b, f32_t s
 /** An @c f16 fragment's sum & sum of squares, widened to f32. */
 __device__ __forceinline__ float2 cuda_moments_f16x8_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = __half22float2(*reinterpret_cast<__half2 const*>(&words[word]));
         moments.x += values.x + values.y;
@@ -131,7 +131,7 @@ __device__ __forceinline__ float2 cuda_moments_f16x8_ampere(uint4 a, float2 mome
  *  first appear at the sm_80 floor. */
 __device__ __forceinline__ f32_t cuda_dot_bf16x8_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const products = __bfloat1622float2(__hmul2(*reinterpret_cast<__nv_bfloat162 const*>(&words_a[word]),
                                                            *reinterpret_cast<__nv_bfloat162 const*>(&words_b[word])));
@@ -143,7 +143,7 @@ __device__ __forceinline__ f32_t cuda_dot_bf16x8_ampere(uint4 a, uint4 b, f32_t 
 /** A @c bf16 fragment's sum & sum of squares, widened to f32. */
 __device__ __forceinline__ float2 cuda_moments_bf16x8_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = __bfloat1622float2(*reinterpret_cast<__nv_bfloat162 const*>(&words[word]));
         moments.x += values.x + values.y;
@@ -157,7 +157,7 @@ __device__ __forceinline__ float2 cuda_moments_bf16x8_ampere(uint4 a, float2 mom
 __device__ __forceinline__ std::array<f32_t, 8> cuda_weighted_f16x8_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = __half22float2(*reinterpret_cast<__half2 const*>(&words[word]));
         sums[2 * word] += weight * values.x;
@@ -170,7 +170,7 @@ __device__ __forceinline__ std::array<f32_t, 8> cuda_weighted_f16x8_ampere( //
 __device__ __forceinline__ std::array<f32_t, 8> cuda_weighted_bf16x8_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values = __bfloat1622float2(*reinterpret_cast<__nv_bfloat162 const*>(&words[word]));
         sums[2 * word] += weight * values.x;
@@ -441,7 +441,7 @@ __device__ __forceinline__ uint2 cuda_moments_u8x16_ampere(uint4 a, uint2 moment
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_i8x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 16
     for (u32_t byte = 0; byte != 16; ++byte)
         sums[byte] += weight * static_cast<f32_t>(static_cast<i8_t>(words[byte / 4] >> (8 * (byte % 4))));
     return sums;
@@ -451,7 +451,7 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_i8x16_ampere( //
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_u8x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 16
     for (u32_t byte = 0; byte != 16; ++byte)
         sums[byte] += weight * static_cast<f32_t>(static_cast<u8_t>(words[byte / 4] >> (8 * (byte % 4))));
     return sums;
@@ -625,9 +625,9 @@ __device__ __forceinline__ float2 cuda_e2m3x2_to_f32x2_ampere(u32_t packed_pair)
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair widened into f32 by shifts. */
 __device__ __forceinline__ f32_t cuda_dot_e5m2x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e5m2x2_to_f32x2_ampere(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e5m2x2_to_f32x2_ampere(words_b[word] >> (16 * pair));
@@ -639,9 +639,9 @@ __device__ __forceinline__ f32_t cuda_dot_e5m2x16_ampere(uint4 a, uint4 b, f32_t
 /** An @c e5m2 fragment's sum & sum of squares, widened into f32 by shifts. */
 __device__ __forceinline__ float2 cuda_moments_e5m2x16_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e5m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -654,9 +654,9 @@ __device__ __forceinline__ float2 cuda_moments_e5m2x16_ampere(uint4 a, float2 mo
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e5m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -668,9 +668,9 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ampere( /
 /** The @c e4m3 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e4m3x2_to_f32x2_ampere(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e4m3x2_to_f32x2_ampere(words_b[word] >> (16 * pair));
@@ -682,9 +682,9 @@ __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ampere(uint4 a, uint4 b, f32_t
 /** The @c e4m3 twin of @ref cuda_moments_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ float2 cuda_moments_e4m3x16_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e4m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -697,9 +697,9 @@ __device__ __forceinline__ float2 cuda_moments_e4m3x16_ampere(uint4 a, float2 mo
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e4m3x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e4m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -711,9 +711,9 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e4m3x16_ampere( /
 /** The @c e3m2 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ f32_t cuda_dot_e3m2x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e3m2x2_to_f32x2_ampere(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e3m2x2_to_f32x2_ampere(words_b[word] >> (16 * pair));
@@ -725,9 +725,9 @@ __device__ __forceinline__ f32_t cuda_dot_e3m2x16_ampere(uint4 a, uint4 b, f32_t
 /** The @c e3m2 twin of @ref cuda_moments_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ float2 cuda_moments_e3m2x16_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e3m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -740,9 +740,9 @@ __device__ __forceinline__ float2 cuda_moments_e3m2x16_ampere(uint4 a, float2 mo
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e3m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -754,9 +754,9 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_ampere( /
 /** The @c e2m3 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ f32_t cuda_dot_e2m3x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e2m3x2_to_f32x2_ampere(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e2m3x2_to_f32x2_ampere(words_b[word] >> (16 * pair));
@@ -768,9 +768,9 @@ __device__ __forceinline__ f32_t cuda_dot_e2m3x16_ampere(uint4 a, uint4 b, f32_t
 /** The @c e2m3 twin of @ref cuda_moments_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ float2 cuda_moments_e2m3x16_ampere(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e2m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -783,9 +783,9 @@ __device__ __forceinline__ float2 cuda_moments_e2m3x16_ampere(uint4 a, float2 mo
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e2m3x16_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e2m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -957,9 +957,9 @@ __device__ __forceinline__ float2 cuda_e5m2x2_to_f32x2_ada(u32_t packed_pair) no
  *  conversion. */
 __device__ __forceinline__ f32_t cuda_dot_e5m2x16_ada(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e5m2x2_to_f32x2_ada(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e5m2x2_to_f32x2_ada(words_b[word] >> (16 * pair));
@@ -971,9 +971,9 @@ __device__ __forceinline__ f32_t cuda_dot_e5m2x16_ada(uint4 a, uint4 b, f32_t su
 /** An @c e5m2 fragment's sum & sum of squares, widened into f32 through the Ada conversion. */
 __device__ __forceinline__ float2 cuda_moments_e5m2x16_ada(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e5m2x2_to_f32x2_ada(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -987,9 +987,9 @@ __device__ __forceinline__ float2 cuda_moments_e5m2x16_ada(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ada( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e5m2x2_to_f32x2_ada(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1001,9 +1001,9 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ada( //
 /** The @c e4m3 twin of @ref cuda_dot_e5m2x16_ada. */
 __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ada(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = cuda_e4m3x2_to_f32x2_ada(words_a[word] >> (16 * pair));
             float2 const values_b = cuda_e4m3x2_to_f32x2_ada(words_b[word] >> (16 * pair));
@@ -1015,9 +1015,9 @@ __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ada(uint4 a, uint4 b, f32_t su
 /** The @c e4m3 twin of @ref cuda_moments_e5m2x16_ada. */
 __device__ __forceinline__ float2 cuda_moments_e4m3x16_ada(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e4m3x2_to_f32x2_ada(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -1030,9 +1030,9 @@ __device__ __forceinline__ float2 cuda_moments_e4m3x16_ada(uint4 a, float2 momen
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e4m3x16_ada( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e4m3x2_to_f32x2_ada(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1181,9 +1181,9 @@ __device__ __forceinline__ float2 cuda_e2m3x2_to_f32x2_blackwell(u32_t packed_pa
  *  straight into the f32 sum, so the dot never widens to f32 - the norms still do. */
 __device__ __forceinline__ f32_t cuda_dot_e5m2x16_blackwell(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair)
             sum = cuda_fma_f16x2_blackwell(cuda_e5m2x2_to_f16x2_ada(words_a[word] >> (16 * pair)),
                                            cuda_e5m2x2_to_f16x2_ada(words_b[word] >> (16 * pair)), sum);
@@ -1193,9 +1193,9 @@ __device__ __forceinline__ f32_t cuda_dot_e5m2x16_blackwell(uint4 a, uint4 b, f3
 /** The @c e4m3 twin of @ref cuda_dot_e5m2x16_blackwell. */
 __device__ __forceinline__ f32_t cuda_dot_e4m3x16_blackwell(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair)
             sum = cuda_fma_f16x2_blackwell(cuda_e4m3x2_to_f16x2_ada(words_a[word] >> (16 * pair)),
                                            cuda_e4m3x2_to_f16x2_ada(words_b[word] >> (16 * pair)), sum);
@@ -1205,9 +1205,9 @@ __device__ __forceinline__ f32_t cuda_dot_e4m3x16_blackwell(uint4 a, uint4 b, f3
 /** The @c e3m2 twin of @ref cuda_dot_e5m2x16_blackwell, through the fp6 conversion. */
 __device__ __forceinline__ f32_t cuda_dot_e3m2x16_blackwell(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair)
             sum = cuda_fma_f16x2_blackwell(cuda_e3m2x2_to_f16x2_blackwell(words_a[word] >> (16 * pair)),
                                            cuda_e3m2x2_to_f16x2_blackwell(words_b[word] >> (16 * pair)), sum);
@@ -1217,9 +1217,9 @@ __device__ __forceinline__ f32_t cuda_dot_e3m2x16_blackwell(uint4 a, uint4 b, f3
 /** An @c e3m2 fragment's sum & sum of squares, widened into f32 through the fp6 conversion. */
 __device__ __forceinline__ float2 cuda_moments_e3m2x16_blackwell(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e3m2x2_to_f32x2_blackwell(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -1233,9 +1233,9 @@ __device__ __forceinline__ float2 cuda_moments_e3m2x16_blackwell(uint4 a, float2
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_blackwell( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e3m2x2_to_f32x2_blackwell(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1247,9 +1247,9 @@ __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_blackwell
 /** The @c e2m3 twin of @ref cuda_dot_e3m2x16_blackwell. */
 __device__ __forceinline__ f32_t cuda_dot_e2m3x16_blackwell(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair)
             sum = cuda_fma_f16x2_blackwell(cuda_e2m3x2_to_f16x2_blackwell(words_a[word] >> (16 * pair)),
                                            cuda_e2m3x2_to_f16x2_blackwell(words_b[word] >> (16 * pair)), sum);
@@ -1259,9 +1259,9 @@ __device__ __forceinline__ f32_t cuda_dot_e2m3x16_blackwell(uint4 a, uint4 b, f3
 /** The @c e2m3 twin of @ref cuda_moments_e3m2x16_blackwell. */
 __device__ __forceinline__ float2 cuda_moments_e2m3x16_blackwell(uint4 a, float2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e2m3x2_to_f32x2_blackwell(words[word] >> (16 * pair));
             moments.x += values.x + values.y;
@@ -1274,9 +1274,9 @@ __device__ __forceinline__ float2 cuda_moments_e2m3x16_blackwell(uint4 a, float2
 __device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e2m3x16_blackwell( //
     uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word)
-#pragma unroll
+#pragma unroll 2
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values = cuda_e2m3x2_to_f32x2_blackwell(words[word] >> (16 * pair));
             sums[4 * word + 2 * pair] += weight * values.x;
@@ -1440,7 +1440,7 @@ __device__ __forceinline__ uint2 cuda_unpack_i4x8_ampere(u32_t word) noexcept {
 /** Thirty-two signed @c i4 products of a fragment pair, two @c dp4a per source word. */
 __device__ __forceinline__ int cuda_dot_i4x32_ampere(uint4 a, uint4 b, int sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = cuda_unpack_i4x8_ampere(words_a[word]);
         uint2 const unpacked_b = cuda_unpack_i4x8_ampere(words_b[word]);
@@ -1453,7 +1453,7 @@ __device__ __forceinline__ int cuda_dot_i4x32_ampere(uint4 a, uint4 b, int sum) 
 /** An @c i4 fragment's sum & sum of squares. */
 __device__ __forceinline__ int2 cuda_moments_i4x32_ampere(uint4 a, int2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = cuda_unpack_i4x8_ampere(words[word]);
         moments.x = __dp4a(static_cast<int>(unpacked.x), 0x01010101, moments.x);
@@ -1472,7 +1472,7 @@ __device__ __forceinline__ uint2 cuda_unpack_u4x8_ampere(u32_t word) noexcept {
 /** Thirty-two unsigned @c u4 products of a fragment pair, two @c dp4a per source word. */
 __device__ __forceinline__ u32_t cuda_dot_u4x32_ampere(uint4 a, uint4 b, u32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked_a = cuda_unpack_u4x8_ampere(words_a[word]);
         uint2 const unpacked_b = cuda_unpack_u4x8_ampere(words_b[word]);
@@ -1485,7 +1485,7 @@ __device__ __forceinline__ u32_t cuda_dot_u4x32_ampere(uint4 a, uint4 b, u32_t s
 /** A @c u4 fragment's sum & sum of squares. */
 __device__ __forceinline__ uint2 cuda_moments_u4x32_ampere(uint4 a, uint2 moments) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = cuda_unpack_u4x8_ampere(words[word]);
         moments.x = __dp4a(unpacked.x, 0x01010101u, moments.x);
@@ -1501,10 +1501,10 @@ __device__ __forceinline__ uint2 cuda_moments_u4x32_ampere(uint4 a, uint2 moment
 __device__ __forceinline__ std::array<f32_t, 32> cuda_weighted_i4x32_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = cuda_unpack_i4x8_ampere(words[word]);
-#pragma unroll
+#pragma unroll 4
         for (u32_t byte = 0; byte != 4; ++byte) {
             sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.y >> (8 * byte)));
             sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.x >> (8 * byte)));
@@ -1517,10 +1517,10 @@ __device__ __forceinline__ std::array<f32_t, 32> cuda_weighted_i4x32_ampere( //
 __device__ __forceinline__ std::array<f32_t, 32> cuda_weighted_u4x32_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = cuda_unpack_u4x8_ampere(words[word]);
-#pragma unroll
+#pragma unroll 4
         for (u32_t byte = 0; byte != 4; ++byte) {
             sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.y >> (8 * byte)));
             sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.x >> (8 * byte)));
@@ -1612,7 +1612,7 @@ __device__ __forceinline__ u32_t cuda_intersect_u1x128_ampere(uint4 a, uint4 b) 
 __device__ __forceinline__ std::array<f32_t, 128> cuda_weighted_u1x128_ampere( //
     uint4 a, f32_t weight, std::array<f32_t, 128> sums) noexcept {
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll
+#pragma unroll 128
     for (u32_t bit = 0; bit != 128; ++bit)
         sums[bit] += weight * static_cast<f32_t>((words[bit / 32] >> (8 * (bit / 8 % 4) + 7 - bit % 8)) & 1u);
     return sums;
@@ -1717,12 +1717,12 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
     typename kit_::norms_t const target_state = live ? storage.norm_for(gathered.ids[lane]) : typename kit_::norms_t {};
 
     dot_t pass_dots[passes_k] = {};
-#pragma unroll
+#pragma unroll passes_k
     for (u32_t pass = 0; pass != passes_k; ++pass) {
         // Warp-uniform, as most of a walk's batches fill only the first pass.
-        if (pass * rows_per_pass_k >= gathered_count) break;
+        if (pass * rows_per_pass_k >= gathered_count) continue;
         piece_t const* rows[4];
-#pragma unroll
+#pragma unroll 4
         for (u32_t load = 0; load != 4; ++load) {
             u32_t const row = (4 * pass + load) * rows_per_load_k + slot;
             rows[load] = reinterpret_cast<piece_t const*>(
@@ -1741,9 +1741,9 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
             uint2 const pairs_high = odd_column ? uint2 {query_high.y, query_high.w}
                                                 : uint2 {query_high.x, query_high.z};
             piece_t loaded[4];
-#pragma unroll
+#pragma unroll 4
             for (u32_t load = 0; load != 4; ++load) loaded[load] = rows[load][loaded_index];
-#pragma unroll
+#pragma unroll 4
             for (u32_t load = 0; load != 4; ++load) {
                 tiles[load] = kit_::accumulate_tile(loaded[load].low, pairs_low, tiles[load]);
                 tiles[load] = kit_::accumulate_tile(loaded[load].high, pairs_high, tiles[load]);
@@ -1752,7 +1752,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
         if constexpr (lanes_per_row_ == 4) {
             // Lane (g, c) holds candidates 8t + g and keeps candidate 8c + g.
             dot_t sums[4];
-#pragma unroll
+#pragma unroll 4
             for (u32_t load = 0; load != 4; ++load) sums[load] = tiles[load][0] + tiles[load][3];
             dot_t const low = lane & 1 ? sums[1] : sums[0], high = lane & 1 ? sums[3] : sums[2];
             pass_dots[pass] = lane & 2 ? high : low;
@@ -1761,7 +1761,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
             // One of a lane's D entries meets its rows' piece half and word half with the matching
             // query column.
             dot_t partials[4];
-#pragma unroll
+#pragma unroll 4
             for (u32_t load = 0; load != 4; ++load) {
                 dot_t const row_low = piece >= 4 ? tiles[load][1] : tiles[load][0];
                 dot_t const row_high = piece >= 4 ? tiles[load][3] : tiles[load][2];
@@ -1769,7 +1769,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
             }
             bool const odd = lane & 1, upper = lane & 4;
             dot_t halves[2];
-#pragma unroll
+#pragma unroll 2
             for (u32_t half = 0; half != 2; ++half)
                 halves[half] = (odd ? partials[half + 2] : partials[half]) +
                                cuda_warp_t::shuffle_xor(odd ? partials[half] : partials[half + 2], 1u);
@@ -1793,14 +1793,14 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
     return scored;
 }
 
-/** A walk's batch under a kit without a tensor-core step: its scalar dots, @p fragments_per_load_
- *  adjacent fragments a load. */
-template <a_vram_quads_kit kit_, u32_t resident_blocks_, u32_t fragments_per_load_>
+/** A walk's batch under a kit without a tensor-core step: its scalar dots, at @p schedule_ 's load
+ *  width. */
+template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_>
 __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_batch( //
     vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, cuda_warp_t>& gathered, u32_t gathered_count,
     u32_t lane) noexcept {
-    return vram_score_batch<kit_, cuda_warp_t, resident_blocks_, fragments_per_load_>( //
+    return vram_score_batch<kit_, schedule_, resident_blocks_>( //
         storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
 }
 
@@ -1808,7 +1808,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_batch( //
  *  rows up and of 128-byte ones under them, and the scalar dots for rows of an odd fragment count,
  *  which split into no whole 32-byte pieces. Binary rows keep their scalar popcounts, which score
  *  one query's batch faster than the bit tile. */
-template <a_vram_quads_kit kit_, u32_t resident_blocks_, u32_t fragments_per_load_>
+template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_>
     requires requires(typename kit_::fragment_t a, uint2 b, std::array<typename kit_::dot_t, 4> tile) {
         kit_::accumulate_tile(a, b, tile);
     }
@@ -1821,7 +1821,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_batch( //
             return storage.geometry.row_fragments >= 16
                        ? cuda_score_tiles<kit_, 8>(storage, query_span, query_state, gathered, gathered_count, lane)
                        : cuda_score_tiles<kit_, 4>(storage, query_span, query_state, gathered, gathered_count, lane);
-    return vram_score_batch<kit_, cuda_warp_t, resident_blocks_, fragments_per_load_>( //
+    return vram_score_batch<kit_, schedule_, resident_blocks_>( //
         storage, query_span, query_state, gathered.ids, gathered_count, gathered, lane);
 }
 
@@ -1857,7 +1857,7 @@ __device__ __forceinline__ std::array<std::array<typename kit_::dot_t, 4>, 2> cu
         fragment_t const upper = in_row ? top_row[fragment] : fragment_t {};
         fragment_t const lower = in_row ? bottom_row[fragment] : fragment_t {};
         fragment_t const first {upper.x, lower.x, upper.y, lower.y}, second {upper.z, lower.z, upper.w, lower.w};
-#pragma unroll
+#pragma unroll 2
         for (u32_t tile = 0; tile != 2; ++tile) {
             fragment_t const piece = in_row ? column_rows[tile][fragment] : fragment_t {};
             tiles[tile] = kit_::accumulate_tile(first, uint2 {piece.x, piece.y}, tiles[tile]);
@@ -1921,9 +1921,9 @@ __device__ __forceinline__ u32_t cuda_keep_diverse_tiles( //
             u32_t const columns[2] = {selected_ids[min_of(first_column + group, kept_before - 1)],
                                       selected_ids[min_of(first_column + half_k + group, kept_before - 1)]};
             tiles_t const tiles = cuda_block_tiles<kit_>(storage, cache, top, bottom, columns, lane);
-#pragma unroll
+#pragma unroll 2
             for (u32_t tile = 0; tile != 2; ++tile)
-#pragma unroll
+#pragma unroll 2
                 for (u32_t column = 0; column != 2; ++column) {
                     u32_t const kept = first_column + tile * half_k + quarter * 2 + column;
                     if (kept >= kept_before) continue;
@@ -1949,7 +1949,7 @@ __device__ __forceinline__ u32_t cuda_keep_diverse_tiles( //
         tiles_t const own = cuda_block_tiles<kit_>(storage, cache, top, bottom, own_columns, lane);
         // Entry e is block column 8 (e / 2) + 2q + e % 2, from the lane's rows g and g + 8.
         f32_t between[2][4];
-#pragma unroll
+#pragma unroll 4
         for (u32_t entry = 0; entry != 4; ++entry) {
             u32_t const column = (entry >> 1) * half_k + quarter * 2 + (entry & 1u);
             norms_t const column_norms = candidate_norms[cuda_warp_t::shuffle(position, column)];
@@ -1965,7 +1965,7 @@ __device__ __forceinline__ u32_t cuda_keep_diverse_tiles( //
             f32_t const distance = to_query[candidate];
             bool clash = false;
             if (group == row % half_k)
-#pragma unroll
+#pragma unroll 4
                 for (u32_t entry = 0; entry != 4; ++entry) {
                     u32_t const column = (entry >> 1) * half_k + quarter * 2 + (entry & 1u);
                     f32_t const to_kept = row < half_k ? between[0][entry] : between[1][entry];
@@ -2018,6 +2018,12 @@ struct ampere_cp_async_schedule_t {
     inline static constexpr u32_t stages_k = 2;
     inline static constexpr u32_t fragments_per_load_k = 1;
 
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
+
     /** Nothing shared: the commit groups live in each lane's own pipeline. */
     struct shared_t {};
 
@@ -2032,7 +2038,7 @@ struct ampere_cp_async_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return cuda_score_batch<kit_, resident_blocks_, fragments_per_load_k>( //
+        return cuda_score_batch<kit_, ampere_cp_async_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered, gathered_count, lane);
     }
 
@@ -2193,7 +2199,7 @@ __device__ __forceinline__ void cuda_tma_gather_unit(cuda_gather_stages<window_b
     if (lane >= unit_quads) return;
     u32_t const first_row = 4 * (first_quad + lane);
     u32_t rows[4];
-#pragma unroll
+#pragma unroll 4
     for (u32_t row = 0; row != 4; ++row) rows[row] = ids[first_row + row < gathered_count ? first_row + row : 0];
     asm volatile(
         "cp.async.bulk.tensor.2d.shared::cta.global.tile::gather4.mbarrier::complete_tx::bytes" //
@@ -2252,7 +2258,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_tma_gather_quads( //
         cuda_tma_wait_barrier(gather.barriers + stage, (phases >> stage) & 1u);
         phases ^= 1u << stage;
         if (window == 0) {
-#pragma unroll
+#pragma unroll 4
             for (u32_t row = 0; row != 4; ++row) accumulators[row] = {};
         }
         for (u32_t fragment = column; scoring && fragment < window_fragments; fragment += lanes_per_quad) {
@@ -2260,14 +2266,14 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_tma_gather_quads( //
             if (row_fragment >= storage.geometry.row_fragments) break;
             fragment_t const query_value = query_span[row_fragment];
             byte_t const* const columns = gather.stages[stage] + unit_quad * quad_bytes + fragment * sizeof(fragment_t);
-#pragma unroll
+#pragma unroll 4
             for (u32_t row = 0; row != 4; ++row)
                 accumulators[row] = kit_::accumulate_dot(
                     *reinterpret_cast<fragment_t const*>(columns + row * window_bytes), query_value, accumulators[row]);
         }
         // Warp-uniform, so the reduction's full-mask shuffles stay legal.
         if (window + 1 == windows) {
-#pragma unroll
+#pragma unroll 4
             for (u32_t row = 0; row != 4; ++row) {
                 dot_t const dot = vram_reduce<cuda_warp_t>(accumulators[row], lanes_per_quad);
                 if (scoring && column == 0 && 4 * quad + row < gathered_count) gathered.dots[4 * quad + row] = dot;
@@ -2295,6 +2301,12 @@ struct hopper_tma_schedule_t {
     inline static constexpr u32_t stages_k = 2;
     inline static constexpr u32_t fragments_per_load_k = 1;
 
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
+
     /** One barrier per stage, in the warp's static shared memory. */
     struct shared_t {
         u64_t barriers[stages_k];
@@ -2320,7 +2332,7 @@ struct hopper_tma_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return cuda_score_batch<kit_, resident_blocks_, fragments_per_load_k>( //
+        return cuda_score_batch<kit_, hopper_tma_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered, gathered_count, lane);
     }
 
@@ -2371,6 +2383,12 @@ struct blackwell_tma_schedule_t {
     using scan_t = ampere_scan_t;
     inline static constexpr u32_t stages_k = 2;
     inline static constexpr u32_t fragments_per_load_k = 2;
+
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
 
     /** Bytes of one row a gather copies at most: one 16-byte column per lane. The two stages of
      *  four rows every warp of a block keeps then fit the 48 KiB of static shared memory nvcc
@@ -2428,7 +2446,7 @@ struct blackwell_tma_schedule_t {
         gather_stages_t& gather = gather_stages_();
         bool const unmapped = lane < gathered_count && gathered.ids[lane] >= gather.rows_count;
         if (warp_t::ballot(unmapped))
-            return cuda_score_batch<kit_, resident_blocks_, fragments_per_load_k>( //
+            return cuda_score_batch<kit_, blackwell_tma_schedule_t, resident_blocks_>( //
                 storage, query_span, query_state, gathered, gathered_count, lane);
         return cuda_tma_gather_quads<kit_>(gather, storage, query_span, query_state, gathered, gathered_count, lane);
     }
@@ -2481,6 +2499,12 @@ struct blackwellrtx_tma_schedule_t {
     inline static constexpr u32_t stages_k = 2;
     inline static constexpr u32_t fragments_per_load_k = 2;
 
+    /** Fragment gathers in flight per multiprocessor, as many as saturate its memory path. */
+    inline static constexpr u32_t concurrent_gathers_k = 128;
+
+    /** Pairwise fragments in flight per diversity check, traded against the builders' code size. */
+    inline static constexpr u32_t pairwise_fragments_in_flight_k = 4;
+
     /** One barrier per stage, in the warp's static shared memory. */
     struct shared_t {
         u64_t barriers[stages_k];
@@ -2506,7 +2530,7 @@ struct blackwellrtx_tma_schedule_t {
         vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        return cuda_score_batch<kit_, resident_blocks_, fragments_per_load_k>( //
+        return cuda_score_batch<kit_, blackwellrtx_tma_schedule_t, resident_blocks_>( //
             storage, query_span, query_state, gathered, gathered_count, lane);
     }
 
