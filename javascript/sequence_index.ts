@@ -16,7 +16,7 @@ import {
   CompiledDraws,
   CompiledMatches,
   compiled,
-} from "./library";
+} from "./library.js";
 import {
   Arena,
   Deferred,
@@ -34,7 +34,7 @@ import {
   normalizeKey,
   normalizeKeys,
   tapeCrossing,
-} from "./types";
+} from "./types.js";
 import {
   DenseCall,
   DenseCursor,
@@ -51,7 +51,7 @@ import {
   block,
   defer,
   denseCall,
-} from "./dense_index";
+} from "./dense_index.js";
 
 /** What the sequences are and the score ranking them, spelled as the library names each metric.
  *  Every metric stores a sequence folded, and `get` returns the stored form, never the bytes an

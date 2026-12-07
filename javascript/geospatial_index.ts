@@ -16,7 +16,7 @@ import {
   CompiledProducts,
   CompiledMatches,
   compiled,
-} from "./library";
+} from "./library.js";
 import {
   Arena,
   Deferred,
@@ -31,7 +31,7 @@ import {
   fail,
   normalizeKey,
   normalizeKeys,
-} from "./types";
+} from "./types.js";
 import {
   DenseCall,
   DenseCursor,
@@ -49,7 +49,7 @@ import {
   block,
   defer,
   denseCall,
-} from "./dense_index";
+} from "./dense_index.js";
 
 /** Which entries count as matches of a geospatial query: the values of the C
  *  `usearch_geospatial_relation_t`, which the library names no spelling for.
