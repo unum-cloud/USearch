@@ -16,7 +16,7 @@ import {
   CompiledDraws,
   CompiledMatches,
   compiled,
-} from "./library";
+} from "./library.js";
 import {
   Arena,
   Deferred,
@@ -36,7 +36,7 @@ import {
   normalizeKeys,
   scalarCodes,
   tapeCrossing,
-} from "./types";
+} from "./types.js";
 import {
   DenseCall,
   DenseCursor,
@@ -53,7 +53,7 @@ import {
   block,
   defer,
   denseCall,
-} from "./dense_index";
+} from "./dense_index.js";
 
 /** How a shapes index scores two point clouds, spelled as the library names each kind.
  *  @enum {string}

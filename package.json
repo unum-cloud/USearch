@@ -54,7 +54,7 @@
     "install": "node-gyp-build",
     "prebuild": "npm run build-native && node javascript/stage-prebuild.js build_node",
     "prebuild-arm64": "cmake-js compile --out build_node_arm64 --arch arm64 --CDUSEARCH_BUILD_NODE=ON --target usearch_node && node javascript/stage-prebuild.js build_node_arm64 arm64",
-    "test": "node --test ./javascript/usearch.test.js"
+    "test": "node --test ./javascript/usearch.test.js ./javascript/usearch-esm.test.mjs"
   },
   "devDependencies": {
     "@types/bindings": "^1.5.5",

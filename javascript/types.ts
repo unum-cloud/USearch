@@ -6,7 +6,7 @@
  *      executor whose threads a fanned-out verb runs on, the arena every scaling output lands in,
  *      the ranked run viewed inside it, and the deferred call a deferred receiver answers.
  */
-import { CompiledDeferred, CompiledMatches, CompiledRows, CompiledTapeRows, compiled } from "./library";
+import { CompiledDeferred, CompiledMatches, CompiledRows, CompiledTapeRows, compiled } from "./library.js";
 
 /** What went wrong, one member per failure the library reports, spelled as its canonical name.
  *  Every error the library or this binding throws holds one as its `code`, so a caller branches
