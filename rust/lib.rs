@@ -324,11 +324,18 @@ pub mod ffi {
     }
 
     /// The resulting matches from a search operation.
-    /// It contains the keys and distances of the closest vectors.
+    /// It contains the keys and distances of the closest vectors, and the
+    /// work that the search did.
     #[derive(Debug)]
     struct Matches {
         keys: Vec<u64>,
         distances: Vec<f32>,
+        /// The distances that the search computed, from USearch's
+        /// `search_result_t::computed_distances`.
+        computed_distances: usize,
+        /// The nodes that the search visited, from USearch's
+        /// `search_result_t::visited_members`.
+        visited_members: usize,
     }
 
     /// Detailed memory statistics with separate breakdowns for the graph
@@ -2141,6 +2148,53 @@ mod tests {
         // assert!(index.add(4, &too_short).is_err());
         assert!(index.search(&too_long, 1).is_err());
         assert!(index.search(&too_short, 1).is_err());
+    }
+
+    #[test]
+    fn search_reports_work_done() {
+        let options = IndexOptions {
+            dimensions: 8,
+            quantization: ScalarKind::F32,
+            ..Default::default()
+        };
+        let index = Index::new(&options).unwrap();
+        assert!(index.reserve(100).is_ok());
+
+        let vector_at = |key: u64| -> [f32; 8] {
+            let mut state = key.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut vector = [0.0f32; 8];
+            for value in vector.iter_mut() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *value = (state % 1000) as f32 / 1000.0;
+            }
+            vector
+        };
+
+        // An empty index does no work.
+        let query = vector_at(0);
+        let empty = index.search(&query, 5).unwrap();
+        assert_eq!(empty.computed_distances, 0);
+        assert_eq!(empty.visited_members, 0);
+        let empty = index.filtered_search(&query, 5, |_| true).unwrap();
+        assert_eq!(empty.computed_distances, 0);
+        assert_eq!(empty.visited_members, 0);
+
+        for key in 1..=100 {
+            assert!(index.add(key, &vector_at(key)).is_ok());
+        }
+        assert_eq!(index.size(), 100);
+
+        let matches = index.search(&query, 5).unwrap();
+        assert_eq!(matches.keys.len(), 5);
+        assert!(matches.computed_distances > 0);
+        assert!(matches.visited_members > 0);
+
+        let matches = index.filtered_search(&query, 5, |key| key % 2 == 0).unwrap();
+        assert!(!matches.keys.is_empty());
+        assert!(matches.computed_distances > 0);
+        assert!(matches.visited_members > 0);
     }
 
     #[test]
