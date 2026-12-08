@@ -66,28 +66,28 @@ typedef struct DenseIndexDescription {
     usearch_dense_index_description_t description;
 } DenseIndexDescription;
 
-/** A refine or a reshard in flight, continued by every call naming it until its finish verb. */
-typedef struct DensePlan {
-    PyObject ob_base;
+/** A refine in flight, continued by every call naming it until its finish verb. */
+typedef struct DenseRefinePlan {
+    usearch_py_plan_t head;
 
     /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
-    union {
-        usearch_dense_refine_plan_t refine;
-        usearch_dense_reshard_plan_t reshard;
-    } handle;
+    usearch_dense_refine_plan_t handle;
 
-    /** Where the last call naming the plan stopped. */
-    usearch_phase_progress_t progress;
-} DensePlan;
+    /** The index the plan was opened on, held until its finish. */
+    DenseIndex* index;
+} DenseRefinePlan;
 
-/** The holds every dense call keeps in the same slots. */
-enum {
-    progress_slot_k = 0,
-    stats_slot_k = 1,
-    callback_slot_k = 2,
-    sources_slot_k = 3,
-    targets_slot_k = 4,
-};
+/** A reshard in flight, continued by every call naming it until its finish verb. */
+typedef struct DenseReshardPlan {
+    usearch_py_plan_t head;
+
+    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    usearch_dense_reshard_plan_t handle;
+
+    /** The sources and targets the plan was opened over, index tuples kept until its finish. */
+    PyObject* sources;
+    PyObject* targets;
+} DenseReshardPlan;
 
 /**
  *  @brief Reads what @p self names and its live handle, refusing a receiver over another modality.
@@ -113,20 +113,20 @@ static usearch_rows_view_t rows_of(usearch_matrix_view_t const* matrix) {
 /** Holds the progress handler and the telemetry a walking verb overwrites in @p call; returns 0 or
  *  -1 with an exception set. */
 static int walk_parse(usearch_py_call_t* call, PyObject* progress_object, PyObject* stats_object) {
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0) return -1;
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0) return -1;
     if (!stats_object || stats_object == Py_None) return 0;
     if (!Py_IS_TYPE(stats_object, &DenseTraversalStatsType)) {
         PyErr_Format(PyExc_TypeError, "the 'stats' option must be a DenseTraversalStats or None, got %S",
                      Py_TYPE(stats_object));
         return -1;
     }
-    call->holds[stats_slot_k] = Py_NewRef(stats_object);
+    call->holds.stats = Py_NewRef(stats_object);
     return 0;
 }
 
 /** The telemetry the library overwrites for @p call, NULL when the caller passed none. */
 static usearch_traversal_stats_t* walk_stats(usearch_py_call_t const* call) {
-    PyObject* const stats = call->holds[stats_slot_k];
+    PyObject* const stats = call->holds.stats;
     return stats ? &((DenseTraversalStats*)stats)->stats : NULL;
 }
 
@@ -138,7 +138,7 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
         PyErr_Format(PyExc_TypeError, "the 'plan' option must be a %s or None, got %S", type->tp_name, Py_TYPE(plan));
         return -1;
     }
-    call->holds[callback_slot_k] = Py_NewRef(plan);
+    call->holds.plan = Py_NewRef(plan);
     return 0;
 }
 
@@ -183,14 +183,6 @@ static char const* ceiling_name(usearch_py_enum_t const* ceiling_classes) {
     return ceiling_classes == &usearch_py_gpu_class ? "gpu_class_ceiling" : "cpu_class_ceiling";
 }
 
-/** Reads the class ceiling a placement names, a member of @p ceiling_classes, leaving zero for
- *  none; returns 0, or -1 with an exception set. */
-static int ceiling_parse(PyObject* object, usearch_py_enum_t const* ceiling_classes, int* ceiling) {
-    *ceiling = 0;
-    if (!object || object == Py_None) return 0;
-    return usearch_py_enum_from_object(object, ceiling_name(ceiling_classes), ceiling_classes, ceiling);
-}
-
 /**
  *  @brief Reads the geometry both creation verbs take: three settings positionally or by name, then
  *      `connectivity` and `values_per_key` by name, and the residency arm @p arm_name into @p arm.
@@ -231,7 +223,7 @@ static int geometry_parse(char const* verb, PyObject* const* args, Py_ssize_t po
         usearch_py_size_from_object(connectivity_object, "connectivity", &geometry->connectivity) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", &geometry->values_per_key) != 0 ||
         usearch_py_size_from_object(shard_capacity_object, "shard_capacity", &geometry->shard_capacity) != 0 ||
-        ceiling_parse(ceiling_object, ceiling_classes, ceiling) != 0)
+        usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0)
         return -1;
     geometry->metric = (usearch_dense_metric_t)metric;
     if (geometry->quantization == usearch_scalar_unknown_k) geometry->quantization = usearch_scalar_bf16_k;
@@ -390,6 +382,28 @@ static void DenseIndex_dealloc(DenseIndex* self) {
     usearch_dense_free(self->handle);
     Py_END_ALLOW_THREADS;
     Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static char const doc_DenseIndex_close[] =                                                           //
+    "close() -> None\n"                                                                              //
+    "\n"                                                                                             //
+    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n"     //
+    "calls on it, and on the cursors, plans and streams made from it, raise `UninitializedError`.\n" //
+    "Closing twice is safe, it never raises, and leaving a `with` block closes it.";
+
+static PyObject* DenseIndex_close(PyObject* self, PyObject* unused) {
+    usearch_dense_index_t const handle = ((DenseIndex*)self)->handle;
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_dense_close(handle);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
+}
+
+static PyObject* DenseIndex_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* DenseIndex_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return DenseIndex_close(self, NULL);
 }
 
 static char const doc_DenseIndex_on[] =                                                        //
@@ -935,7 +949,7 @@ static PyObject* DenseIndex_insert(PyObject* self, PyObject* const* args, Py_ssi
         .keys = {call->keys[0].keys, sizeof(usearch_key_t)},
         .vectors = rows_of(&vectors),
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1019,7 +1033,11 @@ static PyObject* DenseIndex_refine(PyObject* self, PyObject* const* args, Py_ssi
         plan_parse(call, plan_object, &DenseRefinePlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    DensePlan* const plan = (DensePlan*)call->holds[callback_slot_k];
+    DenseRefinePlan* const plan = (DenseRefinePlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        Py_XSETREF(plan->index, (DenseIndex*)Py_NewRef(receiver.index));
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_dense_refine_t* const refine = (usearch_dense_refine_t*)call->arguments;
     *refine = (usearch_dense_refine_t) {
         .index = handle,
@@ -1028,10 +1046,10 @@ static PyObject* DenseIndex_refine(PyObject* self, PyObject* const* args, Py_ssi
         .completion = receiver.completion,
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.refine : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_refine(refine);
@@ -1123,7 +1141,7 @@ static PyObject* DenseIndex_search(PyObject* self, PyObject* const* args, Py_ssi
     usearch_matrix_view_t queries;
     Matches* matches = NULL;
     if (usearch_py_matrix_from_object(queries_object, receiver.executor, dtype, &queries, &call->buffers[0]) != 0 ||
-        usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+        usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &MatchesType)))
         return usearch_py_call_discard(&receiver, call);
@@ -1142,8 +1160,8 @@ static PyObject* DenseIndex_search(PyObject* self, PyObject* const* args, Py_ssi
         .wanted = wanted,
         .expansion_factor = expansion_factor,
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1367,7 +1385,7 @@ static PyObject* DenseIndex_multiply(PyObject* self, PyObject* const* args, Py_s
         .arena = usearch_py_arena_handle(call->arena),
         .wanted = wanted,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1515,7 +1533,7 @@ static PyObject* DenseIndex_attend(PyObject* self, PyObject* const* args, Py_ssi
     if (usearch_py_matrix_from_object(queries_object, receiver.executor, dtype, &queries, &call->buffers[0]) != 0 ||
         usearch_py_matrix_from_object(values_object, receiver.executor, values_kind, &attend->values,
                                       &call->buffers[1]) != 0 ||
-        usearch_py_callable_from_object(row_of_object, "row_of", &call->holds[callback_slot_k]) != 0 ||
+        usearch_py_callable_from_object(row_of_object, "row_of", &call->holds.row_of) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         (carry_object && carry_object != Py_None &&
          (usearch_py_matrix_bytes(queries.rows, sizeof(usearch_dense_softmax_state_t), 1, &carry_bytes) != 0 ||
@@ -1531,7 +1549,7 @@ static PyObject* DenseIndex_attend(PyObject* self, PyObject* const* args, Py_ssi
     }
 
     call->answer = usearch_py_rows_answer;
-    attend->row_of = call->holds[callback_slot_k];
+    attend->row_of = call->holds.row_of;
     attend->arguments = (usearch_dense_attend_t) {
         .index = handle,
         .executor = receiver.executor,
@@ -1548,7 +1566,7 @@ static PyObject* DenseIndex_attend(PyObject* self, PyObject* const* args, Py_ssi
         .outputs_scalar = outputs_kind,
         .expansion_factor = expansion_factor,
         .score_scale = (float)score_scale,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     outputs->count = queries.rows;
@@ -1647,7 +1665,7 @@ static PyObject* DenseIndex_maxsim(PyObject* self, PyObject* const* args, Py_ssi
         return usearch_py_call_discard(&receiver, call);
     }
     DenseProducts* matches = NULL;
-    if (usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+    if (usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &DenseProductsType)))
         return usearch_py_call_discard(&receiver, call);
@@ -1669,8 +1687,8 @@ static PyObject* DenseIndex_maxsim(PyObject* self, PyObject* const* args, Py_ssi
         .wanted = wanted,
         .expansion_factor = expansion_factor,
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1813,10 +1831,8 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
     size_t sources_count = 0, targets_count = 0, memory_domains_count = 0, devices_count = 0;
     RefineReport* const report_call = usearch_py_call_result(call, &RefineReportType);
     if (!report_call ||
-        indexes_from_object(sources_object, "sources", &call->holds[sources_slot_k], &call->blocks[0],
-                            &sources_count) != 0 ||
-        indexes_from_object(targets_object, "targets", &call->holds[targets_slot_k], &call->blocks[1],
-                            &targets_count) != 0 ||
+        indexes_from_object(sources_object, "sources", &call->holds.sources, &call->blocks[0], &sources_count) != 0 ||
+        indexes_from_object(targets_object, "targets", &call->holds.targets, &call->blocks[1], &targets_count) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", (int32_t**)&call->blocks[2],
                                         &memory_domains_count) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", (int32_t**)&call->blocks[3], &devices_count) != 0 ||
@@ -1825,7 +1841,16 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
         plan_parse(call, plan_object, &DenseReshardPlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    DensePlan* const plan = (DensePlan*)call->holds[callback_slot_k];
+    DenseReshardPlan* const plan = (DenseReshardPlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        // Tuples of their own, so a caller's list changing later moves nothing the plan holds
+        PyObject* const sources = PySequence_Tuple(call->holds.sources);
+        PyObject* const targets = sources ? PySequence_Tuple(call->holds.targets) : NULL;
+        if (!targets) return Py_XDECREF(sources), usearch_py_call_discard(&receiver, call);
+        Py_XSETREF(plan->sources, sources);
+        Py_XSETREF(plan->targets, targets);
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     reshard->ram = (usearch_ram_options_t) {.memory_domains = call->blocks[2],
                                             .memory_domains_count = memory_domains_count};
     reshard->vram = (usearch_vram_options_t) {.devices = call->blocks[3], .devices_count = devices_count};
@@ -1845,10 +1870,10 @@ static PyObject* DenseIndex_reshard(PyObject* self, PyObject* const* args, Py_ss
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
         .seed = seed,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.reshard : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_reshard(&reshard->arguments);
@@ -1968,7 +1993,7 @@ static PyObject* DenseIndex_sample(PyObject* self, PyObject* const* args, Py_ssi
         .wanted = wanted,
         .seed = seed,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2037,17 +2062,56 @@ static PyObject* DensePlan_tp_new(PyTypeObject* type, PyObject* args, PyObject* 
     return type->tp_alloc(type, 0);
 }
 
-static PyObject* DensePlan_get_phase(DensePlan* self, void* closure) {
+/** Finishes a refine plan dropped unfinished on the executor it was opened with, so the index it
+ *  holds takes writes again, then lets go of both. */
+static void DenseRefinePlan_dealloc(DenseRefinePlan* self) {
+    if (self->handle && self->index && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_dense_refine_plan_finish_t finish = {.index = self->index->handle,
+                                                     .executor = self->head.executor->owned,
+                                                     .outcome = &outcome,
+                                                     .completion = usearch_completion_blocking_k,
+                                                     .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_dense_refine_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->index);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+/** Finishes a reshard plan dropped unfinished on the executor it was opened with, so the indexes
+ *  it holds take writes again, then lets go of them. */
+static void DenseReshardPlan_dealloc(DenseReshardPlan* self) {
+    if (self->handle && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_dense_reshard_plan_finish_t finish = {.executor = self->head.executor->owned,
+                                                      .outcome = &outcome,
+                                                      .completion = usearch_completion_blocking_k,
+                                                      .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_dense_reshard_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->sources);
+    Py_XDECREF(self->targets);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyObject* DensePlan_get_phase(usearch_py_plan_t* self, void* closure) {
     return usearch_py_enum_to_object(&usearch_py_phase, (int)self->progress.phase);
 }
 
 static PyGetSetDef DensePlan_getset[] = {
     {"phase", (getter)DensePlan_get_phase, NULL, "Where the last call naming the plan stopped, as a `Phase`.", NULL},
     {"ordinal", usearch_py_size_getter, NULL, "That phase's position among the ones the plan runs.",
-     (void*)offsetof(DensePlan, progress.ordinal)},
+     (void*)offsetof(usearch_py_plan_t, progress.ordinal)},
     {"completed", usearch_py_size_getter, NULL, "Units of that phase done, entries or islands.",
-     (void*)offsetof(DensePlan, progress.completed)},
-    {"total", usearch_py_size_getter, NULL, "Units of that phase in all.", (void*)offsetof(DensePlan, progress.total)},
+     (void*)offsetof(usearch_py_plan_t, progress.completed)},
+    {"total", usearch_py_size_getter, NULL, "Units of that phase in all.",
+     (void*)offsetof(usearch_py_plan_t, progress.total)},
     {NULL, NULL, NULL, NULL, NULL},
 };
 
@@ -2055,9 +2119,10 @@ PyTypeObject DenseRefinePlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.DenseRefinePlan",
     .tp_doc = doc_DenseRefinePlan,
-    .tp_basicsize = sizeof(DensePlan),
+    .tp_basicsize = sizeof(DenseRefinePlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = DensePlan_tp_new,
+    .tp_dealloc = (destructor)DenseRefinePlan_dealloc,
     .tp_getset = DensePlan_getset,
 };
 
@@ -2065,9 +2130,10 @@ PyTypeObject DenseReshardPlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.DenseReshardPlan",
     .tp_doc = doc_DenseReshardPlan,
-    .tp_basicsize = sizeof(DensePlan),
+    .tp_basicsize = sizeof(DenseReshardPlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = DensePlan_tp_new,
+    .tp_dealloc = (destructor)DenseReshardPlan_dealloc,
     .tp_getset = DensePlan_getset,
 };
 
@@ -2120,15 +2186,17 @@ static PyObject* DenseIndex_refine_plan_finish(PyObject* self, PyObject* plan_ob
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &DenseRefinePlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    DensePlan* const plan = (DensePlan*)plan_object;
+    DenseRefinePlan* const plan = (DenseRefinePlan*)plan_object;
     usearch_dense_refine_plan_finish_t* const finish = (usearch_dense_refine_plan_finish_t*)call->arguments;
     *finish = (usearch_dense_refine_plan_finish_t) {.index = handle,
                                                     .executor = receiver.executor,
                                                     .outcome = &call->outcome,
                                                     .completion = receiver.completion,
-                                                    .plan = plan->handle.refine,
+                                                    .plan = plan->handle,
                                                     .report = &report_call->report};
-    plan->handle.refine = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->index);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_refine_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -2143,14 +2211,17 @@ static PyObject* DenseIndex_reshard_plan_finish(PyObject* self, PyObject* plan_o
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &DenseReshardPlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    DensePlan* const plan = (DensePlan*)plan_object;
+    DenseReshardPlan* const plan = (DenseReshardPlan*)plan_object;
     usearch_dense_reshard_plan_finish_t* const finish = (usearch_dense_reshard_plan_finish_t*)call->arguments;
     *finish = (usearch_dense_reshard_plan_finish_t) {.executor = receiver.executor,
                                                      .outcome = &call->outcome,
                                                      .completion = receiver.completion,
-                                                     .plan = plan->handle.reshard,
+                                                     .plan = plan->handle,
                                                      .report = &report_call->report};
-    plan->handle.reshard = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->sources);
+    Py_CLEAR(plan->targets);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_reshard_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -2275,7 +2346,7 @@ static char const doc_DenseCursor_next[] =                                      
     "    come from `get`.\n"                                                                     //
     "\n"                                                                                         //
     "Raises:\n"                                                                                  //
-    "  InvalidArgumentError: When the cursor was closed.";
+    "  UninitializedError: When the cursor was closed.";
 
 static PyObject* DenseCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
                                   PyObject* args_names_tuple) {
@@ -2433,7 +2504,7 @@ static PyObject* DenseIndex_cursor(PyObject* self, PyObject* const* args, Py_ssi
     atomic_init(&cursor->handle, cursor_handle);
     cursor->index = Py_NewRef(receiver.index);
     if (!receiver.executor) return (PyObject*)cursor;
-    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, (PyObject*)((On*)self)->executor);
     Py_DECREF(cursor);
     return on;
 }
@@ -2474,7 +2545,7 @@ static char const doc_DenseSearchStream_next[] =                                
     "    the result owns.\n"                                                                    //
     "\n"                                                                                        //
     "Raises:\n"                                                                                 //
-    "  InvalidArgumentError: When the stream was closed.";
+    "  UninitializedError: When the stream was closed.";
 
 static PyObject* DenseSearchStream_next(DenseSearchStream* self, PyObject* const* args,
                                         Py_ssize_t positional_args_count, PyObject* args_names_tuple) {
@@ -2663,8 +2734,8 @@ static PyObject* DenseIndex_save(PyObject* self, PyObject* const* args, Py_ssize
         return NULL;
 
     usearch_bytes_view_t path;
-    if (usearch_py_path_from_object(path_object, &path, &call->holds[callback_slot_k]) != 0 ||
-        usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0)
+    if (usearch_py_path_from_object(path_object, &path, &call->holds.path) != 0 ||
+        usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0)
         return usearch_py_call_discard(&receiver, call);
     usearch_dense_save_t* const save = (usearch_dense_save_t*)call->arguments;
     *save = (usearch_dense_save_t) {
@@ -2673,7 +2744,7 @@ static PyObject* DenseIndex_save(PyObject* self, PyObject* const* args, Py_ssize
         .outcome = &call->outcome,
         .completion = receiver.completion,
         .path = path,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_save(save);
@@ -2735,7 +2806,7 @@ static PyObject* DenseIndex_save_buffer(PyObject* self, PyObject* const* args, P
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0 ||
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0 ||
         usearch_py_call_hold_arena(&receiver, call, arena_object) != 0)
         return usearch_py_call_discard(&receiver, call);
     save_buffer_call_t* const save = (save_buffer_call_t*)call->arguments;
@@ -2747,7 +2818,7 @@ static PyObject* DenseIndex_save_buffer(PyObject* self, PyObject* const* args, P
         .completion = receiver.completion,
         .monolith = &save->monolith,
         .arena = usearch_py_arena_handle(call->arena),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_save_buffer(&save->arguments);
@@ -2781,7 +2852,7 @@ static int load_parse(char const* verb, PyObject* const* args, Py_ssize_t positi
     };
     if (usearch_py_arguments_parse(verb, args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
-        ceiling_parse(ceiling_object, ceiling_classes, ceiling) != 0 ||
+        usearch_py_class_from_object(ceiling_object, ceiling_name(ceiling_classes), ceiling_classes, ceiling) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, executor) != 0 ||
         usearch_py_size_from_object(values_per_key_object, "values_per_key", values_per_key) != 0 ||
         usearch_py_size_from_object(progress_steps_object, "progress_steps", progress_steps) != 0 ||
@@ -3088,7 +3159,8 @@ static PyObject* DenseIndex_view_ram(PyTypeObject* type, PyObject* const* args, 
     int cpu_class_ceiling = 0;
     if (usearch_py_arguments_parse("view_ram", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
-        ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
+                                     &cpu_class_ceiling) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0)
         goto release;
 
@@ -3152,7 +3224,8 @@ static PyObject* DenseIndex_view_nvme(PyTypeObject* type, PyObject* const* args,
     if (usearch_py_arguments_parse("view_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
-        ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
+                                     &cpu_class_ceiling) != 0 ||
         usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_paths_from_object(paths_object, &paths) != 0)
@@ -3221,7 +3294,8 @@ static PyObject* DenseIndex_load_nvme(PyTypeObject* type, PyObject* const* args,
     if (usearch_py_arguments_parse("load_nvme", args, positional_args_count, args_names_tuple, 1, 1, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_optional_executor_from_object(executor_object, &executor) != 0 ||
-        ceiling_parse(cpu_class_ceiling_object, &usearch_py_cpu_class, &cpu_class_ceiling) != 0 ||
+        usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
+                                     &cpu_class_ceiling) != 0 ||
         usearch_py_size_from_object(key_table_limit_object, "key_table_limit", &key_table_limit) != 0 ||
         usearch_py_path_from_object(path_object, &path, &decoded) != 0 ||
         usearch_py_paths_from_object(paths_object, &paths) != 0)
@@ -3358,6 +3432,9 @@ static PyMethodDef DenseIndex_methods[] = {
      doc_DenseIndex_metadata_read_buffer},
     {"on", (PyCFunction)DenseIndex_on, METH_O, doc_DenseIndex_on},
     {"deferred", (PyCFunction)DenseIndex_deferred, METH_O, doc_DenseIndex_deferred},
+    {"close", (PyCFunction)DenseIndex_close, METH_NOARGS, doc_DenseIndex_close},
+    {"__enter__", (PyCFunction)DenseIndex_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)DenseIndex_exit, METH_FASTCALL, NULL},
     {"cursor", (PyCFunction)DenseIndex_cursor, usearch_py_method_flags_k, doc_DenseIndex_cursor},
     {"search_stream", (PyCFunction)DenseIndex_search_stream, usearch_py_method_flags_k, doc_DenseIndex_search_stream},
     {"describe", (PyCFunction)DenseIndex_describe, METH_NOARGS, doc_DenseIndex_describe},

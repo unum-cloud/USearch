@@ -48,6 +48,7 @@ from usearch import (
     ShapesRefinePlan,
     ShapesReshardPlan,
     Status,
+    UninitializedError,
     UnsupportedError,
 )
 from usearch.keys import keys_to_integers
@@ -314,7 +315,7 @@ def test_modality_refine_plan_resumes_and_finishes(modality: type, executor, see
     index.on(executor).refine(plan=plan)
     assert plan.phase is Phase.DONE
     assert index.on(executor).refine_plan_finish(plan).reachability.audited == 64
-    with pytest.raises(InvalidArgumentError):
+    with pytest.raises(UninitializedError):
         index.on(executor).refine_plan_finish(plan)
 
 
@@ -421,6 +422,21 @@ def test_cursor_walks_every_entry_through_either_receiver(modality: type, execut
     assert sorted(walked(index.cursor(), Arena())) == list(range(64))
     assert walked(through_executor, Arena(executor)) == walked(index.cursor(), Arena())
     assert not hasattr(index.deferred(executor), "cursor")
+
+
+@pytest.mark.parametrize("modality", MODALITIES)
+def test_closing_an_index_refuses_it_and_its_cursors(modality: type, executor, seed: int):
+    """Leaving a `with` block closes the index, a second close does nothing, and C refuses every later verb on it and
+    every pull from a cursor made before."""
+    index = build(modality, 8, executor, seed=seed)
+    cursor = index.cursor()
+    with index:
+        assert index.count(0) == 1
+    index.close()
+    with pytest.raises(UninitializedError):
+        index.count(0)
+    with pytest.raises(UninitializedError):
+        cursor.next(8)
 
 
 @pytest.mark.parametrize("modality", MODALITIES)

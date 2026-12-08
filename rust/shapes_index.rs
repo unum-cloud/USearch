@@ -874,7 +874,7 @@ impl From<usize> for ShapesSearchConfig<'_> {
 
 /// How [`ShapesVerbs::refine`] runs; a blocking call takes its plan by reference, a deferred one
 /// owns it.
-pub struct ShapesRefineConfig<'config, Plan = &'config mut ShapesRefinePlan> {
+pub struct ShapesRefineConfig<'config, Plan = &'config mut ShapesRefinePlan<'config>> {
     /// The breadth of any walk beside the round; zero derives it.
     pub expansion_factor: usize,
     /// Bytes a loaded NVMe handle holds for the one part it rewrites; zero derives it.
@@ -892,15 +892,15 @@ pub struct ShapesRefineConfig<'config, Plan = &'config mut ShapesRefinePlan> {
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl Default for ShapesRefineConfig<'_> {
+impl<'config, 'index> Default for ShapesRefineConfig<'config, &'config mut ShapesRefinePlan<'index>> {
     fn default() -> Self {
         ShapesRefineConfig::with_plan(None)
     }
 }
 
-impl From<ShapesRefinePlan> for ShapesRefineConfig<'_, ShapesRefinePlan> {
+impl<'index> From<ShapesRefinePlan<'index>> for ShapesRefineConfig<'_, ShapesRefinePlan<'index>> {
     /// A deferred call owning `plan`, with every other knob derived.
-    fn from(plan: ShapesRefinePlan) -> Self {
+    fn from(plan: ShapesRefinePlan<'index>) -> Self {
         ShapesRefineConfig::with_plan(Some(plan))
     }
 }
@@ -920,10 +920,10 @@ impl<Plan> ShapesRefineConfig<'_, Plan> {
 }
 
 /// The handles a reshard moves between and its knobs; see [`ShapesVerbs::reshard`].
-pub struct ShapesReshardConfig<'config, Plan = &'config mut ShapesReshardPlan> {
-    /// The handles whose entries move, each named once.
+pub struct ShapesReshardConfig<'config, Plan = &'config mut ShapesReshardPlan<'config>> {
+    /// The handles whose entries move, each named once; a call holding a plan moves the plan's.
     pub sources: &'config [&'config ShapesIndex],
-    /// The handles the entries move into, each a source itself or empty.
+    /// The handles the entries move into, each a source itself or empty; a plan names its own.
     pub targets: &'config [&'config ShapesIndex],
     /// The breadth of any walk beside the closing rounds; zero derives it.
     pub expansion_factor: usize,
@@ -944,15 +944,15 @@ pub struct ShapesReshardConfig<'config, Plan = &'config mut ShapesReshardPlan> {
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl Default for ShapesReshardConfig<'_> {
+impl<'config, 'indexes> Default for ShapesReshardConfig<'config, &'config mut ShapesReshardPlan<'indexes>> {
     fn default() -> Self {
         ShapesReshardConfig::with_plan(None)
     }
 }
 
-impl From<ShapesReshardPlan> for ShapesReshardConfig<'_, ShapesReshardPlan> {
-    /// A deferred call owning `plan`, naming no handle, since a live plan already holds them.
-    fn from(plan: ShapesReshardPlan) -> Self {
+impl<'indexes> From<ShapesReshardPlan<'indexes>> for ShapesReshardConfig<'_, ShapesReshardPlan<'indexes>> {
+    /// A deferred call owning `plan`, naming no handle, since the plan holds its own.
+    fn from(plan: ShapesReshardPlan<'indexes>) -> Self {
         ShapesReshardConfig::with_plan(Some(plan))
     }
 }
@@ -976,41 +976,46 @@ impl<Plan> ShapesReshardConfig<'_, Plan> {
 
 /// A refine in flight between calls, which [`ShapesVerbs::refine_plan_finish`] closes.
 #[derive(Debug)]
-pub struct ShapesRefinePlan {
+pub struct ShapesRefinePlan<'index> {
     handle: usearch_shapes_refine_plan_t,
+    index: PhantomData<&'index ShapesIndex>,
 }
 
 /// A reshard in flight between calls, which [`ShapesVerbs::reshard_plan_finish`] closes.
 #[derive(Debug)]
-pub struct ShapesReshardPlan {
+pub struct ShapesReshardPlan<'indexes> {
     handle: usearch_shapes_reshard_plan_t,
+    sources: Vec<usearch_shapes_index_t>,
+    targets: Vec<usearch_shapes_index_t>,
+    indexes: PhantomData<&'indexes ShapesIndex>,
 }
 
-impl Default for ShapesRefinePlan {
-    /// A fresh plan, which the first call holding it opens.
-    fn default() -> Self {
-        ShapesRefinePlan { handle: ptr::null_mut() }
-    }
-}
-
-impl Default for ShapesReshardPlan {
-    /// A fresh plan, which the first call holding it opens.
-    fn default() -> Self {
-        ShapesReshardPlan { handle: ptr::null_mut() }
+impl<'indexes> ShapesReshardPlan<'indexes> {
+    /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
+    /// holding it opens; every call holding it moves these handles rather than its config's.
+    pub fn over(sources: &[&'indexes ShapesIndex], targets: &[&'indexes ShapesIndex]) -> Self {
+        ShapesReshardPlan {
+            handle: ptr::null_mut(),
+            sources: sources.iter().map(|named| named.handle).collect(),
+            targets: targets.iter().map(|named| named.handle).collect(),
+            indexes: PhantomData,
+        }
     }
 }
 
 // Safety: a plan is driven by one call at a time, which the `&mut` holding it enforces.
-unsafe impl Send for ShapesRefinePlan {}
-unsafe impl Send for ShapesReshardPlan {}
+unsafe impl Send for ShapesRefinePlan<'_> {}
+unsafe impl Send for ShapesReshardPlan<'_> {}
 
 impl<Value: Clone + 'static, Offset: Clone + 'static> Accepts<ShapesInsertConfig<'static, Value, Offset>>
     for Deferring
 {
 }
 impl Accepts<ShapesSearchConfig<'static>> for Deferring {}
-impl<Plan: 'static> Accepts<ShapesRefineConfig<'static, Plan>> for Deferring {}
-impl<Plan: 'static> Accepts<ShapesReshardConfig<'static, Plan>> for Deferring {}
+impl Accepts<ShapesRefineConfig<'static, ShapesRefinePlan<'_>>> for Deferring {}
+impl Accepts<ShapesRefineConfig<'static, &'static mut ShapesRefinePlan<'static>>> for Deferring {}
+impl Accepts<ShapesReshardConfig<'static, ShapesReshardPlan<'_>>> for Deferring {}
+impl Accepts<ShapesReshardConfig<'static, &'static mut ShapesReshardPlan<'static>>> for Deferring {}
 
 // endregion: Configs
 
@@ -1044,7 +1049,7 @@ unsafe impl Sync for ShapesIndex {}
 
 impl Drop for ShapesIndex {
     fn drop(&mut self) {
-        unsafe { usearch_shapes_free(self.handle) }
+        unsafe { usearch_shapes_free(self.handle) };
     }
 }
 
@@ -1067,6 +1072,11 @@ impl ShapesIndex {
     /// Rust-only.
     pub fn deferred<'index>(&'index self, executor: &'index Executor) -> On<'index, ShapesIndex, Deferring> {
         On { index: self, executor, completion: PhantomData }
+    }
+
+    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    pub fn refine_plan(&self) -> ShapesRefinePlan<'_> {
+        ShapesRefinePlan { handle: ptr::null_mut(), index: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen geometry.
@@ -1386,7 +1396,7 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Runs one refine round over the whole graph, answering a [`RefineReport`].
-    fn refine<'config, Plan: BorrowMut<ShapesRefinePlan>>(
+    fn refine<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>>(
         self,
         config: ShapesRefineConfig<'config, Plan>,
     ) -> Result<Deferrable<'index, Self, ShapesRefine<'config, Plan>>>
@@ -1402,7 +1412,10 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Closes a refine plan, whatever the call answers, and answers what the whole plan did.
-    fn refine_plan_finish(self, plan: ShapesRefinePlan) -> Result<Deferrable<'index, Self, ShapesRefinePlanFinish>> {
+    fn refine_plan_finish<'plan>(
+        self,
+        plan: ShapesRefinePlan<'plan>,
+    ) -> Result<Deferrable<'index, Self, ShapesRefinePlanFinish<'plan>>> {
         let (index, executor) = self.handles();
         Self::Completion::answer(ShapesRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -1445,7 +1458,7 @@ pub trait ShapesVerbs<'index>: Copy {
     /// Moves the entries of the sources into the targets, keeping their links, then runs a round
     /// on every target that took entries: several sources into one target gather, one source into
     /// several targets cuts, and one handle as its only source and target recuts in place.
-    fn reshard<'config, Plan: BorrowMut<ShapesReshardPlan>>(
+    fn reshard<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>>(
         self,
         config: ShapesReshardConfig<'config, Plan>,
     ) -> Result<Deferrable<'index, Self, ShapesReshard<'config, Plan>>>
@@ -1454,7 +1467,14 @@ pub trait ShapesVerbs<'index>: Copy {
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&ShapesIndex]| named.iter().map(|named| named.handle).collect();
-        let lists = ReshardHandles { sources: handles(config.sources), targets: handles(config.targets) };
+        let (sources, targets) = match &config.plan {
+            Some(plan) => {
+                let plan: &ShapesReshardPlan = plan.borrow();
+                (plan.sources.clone(), plan.targets.clone())
+            }
+            None => (handles(config.sources), handles(config.targets)),
+        };
+        let lists = ReshardHandles { sources, targets };
         Self::Completion::answer(ShapesReshard {
             handles: Handles::of(ptr::null_mut(), executor),
             config,
@@ -1464,7 +1484,10 @@ pub trait ShapesVerbs<'index>: Copy {
     }
 
     /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did.
-    fn reshard_plan_finish(self, plan: ShapesReshardPlan) -> Result<Deferrable<'index, Self, ShapesReshardPlanFinish>> {
+    fn reshard_plan_finish<'indexes>(
+        self,
+        plan: ShapesReshardPlan<'indexes>,
+    ) -> Result<Deferrable<'index, Self, ShapesReshardPlanFinish<'indexes>>> {
         let (_, executor) = self.handles();
         Self::Completion::answer(ShapesReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -1811,7 +1834,7 @@ pub struct ShapesRefine<'config, Plan> {
     report: RefineReport,
 }
 
-impl<'config, Plan: BorrowMut<ShapesRefinePlan>> Calling for ShapesRefine<'config, Plan> {
+impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Calling for ShapesRefine<'config, Plan> {
     type Arguments = usearch_shapes_refine_t;
     type Output = RefineReport;
 
@@ -1844,7 +1867,7 @@ impl<'config, Plan: BorrowMut<ShapesRefinePlan>> Calling for ShapesRefine<'confi
     }
 }
 
-impl<'config, Plan: BorrowMut<ShapesRefinePlan>> Submitting for ShapesRefine<'config, Plan> {
+impl<'config, 'plan, Plan: BorrowMut<ShapesRefinePlan<'plan>>> Submitting for ShapesRefine<'config, Plan> {
     type Inputs = ShapesRefineConfig<'config, Plan>;
 
     fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
@@ -1853,13 +1876,13 @@ impl<'config, Plan: BorrowMut<ShapesRefinePlan>> Submitting for ShapesRefine<'co
 }
 
 /// What [`ShapesVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct ShapesRefinePlanFinish {
+pub struct ShapesRefinePlanFinish<'plan> {
     handles: Handles,
-    plan: ShapesRefinePlan,
+    plan: ShapesRefinePlan<'plan>,
     report: RefineReport,
 }
 
-impl Calling for ShapesRefinePlanFinish {
+impl Calling for ShapesRefinePlanFinish<'_> {
     type Arguments = usearch_shapes_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -1960,7 +1983,7 @@ pub struct ShapesReshard<'config, Plan> {
     report: RefineReport,
 }
 
-impl<'config, Plan: BorrowMut<ShapesReshardPlan>> Calling for ShapesReshard<'config, Plan> {
+impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Calling for ShapesReshard<'config, Plan> {
     type Arguments = usearch_shapes_reshard_t;
     type Output = RefineReport;
 
@@ -1996,7 +2019,7 @@ impl<'config, Plan: BorrowMut<ShapesReshardPlan>> Calling for ShapesReshard<'con
     }
 }
 
-impl<'config, Plan: BorrowMut<ShapesReshardPlan>> Submitting for ShapesReshard<'config, Plan> {
+impl<'config, 'indexes, Plan: BorrowMut<ShapesReshardPlan<'indexes>>> Submitting for ShapesReshard<'config, Plan> {
     type Inputs = ShapesReshardConfig<'config, Plan>;
 
     fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
@@ -2005,13 +2028,13 @@ impl<'config, Plan: BorrowMut<ShapesReshardPlan>> Submitting for ShapesReshard<'
 }
 
 /// What [`ShapesVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct ShapesReshardPlanFinish {
+pub struct ShapesReshardPlanFinish<'indexes> {
     handles: Handles,
-    plan: ShapesReshardPlan,
+    plan: ShapesReshardPlan<'indexes>,
     report: RefineReport,
 }
 
-impl Calling for ShapesReshardPlanFinish {
+impl Calling for ShapesReshardPlanFinish<'_> {
     type Arguments = usearch_shapes_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -2411,7 +2434,7 @@ mod tests {
         }
         let index = populated_index(64, 0, case_stream_key(0)).unwrap();
         let executor = executor();
-        let (mut plan, mut phase) = (ShapesRefinePlan::default(), PhaseProgress::default());
+        let (mut plan, mut phase) = (index.refine_plan(), PhaseProgress::default());
         let stopped = index.on(&executor).refine(ShapesRefineConfig {
             progress: Some(Progress::new(&mut |_, _| ControlFlow::Break(()))),
             plan: Some(&mut plan),
@@ -2441,7 +2464,7 @@ mod tests {
             return;
         }
         let index = populated_index(0, 0, case_stream_key(0)).unwrap();
-        let mut plan = ShapesRefinePlan::default();
+        let mut plan = index.refine_plan();
         let refined = index.refine(ShapesRefineConfig { plan: Some(&mut plan), ..ShapesRefineConfig::default() });
         assert!(refused(refined, Status::InvalidArgument));
     }
@@ -2485,10 +2508,8 @@ mod tests {
         let first = populated_index(16, 0, case_stream_key(0)).unwrap();
         let second = populated_index(16, 16, case_stream_key(1)).unwrap();
         let executor = executor();
-        let (mut plan, mut phase) = (ShapesReshardPlan::default(), PhaseProgress::default());
+        let (mut plan, mut phase) = (ShapesReshardPlan::over(&[&first, &second], &[&first]), PhaseProgress::default());
         let stopped = first.on(&executor).reshard(ShapesReshardConfig {
-            sources: &[&first, &second],
-            targets: &[&first],
             progress: Some(Progress::new(&mut |_, _| ControlFlow::Break(()))),
             plan: Some(&mut plan),
             phase: Some(&mut phase),
@@ -2544,10 +2565,9 @@ mod tests {
         let targets =
             [populated_index(0, 0, case_stream_key(0)).unwrap(), populated_index(0, 0, case_stream_key(0)).unwrap()];
         let executor = executor();
-        let (mut plan, mut phase) = (ShapesReshardPlan::default(), PhaseProgress::default());
+        let (mut plan, mut phase) =
+            (ShapesReshardPlan::over(&[&source], &[&targets[0], &targets[1]]), PhaseProgress::default());
         let stopped = source.on(&executor).reshard(ShapesReshardConfig {
-            sources: &[&source],
-            targets: &[&targets[0], &targets[1]],
             progress: Some(Progress::new(&mut |_, _| ControlFlow::Break(()))),
             plan: Some(&mut plan),
             phase: Some(&mut phase),

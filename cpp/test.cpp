@@ -570,7 +570,8 @@ struct reading_predicate_t {
 };
 
 static_assert(!us::a_key_predicate_handler<counting_predicate_t>, "a predicate runs on several threads at once");
-static_assert(us::a_key_predicate_handler<reading_predicate_t>);
+static_assert(us::a_key_predicate_handler<reading_predicate_t>,
+              "A predicate reading only what it was built with is safe on every thread, so the SDK takes it");
 
 /** A batch predicate counting the batches it is asked about, as a @c mutable lambda would. */
 struct counting_batch_predicate_t {
@@ -586,7 +587,8 @@ struct admitting_batch_predicate_t {
 };
 
 static_assert(!us::a_keys_predicate_handler<counting_batch_predicate_t>, "a predicate runs on several threads at once");
-static_assert(us::a_keys_predicate_handler<admitting_batch_predicate_t>);
+static_assert(us::a_keys_predicate_handler<admitting_batch_predicate_t>,
+              "A batch predicate writing only its admissions is safe on every thread, so the SDK takes it");
 
 /** A terrain counting the tiles it fills, as a @c mutable lambda would. */
 struct counting_terrain_t {
@@ -605,7 +607,8 @@ struct flat_terrain_t {
 };
 
 static_assert(!us::a_terrain_handler<counting_terrain_t>, "a terrain fills tiles on several threads at once");
-static_assert(us::a_terrain_handler<flat_terrain_t>);
+static_assert(us::a_terrain_handler<flat_terrain_t>,
+              "A terrain writing only its own tiles is safe on every thread, so the SDK takes it");
 
 #pragma region Modality Fixtures
 
@@ -818,9 +821,8 @@ static void test_plans_and_reshards(us::executor_t const& executor) {
         auto [finished, finish_status] = index.on(executor).refine_plan_finish(std::move(plan));
         expect_success(finish_status, "finishing the refine plan");
         expect_true(finished.reachability.audited == 64, "A finish reports the whole plan");
-        expect_true(
-            index.on(executor).refine_plan_finish(std::move(plan)).status == us::status_code_t::invalid_argument_k,
-            "A finished plan must not finish again");
+        expect_true(index.on(executor).refine_plan_finish(std::move(plan)).status == us::status_code_t::uninitialized_k,
+                    "A finished plan must not finish again");
     }
 
     // A plan lives across calls on one executor, so the calling thread cannot open one.
@@ -1172,7 +1174,7 @@ static void test_arena_devices_and_version() {
     expect_true(description.residency == usearch_residency_ram_k && description.device == -1 &&
                     description.host_access == usearch_host_access_readable_k,
                 "A host arena must hold readable host memory on no device");
-    expect_true(us::arena_t {}.describe().status == us::status_code_t::invalid_argument_k,
+    expect_true(us::arena_t {}.describe().status == us::status_code_t::uninitialized_k,
                 "An empty arena must be refused");
     expect_success(us::gpu_devices({}).status, "counting the GPUs");
     expect_true(!us::version_name().empty(), "The library must name its version");

@@ -552,13 +552,13 @@ type DenseSearchStreamInitConfig struct {
 // round's health checks share. The zero value opens on the first Refine naming it, and
 // RefinePlanFinish closes it; while it lives the index admits no insertion and no save, and each
 // call names the index and executor it was opened with.
-type DenseRefinePlan = livePlan[C.usearch_dense_refine_plan_t]
+type DenseRefinePlan = refinePlan[C.usearch_dense_refine_plan_t, C.usearch_dense_index_t]
 
 // DenseReshardPlan is one reshard kept live across calls: its own sources and targets, the entries
 // still to move, then the rounds of every target that took entries. The zero value opens on the
 // first Reshard naming it, and ReshardPlanFinish closes it; while it lives every handle it names
 // admits no insertion and no save, and each call names the executor it was opened with.
-type DenseReshardPlan = livePlan[C.usearch_dense_reshard_plan_t]
+type DenseReshardPlan = reshardPlan[C.usearch_dense_reshard_plan_t, DenseIndex]
 
 // endregion: Configs
 
@@ -726,6 +726,7 @@ func (draws DenseDraws) Coordinates() DenseVectors {
 type DenseIndex struct {
 	DenseIndexOn
 	handle C.usearch_dense_index_t
+	life   *life[C.usearch_dense_index_t]
 }
 
 // denseIndexOf wraps the handle a lifecycle verb wrote.
@@ -734,18 +735,20 @@ func denseIndexOf(handle C.usearch_dense_index_t, err error) (*DenseIndex, error
 		return nil, err
 	}
 	index := &DenseIndex{handle: handle}
+	index.life = newLife(handle, func(handle C.usearch_dense_index_t) { C.usearch_dense_free(handle) })
 	index.DenseIndexOn = DenseIndexOn{denseReceiver{receiver[C.usearch_dense_index_t]{handle: &index.handle}}}
 	return index, nil
 }
 
-// Close releases the index, waiting for every deferred call naming it. It is idempotent, and a
-// closed handle must not be used again.
+// Close waits out the calls running on the index, then releases its memory and files at once, so
+// every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
+// never fails and closing again does nothing; the small handle left is freed by the finalizer
+// once the index and every cursor and plan made from it are unreachable.
 func (index *DenseIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
-	C.usearch_dense_free(index.handle)
-	index.handle = nil
+	C.usearch_dense_close(index.handle)
 	return nil
 }
 
@@ -1043,7 +1046,7 @@ func (on DenseIndexOn) Reserve(capacity uint) error {
 // Reserve submits DenseIndexOn.Reserve.
 func (on DenseIndexDeferredOn) Reserve(capacity uint) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.reserve(&deferred.call, C.usearch_completion_deferred_k, capacity))
+	return submitted(deferred, on.held(nil), on.reserve(&deferred.call, C.usearch_completion_deferred_k, capacity))
 }
 
 // Clear erases all entries, keeping the reserved capacity and the frozen geometry. No other verb
@@ -1057,7 +1060,7 @@ func (on DenseIndexOn) Clear() error {
 // Clear submits DenseIndexOn.Clear.
 func (on DenseIndexDeferredOn) Clear() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.clear(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.clear(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Describe reports the frozen metadata and the current counters in one call.
@@ -1069,7 +1072,7 @@ func (on DenseIndexOn) Describe() (DenseIndexDescription, error) {
 // Describe submits DenseIndexOn.Describe.
 func (on DenseIndexDeferredOn) Describe() (*Deferred[DenseIndexDescription], error) {
 	deferred := new(Deferred[DenseIndexDescription])
-	return submitted(deferred, on.describe(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.describe(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Count reports how many entries are stored under a key; zero means the index holds none.
@@ -1081,7 +1084,7 @@ func (on DenseIndexOn) Count(key Key) (uint, error) {
 // Count submits DenseIndexOn.Count.
 func (on DenseIndexDeferredOn) Count(key Key) (*Deferred[uint], error) {
 	deferred := new(Deferred[uint])
-	return submitted(deferred, on.count(&deferred.call, C.usearch_completion_deferred_k, key))
+	return submitted(deferred, on.held(nil), on.count(&deferred.call, C.usearch_completion_deferred_k, key))
 }
 
 // Contains reports whether the index holds at least one entry under a key, as a nonzero Count.
@@ -1102,7 +1105,7 @@ func (on DenseIndexOn) Get(key Key, outputsScalar Scalar, arena *Arena) (DenseVe
 // Get submits DenseIndexOn.Get.
 func (on DenseIndexDeferredOn) Get(key Key, outputsScalar Scalar, arena *Arena) (*Deferred[DenseVectors], error) {
 	deferred := new(Deferred[DenseVectors])
-	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
+	return submitted(deferred, on.held(arena), on.get(&deferred.call, C.usearch_completion_deferred_k, key, outputsScalar, arena))
 }
 
 // Insert adds a matrix of vectors under their keys - the native batch operation, where a
@@ -1125,7 +1128,7 @@ func (on DenseIndexOn) Insert(keys []Key, vectors RowsView, config *DenseInsertC
 func (on DenseIndexDeferredOn) Insert(keys []Key, vectors RowsView, config *DenseInsertConfig) (*Deferred[struct{}],
 	error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, vectors, config))
+	return submitted(deferred, on.held(nil), on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, vectors, config))
 }
 
 // Refine re-selects the neighbors of every stored entry against the finished graph, improving
@@ -1147,7 +1150,7 @@ func (on DenseIndexOn) Refine(config *DenseRefineConfig) (RefineReport, error) {
 // Refine submits DenseIndexOn.Refine.
 func (on DenseIndexDeferredOn) Refine(config *DenseRefineConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
+	return submitted(deferred, on.held(nil), on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
 }
 
 // Health measures how much of the graph a search reaches from the root, swept level by level.
@@ -1160,7 +1163,7 @@ func (on DenseIndexOn) Health() (Reachability, error) {
 // Health submits DenseIndexOn.Health.
 func (on DenseIndexDeferredOn) Health() (*Deferred[Reachability], error) {
 	deferred := new(Deferred[Reachability])
-	return submitted(deferred, on.health(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.health(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Search resolves a matrix of queries into up to wanted nearest matches apiece, written into arena
@@ -1178,7 +1181,7 @@ func (on DenseIndexOn) Search(queries RowsView, wanted uint, arena *Arena, confi
 func (on DenseIndexDeferredOn) Search(queries RowsView, wanted uint, arena *Arena,
 	config *DenseSearchConfig) (*Deferred[MatchesView], error) {
 	deferred := new(Deferred[MatchesView])
-	return submitted(deferred, on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
+	return submitted(deferred, on.held(arena), on.search(&deferred.call, C.usearch_completion_deferred_k, queries, wanted, arena,
 		config))
 }
 
@@ -1201,7 +1204,7 @@ func (on DenseIndexOn) Maxsim(queries RowsView, rowsPerQuery, wanted uint, arena
 func (on DenseIndexDeferredOn) Maxsim(queries RowsView, rowsPerQuery, wanted uint, arena *Arena,
 	config *DenseMaxsimConfig) (*Deferred[MatchesTape], error) {
 	deferred := new(Deferred[MatchesTape])
-	return submitted(deferred, on.maxsim(&deferred.call, C.usearch_completion_deferred_k, queries, rowsPerQuery, wanted,
+	return submitted(deferred, on.held(arena), on.maxsim(&deferred.call, C.usearch_completion_deferred_k, queries, rowsPerQuery, wanted,
 		arena, config))
 }
 
@@ -1221,7 +1224,7 @@ func (on DenseIndexOn) Multiply(left RowsView, arena *Arena, config *DenseMultip
 func (on DenseIndexDeferredOn) Multiply(left RowsView, arena *Arena,
 	config *DenseMultiplyConfig) (*Deferred[MatchesTape], error) {
 	deferred := new(Deferred[MatchesTape])
-	return submitted(deferred, on.multiply(&deferred.call, C.usearch_completion_deferred_k, left, arena, config))
+	return submitted(deferred, on.held(arena), on.multiply(&deferred.call, C.usearch_completion_deferred_k, left, arena, config))
 }
 
 // Attend is softmax attention of every query row over every indexed key its walk scores, folded
@@ -1243,7 +1246,7 @@ func (on DenseIndexOn) Attend(queries RowsView, lookup ValueLookup, arena *Arena
 func (on DenseIndexDeferredOn) Attend(queries RowsView, lookup ValueLookup, arena *Arena,
 	config *DenseAttendConfig) (*Deferred[DenseVectors], error) {
 	deferred := new(Deferred[DenseVectors])
-	return submitted(deferred, on.attend(&deferred.call, C.usearch_completion_deferred_k, queries, lookup, arena,
+	return submitted(deferred, on.held(arena), on.attend(&deferred.call, C.usearch_completion_deferred_k, queries, lookup, arena,
 		config))
 }
 
@@ -1265,20 +1268,20 @@ func (on DenseIndexOn) Reshard(sources, targets []*DenseIndex, config *DenseResh
 func (on DenseIndexDeferredOn) Reshard(sources, targets []*DenseIndex,
 	config *DenseReshardConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
+	return submitted(deferred, on.held(nil), on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
 }
 
 // RefinePlanFinish closes a live refine plan and frees it whatever the call answers, reporting what
 // the whole plan did to the graph; a round a stop left in hand closes as that stop would have.
 func (on DenseIndexOn) RefinePlanFinish(plan *DenseRefinePlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan))
+	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
 }
 
 // RefinePlanFinish submits DenseIndexOn.RefinePlanFinish.
 func (on DenseIndexDeferredOn) RefinePlanFinish(plan *DenseRefinePlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.held(nil), on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
 }
 
 // ReshardPlanFinish closes a live reshard plan on this receiver's executor and frees it
@@ -1286,13 +1289,13 @@ func (on DenseIndexDeferredOn) RefinePlanFinish(plan *DenseRefinePlan) (*Deferre
 // all moved runs no round and reports zeros.
 func (on DenseIndexOn) ReshardPlanFinish(plan *DenseReshardPlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan))
+	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
 }
 
 // ReshardPlanFinish submits DenseIndexOn.ReshardPlanFinish.
 func (on DenseIndexDeferredOn) ReshardPlanFinish(plan *DenseReshardPlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.held(nil), on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
 }
 
 // Sample draws up to wanted keys around the config's Focus, or across the whole index, each
@@ -1308,7 +1311,7 @@ func (on DenseIndexOn) Sample(wanted uint, arena *Arena, config *DenseSampleConf
 func (on DenseIndexDeferredOn) Sample(wanted uint, arena *Arena, config *DenseSampleConfig) (*Deferred[DenseDraws],
 	error) {
 	deferred := new(Deferred[DenseDraws])
-	return submitted(deferred, on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
+	return submitted(deferred, on.held(arena), on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
 }
 
 // Save writes the index under a path, in the layout its extension picks - one .safegraphs
@@ -1323,7 +1326,7 @@ func (on DenseIndexOn) Save(path string, config *DenseSaveConfig) error {
 // Save submits DenseIndexOn.Save.
 func (on DenseIndexDeferredOn) Save(path string, config *DenseSaveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
+	return submitted(deferred, on.held(nil), on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
 }
 
 // SaveBuffer serializes the index as one monolith into arena, a size only the call itself can
@@ -1336,7 +1339,7 @@ func (on DenseIndexOn) SaveBuffer(arena *Arena, config *DenseSaveBufferConfig) (
 // SaveBuffer submits DenseIndexOn.SaveBuffer.
 func (on DenseIndexDeferredOn) SaveBuffer(arena *Arena, config *DenseSaveBufferConfig) (*Deferred[Monolith], error) {
 	deferred := new(Deferred[Monolith])
-	return submitted(deferred, on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
+	return submitted(deferred, on.held(arena), on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
 }
 
 // endregion: Receivers
@@ -1470,7 +1473,11 @@ func (receiver denseReceiver) refine(call *callWithResult[RefineReport], complet
 		return err
 	}
 	arguments := open[C.usearch_dense_refine_t](call)
-	plan, phase := options.Plan.lower(&call.pinner)
+	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
+	plan, phase := options.Plan.lower(&call.pinner, receiver.handle, func(handle C.usearch_dense_refine_plan_t) {
+		var dropped callWithResult[RefineReport]
+		_, _ = block(&dropped, receiver.refinePlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
+	})
 	*arguments = C.usearch_dense_refine_t{
 		index:      index,
 		executor:   executor,
@@ -1491,7 +1498,7 @@ func (receiver denseReceiver) refine(call *callWithResult[RefineReport], complet
 }
 
 func (receiver denseReceiver) refinePlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	plan *DenseRefinePlan) error {
+	handle C.usearch_dense_refine_plan_t) error {
 	index, executor, err := receiver.lower()
 	if err != nil {
 		return err
@@ -1502,7 +1509,7 @@ func (receiver denseReceiver) refinePlanFinish(call *callWithResult[RefineReport
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       plan.take(),
+		plan:       handle,
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_dense_refine_plan_finish(arguments)
@@ -1664,7 +1671,7 @@ func (call *call) lookup(lookup ValueLookup) (C.usearch_value_lookup_t, unsafe.P
 		return nil, nil
 	}
 	call.pinner.Pin(lookup.Values.pointer)
-	return C.usearch_go_looks_up_values(), call.callback(0, lookup)
+	return C.usearch_go_looks_up_values(), call.callback(&call.slots.lookup, lookup)
 }
 
 //export usearchLooksUpValues
@@ -1696,7 +1703,11 @@ func (receiver denseReceiver) reshard(call *callWithResult[RefineReport], comple
 	}
 	arguments := open[C.usearch_dense_reshard_t](call)
 	sourceHandles, targetHandles := denseHandles(sources), denseHandles(targets)
-	plan, phase := options.Plan.lower(&call.pinner)
+	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
+	plan, phase := options.Plan.lower(&call.pinner, sources, targets, func(handle C.usearch_dense_reshard_plan_t) {
+		var dropped callWithResult[RefineReport]
+		_, _ = block(&dropped, receiver.reshardPlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
+	})
 	*arguments = C.usearch_dense_reshard_t{
 		sources_count:  C.size_t(len(sourceHandles)),
 		sources:        (*C.usearch_dense_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
@@ -1734,7 +1745,7 @@ func denseHandles(indexes []*DenseIndex) []C.usearch_dense_index_t {
 }
 
 func (receiver denseReceiver) reshardPlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	plan *DenseReshardPlan) error {
+	handle C.usearch_dense_reshard_plan_t) error {
 	// A reshard names its handles in its lists, so the receiver passes only its executor.
 	executor, err := receiver.executor.lower()
 	if err != nil {
@@ -1745,7 +1756,7 @@ func (receiver denseReceiver) reshardPlanFinish(call *callWithResult[RefineRepor
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       plan.take(),
+		plan:       handle,
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_dense_reshard_plan_finish(arguments)
@@ -1845,6 +1856,7 @@ func (receiver denseReceiver) saveBuffer(call *callWithResult[Monolith], complet
 type DenseCursor struct {
 	DenseCursorOn
 	handle C.usearch_dense_cursor_t
+	life   *childLife[C.usearch_dense_cursor_t, C.usearch_dense_index_t]
 }
 
 // DenseCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -1881,6 +1893,7 @@ func (index *DenseIndex) Cursor(starts ...Key) (*DenseCursor, error) {
 	if cursor.handle, err = block(&call, nil); err != nil {
 		return nil, err
 	}
+	cursor.life = newChildLife(cursor.handle, func(handle C.usearch_dense_cursor_t) { C.usearch_dense_cursor_free(handle) }, index.life)
 	cursor.childReceiver = childReceiver[C.usearch_dense_cursor_t, C.usearch_dense_index_t]{
 		receiver: receiver[C.usearch_dense_cursor_t]{handle: &cursor.handle}, parent: &index.handle}
 	return cursor, nil
@@ -1928,7 +1941,7 @@ func (cursor *DenseCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.usearch_dense_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
 	return nil
 }
@@ -1941,6 +1954,7 @@ func (cursor *DenseCursor) Close() error {
 type DenseSearchStream struct {
 	DenseSearchStreamOn
 	handle C.usearch_dense_search_stream_t
+	life   *childLife[C.usearch_dense_search_stream_t, C.usearch_dense_index_t]
 }
 
 // DenseSearchStreamOn is the receiver whose pulls block until their call is final: on the calling
@@ -1983,6 +1997,7 @@ func (index *DenseIndex) SearchStream(query RowsView, config *DenseSearchStreamI
 	if stream.handle, err = block(&call, nil); err != nil {
 		return nil, err
 	}
+	stream.life = newChildLife(stream.handle, func(handle C.usearch_dense_search_stream_t) { C.usearch_dense_search_stream_free(handle) }, index.life)
 	stream.childReceiver = childReceiver[C.usearch_dense_search_stream_t, C.usearch_dense_index_t]{
 		receiver: receiver[C.usearch_dense_search_stream_t]{handle: &stream.handle}, parent: &index.handle}
 	return stream, nil
@@ -2018,7 +2033,7 @@ func (stream *DenseSearchStream) Close() error {
 	if stream == nil || stream.handle == nil {
 		return nil
 	}
-	C.usearch_dense_search_stream_free(stream.handle)
+	stream.life.release()
 	stream.handle = nil
 	return nil
 }

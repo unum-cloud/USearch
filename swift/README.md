@@ -63,7 +63,7 @@ A `Deferred` owns its outcome and its outputs, and keeps alive every object whos
 It uses the index, the executor and the arena as a blocking call does, since releasing any of them waits for the calls naming it, and its waited result is the same view a blocking call answers.
 A blocking call passes its inputs in place and frees its outcome, slots and callbacks on return; a deferred one copies only the keys and paths it views.
 `status` reads `deferred` until then, through the outcome word with acquire ordering, and `wait()` blocks and answers the result or throws the failure, the same every time it is asked.
-`value` waits on a Dispatch thread and then reads the result in the caller's isolation, so an `async` caller suspends rather than blocks, and the cooperative pool keeps its threads.
+`value` polls `status` between sleeps that double from 1 µs to 1 ms, so an `async` caller suspends rather than blocks and no thread is parked on the call, then reads the result in the caller's isolation.
 Releasing an unfinished one waits for it first.
 
 ```swift
@@ -76,7 +76,8 @@ let matches = try await call.value  // or: try call.wait()
 
 A failure this binding catches before the call crosses throws at submission, and one the library catches arrives through `status` and `wait`.
 One call holds an executor at a time, so a second call finding it held finishes at once with `contended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second.
 Rows built over a `Tensor` stay alive with the call, while the memory a `MatrixView` points into, or a softmax carry, must outlive it.
 The constructors that the C interface lets fan out take an `executor` in their config and run on the calling thread without one.
@@ -297,6 +298,7 @@ Each shard's publication watermark is read as the walk enters it, so an entry on
 Without `starts:` it yields every entry as stored; with them, the starts' own entries first, then the entries those link to breadth-first, each once.
 Every pull lands up to `wanted` keys in its arena, and `nextLinks` lands the keys each links to beside them; the vectors themselves come from `get`.
 The cursor keeps no executor: a pull on the cursor runs on the calling thread, and one through `cursor.on(executor)` blocks on that executor.
+An index's `close()` releases its memory and files at once and makes every later call on it and on its cursors throw `.uninitialized`, while `deinit` frees the small handle left.
 
 ```swift
 let cursor = try index.cursor()

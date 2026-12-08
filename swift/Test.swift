@@ -255,6 +255,13 @@ struct MarshallingTests {
         #expect(failureStatus(of: try index.search(vector, wanted: 1, arena: try Arena())) == .uninitialized)
     }
 
+    @Test func closedIndexRefusesLaterCalls() throws {
+        let index = try basis()
+        index.close()
+        #expect(failureStatus(of: try index.describe()) == .uninitialized)
+        index.close()
+    }
+
     @Test func strideArithmetic() throws {
         let index = try DenseIndex.initRam(DenseOptions(dimensions: 4, metric: .euclidean))
         let executor = try executor()
@@ -830,7 +837,7 @@ struct LinearAlgebraTests {
         try on.refine(config: DenseRefineConfig(plan: plan))
         #expect(plan.phase.phase == .done)
         #expect(try on.finish(plan).reachability.audited == 3)
-        #expect(failureStatus(of: try on.finish(plan)) == .invalidArgument)
+        #expect(failureStatus(of: try on.finish(plan)) == .uninitialized)
     }
 
     /// A reshard plan moves every entry before its first barrier, so a stop leaves only the
@@ -853,7 +860,7 @@ struct LinearAlgebraTests {
         _ = try index.deferred(executor).reshard(sources: [], targets: [], config: continued).wait()
         #expect(plan.phase.phase == .done)
         #expect(try index.deferred(executor).finish(plan).wait().reachability.audited == 4)
-        #expect(failureStatus(of: try index.on(executor).finish(plan)) == .invalidArgument)
+        #expect(failureStatus(of: try index.on(executor).finish(plan)) == .uninitialized)
     }
 
     /// One source cut into several targets hands every entry over and leaves the source empty

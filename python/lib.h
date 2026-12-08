@@ -87,9 +87,6 @@ enum {
     /** The rank ceiling every batch verb accepts: a matrix, or a vector read as one row. */
     usearch_py_max_rank_k = 2,
 
-    /** Objects one call holds until it is final: callables, telemetry, plans, lists of indexes. */
-    usearch_py_holds_k = 5,
-
     /** Buffers one call views until it is final. */
     usearch_py_buffers_k = 3,
 
@@ -275,7 +272,7 @@ typedef struct Arena {
 
     /** The @c Executor that made it, held until the arena is freed; NULL for the calling thread's
      *  host pages. */
-    PyObject* executor;
+    Executor* executor;
 
     /** Dropped DLPack exports still open, whose consumers' streams the arena's stream must follow
      *  before its next call rewinds the memory, each closed once followed. */
@@ -312,8 +309,8 @@ extern usearch_py_enum_t usearch_py_sequence_metric, usearch_py_shapes_metric, u
 int usearch_py_register_enums(PyObject* module);
 
 /**
- *  @brief Reads a member of @p mirrored from an @c int, refusing a @c bool, text and values that
- *      no member holds.
+ *  @brief Reads a value of @p mirrored from an @c int, refusing a @c bool, text and values past a C
+ *      @c int, and leaving C to refuse one no member holds.
  *  @return 0 on success, -1 with an exception set otherwise.
  */
 int usearch_py_enum_from_object(PyObject* object, char const* field, usearch_py_enum_t const* mirrored, int* value);
@@ -337,6 +334,9 @@ typedef struct usearch_py_receiver_t {
     /** The workers the call runs on; NULL runs it on the calling thread. */
     usearch_executor_t executor;
 
+    /** The @c Executor object behind @c executor, borrowed from @c origin; NULL with none. */
+    Executor* executor_object;
+
     /** Blocking for an index or an @c On, deferred for a @c DeferredOn. */
     usearch_completion_t completion;
 } usearch_py_receiver_t;
@@ -349,8 +349,20 @@ typedef struct On {
     PyObject* index;
 
     /** The @c Executor the calls run on, held. */
-    PyObject* executor;
+    Executor* executor;
 } On;
+
+/** What every refine and reshard plan starts with: where the last call naming it stopped, and the
+ *  executor it was opened with, held until its finish and finishing a plan dropped unfinished. */
+typedef struct usearch_py_plan_t {
+    PyObject ob_base;
+    usearch_phase_progress_t progress;
+    Executor* executor;
+} usearch_py_plan_t;
+
+/** Records the executor of @p receiver as the one @p plan was opened with, as its first call opens
+ *  it. */
+void usearch_py_plan_open(usearch_py_plan_t* plan, usearch_py_receiver_t const* receiver);
 
 /** The verbs the receivers over one index type offer, which @c On and @c DeferredOn look up by the
  *  type of the index they hold, so one receiver type serves every modality. */
@@ -382,6 +394,19 @@ int usearch_py_receiver_from_object(PyObject* self, usearch_py_receiver_t* recei
  *  NULL on failure. */
 PyObject* usearch_py_on_new(PyTypeObject* type, PyObject* index, PyObject* executor);
 
+/** The objects one call holds until it is final, each named by what the library reads through it;
+ *  NULL where the call names none. */
+typedef struct usearch_py_holds_t {
+    PyObject* progress;
+    PyObject* stats;
+    PyObject* plan;
+    PyObject* predicate;
+    PyObject* row_of;
+    PyObject* path;
+    PyObject* sources;
+    PyObject* targets;
+} usearch_py_holds_t;
+
 /**
  *  @brief Everything one call keeps until it is final: on the stack while it blocks, inside its
  *      @c Deferred once submitted.
@@ -408,7 +433,7 @@ typedef struct usearch_py_call_t {
     PyObject* result;
 
     /** Objects the library reads until the call is final, each held. */
-    PyObject* holds[usearch_py_holds_k];
+    usearch_py_holds_t holds;
 
     /** Buffers the library reads until the call is final. */
     usearch_py_buffer_backing_t buffers[usearch_py_buffers_k];

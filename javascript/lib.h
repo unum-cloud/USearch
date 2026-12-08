@@ -153,39 +153,48 @@ typedef struct usearch_js_paths_arena_t {
     size_t count;
 } usearch_js_paths_arena_t;
 
-/** The JavaScript values a call reads or writes, in the order every verb lays them out. */
-typedef enum usearch_js_slot_t {
+/** The JavaScript values a call reads or writes, each by its role; @c NULL for an absent one. */
+typedef struct usearch_js_slots_t {
 
     /** The @c CompiledIndex the verb runs on. */
-    usearch_js_slot_receiver_k = 0,
+    napi_value receiver;
 
     /** The @c Executor it runs on, absent for the calling thread. */
-    usearch_js_slot_executor_k,
+    napi_value executor;
 
     /** The @c Arena its outputs land in. */
-    usearch_js_slot_arena_k,
-
-    /** The rows it reads: vectors, queries, a left-hand matrix, or a reshard's sources. */
-    usearch_js_slot_rows_k,
-
-    /** The identities it reads, or a reshard's targets. */
-    usearch_js_slot_keys_k,
+    napi_value arena;
 
     /** The @c DenseTraversalStats reading its telemetry lands in. */
-    usearch_js_slot_stats_k,
-
-    /** The keys a sample looks around, beside the shown ones it reads through the keys slot. */
-    usearch_js_slot_focus_k,
+    napi_value stats;
 
     /** The plan a refine or a reshard continues, which the library writes in place. */
-    usearch_js_slot_plan_k,
+    napi_value plan;
 
-    /** Slots in every call. */
-    usearch_js_slots_k,
-} usearch_js_slot_t;
+    /** The rows it reads: vectors, queries or a left-hand matrix. */
+    napi_value rows;
+
+    /** The identities it reads. */
+    napi_value keys;
+
+    /** The keys a sample looks around, beside the shown ones it reads through @c keys. */
+    napi_value focus;
+
+    /** The indexes a reshard reads. */
+    napi_value sources;
+
+    /** The indexes a reshard writes. */
+    napi_value targets;
+} usearch_js_slots_t;
+
+/** Strong references to the same-named @c usearch_js_slots_t values; @c NULL for an empty one. */
+typedef struct usearch_js_held_t {
+    napi_ref receiver, executor, arena, stats, plan, rows, keys, focus, sources, targets;
+} usearch_js_held_t;
 
 /** Builds a verb's answer from a successful call's outputs; @c NULL with an exception pending. */
-typedef napi_value (*usearch_js_finish_t)(napi_env env, struct usearch_js_call_t* call, napi_value const* slots);
+typedef napi_value (*usearch_js_finish_t)(napi_env env, struct usearch_js_call_t* call,
+                                          usearch_js_slots_t const* slots);
 
 /**
  *  @brief One call submitted to the library: its outcome, how its answer is built, what it holds.
@@ -203,8 +212,8 @@ typedef struct usearch_js_call_t {
     /** Builds the answer of a call that succeeded; @c NULL once the answer was built. */
     usearch_js_finish_t finish;
 
-    /** Strong references to the slots a deferred call views; @c NULL for an empty slot. */
-    napi_ref held[usearch_js_slots_k];
+    /** Strong references to the slots a deferred call views. */
+    usearch_js_held_t held;
 
     /** Heap blocks the call reads or writes, freed once it is final. */
     void* owned[usearch_js_owned_k];
@@ -558,11 +567,11 @@ usearch_js_call_t* usearch_js_call_open(napi_env env, usearch_completion_t compl
  *  Runs before the submission, so a failure here leaves nothing in flight.
  */
 bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
-                          napi_value const* slots, napi_value* deferred);
+                          usearch_js_slots_t const* slots, napi_value* deferred);
 
 /** Answers a submitted call: a blocking one's finished result, a deferred one's wrapper. */
 napi_value usearch_js_call_answer(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
-                                  napi_value const* slots, napi_value deferred);
+                                  usearch_js_slots_t const* slots, napi_value deferred);
 
 /** Releases a call that never reached the library, after its arguments failed to parse. */
 void usearch_js_call_abandon(usearch_js_call_t* call, usearch_js_call_t const* local);
@@ -657,39 +666,39 @@ napi_typedarray_type usearch_js_typedarray_of(usearch_scalar_t scalar, size_t* u
 napi_value usearch_js_reachability_object(napi_env env, usearch_reachability_t const* reachability);
 
 /** Answers @c undefined. */
-napi_value usearch_js_finish_nothing(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_nothing(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Answers the count the call wrote. */
-napi_value usearch_js_finish_written(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_written(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Wraps what a refine or a reshard did to the graph. */
-napi_value usearch_js_finish_report(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_report(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Wraps the audit a health check took. */
-napi_value usearch_js_finish_health(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_health(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the ranked run a search wrote inside its arena. */
-napi_value usearch_js_finish_matches(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_matches(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views a ragged run of pairs and its Arrow offsets inside the arena, as
  *  @c {offsets, keys, scores, required}. */
-napi_value usearch_js_finish_multiply(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_multiply(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the draws a sample wrote as @c {keys, entryOrdinals, parents, coordinates, draws}. */
-napi_value usearch_js_finish_sample(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_sample(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the tape a sequence or shape retrieval wrote as @c {data, offsets, entries}, its elements
  *  @c count scalars of the call's kind apiece. */
-napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the monolith inside its arena. */
-napi_value usearch_js_finish_save_buffer(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_save_buffer(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the keys a cursor pull wrote as @c {keys, entries}. */
-napi_value usearch_js_finish_cursor_keys(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_cursor_keys(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Views the keys and links a cursor pull wrote as @c {keys, entries, links: {offsets, keys}}. */
-napi_value usearch_js_finish_cursor_links(napi_env env, usearch_js_call_t* call, napi_value const* slots);
+napi_value usearch_js_finish_cursor_links(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots);
 
 /** Releases the engine walk through @p release, then the references keeping its index and executor
  *  alive. */

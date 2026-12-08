@@ -179,6 +179,7 @@ type On = [executor: CompiledExecutor | undefined, completion: Completion];
 
 /** One dense index handle; every verb answers its result, or a `CompiledDeferred` of it when deferred. */
 export interface CompiledIndex {
+  close(): void;
   free(): void;
   describe(...on: On): CompiledDescription | CompiledDeferred;
   health(...on: On): CompiledReachability | CompiledDeferred;
@@ -332,7 +333,14 @@ export interface CompiledIndexConstructor {
       plan: ArrayBuffer | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  reshardPlanFinish(...arguments_: [...On, plan: ArrayBuffer]): CompiledRefineReport | CompiledDeferred;
+  reshardPlanFinish(
+    ...arguments_: [
+      ...On,
+      plan: ArrayBuffer,
+      sources: readonly object[] | undefined,
+      targets: readonly object[] | undefined,
+    ]
+  ): CompiledRefineReport | CompiledDeferred;
   plan(): ArrayBuffer;
   planProgress(plan: ArrayBuffer): CompiledPhaseProgress;
 }
@@ -349,6 +357,7 @@ export type CompiledTapeRows = [data: ArrayBufferView, offsets: Uint32Array | Bi
 
 /** The verbs every basic modality's handle shares, its inputs, outputs and lifecycle aside. */
 interface CompiledBasicIndex<Description, KeyStats> {
+  close(): void;
   free(): void;
   describe(...on: On): Description | CompiledDeferred;
   health(...on: On): CompiledReachability | CompiledDeferred;
@@ -397,7 +406,14 @@ interface CompiledBasicIndexConstructor<Index, Metadata> {
       plan: ArrayBuffer | undefined,
     ]
   ): CompiledRefineReport | CompiledDeferred;
-  reshardPlanFinish(...arguments_: [...On, plan: ArrayBuffer]): CompiledRefineReport | CompiledDeferred;
+  reshardPlanFinish(
+    ...arguments_: [
+      ...On,
+      plan: ArrayBuffer,
+      sources: readonly object[] | undefined,
+      targets: readonly object[] | undefined,
+    ]
+  ): CompiledRefineReport | CompiledDeferred;
 }
 
 /** The metric and geometry a sequence checkpoint froze. */

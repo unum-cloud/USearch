@@ -1323,7 +1323,8 @@ pub const DenseIndex = extern struct {
     }
 
     /// Frees the resources associated with the index, waiting for every deferred call naming it;
-    /// the handle is invalid afterwards. Calls `usearch_dense_free`.
+    /// the handle is invalid afterwards. Every cursor made from it must be deinitialized and every
+    /// plan naming it finished first. Calls `usearch_dense_free`.
     pub fn deinit(self: *DenseIndex) void {
         usearch_dense_free(self.handle);
         self.* = undefined;

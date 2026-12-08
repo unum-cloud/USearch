@@ -218,7 +218,7 @@ public abstract class ModalityTests<TIndex, TRefinePlan, TReshardPlan> : IDispos
         Assert.Equal(Phase.Done, this.RefinePhase(plan).Phase);
         Assert.Equal(64UL, this.RefinePlanFinish(index, plan).Reachability.Audited);
         Assert.Equal(
-            Status.InvalidArgument,
+            Status.Uninitialized,
             Assert.Throws<USearchException>(() => this.RefinePlanFinish(index, plan)).Status);
     }
 

@@ -191,7 +191,9 @@ def test_stats_start_empty():
     assert stats.visited_members == 0
     assert stats.computed_distances == 0
     assert stats.restarts == 0
-    assert repr(stats) == "DenseTraversalStats(visited_members=0, computed_distances=0, restarts=0, missing_hints=0)"
+    assert repr(stats) == (
+        "DenseTraversalStats(visited_members=0, computed_distances=0, restarts=0, missing_hints=0, seeding_distances=0)"
+    )
 
 
 def test_stats_add_into_a_total():
@@ -211,9 +213,12 @@ def test_stats_takes_no_arguments():
         DenseTraversalStats(1)
 
 
-def test_error_is_a_runtime_error():
-    """`Error` subclasses `RuntimeError`, so code that never heard of USearch still catches it."""
+def test_error_carries_its_status_and_message():
+    """`Error(status, message)` subclasses `RuntimeError`, reads both back, and prints the status name first."""
     assert issubclass(Error, RuntimeError)
+    error = InputOutputError(Status.IO, "x")
+    assert isinstance(error, OSError)
+    assert (error.status, error.message, str(error)) == (Status.IO, "x", "IO: x")
 
 
 def test_every_failing_status_raises_its_own_class():

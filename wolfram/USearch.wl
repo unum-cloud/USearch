@@ -22,11 +22,11 @@ DenseIndexDeferred::usage = "DenseIndexDeferred[index, executor] is a receiver t
 SequenceIndexDeferred::usage = "SequenceIndexDeferred[index, executor] is a receiver that submits every verb to executor and answers a DeferredCall at once."
 ShapesIndexDeferred::usage = "ShapesIndexDeferred[index, executor] is a receiver that submits every verb to executor and answers a DeferredCall at once."
 GeospatialIndexDeferred::usage = "GeospatialIndexDeferred[index, executor] is a receiver that submits every verb to executor and answers a DeferredCall at once."
-DeferredCall::usage = "DeferredCall[id] is a submitted call, which DeferredStatus polls and DeferredWait finishes; releasing it unwaited waits for its outcome first."
+DeferredCall::usage = "DeferredCall[call, named] is a submitted call, which DeferredStatus polls and DeferredWait finishes, holding every handle it names; releasing it unwaited waits for its outcome first."
 DeferredStatus::usage = "DeferredStatus[call] reads the status of a DeferredCall without waiting: \"deferred\" until the call is final, then its outcome's status, and \"uninitialized\" once it was waited on."
 DeferredWait::usage = "DeferredWait[call] waits until a DeferredCall is final and answers what its verb would have answered on a blocking receiver, once."
-Plan::usage = "Plan[id] boxes one refine or reshard plan that calls naming it resume, freed once nothing references it; a box released while its plan lives leaks the plan."
-PlanInit::usage = "PlanInit[] makes an empty Plan, which the first refine or reshard naming it as \"Plan\" opens."
+Plan::usage = "Plan[plan, index] or Plan[plan, sources, targets] boxes one refine or reshard plan that calls naming it resume, holding the indexes it is made over; a box released while its plan lives leaks the plan."
+PlanInit::usage = "PlanInit[index] makes an empty Plan for a refine of index, and PlanInit[sources, targets] one for a reshard between those lists, which the first call naming it as \"Plan\" opens."
 PlanProgress::usage = "PlanProgress[plan] reports where the last call naming plan stopped: its \"Phase\", that phase's \"Ordinal\", and its \"Completed\" and \"Total\" units."
 Executor::usage = "Executor[id] owns the threads, streams or submission rings verbs run on, freed once nothing references it."
 Arena::usage = "Arena[id] holds the outputs a verb writes, rewound by every call writing into it and freed once nothing references it."
@@ -34,8 +34,10 @@ Arena::usage = "Arena[id] holds the outputs a verb writes, rewound by every call
 ExecutorForRam::usage = "ExecutorForRam[] spawns host worker threads for RAM-resident indexes. \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on, and \"Threads\" is how many threads to spawn, 0 taking 7/8 of the cores those nodes carry."
 ExecutorForVram::usage = "ExecutorForVram[] orders work on one stream per device for VRAM-resident indexes. \"Devices\" lists the device ordinals to place shards on, {} picking device zero; \"Streams\" adopts your streams, one per device, a CUDA or HIP stream becoming the executor's and a Metal queue retained beside your own reference, {} opening one stream per device; and \"ScratchLimit\" caps the memory each stream carves scratch and outputs from, past which a call fails with \"out-of-memory\", 0 letting it grow as needed."
 ExecutorForNvme::usage = "ExecutorForNvme[] opens one submission ring per worker for NVMe-resident indexes. \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points, \"Threads\" is how many workers to spawn, 0 deriving it from the devices' queues; \"CPUClassCeiling\" names the newest class the workers dispatch as, None setting no ceiling; and \"NVMeClass\" names the I/O engine every ring submits through, such as \"linux-uring\", opened exactly or refused, None trying io_uring, then AIO, then blocking reads."
+ExecutorClose::usage = "ExecutorClose[executor] waits out the call running on executor, then releases its threads, devices and queues, or once the last arena made with it is gone, so every later call on it refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
+ArenaClose::usage = "ArenaClose[arena] waits out the calls writing arena, then releases its memory, so every later call naming it refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 ExecutorDrain::usage = "ExecutorDrain[executor, mood] waits until no call holds the executor, then sets what idle workers do: \"parked\", the default, or \"spinning\"."
-ArenaInit::usage = "ArenaInit[] makes an arena for verb outputs, placed where its \"Executor\" computes; None, the default, holds host memory for calls on the calling thread."
+ArenaInit::usage = "ArenaInit[] makes an arena for verb outputs, placed where its \"Executor\" computes; None, the default, holds host memory for calls on the calling thread. An arena made with an executor returns Arena[arena, executor], holding the executor while it lives."
 ArenaDescribe::usage = "ArenaDescribe[arena] reports where the arena's outputs live: its \"Residency\", \"ram\" for host pages or \"vram\" for one device's memory, the position of that \"Device\" among the library's GPUs, its \"Vendor\" and the \"VendorOrdinal\" its vendor numbers it by, each None for host pages, and \"HostAccess\", \"readable\" when host code may read the outputs or \"refused\" when only the device may."
 
 DenseInitRam::usage = "DenseInitRam[metric, quantization, dimensions] creates an empty, mutable index in host memory, scoring by metric, \"angular\" by default, and storing quantization scalars, \"bf16\" by default. \"Connectivity\" bounds the connections per node, 0 deriving it; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
@@ -52,6 +54,7 @@ DenseMetadataReadBuffer::usage = "DenseMetadataReadBuffer[monolith] reads the ge
 
 DenseReserve::usage = "DenseReserve[receiver, capacity] grows the index ahead of incoming vectors to capacity entries in total, the current ones included."
 DenseClear::usage = "DenseClear[receiver] erases every entry, keeping the reserved capacity and the frozen geometry."
+DenseClose::usage = "DenseClose[index] waits out the calls running on index, then releases its memory and files at once, so every later call on it and on its cursors, plans and streams refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 DenseInsert::usage = "DenseInsert[receiver, keys, vectors] adds vectors, one row per key, under keys, each an integer below 2^128. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
 DenseRefine::usage = "DenseRefine[receiver] runs one round over the whole graph: it heals every island a search cannot reach, gathers every entry into a neighborhood of near entries and re-stitches each one. \"ExpansionFactor\" sets the breadth of any walk beside the round, 0 deriving it; \"MemoryLimit\" the bytes a loaded NVMe index holds for the one part it rewrites, 0 deriving it and less streaming the part from the drives; and \"Plan\" names a Plan the call opens or resumes, None running one round on its own. It answers the \"Reselected\", \"Changed\", \"IslandsFound\", \"IslandsReconnected\", \"Neighborhoods\", \"WidestNeighborhood\", \"AddedLinks\" and \"DroppedLinks\" counts, the \"Verdict\" of \"none\", \"improved\", \"converged\", \"stalled\" or \"stopped\", and the \"Opening\" and \"Reachability\" audits, each as DenseHealth answers it."
 DenseRefinePlanFinish::usage = "DenseRefinePlanFinish[receiver, plan] closes a refine plan, leaving its Plan empty whatever it answers, and answers the report of every round the plan ran, as DenseRefine does."
@@ -81,6 +84,7 @@ SequenceMetadataRead::usage = "SequenceMetadataRead[path] reads a checkpoint's f
 SequenceMetadataReadBuffer::usage = "SequenceMetadataReadBuffer[monolith] reads the frozen metric, connectivity and classes of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of SequenceMetadataRead."
 SequenceReserve::usage = "SequenceReserve[receiver, entries, payloadBytes] grows the index ahead of incoming sequences to entries in total, the current ones included, holding payloadBytes bytes in all, 0 by default."
 SequenceClear::usage = "SequenceClear[receiver] erases every entry, keeping the reserved capacity and the frozen settings."
+SequenceClose::usage = "SequenceClose[index] waits out the calls running on index, then releases its memory and files at once, so every later call on it and on its cursors, plans and streams refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 SequenceInsert::usage = "SequenceInsert[receiver, keys, sequences] adds sequences, each a string read as its UTF-8 bytes, a ByteArray or a list of byte values, one per key. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
 SequenceRefine::usage = "SequenceRefine[receiver] runs one refinement round over the whole graph, taking the options of DenseRefine and answering its report."
 SequenceRefinePlanFinish::usage = "SequenceRefinePlanFinish[receiver, plan] closes a refine plan as DenseRefinePlanFinish does."
@@ -106,6 +110,7 @@ ShapesMetadataRead::usage = "ShapesMetadataRead[path] reads a checkpoint's froze
 ShapesMetadataReadBuffer::usage = "ShapesMetadataReadBuffer[monolith] reads the frozen geometry of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of ShapesMetadataRead."
 ShapesReserve::usage = "ShapesReserve[receiver, entries, points] grows the index ahead of incoming shapes to entries in total, the current ones included, holding points points in all, 0 by default."
 ShapesClear::usage = "ShapesClear[receiver] erases every entry, keeping the reserved capacity and the frozen settings."
+ShapesClose::usage = "ShapesClose[index] waits out the calls running on index, then releases its memory and files at once, so every later call on it and on its cursors, plans and streams refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 ShapesInsert::usage = "ShapesInsert[receiver, keys, shapes] adds shapes, each a real matrix of {x, y, z} rows, one per key. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
 ShapesRefine::usage = "ShapesRefine[receiver] runs one refinement round over the whole graph, taking the options of DenseRefine and answering its report."
 ShapesRefinePlanFinish::usage = "ShapesRefinePlanFinish[receiver, plan] closes a refine plan as DenseRefinePlanFinish does."
@@ -131,6 +136,7 @@ GeospatialMetadataRead::usage = "GeospatialMetadataRead[path] reads a checkpoint
 GeospatialMetadataReadBuffer::usage = "GeospatialMetadataReadBuffer[monolith] reads the frozen connectivity of a checkpoint held in a ByteArray or a byte NumericArray, taking the option of GeospatialMetadataRead."
 GeospatialReserve::usage = "GeospatialReserve[receiver, entries] grows the index ahead of incoming observations to entries in total, the current ones included."
 GeospatialClear::usage = "GeospatialClear[receiver] erases every entry, keeping the reserved capacity and the frozen settings."
+GeospatialClose::usage = "GeospatialClose[index] waits out the calls running on index, then releases its memory and files at once, so every later call on it and on its cursors, plans and streams refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
 GeospatialInsert::usage = "GeospatialInsert[receiver, keys, observations] adds observations, one per key, each a list of the eleven fields of usearch_geospatial_observation_t in its order, from latitude and longitude in degrees to the begin and end Unix seconds, a field no device recorded being any non-numeric value such as Missing[]. \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it."
 GeospatialRefine::usage = "GeospatialRefine[receiver] runs one refinement round over the whole graph, taking the options of DenseRefine and answering its report."
 GeospatialRefinePlanFinish::usage = "GeospatialRefinePlanFinish[receiver, plan] closes a refine plan as DenseRefinePlanFinish does."
@@ -181,6 +187,8 @@ executorForVram = verb["ExecutorForVram", {Integer, "DataStore", "DataStore", In
 executorForNvme =
     verb["ExecutorForNvme", {Integer, "DataStore", Integer, "UTF8String", "UTF8String", "DataStore", Integer}];
 executorDrain = verb["ExecutorDrain", {Integer, "UTF8String"}];
+executorClose = verb["ExecutorClose", {Integer}];
+arenaClose = verb["ArenaClose", {Integer}];
 arenaInit = verb["ArenaInit", {Integer, Integer}];
 arenaDescribe = verb["ArenaDescribe", {Integer}];
 deferredStatus = LibraryFunctionLoad[$library, "DeferredStatus", {Integer}, "UTF8String"];
@@ -204,6 +212,7 @@ denseMetadataRead = verb["DenseMetadataRead", {Integer, "UTF8String"}];
 denseMetadataReadBuffer = verb["DenseMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 denseReserve = receiving["DenseReserve", {Integer}];
 denseClear = receiving["DenseClear", {}];
+denseClose = verb["DenseClose", {Integer}];
 denseInsert = receivingRows["DenseInsert", {passed}, {Integer}];
 denseRefine = receiving["DenseRefine", {Integer, Integer, Integer}];
 denseRefinePlanFinish = receiving["DenseRefinePlanFinish", {Integer}];
@@ -240,6 +249,7 @@ sequenceMetadataRead = verb["SequenceMetadataRead", {Integer, "UTF8String"}];
 sequenceMetadataReadBuffer = verb["SequenceMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 sequenceReserve = receiving["SequenceReserve", {Integer, Integer}];
 sequenceClear = receiving["SequenceClear", {}];
+sequenceClose = verb["SequenceClose", {Integer}];
 sequenceInsert = receiving["SequenceInsert", {passed, bytesTape, Integer}];
 sequenceRefine = receiving["SequenceRefine", {Integer, Integer, Integer}];
 sequenceRefinePlanFinish = receiving["SequenceRefinePlanFinish", {Integer}];
@@ -267,6 +277,7 @@ shapesMetadataRead = verb["ShapesMetadataRead", {Integer, "UTF8String"}];
 shapesMetadataReadBuffer = verb["ShapesMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 shapesReserve = receiving["ShapesReserve", {Integer, Integer}];
 shapesClear = receiving["ShapesClear", {}];
+shapesClose = verb["ShapesClose", {Integer}];
 shapesInsert = receiving["ShapesInsert", {passed, pointsTape, Integer}];
 shapesRefine = receiving["ShapesRefine", {Integer, Integer, Integer}];
 shapesRefinePlanFinish = receiving["ShapesRefinePlanFinish", {Integer}];
@@ -294,6 +305,7 @@ geospatialMetadataRead = verb["GeospatialMetadataRead", {Integer, "UTF8String"}]
 geospatialMetadataReadBuffer = verb["GeospatialMetadataReadBuffer", {Integer, LibraryDataType[NumericArray]}];
 geospatialReserve = receiving["GeospatialReserve", {Integer}];
 geospatialClear = receiving["GeospatialClear", {}];
+geospatialClose = verb["GeospatialClose", {Integer}];
 geospatialInsert = receiving["GeospatialInsert", {passed, observed, Integer}];
 geospatialRefine = receiving["GeospatialRefine", {Integer, Integer, Integer}];
 geospatialRefinePlanFinish = receiving["GeospatialRefinePlanFinish", {Integer}];
@@ -384,6 +396,8 @@ call[function_, arguments_List] := Module[{held = arguments},
     answer[function @@ Replace[held, {
         (DenseIndex | SequenceIndex | ShapesIndex | GeospatialIndex | Executor | Arena | Plan | DeferredCall)[
             id_Integer] :> id,
+        Arena[Arena[id_Integer], _] :> id, Plan[Plan[id_Integer], __] :> id,
+        DeferredCall[DeferredCall[id_Integer], _] :> id,
         None -> 0, indexes : {__?indexQ} :> store[First /@ indexes]}, {1}]]]
 
 (* A constructor fills a fresh managed expression, which a failure leaves for the kernel to release. *)
@@ -407,14 +421,20 @@ submit[(DenseIndexOn | SequenceIndexOn | ShapesIndexOn | GeospatialIndexOn)[inde
 submit[(DenseIndexDeferred | SequenceIndexDeferred | ShapesIndexDeferred | GeospatialIndexDeferred)[index_,
     executor_], function_, arguments_List] :=
     With[{deferred = CreateManagedLibraryExpression["DeferredCall", DeferredCall]},
-        Replace[call[function, Join[{index, executor, deferred}, arguments]], Null -> deferred]]
+        Replace[call[function, Join[{index, executor, deferred}, arguments]],
+            (* The call's expression holds every handle it names, so the kernel keeps them while it lives. *)
+            Null -> DeferredCall[deferred, Cases[Join[{index, executor}, arguments],
+                _?indexQ | _Executor | _Arena | _Plan | {__?indexQ}]]]]
 
 submitRows[receiver_, functions_Association, before_List, vectors_, after_List] :=
     submit[receiver, functions[Head[vectors]], Join[before, {rows[vectors], Head[vectors] === NumericArray}, after]]
 
-DeferredStatus[deferred_DeferredCall] := deferredStatus[First[deferred]]
+DeferredStatus[DeferredCall[DeferredCall[id_Integer], _]] := deferredStatus[id]
 DeferredWait[deferred_DeferredCall] := call[deferredWait, {deferred}]
-PlanInit[] := CreateManagedLibraryExpression["Plan", Plan]
+(* A plan's expression holds the indexes it is made over, so the kernel keeps them while it lives. *)
+PlanInit[index_?indexQ] := Plan[CreateManagedLibraryExpression["Plan", Plan], index]
+PlanInit[sources : {__?indexQ}, targets : {__?indexQ}] :=
+    Plan[CreateManagedLibraryExpression["Plan", Plan], sources, targets]
 PlanProgress[plan_Plan] := call[planProgress, {plan}]
 
 Options[ExecutorForRam] = {"MemoryDomains" -> {}, "Threads" -> 0, "ScratchLimit" -> 0};
@@ -430,8 +450,13 @@ ExecutorForNvme[OptionsPattern[]] := construct[Executor, executorForNvme,
         Replace[OptionValue["CPUClassCeiling"], None -> ""], Replace[OptionValue["NVMeClass"], None -> ""],
         store[OptionValue["MemoryDomains"]], OptionValue["ScratchLimit"]}]
 ExecutorDrain[executor_Executor, mood_String : "parked"] := call[executorDrain, {executor, mood}]
+ExecutorClose[executor_Executor] := call[executorClose, {executor}]
+ArenaClose[arena_Arena] := call[arenaClose, {arena}]
 Options[ArenaInit] = {"Executor" -> None};
-ArenaInit[OptionsPattern[]] := construct[Arena, arenaInit, {OptionValue["Executor"]}]
+(* An arena made with an executor holds it, so the kernel keeps the executor while the arena lives. *)
+ArenaInit[OptionsPattern[]] := With[{executor = OptionValue["Executor"]},
+    Replace[construct[Arena, arenaInit, {executor}],
+        made : Arena[_Integer] :> If[executor === None, made, Arena[made, executor]]]]
 ArenaDescribe[arena_Arena] := Replace[call[arenaDescribe, {arena}],
     description_Association :> Join[description, Replace[description[[{"Device", "VendorOrdinal"}]], -1 -> None, {1}]]]
 
@@ -478,6 +503,7 @@ DenseMetadataReadBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]] 
 
 DenseReserve[receiver : dense, capacity_Integer] := submit[receiver, denseReserve, {capacity}]
 DenseClear[receiver : dense] := submit[receiver, denseClear, {}]
+DenseClose[index_DenseIndex] := call[denseClose, {index}]
 Options[DenseInsert] = {"ExpansionFactor" -> 0};
 (* No NumericArray holds zero keys, and inserting none is the C library's no-op too. *)
 DenseInsert[receiver : dense, {}, {}, OptionsPattern[]] := Null
@@ -590,6 +616,7 @@ SequenceMetadataReadBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[
 SequenceReserve[receiver : sequence, entries_Integer, payloadBytes_Integer : 0] :=
     submit[receiver, sequenceReserve, {entries, payloadBytes}]
 SequenceClear[receiver : sequence] := submit[receiver, sequenceClear, {}]
+SequenceClose[index_SequenceIndex] := call[sequenceClose, {index}]
 Options[SequenceInsert] = {"ExpansionFactor" -> 0};
 SequenceInsert[receiver : sequence, {}, {}, OptionsPattern[]] := Null
 SequenceInsert[receiver : sequence, keys : {__?keyQ}, sequences_List, OptionsPattern[]] :=
@@ -656,6 +683,7 @@ ShapesMetadataReadBuffer[bytes : (_ByteArray | _NumericArray), OptionsPattern[]]
 ShapesReserve[receiver : shapes, entries_Integer, points_Integer : 0] :=
     submit[receiver, shapesReserve, {entries, points}]
 ShapesClear[receiver : shapes] := submit[receiver, shapesClear, {}]
+ShapesClose[index_ShapesIndex] := call[shapesClose, {index}]
 Options[ShapesInsert] = {"ExpansionFactor" -> 0};
 ShapesInsert[receiver : shapes, {}, {}, OptionsPattern[]] := Null
 ShapesInsert[receiver : shapes, keys : {__?keyQ}, entries_List, OptionsPattern[]] :=
@@ -719,6 +747,7 @@ GeospatialMetadataReadBuffer[bytes : (_ByteArray | _NumericArray), OptionsPatter
 
 GeospatialReserve[receiver : geospatial, entries_Integer] := submit[receiver, geospatialReserve, {entries}]
 GeospatialClear[receiver : geospatial] := submit[receiver, geospatialClear, {}]
+GeospatialClose[index_GeospatialIndex] := call[geospatialClose, {index}]
 Options[GeospatialInsert] = {"ExpansionFactor" -> 0};
 GeospatialInsert[receiver : geospatial, {}, {}, OptionsPattern[]] := Null
 GeospatialInsert[receiver : geospatial, keys : {__?keyQ}, entries : {__List}, OptionsPattern[]] :=

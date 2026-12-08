@@ -1,12 +1,6 @@
 # The CPython boundary lives in `python/*.c` and instantiates nothing: it links the C interface as an archive, so the
 # wheel holds one shared object. `scikit-build-core` drives this from `pyproject.toml`.
 
-if (USEARCH_BUILD_STUB)
-    set(usearch_python_library_ usearch_static_stub)
-else ()
-    set(usearch_python_library_ usearch_static)
-endif ()
-
 find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module)
 
 # Module glue first, then the shared ingestion, then one file per modality named after the header it mirrors - the same
@@ -35,12 +29,12 @@ set_target_properties(
 )
 
 target_include_directories(usearch_python PRIVATE ${PROJECT_SOURCE_DIR}/c ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(usearch_python PRIVATE ${usearch_python_library_})
+target_link_libraries(usearch_python PRIVATE usearch::static)
 
 # The module's one export is its init function; the archive's entry points and siblings stay inside it.
 if (APPLE)
     target_link_options(usearch_python PRIVATE "LINKER:-exported_symbol,_PyInit_lib")
-elseif (NOT MSVC)
+elseif (NOT WIN32) # ? PE exports only what `dllexport` marks, and MinGW `lld` rejects the flag
     target_link_options(usearch_python PRIVATE "LINKER:--exclude-libs,ALL")
 endif ()
 

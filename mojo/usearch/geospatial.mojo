@@ -43,6 +43,7 @@ from usearch.dense import (
     DenseTraversalStats,
     PhaseProgress,
     RefineOptionsArguments,
+    _plan_slot,
     _slot,
 )
 from usearch.library import Library
@@ -552,7 +553,7 @@ struct GeospatialMatches[origin: MutOrigin](Movable):
         return Int(Pointer[c_size_t, ImmUntrackedOrigin](unsafe_from_address=self.view.offsets)[unsafe_offset=position])
 
 
-struct GeospatialRefinePlan(Movable):
+struct GeospatialRefinePlan[origin: ImmOrigin](Movable):
     """One refine in flight - `usearch_geospatial_refine_plan_t`. Binding-only.
 
     Passed through `GeospatialRefineConfig.plan`, it opens on the first refine, stays live past a cancel
@@ -563,12 +564,16 @@ struct GeospatialRefinePlan(Movable):
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a refine opens it."""
 
-    def __init__(out self):
-        """A plan no refine opened yet."""
+    def __init__(out self, ref[Self.origin] index: GeospatialIndex):
+        """A plan no refine opened yet, which keeps `index` alive until it is finished.
+
+        Args:
+            index: The index every refine naming the plan runs on.
+        """
         self.address = NULL_ADDRESS
 
 
-struct GeospatialReshardPlan(Movable):
+struct GeospatialReshardPlan[origin: ImmOrigin](Movable):
     """One reshard in flight - `usearch_geospatial_reshard_plan_t`, with its own lists of sources and
     targets. Binding-only.
 
@@ -581,8 +586,23 @@ struct GeospatialReshardPlan(Movable):
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a reshard opens it."""
 
-    def __init__(out self):
-        """A plan no reshard opened yet."""
+    def __init__[
+        sources_origin: ImmOrigin, targets_origin: ImmOrigin, //
+    ](
+        out self: GeospatialReshardPlan[ImmOrigin(origin_of(_anchor[sources_origin](), _anchor[targets_origin]()))],
+        sources: Span[GeospatialIndex, sources_origin],
+        targets: Span[GeospatialIndex, targets_origin],
+    ):
+        """A plan no reshard opened yet, keeping `sources` and `targets` alive until it is finished.
+
+        Parameters:
+            sources_origin: The sources' origin, inferred from the argument.
+            targets_origin: The targets' origin, inferred from the argument.
+
+        Args:
+            sources: The indexes whose entries its reshards move, each named once.
+            targets: The indexes the entries move into, each named once, a source itself or empty.
+        """
         self.address = NULL_ADDRESS
 
 
@@ -595,6 +615,7 @@ struct GeospatialRefineConfig[
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
+    index_origin: ImmOrigin = ImmUntrackedOrigin,
 ](ImplicitlyCopyable):
     """The knobs of `usearch_geospatial_refine_t`; zeroed or absent ones derive what the C interface derives.
 
@@ -602,6 +623,7 @@ struct GeospatialRefineConfig[
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
+        index_origin: The index the passed plan refines, inferred where one is passed.
     """
 
     var expansion_factor: Int
@@ -612,7 +634,7 @@ struct GeospatialRefineConfig[
     """Hears every phase's units at its barriers; a cancel stops the round at that barrier."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
-    var plan: Optional[Pointer[GeospatialRefinePlan, Self.plan_origin]]
+    var plan: Optional[Pointer[GeospatialRefinePlan[Self.index_origin], Self.plan_origin]]
     """The plan this call opens or continues; absent runs one round to its end."""
     var phase: Optional[Pointer[PhaseProgress, Self.phase_origin]]
     """Receives where this call stopped; absent skips it."""
@@ -626,8 +648,8 @@ struct GeospatialRefineConfig[
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
-        plan: Optional[Pointer[GeospatialRefinePlan, Self.plan_origin]] = Optional[
-            Pointer[GeospatialRefinePlan, Self.plan_origin]
+        plan: Optional[Pointer[GeospatialRefinePlan[Self.index_origin], Self.plan_origin]] = Optional[
+            Pointer[GeospatialRefinePlan[Self.index_origin], Self.plan_origin]
         ](),
         phase: Optional[Pointer[PhaseProgress, Self.phase_origin]] = Optional[
             Pointer[PhaseProgress, Self.phase_origin]
@@ -655,6 +677,7 @@ struct GeospatialReshardConfig[
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
+    indexes_origin: ImmOrigin = ImmUntrackedOrigin,
 ](ImplicitlyCopyable):
     """The knobs of `usearch_geospatial_reshard_t`; zeroed or absent ones derive what the C interface derives.
 
@@ -662,6 +685,7 @@ struct GeospatialReshardConfig[
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
+        indexes_origin: The sources and targets the passed plan holds, inferred where one is passed.
     """
 
     var expansion_factor: Int
@@ -674,7 +698,7 @@ struct GeospatialReshardConfig[
     """Hears the closing rounds' phases at their barriers; a cancel stops them, never a move."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
-    var plan: Optional[Pointer[GeospatialReshardPlan, Self.plan_origin]]
+    var plan: Optional[Pointer[GeospatialReshardPlan[Self.indexes_origin], Self.plan_origin]]
     """The plan this call opens or continues; absent moves and runs to the end."""
     var phase: Optional[Pointer[PhaseProgress, Self.phase_origin]]
     """Receives where this call stopped; absent skips it."""
@@ -689,8 +713,8 @@ struct GeospatialReshardConfig[
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
-        plan: Optional[Pointer[GeospatialReshardPlan, Self.plan_origin]] = Optional[
-            Pointer[GeospatialReshardPlan, Self.plan_origin]
+        plan: Optional[Pointer[GeospatialReshardPlan[Self.indexes_origin], Self.plan_origin]] = Optional[
+            Pointer[GeospatialReshardPlan[Self.indexes_origin], Self.plan_origin]
         ](),
         phase: Optional[Pointer[PhaseProgress, Self.phase_origin]] = Optional[
             Pointer[PhaseProgress, Self.phase_origin]
@@ -981,7 +1005,7 @@ struct GeospatialRefineArguments(ImplicitlyCopyable):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[GeospatialRefinePlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[GeospatialRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -1078,7 +1102,7 @@ struct GeospatialReshardArguments(ImplicitlyCopyable):
     var seed: UInt64
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[GeospatialReshardPlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[GeospatialReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -1313,7 +1337,7 @@ struct _GeospatialRefineCall(Call):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[GeospatialRefinePlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[GeospatialRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1393,7 +1417,7 @@ struct _GeospatialReshardCall(Call):
     var seed: UInt64
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[GeospatialReshardPlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[GeospatialReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
@@ -1402,12 +1426,13 @@ struct _GeospatialReshardCall(Call):
         stats_origin: MutOrigin,
         plan_origin: MutOrigin,
         phase_origin: MutOrigin,
+        indexes_origin: ImmOrigin,
         //,
     ](
         out self,
         sources: Span[GeospatialIndex, sources_origin],
         targets: Span[GeospatialIndex, targets_origin],
-        config: GeospatialReshardConfig[stats_origin, plan_origin, phase_origin],
+        config: GeospatialReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin],
     ):
         self.sources = [sources[position].address for position in range(len(sources))]
         self.targets = [targets[position].address for position in range(len(targets))]
@@ -1415,7 +1440,7 @@ struct _GeospatialReshardCall(Call):
         self.seed = config.seed
         self.progress = config.progress
         self.stats = _slot(config.stats)
-        self.plan = _slot(config.plan)
+        self.plan = _plan_slot[GeospatialReshardPlan[ImmUntrackedOrigin]](config.plan)
         self.phase = _slot(config.phase)
 
     @staticmethod
@@ -2375,9 +2400,12 @@ trait GeospatialVerbs:
         _ = self._route(_insert_call(keys, observations, config))
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
+        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
     ](
-        self, config: GeospatialRefineConfig[stats_origin, plan_origin, phase_origin] = GeospatialRefineConfig()
+        self,
+        config: GeospatialRefineConfig[
+            stats_origin, plan_origin, phase_origin, index_origin
+        ] = GeospatialRefineConfig(),
     ) raises Error -> DenseRefineReport:
         """Runs one round over the whole graph, healing islands and re-stitching neighborhoods, or
         continues `config.plan`. Calls `usearch_geospatial_refine`.
@@ -2399,7 +2427,7 @@ trait GeospatialVerbs:
         """
         return self._route(_refine_call(config))
 
-    def refine_plan_finish(self, var plan: GeospatialRefinePlan) raises Error -> DenseRefineReport:
+    def refine_plan_finish(self, var plan: GeospatialRefinePlan[_]) raises Error -> DenseRefineReport:
         """Closes and frees a refine plan whatever the call answers, reopening the index.
         Calls `usearch_geospatial_refine_plan_finish`.
 
@@ -2603,14 +2631,14 @@ struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable)
 
 
 def _refine_call[
-    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin
-](config: GeospatialRefineConfig[stats_origin, plan_origin, phase_origin]) -> _GeospatialRefineCall:
+    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin
+](config: GeospatialRefineConfig[stats_origin, plan_origin, phase_origin, index_origin]) -> _GeospatialRefineCall:
     """Lowers a refinement's passed slots into its crossing."""
     return _GeospatialRefineCall(
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
         config.progress,
         _slot(config.stats),
-        _slot(config.plan),
+        _plan_slot[GeospatialRefinePlan[ImmUntrackedOrigin]](config.plan),
         _slot(config.phase),
     )
 
@@ -2764,9 +2792,12 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _insert_call(keys, observations, config), self.index[].address, self.executor}
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
+        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
     ](
-        self, config: GeospatialRefineConfig[stats_origin, plan_origin, phase_origin] = GeospatialRefineConfig()
+        self,
+        config: GeospatialRefineConfig[
+            stats_origin, plan_origin, phase_origin, index_origin
+        ] = GeospatialRefineConfig(),
     ) -> Deferred[
         _GeospatialRefineCall,
         ImmOrigin(
@@ -2778,7 +2809,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
 
     def refine_plan_finish(
-        self, var plan: GeospatialRefinePlan
+        self, var plan: GeospatialRefinePlan[_]
     ) -> Deferred[_GeospatialRefinePlanFinishCall, Self.origin]:
         """Submits `GeospatialVerbs.refine_plan_finish`. Calls `usearch_geospatial_refine_plan_finish`."""
         return {
@@ -3091,12 +3122,15 @@ def geospatial_reshard[
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
+    indexes_origin: ImmOrigin,
     //,
 ](
     executor: Executor,
     sources: Span[GeospatialIndex, sources_origin],
     targets: Span[GeospatialIndex, targets_origin],
-    config: GeospatialReshardConfig[stats_origin, plan_origin, phase_origin] = GeospatialReshardConfig(),
+    config: GeospatialReshardConfig[
+        stats_origin, plan_origin, phase_origin, indexes_origin
+    ] = GeospatialReshardConfig(),
 ) raises Error -> DenseRefineReport:
     """Moves the entries of `sources` into `targets`, keeping their links, then runs a round on every
     target that took entries. Calls `usearch_geospatial_reshard`.
@@ -3136,12 +3170,15 @@ def geospatial_reshard_deferred[
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
+    indexes_origin: ImmOrigin,
     //,
 ](
     ref executor: Executor,
     sources: Span[GeospatialIndex, sources_origin],
     targets: Span[GeospatialIndex, targets_origin],
-    config: GeospatialReshardConfig[stats_origin, plan_origin, phase_origin] = GeospatialReshardConfig(),
+    config: GeospatialReshardConfig[
+        stats_origin, plan_origin, phase_origin, indexes_origin
+    ] = GeospatialReshardConfig(),
 ) -> Deferred[
     _GeospatialReshardCall,
     ImmOrigin(
@@ -3161,7 +3198,7 @@ def geospatial_reshard_deferred[
 
 
 def geospatial_reshard_plan_finish(
-    executor: Executor, var plan: GeospatialReshardPlan
+    executor: Executor, var plan: GeospatialReshardPlan[_]
 ) raises Error -> DenseRefineReport:
     """Closes and frees a reshard plan whatever the call answers, reopening every index it names.
     Calls `usearch_geospatial_reshard_plan_finish`.
@@ -3180,7 +3217,7 @@ def geospatial_reshard_plan_finish(
 
 
 def geospatial_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: GeospatialReshardPlan
+    ref executor: Executor, var plan: GeospatialReshardPlan[_]
 ) -> Deferred[_GeospatialReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
     """Submits `geospatial_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_geospatial_reshard_plan_finish`."""

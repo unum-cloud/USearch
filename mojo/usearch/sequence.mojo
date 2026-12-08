@@ -42,6 +42,7 @@ from usearch.dense import (
     DenseTraversalStats,
     PhaseProgress,
     RefineOptionsArguments,
+    _plan_slot,
     _slot,
 )
 from usearch.library import Library
@@ -292,7 +293,7 @@ struct SequenceKeyStats(Defaultable, ImplicitlyCopyable):
         self.largest_bytes = c_size_t(0)
 
 
-struct SequenceRefinePlan(Movable):
+struct SequenceRefinePlan[origin: ImmOrigin](Movable):
     """One refine in flight - `usearch_sequence_refine_plan_t`. Binding-only.
 
     Passed through `SequenceRefineConfig.plan`, it opens on the first refine, stays live past a cancel
@@ -303,12 +304,16 @@ struct SequenceRefinePlan(Movable):
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a refine opens it."""
 
-    def __init__(out self):
-        """A plan no refine opened yet."""
+    def __init__(out self, ref[Self.origin] index: SequenceIndex):
+        """A plan no refine opened yet, which keeps `index` alive until it is finished.
+
+        Args:
+            index: The index every refine naming the plan runs on.
+        """
         self.address = NULL_ADDRESS
 
 
-struct SequenceReshardPlan(Movable):
+struct SequenceReshardPlan[origin: ImmOrigin](Movable):
     """One reshard in flight - `usearch_sequence_reshard_plan_t`, with its own lists of sources and
     targets. Binding-only.
 
@@ -321,8 +326,23 @@ struct SequenceReshardPlan(Movable):
     var address: Address
     """The opaque handle, `NULL_ADDRESS` until a reshard opens it."""
 
-    def __init__(out self):
-        """A plan no reshard opened yet."""
+    def __init__[
+        sources_origin: ImmOrigin, targets_origin: ImmOrigin, //
+    ](
+        out self: SequenceReshardPlan[ImmOrigin(origin_of(_anchor[sources_origin](), _anchor[targets_origin]()))],
+        sources: Span[SequenceIndex, sources_origin],
+        targets: Span[SequenceIndex, targets_origin],
+    ):
+        """A plan no reshard opened yet, keeping `sources` and `targets` alive until it is finished.
+
+        Parameters:
+            sources_origin: The sources' origin, inferred from the argument.
+            targets_origin: The targets' origin, inferred from the argument.
+
+        Args:
+            sources: The indexes whose entries its reshards move, each named once.
+            targets: The indexes the entries move into, each named once, a source itself or empty.
+        """
         self.address = NULL_ADDRESS
 
 
@@ -335,6 +355,7 @@ struct SequenceRefineConfig[
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
+    index_origin: ImmOrigin = ImmUntrackedOrigin,
 ](ImplicitlyCopyable):
     """The knobs of `usearch_sequence_refine_t`; zeroed or absent ones derive what the C interface derives.
 
@@ -342,6 +363,7 @@ struct SequenceRefineConfig[
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
+        index_origin: The index the passed plan refines, inferred where one is passed.
     """
 
     var expansion_factor: Int
@@ -352,7 +374,7 @@ struct SequenceRefineConfig[
     """Hears every phase's units at its barriers; a cancel stops the round at that barrier."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
-    var plan: Optional[Pointer[SequenceRefinePlan, Self.plan_origin]]
+    var plan: Optional[Pointer[SequenceRefinePlan[Self.index_origin], Self.plan_origin]]
     """The plan this call opens or continues; absent runs one round to its end."""
     var phase: Optional[Pointer[PhaseProgress, Self.phase_origin]]
     """Receives where this call stopped; absent skips it."""
@@ -366,8 +388,8 @@ struct SequenceRefineConfig[
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
-        plan: Optional[Pointer[SequenceRefinePlan, Self.plan_origin]] = Optional[
-            Pointer[SequenceRefinePlan, Self.plan_origin]
+        plan: Optional[Pointer[SequenceRefinePlan[Self.index_origin], Self.plan_origin]] = Optional[
+            Pointer[SequenceRefinePlan[Self.index_origin], Self.plan_origin]
         ](),
         phase: Optional[Pointer[PhaseProgress, Self.phase_origin]] = Optional[
             Pointer[PhaseProgress, Self.phase_origin]
@@ -395,6 +417,7 @@ struct SequenceReshardConfig[
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
+    indexes_origin: ImmOrigin = ImmUntrackedOrigin,
 ](ImplicitlyCopyable):
     """The knobs of `usearch_sequence_reshard_t`; zeroed or absent ones derive what the C interface derives.
 
@@ -402,6 +425,7 @@ struct SequenceReshardConfig[
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
+        indexes_origin: The sources and targets the passed plan holds, inferred where one is passed.
     """
 
     var expansion_factor: Int
@@ -414,7 +438,7 @@ struct SequenceReshardConfig[
     """Hears the closing rounds' phases at their barriers; a cancel stops them, never a move."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
-    var plan: Optional[Pointer[SequenceReshardPlan, Self.plan_origin]]
+    var plan: Optional[Pointer[SequenceReshardPlan[Self.indexes_origin], Self.plan_origin]]
     """The plan this call opens or continues; absent moves and runs to the end."""
     var phase: Optional[Pointer[PhaseProgress, Self.phase_origin]]
     """Receives where this call stopped; absent skips it."""
@@ -429,8 +453,8 @@ struct SequenceReshardConfig[
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
-        plan: Optional[Pointer[SequenceReshardPlan, Self.plan_origin]] = Optional[
-            Pointer[SequenceReshardPlan, Self.plan_origin]
+        plan: Optional[Pointer[SequenceReshardPlan[Self.indexes_origin], Self.plan_origin]] = Optional[
+            Pointer[SequenceReshardPlan[Self.indexes_origin], Self.plan_origin]
         ](),
         phase: Optional[Pointer[PhaseProgress, Self.phase_origin]] = Optional[
             Pointer[PhaseProgress, Self.phase_origin]
@@ -607,7 +631,7 @@ struct SequenceRefineArguments(ImplicitlyCopyable):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceRefinePlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -674,7 +698,7 @@ struct SequenceReshardArguments(ImplicitlyCopyable):
     var seed: UInt64
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceReshardPlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
 
@@ -910,7 +934,7 @@ struct _SequenceRefineCall(Call):
     var refine: RefineOptionsArguments
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceRefinePlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     @staticmethod
@@ -990,7 +1014,7 @@ struct _SequenceReshardCall(Call):
     var seed: UInt64
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-    var plan: Optional[Pointer[SequenceReshardPlan, MutUntrackedOrigin]]
+    var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
@@ -999,12 +1023,13 @@ struct _SequenceReshardCall(Call):
         stats_origin: MutOrigin,
         plan_origin: MutOrigin,
         phase_origin: MutOrigin,
+        indexes_origin: ImmOrigin,
         //,
     ](
         out self,
         sources: Span[SequenceIndex, sources_origin],
         targets: Span[SequenceIndex, targets_origin],
-        config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin],
+        config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin],
     ):
         self.sources = [sources[position].address for position in range(len(sources))]
         self.targets = [targets[position].address for position in range(len(targets))]
@@ -1012,7 +1037,7 @@ struct _SequenceReshardCall(Call):
         self.seed = config.seed
         self.progress = config.progress
         self.stats = _slot(config.stats)
-        self.plan = _slot(config.plan)
+        self.plan = _plan_slot[SequenceReshardPlan[ImmUntrackedOrigin]](config.plan)
         self.phase = _slot(config.phase)
 
     @staticmethod
@@ -1908,9 +1933,10 @@ trait SequenceVerbs:
         _ = self._route(_insert_call(keys, sequences, config))
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
+        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
     ](
-        self, config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin] = SequenceRefineConfig()
+        self,
+        config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin] = SequenceRefineConfig(),
     ) raises Error -> DenseRefineReport:
         """Runs one round over the whole graph, healing islands and re-stitching neighborhoods, or
         continues `config.plan`. Calls `usearch_sequence_refine`.
@@ -1932,7 +1958,7 @@ trait SequenceVerbs:
         """
         return self._route(_refine_call(config))
 
-    def refine_plan_finish(self, var plan: SequenceRefinePlan) raises Error -> DenseRefineReport:
+    def refine_plan_finish(self, var plan: SequenceRefinePlan[_]) raises Error -> DenseRefineReport:
         """Closes and frees a refine plan whatever the call answers, reopening the index.
         Calls `usearch_sequence_refine_plan_finish`.
 
@@ -2104,14 +2130,14 @@ struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
 
 
 def _refine_call[
-    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin
-](config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin]) -> _SequenceRefineCall:
+    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin
+](config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin]) -> _SequenceRefineCall:
     """Lowers a refinement's passed slots into its crossing."""
     return _SequenceRefineCall(
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
         config.progress,
         _slot(config.stats),
-        _slot(config.plan),
+        _plan_slot[SequenceRefinePlan[ImmUntrackedOrigin]](config.plan),
         _slot(config.phase),
     )
 
@@ -2239,8 +2265,11 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _insert_call(keys, sequences, config), self.index[].address, self.executor}
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, //
-    ](self, config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin] = SequenceRefineConfig()) -> Deferred[
+        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
+    ](
+        self,
+        config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin] = SequenceRefineConfig(),
+    ) -> Deferred[
         _SequenceRefineCall,
         ImmOrigin(
             origin_of(_anchor[Self.origin](), _anchor[stats_origin](), _anchor[plan_origin](), _anchor[phase_origin]())
@@ -2250,7 +2279,9 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_sequence_refine`."""
         return {self.index[].library, _refine_call(config), self.index[].address, self.executor}
 
-    def refine_plan_finish(self, var plan: SequenceRefinePlan) -> Deferred[_SequenceRefinePlanFinishCall, Self.origin]:
+    def refine_plan_finish(
+        self, var plan: SequenceRefinePlan[_]
+    ) -> Deferred[_SequenceRefinePlanFinishCall, Self.origin]:
         """Submits `SequenceVerbs.refine_plan_finish`. Calls `usearch_sequence_refine_plan_finish`."""
         return {
             self.index[].library,
@@ -2541,12 +2572,13 @@ def sequence_reshard[
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
+    indexes_origin: ImmOrigin,
     //,
 ](
     executor: Executor,
     sources: Span[SequenceIndex, sources_origin],
     targets: Span[SequenceIndex, targets_origin],
-    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin] = SequenceReshardConfig(),
+    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin] = SequenceReshardConfig(),
 ) raises Error -> DenseRefineReport:
     """Moves the entries of `sources` into `targets`, keeping their links, then runs a round on every
     target that took entries. Calls `usearch_sequence_reshard`.
@@ -2586,12 +2618,13 @@ def sequence_reshard_deferred[
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
+    indexes_origin: ImmOrigin,
     //,
 ](
     ref executor: Executor,
     sources: Span[SequenceIndex, sources_origin],
     targets: Span[SequenceIndex, targets_origin],
-    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin] = SequenceReshardConfig(),
+    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin] = SequenceReshardConfig(),
 ) -> Deferred[
     _SequenceReshardCall,
     ImmOrigin(
@@ -2610,7 +2643,9 @@ def sequence_reshard_deferred[
     return {executor.library, _SequenceReshardCall(sources, targets, config), NULL_ADDRESS, executor.address}
 
 
-def sequence_reshard_plan_finish(executor: Executor, var plan: SequenceReshardPlan) raises Error -> DenseRefineReport:
+def sequence_reshard_plan_finish(
+    executor: Executor, var plan: SequenceReshardPlan[_]
+) raises Error -> DenseRefineReport:
     """Closes and frees a reshard plan whatever the call answers, reopening every index it names.
     Calls `usearch_sequence_reshard_plan_finish`.
 
@@ -2628,7 +2663,7 @@ def sequence_reshard_plan_finish(executor: Executor, var plan: SequenceReshardPl
 
 
 def sequence_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: SequenceReshardPlan
+    ref executor: Executor, var plan: SequenceReshardPlan[_]
 ) -> Deferred[_SequenceReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
     """Submits `sequence_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_sequence_reshard_plan_finish`."""

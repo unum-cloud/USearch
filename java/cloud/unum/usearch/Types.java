@@ -800,9 +800,11 @@ public final class Types {
      * <p>
      * A receiver names the executor its verbs run on, and the index alone runs them on the caller's
      * thread. One call holds an executor at a time, and a second finding it held finishes
-     * CONTENDED, as nothing queues; handles stay freely concurrent. A deferred call on a
-     * caller-exclusive pool runs on the pool's thread 0, so polling alone finishes it, while a single
-     * thread or a VRAM executor runs it at submission.
+     * CONTENDED, as nothing queues; handles stay freely concurrent. A deferred call on a RAM
+     * executor is handed to its pool, whose first worker runs the sequential steps and forks and
+     * joins each parallel step, so polling alone finishes it; a call without an executor, or any
+     * call in a build without OS threads, runs inline, and a VRAM verb returns final unless its
+     * documentation says its stream finishes it.
      *
      * <pre>{@code
      * try (Executor pool = Executor.forRam(new int[] {0, 1}, null, 16);
@@ -958,17 +960,15 @@ public final class Types {
         }
 
         /**
-         * Drains every thread or stream and releases them. It is idempotent, and a freed executor must
-         * not be used again. One the program drops without closing is released once it is unreachable.
-         *
-         * @throws USearchException CONTENDED while an arena made with this executor lives; close it first.
-         *
-         * <p>
-         * Calls {@code usearch_executor_free}.
+         * Closes the executor, so every later call naming it raises {@link IllegalStateException}, waits
+         * out the call holding it, and releases its threads, devices and queues, or once the last
+         * arena made with it is freed. It never throws and closing again does nothing; never call it
+         * from a callback of a call it holds. Calls {@code usearch_executor_close}, and the cleaner
+         * calls {@code usearch_executor_free} once nothing reaches the executor.
          */
         @Override
         public void close() {
-            handle.close();
+            handle.close(EXECUTOR_CLOSE);
         }
 
         /** Runs one executor factory and adopts what it spawned. */
@@ -1058,7 +1058,7 @@ public final class Types {
             return Call.block(ARENA_INIT, null, executor, call -> {
                 MemorySegment made = call.output(ARENA_INIT_ARENA, Library.POINTER);
                 // A GPU arena frees on its executor's stream, so its release keeps that executor alive.
-                return () -> new Handle(made.get(Library.POINTER, 0), ARENA_FREE, executor);
+                return () -> new Handle(made.get(Library.POINTER, 0), ARENA_FREE, executor == null ? null : executor.handle);
             });
         }
 
@@ -1135,18 +1135,18 @@ public final class Types {
         }
 
         /**
-         * Frees the memory and invalidates every view over it, once every deferred call naming it is
-         * final; joining such a call afterwards raises {@link IllegalStateException}. It is idempotent.
-         *
-         * <p>
-         * Calls {@code usearch_arena_free}.
+         * Invalidates every view over the arena and closes it, so every later call naming it raises
+         * {@link IllegalStateException}, waits out the calls naming it, and frees its memory. It never
+         * throws and closing again does nothing; never call it from a callback of a call naming it.
+         * Calls {@code usearch_arena_close}, and the cleaner calls {@code usearch_arena_free} once
+         * nothing reaches the arena.
          */
         @Override
         public void close() {
             if (views.scope().isAlive()) {
                 views.close();
             }
-            handle.close();
+            handle.close(ARENA_CLOSE);
         }
 
         /** Renders the arena as the handle it wraps. */
@@ -1690,24 +1690,27 @@ public final class Types {
     }
 
     /**
-     * A native handle freed once - on close, or once neither its owner nor a call naming it reaches
-     * it. Calls reference its lifetime, so closing it while another thread's call names it raises rather
-     * than freeing memory under that call.
+     * A native handle freed once neither its owner nor a call naming it reaches it. Calls reference
+     * its lifetime, so the free never runs under a call; a close only retires it.
      */
     static final class Handle {
-
-        private final Cleaner.Cleanable cleanable;
 
         private final Release release;
 
         Handle(MemorySegment address, MethodHandle free) {
-            this(address, free, null);
+            this(address, free, null, null);
         }
 
-        /** A handle whose release keeps {@code owner} reachable until it has freed the address. */
-        Handle(MemorySegment address, MethodHandle free, @Nullable Object owner) {
-            release = new Release(address, free, owner);
-            cleanable = CLEANER.register(this, release);
+        /** A child's handle, whose release keeps {@code parent} reachable until it freed the address. */
+        Handle(MemorySegment address, MethodHandle free, @Nullable Handle parent) {
+            this(address, free, parent, null);
+        }
+
+        /** A handle whose release keeps {@code parent} and the memory {@code viewed} it reads in place
+         *  reachable until it has freed the address. */
+        Handle(MemorySegment address, MethodHandle free, @Nullable Handle parent, @Nullable MemorySegment viewed) {
+            release = new Release(address, free, parent, viewed);
+            CLEANER.register(this, release);
         }
 
         /**
@@ -1721,30 +1724,18 @@ public final class Types {
 
             private final MemorySegment address;
             private final MethodHandle free;
-            private final @Nullable Object owner;
+            private final @Nullable Handle parent;
+            private final @Nullable MemorySegment viewed;
             private volatile boolean freed;
 
-            Release(MemorySegment address, MethodHandle free, @Nullable Object owner) {
+            /** Set by a close that leaves the free to the cleaner, refusing every later use. */
+            volatile boolean retired;
+
+            Release(MemorySegment address, MethodHandle free, @Nullable Handle parent, @Nullable MemorySegment viewed) {
                 this.address = address;
                 this.free = free;
-                this.owner = owner;
-            }
-
-            /** Frees now, or throws and leaves the handle open when the library refuses. */
-            void close() {
-                if (freed) {
-                    return;
-                }
-                if (lifetime.scope().isAlive()) {
-                    lifetime.close();
-                }
-                int status = Library.release(free, address);
-                if (status != 0) {
-                    lifetime = java.lang.foreign.Arena.ofShared();
-                    throw new USearchException(Status.of(status), "an arena made with the handle is alive");
-                }
-                freed = true;
-                Reference.reachabilityFence(owner);
+                this.parent = parent;
+                this.viewed = viewed;
             }
 
             @Override
@@ -1762,7 +1753,8 @@ public final class Types {
                 }
                 freed = true;
                 Library.release(free, address);
-                Reference.reachabilityFence(owner);
+                Reference.reachabilityFence(parent);
+                Reference.reachabilityFence(viewed);
             }
         }
 
@@ -1777,21 +1769,25 @@ public final class Types {
          * @throws IllegalStateException on a closed handle.
          */
         MemorySegment address() {
-            if (!release.lifetime.scope().isAlive()) {
+            if (release.retired || !release.lifetime.scope().isAlive()) {
                 throw new IllegalStateException("usearch: the handle is closed");
             }
             return release.address;
         }
 
-        /**
-         * Frees the handle; idempotent. Concurrent calls to it are undefined, as for the C free.
-         *
-         * @throws IllegalStateException while another thread's call references the handle.
-         * @throws USearchException CONTENDED when the library refuses the free, which leaves the handle open.
-         */
-        void close() {
-            release.close();
-            cleanable.clean();
+        /** Refuses every later use of the handle, leaving its free to the cleaner, which runs once
+         *  nothing reaches it, children included, as each holds the handle it was made from. */
+        void retire() {
+            release.retired = true;
+        }
+
+        /** Calls the C close {@code close} once, then retires the handle; a repeat does nothing. */
+        void close(MethodHandle close) {
+            if (release.retired) {
+                return;
+            }
+            Library.release(close, address());
+            retire();
         }
 
         @Override
@@ -1813,8 +1809,9 @@ public final class Types {
         final MemorySegment outcome;
         private final Verb verb;
 
-        /** Everything the call names or views - handles, executor, arena, slabs - kept until final. */
-        private final List<Object> passed = new ArrayList<>();
+        /** Caller slabs the call reads or writes in place, and the slots of the plan it continues,
+         *  kept until final. */
+        private final List<MemorySegment> inputs = new ArrayList<>();
 
         /** Copies of fixed-size reports into the caller's objects, run once the call succeeded. */
         private final List<Runnable> reportCopies = new ArrayList<>();
@@ -1822,6 +1819,20 @@ public final class Types {
         /** The handle the downcall references, so closing it from another thread raises instead of freeing it. */
         @Nullable
         Handle referenced;
+
+        /** The index a cursor or stream call names beside the walk it references. */
+        @Nullable
+        Handle index;
+
+        /** A reshard's sources and targets. */
+        Handle @Nullable [] sources;
+        Handle @Nullable [] targets;
+
+        /** The value lookup an attend calls back. */
+        DenseIndex.@Nullable ValueLookup valueLookup;
+
+        /** The terrain a geospatial index is made over, whose heights the call reads. */
+        GeospatialIndex.@Nullable GeospatialTerrain terrain;
 
         /** The executor named in the structure, or {@code null} for the calling thread. */
         @Nullable
@@ -1890,7 +1901,6 @@ public final class Types {
             VarHandle executorField = verb.executor();
             if (executor != null && executorField != null) {
                 pointer(executorField, executor.address());
-                pass(executor);
                 this.executor = executor;
             }
             return request.apply(this);
@@ -1929,19 +1939,25 @@ public final class Types {
 
         /** Lets go of everything the call named and frees its memory, once it is final or never reached the library. */
         private void release() {
-            passed.clear();
+            inputs.clear();
+            index = null;
+            sources = null;
+            targets = null;
+            valueLookup = null;
+            terrain = null;
             memory.close();
         }
 
-        /** Keeps what the call names or views reachable until it is final. */
-        void pass(Object viewed) {
-            passed.add(viewed);
+        /** Keeps a native slab the call reads or writes in place reachable until it is final. */
+        MemorySegment keep(MemorySegment slab) {
+            inputs.add(slab);
+            return slab;
         }
 
         /** Points {@code field} at a handle and references it for the downcall. */
         void reference(VarHandle field, Handle handle) {
             pointer(field, handle.address());
-            pass(handle);
+            index = referenced;
             referenced = handle;
         }
 
@@ -1986,8 +2002,7 @@ public final class Types {
         /** Passes native bytes in place, or copies heap ones into the call's memory. */
         MemorySegment input(MemorySegment bytes) {
             if (bytes.isNative()) {
-                pass(bytes);
-                return bytes;
+                return keep(bytes);
             }
             return memory.allocate(bytes.byteSize(), 8).copyFrom(bytes);
         }
@@ -2075,7 +2090,6 @@ public final class Types {
             pointer(field, held.address());
             arena = held;
             generation = held.generation() + 1;
-            pass(held);
         }
 
         /** The arena this call writes into, and the generation it brings it to. */
@@ -2426,8 +2440,11 @@ public final class Types {
 
     private static final VarHandle DRAIN_MOOD = DRAIN.field("mood");
 
+    private static final MethodHandle EXECUTOR_CLOSE =
+            Library.downcall("usearch_executor_close", FunctionDescriptor.ofVoid(Library.POINTER));
+
     private static final MethodHandle EXECUTOR_FREE =
-            Library.downcall("usearch_executor_free", FunctionDescriptor.of(Library.ENUM, Library.POINTER));
+            Library.downcall("usearch_executor_free", FunctionDescriptor.ofVoid(Library.POINTER));
 
     /** {@code usearch_arena_init_t}. */
     private static final Verb ARENA_INIT = new Verb(
@@ -2448,9 +2465,12 @@ public final class Types {
     private static final MethodHandle ARENA_GENERATION =
             Library.downcall("usearch_arena_generation", FunctionDescriptor.of(ValueLayout.JAVA_LONG, Library.POINTER));
 
-    /** {@code usearch_arena_free}, which refuses while an Arrow export of the outputs is open. */
+    private static final MethodHandle ARENA_CLOSE =
+            Library.downcall("usearch_arena_close", FunctionDescriptor.ofVoid(Library.POINTER));
+
+    /** {@code usearch_arena_free}, which comes after every Arrow export of the outputs is released. */
     private static final MethodHandle ARENA_FREE =
-            Library.downcall("usearch_arena_free", FunctionDescriptor.of(Library.ENUM, Library.POINTER));
+            Library.downcall("usearch_arena_free", FunctionDescriptor.ofVoid(Library.POINTER));
 
     /** {@code usearch_arena_description_t}. */
     private static final StructLayout ARENA_DESCRIPTION = MemoryLayout.structLayout(

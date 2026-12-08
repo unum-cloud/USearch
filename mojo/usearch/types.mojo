@@ -1148,10 +1148,10 @@ comptime Verb[Arguments: AnyType] = def(Pointer[Arguments, MutAnyOrigin]) thin a
 """Every struct verb: one argument structure named after it, its outputs written through its pointers."""
 
 comptime Release = def(Address) thin abi("C") -> None
-"""The positional `_free` family - executors, indexes, cursors, streams; `NULL` is safe."""
+"""The positional `_free` family - executors, arenas, indexes, cursors, streams; `NULL` is safe."""
 
 comptime StatusRelease = def(Address) thin abi("C") -> c_int
-"""The arena and executor `_free`: `contended`, with nothing freed, while an export is open or an arena lives."""
+"""The positional verbs answering a status: `usearch_arena_export_open`."""
 
 comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
 """`usearch_arena_generation`: the calls the engine took on an arena, advanced once by each that names it."""
@@ -1401,9 +1401,11 @@ struct Executor:
     single-threaded on RAM, on the handle's device and default stream on VRAM. The spawning
     constructors fix a kind that must match the residency of every handle they drive. One call holds
     an executor at a time, and a second finding it held finishes `Status.CONTENDED`, as nothing
-    queues, so threads that genuinely overlap take one apiece. A deferred call on a caller-exclusive
-    pool runs on the pool's thread 0, so polling alone finishes it, while a single thread or a VRAM
-    executor runs it at submission.
+    queues, so threads that genuinely overlap take one apiece. A deferred call on a RAM or NVMe
+    executor is handed to its pool, whose first worker runs the sequential steps and forks and joins
+    each parallel step, so polling alone finishes it; a call without an executor, or any call in a
+    build without OS threads, runs inline, and a VRAM verb returns final unless its documentation
+    says its stream finishes it.
     """
 
     var library: Library
@@ -1435,10 +1437,10 @@ struct Executor:
 
         The loader reference is surrendered only after the call: reading the entry point is the
         last use of `library`, so without the trailing move Mojo drops the last reference - and
-        `dlclose`s the engine - between the load and the branch to it. Every arena's origin holds the executor, so none lives here
-        and the status is dropped.
+        `dlclose`s the engine - between the load and the branch to it. Every arena's origin holds the
+        executor, so none lives here.
         """
-        _ = self.library.symbols().executor_free(self.address)
+        self.library.symbols().executor_free(self.address)
         _ = self.library^
 
     @staticmethod
@@ -1800,7 +1802,7 @@ struct Arena[origin: ImmOrigin]:
         try:
             _arena_describe(executor.library, address).host()
         except error:
-            _ = executor.library.symbols().arena_free(address)
+            executor.library.symbols().arena_free(address)
             raise error
         self._library = executor.library
         self._address = address
@@ -1809,10 +1811,9 @@ struct Arena[origin: ImmOrigin]:
         """Frees the arena and every output in it. Calls `usearch_arena_free`.
 
         The loader reference is surrendered only after the call, for the reason `Executor` records.
-        The free refuses only while an Arrow export of the outputs is open, and no Mojo view opens
-        one, so its status is dropped.
+        No Mojo view opens an Arrow export of the outputs, so none outlives the arena.
         """
-        _ = self._library.symbols().arena_free(self._address)
+        self._library.symbols().arena_free(self._address)
         _ = self._library^
 
     def describe(self) raises Error -> ArenaDescription:
@@ -2022,8 +2023,10 @@ struct Deferred[C: Call, origin: ImmOrigin]:
     waits, so nothing the engine still writes is ever freed under it. The origins keep the index,
     the executor, the arena and every viewed input alive for as long as this is.
 
-    A caller-exclusive pool runs a deferred call on its own thread 0, so polling alone finishes it,
-    while an executor without threads of its own runs it at submission; a `wait` - or the last use
+    A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
+    sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
+    without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
+    returns final unless its documentation says its stream finishes it; a `wait` - or the last use
     of the `Deferred`, which Mojo destroys at once - only waits.
 
     Parameters:

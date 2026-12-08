@@ -71,7 +71,7 @@ Matches awaited = await index.Deferred(pool).Search(queries, 10, arena);  // Or:
 ```
 
 A `Deferred<TResult>` owns its outcome and the pins on every input it passes the library until the call is final, and uses its index and arena exactly as a blocking call does, so `Wait()` answers the same view a blocking call would, over the same arena.
-`Status` reads `Status.Deferred` until then, `Wait()` blocks and answers the result or raises the failure, and `await` runs that wait on the thread pool.
+`Status` reads `Status.Deferred` until then, `Wait()` blocks and answers the result or raises the failure, and `await` polls `Status` through 16 `Task.Yield` turns and then every millisecond, so no thread is parked on the call.
 Verbs that produce nothing answer a plain `Deferred`, as `Task` stands beside `Task<TResult>`.
 
 ```csharp
@@ -89,7 +89,8 @@ Disposing a call nobody waited for waits for it, discards what it produced, and 
 One left unfinished and unreachable keeps its outputs and pins alive until a collection finds it final, rather than freeing memory the library still writes.
 Disposing an index or an arena that a deferred call names waits for that call first.
 One call holds an executor at a time, so a second call finding it held finishes at once with `Status.Contended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second.
 
 ## Executors
@@ -300,6 +301,7 @@ QueryMatches nearer = stream.Next(8, arena);             // Resumable nearest-ne
 ```
 
 A cursor or stream keeps walk state rather than a thread and keeps its index alive until disposed.
+Disposing an index releases its memory and files at once and makes every later call on it and on its cursors fail with `Status.Uninitialized`, while the finalizer frees the small handle left once nothing references the index or its cursors.
 A cursor keeps no executor: a pull on it runs on the caller's thread, and one through `cursor.On(executor)` blocks on that executor; a stream pulls on the executor of the receiver that opened it.
 Every pull takes its arena, so one arena serves a scan and any other verb between pulls, and a drained pull answers an empty view.
 
@@ -521,7 +523,7 @@ Every verb takes one argument struct, as the C interface does, and holds a refer
 - __The receiver chooses, the verb stays.__
   The index runs a verb on the calling thread, `On(executor)` blocks on an executor, and `Deferred(executor)` submits it, all with the same arguments.
 - __Deferred calls use the language's own idioms.__
-  `Status` polls through `usearch_outcome_status`, `Wait()` blocks through `usearch_outcome_wait`, and `await` hands that wait to the thread pool.
+  `Status` polls through `usearch_outcome_status`, `Wait()` blocks through `usearch_outcome_wait`, and `await` polls `Status` between yields and 1 ms sleeps.
 - __No life of its own.__
   The binding starts no threads and keeps no queues; releasing a `Deferred` rides `Dispose` and `using`, which waits for the call first.
 - __Arenas belong to the caller and are reused, never shared.__

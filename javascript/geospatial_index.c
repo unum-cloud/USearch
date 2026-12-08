@@ -62,7 +62,7 @@ static napi_value usearch_js_geospatial_metadata_object(napi_env env, usearch_ge
 }
 
 static napi_value usearch_js_geospatial_finish_describe(napi_env env, usearch_js_call_t* call,
-                                                        napi_value const* slots) {
+                                                        usearch_js_slots_t const* slots) {
     usearch_geospatial_index_description_t const* const description =
         &((usearch_js_index_call_t const*)call)->description.geospatial;
     napi_value const metadata = usearch_js_geospatial_metadata_object(env, &description->metadata);
@@ -81,7 +81,8 @@ static napi_value usearch_js_geospatial_finish_describe(napi_env env, usearch_js
     return usearch_js_object(env, usearch_js_table_size_(names), names, values);
 }
 
-static napi_value usearch_js_geospatial_finish_count(napi_env env, usearch_js_call_t* call, napi_value const* slots) {
+static napi_value usearch_js_geospatial_finish_count(napi_env env, usearch_js_call_t* call,
+                                                     usearch_js_slots_t const* slots) {
     usearch_geospatial_key_stats_t const* const stats = &((usearch_js_index_call_t const*)call)->key_stats.geospatial;
     (void)slots;
     static char const* const names[] = {"entries"};
@@ -90,11 +91,12 @@ static napi_value usearch_js_geospatial_finish_count(napi_env env, usearch_js_ca
 }
 
 /** Views the observations a retrieval wrote as a @c Float64Array of eleven fields apiece. */
-static napi_value usearch_js_geospatial_finish_get(napi_env env, usearch_js_call_t* call, napi_value const* slots) {
+static napi_value usearch_js_geospatial_finish_get(napi_env env, usearch_js_call_t* call,
+                                                   usearch_js_slots_t const* slots) {
     usearch_js_index_call_t const* const index_call = (usearch_js_index_call_t const*)call;
     size_t const fields = index_call->written * usearch_js_geospatial_fields_k;
-    return usearch_js_arena_view(env, slots[usearch_js_slot_arena_k], napi_float64_array,
-                                 (void*)index_call->observations, fields * sizeof(double), fields);
+    return usearch_js_arena_view(env, slots->arena, napi_float64_array, (void*)index_call->observations,
+                                 fields * sizeof(double), fields);
 }
 
 #pragma endregion Calls
@@ -390,6 +392,20 @@ static napi_value usearch_js_geospatial_metadata_read_buffer(napi_env env, napi_
     return usearch_js_geospatial_metadata_read(env, info, usearch_js_source_buffer_k);
 }
 
+/** @c close() - releases what the index holds at once, refusing every later call on it and on its
+ *  cursors, plans and streams; never throws, and the collector frees the small handle left. */
+static napi_value usearch_js_geospatial_close(napi_env env, napi_callback_info info) {
+    napi_value self = NULL;
+    usearch_js_index_t* index = NULL;
+    if (napi_get_cb_info(env, info, NULL, NULL, &self, NULL) != napi_ok ||
+        napi_unwrap(env, self, (void**)&index) != napi_ok || !index) {
+        usearch_js_throw(env, usearch_status_internal_k, "The CompiledGeospatialIndex is not attached");
+        return NULL;
+    }
+    usearch_geospatial_close(index->handle);
+    return usearch_js_undefined(env);
+}
+
 /** @c free() - releases the handle now, waiting for every deferred call naming it; idempotent. */
 static napi_value usearch_js_geospatial_release(napi_env env, napi_callback_info info) {
     napi_value self = NULL;
@@ -417,13 +433,13 @@ static napi_value usearch_js_geospatial_describe(napi_env env, napi_callback_inf
     usearch_js_index_call_t* const call =
         index ? usearch_js_index_open(env, arguments, &local, &describe.executor, &describe.completion) : NULL;
     if (!call) return NULL;
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_geospatial_finish_describe;
     describe.outcome = &call->header.outcome;
     describe.description = &call->description.geospatial;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_describe(&describe);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>health(executor, completion)</tt> → how much of the graph a search reaches from the root. */
@@ -435,13 +451,13 @@ static napi_value usearch_js_geospatial_health(napi_env env, napi_callback_info 
     usearch_js_index_call_t* const call =
         index ? usearch_js_index_open(env, arguments, &local, &health.executor, &health.completion) : NULL;
     if (!call) return NULL;
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_finish_health;
     health.outcome = &call->header.outcome;
     health.reachability = &call->reachability;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_health(&health);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>reserve(executor, completion, entries)</tt> - claims room for a total entry count up front. */
@@ -457,12 +473,12 @@ static napi_value usearch_js_geospatial_reserve(napi_env env, napi_callback_info
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_finish_nothing;
     reserve.outcome = &call->header.outcome;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_reserve(&reserve);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>clear(executor, completion)</tt> - erases every entry, keeping capacity. */
@@ -474,12 +490,12 @@ static napi_value usearch_js_geospatial_clear(napi_env env, napi_callback_info i
     usearch_js_index_call_t* const call =
         index ? usearch_js_index_open(env, arguments, &local, &clear.executor, &clear.completion) : NULL;
     if (!call) return NULL;
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_finish_nothing;
     clear.outcome = &call->header.outcome;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_clear(&clear);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>count(executor, completion, key)</tt> → @c {entries} under one identity. */
@@ -495,13 +511,13 @@ static napi_value usearch_js_geospatial_count(napi_env env, napi_callback_info i
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_geospatial_finish_count;
     count.outcome = &call->header.outcome;
     count.key_stats = &call->key_stats.geospatial;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_count(&count);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>insert(executor, completion, keys, observations, expansion, stats)</tt>. */
@@ -529,12 +545,16 @@ static napi_value usearch_js_geospatial_insert(napi_env env, napi_callback_info 
         return NULL;
     }
     insert.keys.stride = sizeof(usearch_key_t);
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0], NULL, arguments[3], arguments[2], arguments[5]};
+    usearch_js_slots_t const slots = {.receiver = self,
+                                      .executor = arguments[0],
+                                      .rows = arguments[3],
+                                      .keys = arguments[2],
+                                      .stats = arguments[5]};
     call->header.finish = usearch_js_finish_nothing;
     insert.outcome = &call->header.outcome;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_insert(&insert);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>refine(executor, completion, expansion, memoryLimit, stats, plan)</tt> → what the round did
@@ -555,16 +575,18 @@ static napi_value usearch_js_geospatial_refine(napi_env env, napi_callback_info 
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {
-        self, arguments[0], NULL, NULL, NULL, arguments[4], [usearch_js_slot_plan_k] = arguments[5]};
+    usearch_js_slots_t const slots = {.receiver = self,
+                                      .executor = arguments[0],
+                                      .stats = arguments[4],
+                                      .plan = arguments[5]};
     call->header.finish = usearch_js_finish_report;
     refine.plan = plan ? &plan->refine.geospatial : NULL;
     refine.phase = plan ? &plan->progress : NULL;
     refine.outcome = &call->header.outcome;
     refine.report = &call->report;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_refine(&refine);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>refinePlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph,
@@ -582,16 +604,16 @@ static napi_value usearch_js_geospatial_refine_plan_finish(napi_env env, napi_ca
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     // The library frees the plan whatever the call answers.
     finish.plan = plan ? plan->refine.geospatial : NULL;
     if (plan) plan->refine.geospatial = NULL;
     usearch_geospatial_refine_plan_finish(&finish);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>search(executor, completion, observations, relation, metres, seconds, arena, wanted, expansion,
@@ -614,14 +636,18 @@ static napi_value usearch_js_geospatial_search(napi_env env, napi_callback_info 
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0], arguments[6], arguments[2], NULL, arguments[10]};
+    usearch_js_slots_t const slots = {.receiver = self,
+                                      .executor = arguments[0],
+                                      .arena = arguments[6],
+                                      .rows = arguments[2],
+                                      .stats = arguments[10]};
     call->header.finish = usearch_js_finish_matches;
     call->count = search.count;
     search.outcome = &call->header.outcome;
     search.matches = &call->matches;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_search(&search);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>within(executor, completion, observations, relation, metres, seconds, arena, traversal, stats)</tt>
@@ -643,15 +669,19 @@ static napi_value usearch_js_geospatial_within(napi_env env, napi_callback_info 
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0], arguments[6], arguments[2], NULL, arguments[8]};
+    usearch_js_slots_t const slots = {.receiver = self,
+                                      .executor = arguments[0],
+                                      .arena = arguments[6],
+                                      .rows = arguments[2],
+                                      .stats = arguments[8]};
     call->header.finish = usearch_js_finish_multiply;
     call->count = within.count;
     within.outcome = &call->header.outcome;
     within.matches = &call->products;
     within.written = &call->written;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_within(&within);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>get(executor, completion, key, arena)</tt> → every observation under the key, a @c Float64Array of
@@ -669,14 +699,14 @@ static napi_value usearch_js_geospatial_get(napi_env env, napi_callback_info inf
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0], arguments[3]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0], .arena = arguments[3]};
     call->header.finish = usearch_js_geospatial_finish_get;
     get.outcome = &call->header.outcome;
     get.observations = &call->observations;
     get.written = &call->written;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_get(&get);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>sample(executor, completion, arena, wanted, shown, data, rows, columns, stride, scalar, focus,
@@ -708,8 +738,12 @@ static napi_value usearch_js_geospatial_sample(napi_env env, napi_callback_info 
         usearch_js_throw(env, usearch_status_shape_mismatch_k, "The shown keys need one place apiece");
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {
-        self, arguments[0], arguments[2], arguments[5], arguments[4], [usearch_js_slot_focus_k] = arguments[10]};
+    usearch_js_slots_t const slots = {.receiver = self,
+                                      .executor = arguments[0],
+                                      .arena = arguments[2],
+                                      .rows = arguments[5],
+                                      .keys = arguments[4],
+                                      .focus = arguments[10]};
     call->header.finish = usearch_js_finish_sample;
     call->scalar = usearch_scalar_f32_k;
     sample.outcome = &call->header.outcome;
@@ -719,9 +753,9 @@ static napi_value usearch_js_geospatial_sample(napi_env env, napi_callback_info 
     sample.coordinates = &call->vectors;
     sample.written = &call->written;
     sample.seed = seed;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_sample(&sample);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>reshard(executor, completion, sources, targets, seed, expansion, memoryLimit, stats, plan)</tt>
@@ -758,8 +792,11 @@ static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {
-        NULL, arguments[0], NULL, arguments[2], arguments[3], arguments[7], [usearch_js_slot_plan_k] = arguments[8]};
+    usearch_js_slots_t const slots = {.executor = arguments[0],
+                                      .sources = arguments[2],
+                                      .targets = arguments[3],
+                                      .stats = arguments[7],
+                                      .plan = arguments[8]};
     call->header.finish = usearch_js_finish_report;
     reshard.outcome = &call->header.outcome;
     reshard.sources_count = sources_count;
@@ -770,18 +807,18 @@ static napi_value usearch_js_geospatial_reshard(napi_env env, napi_callback_info
     reshard.report = &call->report;
     reshard.plan = plan ? &plan->reshard.geospatial : NULL;
     reshard.phase = plan ? &plan->progress : NULL;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_reshard(&reshard);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
-/** <tt>reshardPlanFinish(executor, completion, plan)</tt> → what the whole plan did to the graph,
- *  closing and freeing it whatever the call answers. */
+/** <tt>reshardPlanFinish(executor, completion, plan, sources, targets)</tt> → what the plan did.
+ *  It closes and frees the plan whatever the call answers and keeps the indexes it names alive. */
 static napi_value usearch_js_geospatial_reshard_plan_finish(napi_env env, napi_callback_info info) {
-    napi_value arguments[3], deferred = NULL;
+    napi_value arguments[5], deferred = NULL;
     usearch_js_index_call_t local;
     usearch_geospatial_reshard_plan_finish_t finish = {0};
-    if (!usearch_js_static_arguments(env, info, 3, arguments)) return NULL;
+    if (!usearch_js_static_arguments(env, info, 5, arguments)) return NULL;
     usearch_js_index_call_t* const call = usearch_js_index_open(env, arguments, &local, &finish.executor,
                                                                 &finish.completion);
     if (!call) return NULL;
@@ -790,15 +827,15 @@ static napi_value usearch_js_geospatial_reshard_plan_finish(napi_env env, napi_c
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {NULL, arguments[0]};
+    usearch_js_slots_t const slots = {.executor = arguments[0], .sources = arguments[3], .targets = arguments[4]};
     call->header.finish = usearch_js_finish_report;
     finish.outcome = &call->header.outcome;
     finish.report = &call->report;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     finish.plan = plan ? plan->reshard.geospatial : NULL;
     if (plan) plan->reshard.geospatial = NULL;
     usearch_geospatial_reshard_plan_finish(&finish);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 #pragma endregion Index Verbs
@@ -819,12 +856,12 @@ static napi_value usearch_js_geospatial_save(napi_env env, napi_callback_info in
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0]};
     call->header.finish = usearch_js_finish_nothing;
     save.outcome = &call->header.outcome;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_save(&save);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 /** <tt>saveBuffer(executor, completion, arena)</tt> → one monolith's bytes, viewed inside @p arena. */
@@ -840,13 +877,13 @@ static napi_value usearch_js_geospatial_save_buffer(napi_env env, napi_callback_
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
-    napi_value const slots[usearch_js_slots_k] = {self, arguments[0], arguments[2]};
+    usearch_js_slots_t const slots = {.receiver = self, .executor = arguments[0], .arena = arguments[2]};
     call->header.finish = usearch_js_finish_save_buffer;
     save.outcome = &call->header.outcome;
     save.monolith = &call->monolith;
-    if (!usearch_js_call_hold(env, &call->header, &local.header, slots, &deferred)) return NULL;
+    if (!usearch_js_call_hold(env, &call->header, &local.header, &slots, &deferred)) return NULL;
     usearch_geospatial_save_buffer(&save);
-    return usearch_js_call_answer(env, &call->header, &local.header, slots, deferred);
+    return usearch_js_call_answer(env, &call->header, &local.header, &slots, deferred);
 }
 
 #pragma endregion Serialization
@@ -882,7 +919,7 @@ static napi_value usearch_js_geospatial_cursor_next(napi_env env, napi_callback_
     if (!usearch_js_size_from_value(env, arguments[1], "wanted", &next.wanted) ||
         !usearch_js_arena_from_value(env, arguments[2], &next.arena))
         return NULL;
-    napi_value const slots[usearch_js_slots_k] = {NULL, NULL, arguments[2]};
+    usearch_js_slots_t const slots = {.arena = arguments[2]};
     call.header.finish = exports_links ? usearch_js_finish_cursor_links : usearch_js_finish_cursor_keys;
     next.index = index;
     next.outcome = &call.header.outcome;
@@ -891,7 +928,7 @@ static napi_value usearch_js_geospatial_cursor_next(napi_env env, napi_callback_
     next.links = exports_links ? &call.links : NULL;
     next.written = &call.written;
     usearch_geospatial_cursor_next(&next);
-    return usearch_js_call_answer(env, &call.header, &call.header, slots, NULL);
+    return usearch_js_call_answer(env, &call.header, &call.header, &slots, NULL);
 }
 
 /** @c free() - releases the walk; a second call is a no-op. */
@@ -935,6 +972,7 @@ static napi_value usearch_js_geospatial_cursor(napi_env env, napi_callback_info 
 
 napi_value usearch_js_geospatial_index_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
+        {"close", NULL, usearch_js_geospatial_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_geospatial_release, NULL, NULL, NULL, napi_default_method, NULL},
         {"describe", NULL, usearch_js_geospatial_describe, NULL, NULL, NULL, napi_default_method, NULL},
         {"health", NULL, usearch_js_geospatial_health, NULL, NULL, NULL, napi_default_method, NULL},

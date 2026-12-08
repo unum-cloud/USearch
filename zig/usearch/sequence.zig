@@ -987,7 +987,8 @@ pub const SequenceIndex = extern struct {
     }
 
     /// Frees the resources associated with the index, waiting for every deferred call naming it;
-    /// the handle is invalid afterwards. Calls `usearch_sequence_free`.
+    /// the handle is invalid afterwards. Every cursor made from it must be deinitialized and every
+    /// plan naming it finished first. Calls `usearch_sequence_free`.
     pub fn deinit(self: *SequenceIndex) void {
         usearch_sequence_free(self.handle);
         self.* = undefined;
@@ -1702,7 +1703,7 @@ test "a sequence refine keeps a stopped round in a plan, and a reshard refuses w
     try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(&plan)).reachability.audited);
     try std.testing.expectEqual(SequenceRefinePlan{}, plan);
     // A finished plan holds nothing left to close.
-    try std.testing.expectError(Error.InvalidArgument, first.on(executor).refinePlanFinish(&plan));
+    try std.testing.expectError(Error.Uninitialized, first.on(executor).refinePlanFinish(&plan));
 
     // Malformed lists are invalid, foreign entries in a target mismatch, and a lone handle has no
     // shards to recut; none of them moves an entry.

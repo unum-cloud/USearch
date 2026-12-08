@@ -80,7 +80,8 @@ Both answer the same cached result, or throw the same failure, however often the
 Refusals this binding catches before the call crosses, like keys that do not match the rows, throw at submission.
 
 One call holds an executor at a time, so a second call finding it held finishes at once with `Status.Contended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread, WebAssembly or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second.
 The arrays a deferred verb is handed must not change until it is final, since the library reads them until then.
 
@@ -116,7 +117,7 @@ An arena serves one call at a time, so each deferred call needs its own.
 A deferred call uses its arena as a blocking one does: another call naming it before the first is final finishes with `Status.Contended`, and `free()` waits for it.
 A view ends at the next call on its arena: that call detaches every typed array over the previous call's outputs before it rewinds them, so an old view reads as empty, with `buffer.detached` set, instead of whatever the arena holds next. `free()` detaches the views still held the same way, and a call naming a freed arena is refused with `Status.InvalidArgument`.
 An arena from a VRAM executor may hold device memory, which `arena.describe().hostAccess` names: when it is `HostAccess.Refused`, a verb throws `Status.Device` rather than view the outputs.
-It grows, fills and frees on that executor's first stream, so it serves only calls on that executor and keeps it alive until freed, and the executor's `free()` refuses with `Status.Contended` while any arena made with it lives; free every arena before its executor, while one made without an executor lives until it is freed.
+It grows, fills and frees on that executor's first stream, so it serves only calls on that executor and keeps it alive until freed; free every arena before its executor, while one made without an executor lives until it is freed.
 
 ```js
 const { Arena, keyAt } = usearch;
@@ -198,6 +199,7 @@ const diskIndex = usearch.DenseIndex.viewNvme('index.safegraphs.json', { executo
 An NVMe index is never initialized, only served in place from a checkpoint, read-only, and `keyTableLimit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
 `loadNvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith refuses with `Status.Unsupported`.
 An index's `free()` waits for every deferred call naming it, and a freed index refuses every later call.
+Call it only after every cursor made from the index is freed and every plan finished, as C requires, or leave the index to the collector, which a live cursor keeps from freeing it first.
 
 ## Serialization
 
@@ -365,6 +367,7 @@ for (let batch = pull(); batch.entries; batch = pull()) {
 
 Cursors and streams keep their walk state rather than a thread, and each keeps its index alive until freed.
 A cursor keeps no executor: a pull on it runs on the calling thread, and one through `cursor.on(executor)` blocks on that executor.
+An index's `close()` releases its memory and files at once and makes every later call on it and on its cursors fail with `Status.Uninitialized`, while the collector frees the small handle left.
 A stream pull is an ordinary call on the executor of the receiver that opened it.
 No residency implements the stream yet, so the engine answers `Status.Unsupported`, and a stream reports no telemetry, since the ABI gives a resumable walk none.
 

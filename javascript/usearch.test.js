@@ -471,14 +471,6 @@ test("Deferred calls", async (t) => {
     executor.free();
   });
 
-  await t.test("an executor refuses to free under an arena made with it", () => {
-    const executor = Executor.forRam();
-    const arena = new Arena(executor);
-    assert.throws(() => executor.free(), { code: Status.Contended });
-    arena.free();
-    executor.free();
-  });
-
   await t.test("a dropped call keeps its inputs alive until it runs", () => {
     const executor = Executor.forRam();
     const target = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 3 });
@@ -657,7 +649,7 @@ test("Plans hold refines and reshards across calls until finished", () => {
   const closing = index.deferred(EXECUTOR).reshardPlanFinish(resharding);
   assert(VERDICTS.includes(closing.wait().verdict), "a deferred receiver closes it too");
   assert.equal(index.count(6n), 1, "the other source's entries joined the index");
-  assert.throws(() => pool.reshardPlanFinish(resharding), { code: Status.InvalidArgument });
+  assert.throws(() => pool.reshardPlanFinish(resharding), { code: Status.Uninitialized });
 });
 
 test("A sample draws held keys, each placed in three dimensions", () => {
@@ -1153,7 +1145,7 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     index.get(1n, arena);
     arena.free();
     arena.free(); // freeing twice is a no-op
-    assert.throws(() => index.get(1n, arena), { code: Status.InvalidArgument });
+    assert.throws(() => index.get(1n, arena), { code: Status.Uninitialized });
   });
 
   await t.test("a host arena describes itself as readable RAM with no device", () => {
@@ -1462,7 +1454,7 @@ for (const [name, modality] of Object.entries(MODALITIES)) {
     index.on(EXECUTOR).refine({ plan });
     assert.equal(plan.phase, "done");
     assert.equal(index.on(EXECUTOR).refinePlanFinish(plan).reachability.audited, 64);
-    assert.throws(() => index.on(EXECUTOR).refinePlanFinish(plan), { code: Status.InvalidArgument });
+    assert.throws(() => index.on(EXECUTOR).refinePlanFinish(plan), { code: Status.Uninitialized });
   });
 
   test(`${name}: a refine plan needs an executor`, { skip }, () => {

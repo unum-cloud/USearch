@@ -93,7 +93,7 @@ def test_readme_blocks_run_in_order(tmp_path, monkeypatch, seed: int):
     """Every block runs after the ones above it, skipping only what this machine or build cannot serve."""
     monkeypatch.chdir(tmp_path)
     quickstart = np.random.default_rng(seed)
-    monkeypatch.setattr(np.random, "rand", lambda *shape: quickstart.random(shape))  # the Quickstart's draws
+    monkeypatch.setattr(np.random, "randn", lambda *shape: quickstart.standard_normal(shape))  # the Quickstart's draws
     namespace = given(seed)
     ran = 0
     for block in BLOCKS:

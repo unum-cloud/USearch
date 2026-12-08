@@ -141,7 +141,7 @@ def test_fresh_index_inserts_without_a_reservation(seed: int):
         ({"metric": "angular"}, TypeError),  # Modes are enums, never strings.
         ({"quantization": "bf16"}, TypeError),
         ({"quantization": True}, TypeError),  # A bool would read as an enumerator.
-        ({"metric": 99}, UnknownKindError),  # An integer no enumerator holds.
+        ({"metric": max(DenseMetric) + 1}, InvalidArgumentError),  # An integer no enumerator holds, refused by C.
         ({"quantization": Scalar.F32}, UnknownKindError),  # Rows cross the boundary as `f32` but are never stored so.
         ({"residency": Scalar.F32}, TypeError),  # The factory chooses the residency; no keyword does.
         ({"devices": [0]}, TypeError),  # A variant belonging to another residency.
@@ -200,8 +200,8 @@ def test_drain_takes_a_mood():
     pool.drain()
     with pytest.raises(TypeError):
         pool.drain("parked")
-    with pytest.raises(ValueError):
-        pool.drain(7)
+    with pytest.raises(InvalidArgumentError):
+        pool.drain(max(Mood) + 1)
 
 
 def test_class_enums_hold_the_library_spellings():
@@ -232,8 +232,23 @@ def test_executor_closes_with_its_block(seed: int):
     index, _ = build_index(8, 8, Executor.for_ram(threads=1), seed=seed)
     with Executor.for_ram(threads=1) as pool:
         assert index.on(pool).count(0) == 1
+    pool.close()
     with pytest.raises(UninitializedError):
         index.on(pool)
+
+
+def test_closing_an_index_refuses_it_and_its_cursors(seed: int):
+    """Leaving a `with` block closes the index, a second close does nothing, and C refuses every later verb on it and
+    every pull from a cursor made before."""
+    index, _ = build_index(8, 8, Executor.for_ram(threads=1), seed=seed)
+    cursor = index.cursor()
+    with index:
+        assert index.count(0) == 1
+    index.close()
+    with pytest.raises(UninitializedError):
+        index.count(0)
+    with pytest.raises(UninitializedError):
+        cursor.next(8)
 
 
 _CALLER_THREAD_VERBS: list[tuple[str, Callable[[DenseIndex, npt.NDArray[np.float32]], object]]] = [
@@ -456,7 +471,7 @@ def test_deferred_call_raises_at_wait(executor, seed: int):
 
 
 def test_deferred_call_awaits(executor, seed: int):
-    """`await` polls the status between short sleeps, so a coroutine suspends and no thread blocks."""
+    """`await` polls the status once per turn of the running loop, so a coroutine suspends and no thread blocks."""
     index, vectors = build_index(32, 8, executor, seed=seed)
 
     async def search() -> Matches:
@@ -465,6 +480,29 @@ def test_deferred_call_awaits(executor, seed: int):
 
     matches = asyncio.run(search())
     assert keys_to_integers(matches.keys)[:, 0].tolist() == [0, 1]
+
+
+def test_awaiting_leaves_the_loop_a_turn_per_poll(seed: int):
+    """A call held by its predicate stays deferred while other coroutines keep turning the loop, and `await` answers
+    once they release it."""
+    index, vectors = build_index(16, 8, Executor.for_ram(threads=1), seed=seed)
+    pool = Executor.for_ram(threads=2)
+    released = Event()
+
+    async def main() -> tuple[int, Matches]:
+        call = index.deferred(pool).search(vectors[:1], 1, Arena(pool), predicate=lambda key: released.wait(10))
+        awaiting = asyncio.ensure_future(call)
+        turns = 0
+        while not awaiting.done():
+            turns += 1
+            if turns == 8:
+                released.set()
+            await asyncio.sleep(0)
+        return turns, awaiting.result()
+
+    turns, matches = asyncio.run(main())
+    assert turns > 8, "the awaiting coroutine never blocked the loop"
+    assert keys_to_integers(matches.keys)[0, 0] == 0
 
 
 def test_polling_alone_finishes_a_deferred_call(executor, seed: int):
@@ -873,6 +911,21 @@ def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed
     np.testing.assert_allclose(reported, expected, atol=atol, rtol=rtol)
 
 
+@pytest.mark.parametrize(
+    ("quantization", "top"), [(Scalar.I8, 127), (Scalar.U8, 255), (Scalar.I4X2, 7), (Scalar.U4X2, 15)]
+)
+def test_integer_rows_keep_their_direction_at_any_magnitude(quantization: Scalar, top: int):
+    """An angular integer index spends the type's whole range on each row's direction, even for rows
+    so small that the top over their largest magnitude overflows a float; unsigned types clip negatives."""
+    index = init_ram_or_skip(dimensions=16, metric=DenseMetric.ANGULAR, quantization=quantization)
+    index.reserve(2)
+    row = np.sin(np.arange(1, 17, dtype=np.float32))[np.newaxis]
+    index.insert([0, 1], np.concatenate([row, row * np.float32(1e-38)]))
+    stored = [np.asarray(index.get(key, Arena(), outputs_dtype=Scalar.F32)) for key in (0, 1)]
+    assert np.abs(stored[0]).max() == top
+    np.testing.assert_array_equal(stored[0], stored[1])
+
+
 def test_expansion_rides_the_call(executor, seed: int):
     """The breadth of the candidates is a per-call setting, so one immutable index serves a whole sweep."""
     index, vectors = build_index(512, 64, executor, seed=seed)
@@ -1140,7 +1193,7 @@ def test_walks_close_before_they_are_collected(executor, seed: int):
     arena = Arena()
     with index.cursor() as cursor:
         assert len(cursor.next(4, arena)) == 4
-    with pytest.raises(InvalidArgumentError):
+    with pytest.raises(UninitializedError):
         cursor.next(4, arena)
     try:
         stream = index.search_stream(vectors[0])
@@ -1148,7 +1201,7 @@ def test_walks_close_before_they_are_collected(executor, seed: int):
         return
     with stream:
         assert int(stream.next(1, arena)[0][0].key) == 0
-    with pytest.raises(InvalidArgumentError):
+    with pytest.raises(UninitializedError):
         stream.next(1, arena)
 
 
@@ -1371,7 +1424,7 @@ def test_refine_plan_resumes_and_finishes(executor, seed: int):
     index.on(executor).refine(plan=plan)
     assert plan.phase is Phase.DONE
     assert index.on(executor).refine_plan_finish(plan).reachability.audited == 64
-    with pytest.raises(InvalidArgumentError):
+    with pytest.raises(UninitializedError):
         index.on(executor).refine_plan_finish(plan)
 
 

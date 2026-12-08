@@ -3,7 +3,6 @@ package cloud.unum.usearch;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,7 +18,6 @@ import java.util.Arrays;
 import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -720,42 +718,29 @@ public class DenseIndexTest {
             assertEquals(2, index.on(POOL).refinePlanFinish(plan).reachability().audited());
             // The finish freed the plan, so a second one names none.
             assertEquals(
-                    Status.INVALID_ARGUMENT,
+                    Status.UNINITIALIZED,
                     assertThrows(USearchException.class, () -> index.on(POOL).refinePlanFinish(plan))
                             .status());
         }
     }
 
-    /** A call references its index, so closing the index from inside its own call is refused, not a use-after-free. */
     @Test
-    public void aCallReferencesItsIndex() {
-        DenseIndex index = empty(new DenseOptions().dimensions(2).metric(DenseMetric.INNER));
-        index.reserve(1);
-        index.insert(new Key[] {Key.of(0)}, RowsView.of(new float[] {1, 0}, 2));
-        AtomicReference<RuntimeException> refused = new AtomicReference<>();
-        ValueLookup closing = new ValueLookup(bf16RowsOf(2, 5, 5), key -> {
-            try {
-                index.close();
-            } catch (IllegalStateException referenced) {
-                refused.set(referenced);
-            }
-            return 0;
-        });
-        try (Arena arena = new Arena()) {
-            index.attend(RowsView.of(new float[] {1, 0}, 2), closing, arena);
-        }
-        assertInstanceOf(IllegalStateException.class, refused.get());
-        assertEquals(1, index.describe().size());
-        index.close();
-    }
-
-    @Test
-    public void aClosedHandleRefusesEveryVerb() {
+    public void aClosedIndexRefusesEveryVerbAndItsCursors() {
         DenseIndex index = populated();
-        index.close();
-        index.close();
-        assertThrows(IllegalStateException.class, index::describe);
-        assertThrows(IllegalStateException.class, () -> index.on(POOL).reserve(1));
+        try (DenseCursor cursor = index.cursor();
+                Arena arena = new Arena()) {
+            index.close();
+            index.close();
+            assertEquals(
+                    Status.UNINITIALIZED,
+                    assertThrows(USearchException.class, index::describe).status());
+            assertEquals(
+                    Status.UNINITIALIZED,
+                    assertThrows(USearchException.class, () -> index.on(POOL).reserve(1)).status());
+            assertEquals(
+                    Status.UNINITIALIZED,
+                    assertThrows(USearchException.class, () -> cursor.next(1, arena)).status());
+        }
     }
 
     @Test
@@ -1028,15 +1013,6 @@ public class DenseIndexTest {
         try (DenseIndex index = populated()) {
             assertThrows(IllegalStateException.class, () -> index.on(pool).describe());
         }
-    }
-
-    @Test
-    public void anExecutorRefusesToCloseUnderItsArena() {
-        Executor pool = Executor.forRam(new int[0], null, 0);
-        Arena arena = new Arena(pool);
-        assertEquals(Status.CONTENDED, assertThrows(USearchException.class, pool::close).status());
-        arena.close();
-        pool.close();
     }
 
     @Test

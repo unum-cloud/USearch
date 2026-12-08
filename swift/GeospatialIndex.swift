@@ -321,6 +321,8 @@ public final class GeospatialRefinePlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_geospatial_refine_plan_t?, phase: PhaseProgress)>
+    /// The index the plan refines, held from its first call until its finish.
+    var index: GeospatialIndex?
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -338,6 +340,10 @@ public final class GeospatialReshardPlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_geospatial_reshard_plan_t?, phase: PhaseProgress)>
+    /// The indexes the plan moves entries out of, held from its first call until its finish.
+    var sources: [GeospatialIndex] = []
+    /// The indexes the plan moves entries into, held from its first call until its finish.
+    var targets: [GeospatialIndex] = []
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -361,16 +367,21 @@ public final class GeospatialReshardPlan: @unchecked Sendable {
 public final class GeospatialIndex: @unchecked Sendable {
     /// The native handle, released by `deinit`.
     let raw: usearch_geospatial_index_t
-    /// The storage of the terrain heights the handle views, held for its lifetime.
-    private let terrainOwner: AnyObject?
+    /// The terrain heights the handle views, whose storage it holds for its lifetime.
+    private let terrain: RowsView?
 
-    private init(raw: usearch_geospatial_index_t, terrainOwner: AnyObject?) {
+    private init(raw: usearch_geospatial_index_t, terrain: RowsView?) {
         self.raw = raw
-        self.terrainOwner = terrainOwner
+        self.terrain = terrain
     }
 
     /// Frees the index once every deferred call naming it is final.
     deinit { usearch_geospatial_free(raw) }
+
+    /// Waits out the calls running on the index, then releases its memory and files at once, so
+    /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
+    /// closing again does nothing, and `deinit` frees the small handle left.
+    public func close() { usearch_geospatial_close(raw) }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
@@ -663,7 +674,7 @@ public final class GeospatialIndex: @unchecked Sendable {
         _ terrain: GeospatialTerrain?
     ) throws(USearchError) -> GeospatialIndex {
         try callState.wait()
-        return GeospatialIndex(raw: try created(index), terrainOwner: terrain?.heights?.owner)
+        return GeospatialIndex(raw: try created(index), terrain: terrain?.heights)
     }
 
     /// The same verbs, blocking on `executor`. Binding-only: names the executor every call passes.
@@ -1167,7 +1178,7 @@ struct GeospatialCall {
         guard keys.count == observations.count else {
             throw USearchError(status: .shapeMismatch, message: "the key count does not match the observation count")
         }
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(keys) { (keys) throws(USearchError) in
             try callState.pass(observations) { (passedObservations) throws(USearchError) in
@@ -1190,8 +1201,9 @@ struct GeospatialCall {
     }
 
     func refine(config: GeospatialRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil { plan.index = index }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_geospatial_refine_t(
             index: index.raw,
@@ -1221,6 +1233,7 @@ struct GeospatialCall {
         )
         usearch_geospatial_refine_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.index = nil
         return try callState.submitted(report)
     }
 
@@ -1245,7 +1258,7 @@ struct GeospatialCall {
         arena: Arena,
         config: DenseSearchConfig
     ) throws(USearchError) -> Submission<Matches> {
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
         try callState.pass(queries) { (passedQueries) throws(USearchError) in
             var arguments = usearch_geospatial_search_t(
@@ -1278,7 +1291,7 @@ struct GeospatialCall {
         arena: Arena,
         config: GeospatialWithinConfig
     ) throws(USearchError) -> Submission<DenseProducts> {
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: queries.count))
         try callState.pass(queries) { (passedQueries) throws(USearchError) in
             var arguments = usearch_geospatial_within_t(
@@ -1308,9 +1321,14 @@ struct GeospatialCall {
         targets: [GeospatialIndex],
         config: GeospatialReshardConfig
     ) throws(USearchError) -> Submission<DenseRefineReport> {
-        for handle in sources + targets { callState.anchor(handle) }
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.sources = sources
+        callState.targets = targets
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.sources = sources
+            plan.targets = targets
+        }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_geospatial_reshard_t(
             sources_count: sources.count,
@@ -1333,6 +1351,8 @@ struct GeospatialCall {
     }
 
     func finish(_ plan: GeospatialReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+        callState.sources = plan.sources
+        callState.targets = plan.targets
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_geospatial_reshard_plan_finish_t(
             executor: executor?.raw,
@@ -1343,6 +1363,8 @@ struct GeospatialCall {
         )
         usearch_geospatial_reshard_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.sources = []
+        plan.targets = []
         return try callState.submitted(report)
     }
 
@@ -1352,7 +1374,7 @@ struct GeospatialCall {
         guard config.shownCoordinates.count == 3 * config.shown.count else {
             throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(config.shown) { (shown) throws(USearchError) in

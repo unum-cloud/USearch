@@ -277,7 +277,7 @@ struct Symbols:
 
     var arena_init: ArenaInit
     """`usearch_arena_init`."""
-    var arena_free: StatusRelease
+    var arena_free: Release
     """`usearch_arena_free`."""
     var arena_export_open: StatusRelease
     """`usearch_arena_export_open`."""
@@ -295,7 +295,7 @@ struct Symbols:
     """`usearch_executor_for_vram`."""
     var executor_drain: ExecutorDrain
     """`usearch_executor_drain`."""
-    var executor_free: StatusRelease
+    var executor_free: Release
     """`usearch_executor_free`."""
 
     var dense_init_ram: DenseInitRam
@@ -603,7 +603,7 @@ struct Symbols:
         self.dense_metric_from_name = _resolve[FromName](handle, "usearch_dense_metric_from_name")
 
         self.arena_init = _resolve[ArenaInit](handle, "usearch_arena_init")
-        self.arena_free = _resolve[StatusRelease](handle, "usearch_arena_free")
+        self.arena_free = _resolve[Release](handle, "usearch_arena_free")
         self.arena_export_open = _resolve[StatusRelease](handle, "usearch_arena_export_open")
         self.arena_export_close = _resolve[Release](handle, "usearch_arena_export_close")
         self.arena_generation = _resolve[ArenaGeneration](handle, "usearch_arena_generation")
@@ -612,7 +612,7 @@ struct Symbols:
         self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "usearch_executor_for_nvme")
         self.executor_for_vram = _resolve[ExecutorForVram](handle, "usearch_executor_for_vram")
         self.executor_drain = _resolve[ExecutorDrain](handle, "usearch_executor_drain")
-        self.executor_free = _resolve[StatusRelease](handle, "usearch_executor_free")
+        self.executor_free = _resolve[Release](handle, "usearch_executor_free")
 
         self.dense_init_ram = _resolve[DenseInitRam](handle, "usearch_dense_init_ram")
         self.dense_init_vram = _resolve[DenseInitVram](handle, "usearch_dense_init_vram")

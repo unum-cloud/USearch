@@ -44,7 +44,7 @@ index = DenseIndex.init_ram(
     connectivity=16,  # Connections per node; 0 derives it from the geometry
 )
 
-vectors = np.random.rand(10_000, 256).astype(np.float32)
+vectors = np.random.randn(10_000, 256).astype(np.float32)
 index.reserve(len(vectors))  # Optional capacity hint; inserts grow on demand
 index.insert(np.arange(len(vectors)), vectors)  # On the calling thread
 
@@ -96,7 +96,7 @@ pool.drain(usearch.Mood.SPINNING)  # Waits, then keeps idle workers hot
 `memory_domains` are the NUMA nodes the threads stay local to, and `for_nvme` opens one submission ring per worker.
 One call holds an executor at a time and nothing queues, so a second call raises `ContendedError`.
 A deferred call on a pool of several threads runs on its thread 0, so polling `status` alone finishes it, and its callbacks run on the pool's threads under the GIL.
-Used as a context manager, an executor closes on exit: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed only once the last arena, result and receiver holding it is gone, so results stay readable after the `with` block ends.
+`close()` or the end of a `with` block closes an executor: receivers naming it refuse calls afterwards with `UninitializedError`, while its threads or streams are freed only once the last arena, result and receiver holding it is gone, so results stay readable.
 
 ### Concurrency
 
@@ -114,6 +114,8 @@ a result of an earlier call raises `ValueError` once read, and while a view of o
 An arena serves one call at a time, so each deferred call needs its own, and it holds its executor, whose threads live as long as the arena does.
 A VRAM arena holds device memory and serves only its executor's calls, its views exporting `__cuda_array_interface__`, while every view exports `__dlpack__`, so `torch.from_dlpack(vectors)` takes it in place.
 `arena.describe()` names the residency, the device, its vendor and vendor ordinal, and `host_access`: where it reads `HostAccess.REFUSED`, the buffer protocol raises `BufferError` and the accessors that read on the host, such as `matches[0]`, raise `DeviceError`.
+Sequence and shape search stage their matches on the host and accept `Arena()` even on a GPU executor, keeping host consumers from paying for a final upload.
+Dense GPU search writes to the device and takes `Arena(executor)` on its GPU executor.
 
 ```python
 fetched = usearch.Arena()  # One arena, rewound by every `get`
@@ -142,7 +144,7 @@ No NumPy dtype holds a 128-bit integer, so batch keys travel as big-endian sixte
 
 ## Errors
 
-Every failure raises a subclass of `usearch.Error`, a `RuntimeError` holding the C status as its `status` attribute, a `usearch.Status` member:
+Every failure raises a subclass of `usearch.Error`, a `RuntimeError` built as `Error(status, message)`, reading the `usearch.Status` member as `status` and the detail as `message`, and printing as `"SHAPE_MISMATCH: detail"`:
 
 ```python
 try:
@@ -173,6 +175,7 @@ except usearch.Error as error:
 - `INVALID_ARGUMENT` → `InvalidArgumentError`, a `ValueError`
 
 Arguments the binding refuses raise at the call, while the engine's refusals of a deferred call raise at `await` or `wait()`, as many times as they are asked.
+Enum options take their members, and the binding converts any `int` without checking it, so a value no member holds raises the engine's `InvalidArgumentError`.
 
 ## Residency
 
@@ -190,6 +193,9 @@ Shards are never replicated, so eight devices host eight slices of one graph, an
 An NVMe path is a filesystem path for a kernel engine, a transport identifier for a userspace one, or a FUSE mount over object storage.
 An NVMe view refuses every mutating verb, and `key_table_limit` budgets the bytes of its key table, held in RAM on its executor's memory domain; without one, `count`, `get`, `sample`, `maxsim` and hinted searches raise `UnsupportedError`.
 `load_nvme` opens a manifest writable instead, so `refine` rewrites its parts one at a time, while a lone monolith raises `UnsupportedError`.
+`close()`, or the end of a `with` block, waits out the calls in flight, then releases the index's memory and files at once.
+Later calls on it, and on cursors, plans and streams made from it, raise `UninitializedError`.
+Closing twice does nothing.
 
 ## Serialization
 

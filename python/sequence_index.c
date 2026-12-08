@@ -29,28 +29,28 @@ typedef struct SequenceIndexDescription {
     usearch_sequence_index_description_t description;
 } SequenceIndexDescription;
 
-/** A refine or a reshard in flight, continued by every call naming it until its finish verb. */
-typedef struct SequencePlan {
-    PyObject ob_base;
+/** A refine in flight, continued by every call naming it until its finish verb. */
+typedef struct SequenceRefinePlan {
+    usearch_py_plan_t head;
 
     /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
-    union {
-        usearch_sequence_refine_plan_t refine;
-        usearch_sequence_reshard_plan_t reshard;
-    } handle;
+    usearch_sequence_refine_plan_t handle;
 
-    /** Where the last call naming the plan stopped. */
-    usearch_phase_progress_t progress;
-} SequencePlan;
+    /** The index the plan was opened on, held until its finish. */
+    SequenceIndex* index;
+} SequenceRefinePlan;
 
-/** The holds every sequence call keeps in the same slots. */
-enum {
-    progress_slot_k = 0,
-    stats_slot_k = 1,
-    callback_slot_k = 2,
-    sources_slot_k = 3,
-    targets_slot_k = 4,
-};
+/** A reshard in flight, continued by every call naming it until its finish verb. */
+typedef struct SequenceReshardPlan {
+    usearch_py_plan_t head;
+
+    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    usearch_sequence_reshard_plan_t handle;
+
+    /** The sources and targets the plan was opened over, index tuples kept until its finish. */
+    PyObject* sources;
+    PyObject* targets;
+} SequenceReshardPlan;
 
 /**
  *  @brief Reads what @p self names and its live handle, refusing a receiver over another modality.
@@ -70,20 +70,20 @@ static int receiver_from_object(PyObject* self, usearch_py_receiver_t* receiver,
 /** Holds the progress handler and the telemetry a walking verb overwrites in @p call; returns 0 or
  *  -1 with an exception set. */
 static int walk_parse(usearch_py_call_t* call, PyObject* progress_object, PyObject* stats_object) {
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0) return -1;
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0) return -1;
     if (!stats_object || stats_object == Py_None) return 0;
     if (!Py_IS_TYPE(stats_object, &DenseTraversalStatsType)) {
         PyErr_Format(PyExc_TypeError, "the 'stats' option must be a DenseTraversalStats or None, got %S",
                      Py_TYPE(stats_object));
         return -1;
     }
-    call->holds[stats_slot_k] = Py_NewRef(stats_object);
+    call->holds.stats = Py_NewRef(stats_object);
     return 0;
 }
 
 /** The telemetry the library overwrites for @p call, NULL when the caller passed none. */
 static usearch_traversal_stats_t* walk_stats(usearch_py_call_t const* call) {
-    PyObject* const stats = call->holds[stats_slot_k];
+    PyObject* const stats = call->holds.stats;
     return stats ? &((DenseTraversalStats*)stats)->stats : NULL;
 }
 
@@ -95,7 +95,7 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
         PyErr_Format(PyExc_TypeError, "the 'plan' option must be a %s or None, got %S", type->tp_name, Py_TYPE(plan));
         return -1;
     }
-    call->holds[callback_slot_k] = Py_NewRef(plan);
+    call->holds.plan = Py_NewRef(plan);
     return 0;
 }
 
@@ -471,6 +471,28 @@ static void SequenceIndex_dealloc(SequenceIndex* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
+static char const doc_SequenceIndex_close[] =                                                    //
+    "close() -> None\n"                                                                          //
+    "\n"                                                                                         //
+    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n" //
+    "calls on it, and on the cursors and plans made from it, raise `UninitializedError`.\n"      //
+    "Closing twice is safe, it never raises, and leaving a `with` block closes it.";
+
+static PyObject* SequenceIndex_close(PyObject* self, PyObject* unused) {
+    usearch_sequence_index_t const handle = ((SequenceIndex*)self)->handle;
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_sequence_close(handle);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
+}
+
+static PyObject* SequenceIndex_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* SequenceIndex_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return SequenceIndex_close(self, NULL);
+}
+
 static char const doc_SequenceIndex_on[] =                                                     //
     "on(executor) -> On[SequenceIndex]\n"                                                      //
     "\n"                                                                                       //
@@ -826,7 +848,7 @@ static PyObject* SequenceIndex_insert(PyObject* self, PyObject* const* args, Py_
         .keys = {call->keys[0].keys, sizeof(usearch_key_t)},
         .sequences = sequences,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -894,7 +916,11 @@ static PyObject* SequenceIndex_refine(PyObject* self, PyObject* const* args, Py_
         plan_parse(call, plan_object, &SequenceRefinePlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    SequencePlan* const plan = (SequencePlan*)call->holds[callback_slot_k];
+    SequenceRefinePlan* const plan = (SequenceRefinePlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        Py_XSETREF(plan->index, (SequenceIndex*)Py_NewRef(receiver.index));
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_sequence_refine_t* const refine = (usearch_sequence_refine_t*)call->arguments;
     *refine = (usearch_sequence_refine_t) {
         .index = handle,
@@ -903,10 +929,10 @@ static PyObject* SequenceIndex_refine(PyObject* self, PyObject* const* args, Py_
         .completion = receiver.completion,
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.refine : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_refine(refine);
@@ -979,7 +1005,7 @@ static PyObject* SequenceIndex_search(PyObject* self, PyObject* const* args, Py_
     usearch_tape_view_t queries;
     Matches* matches = NULL;
     if (sequences_from_object(queries_object, &call->blocks[0], &count, &queries) != 0 ||
-        usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+        usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &MatchesType)))
         return usearch_py_call_discard(&receiver, call);
@@ -998,8 +1024,8 @@ static PyObject* SequenceIndex_search(PyObject* self, PyObject* const* args, Py_
         .wanted = wanted,
         .expansion_factor = expansion_factor,
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1238,15 +1264,22 @@ static PyObject* SequenceIndex_reshard(PyObject* self, PyObject* const* args, Py
     size_t sources_count = 0, targets_count = 0;
     RefineReport* const report_call = usearch_py_call_result(call, &RefineReportType);
     if (!report_call ||
-        indexes_from_object(sources_object, "sources", &call->holds[sources_slot_k], &call->blocks[0],
-                            &sources_count) != 0 ||
-        indexes_from_object(targets_object, "targets", &call->holds[targets_slot_k], &call->blocks[1],
-                            &targets_count) != 0 ||
+        indexes_from_object(sources_object, "sources", &call->holds.sources, &call->blocks[0], &sources_count) != 0 ||
+        indexes_from_object(targets_object, "targets", &call->holds.targets, &call->blocks[1], &targets_count) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         plan_parse(call, plan_object, &SequenceReshardPlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    SequencePlan* const plan = (SequencePlan*)call->holds[callback_slot_k];
+    SequenceReshardPlan* const plan = (SequenceReshardPlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        // Tuples of their own, so a caller's list changing later moves nothing the plan holds
+        PyObject* const sources = PySequence_Tuple(call->holds.sources);
+        PyObject* const targets = sources ? PySequence_Tuple(call->holds.targets) : NULL;
+        if (!targets) return Py_XDECREF(sources), usearch_py_call_discard(&receiver, call);
+        Py_XSETREF(plan->sources, sources);
+        Py_XSETREF(plan->targets, targets);
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_sequence_reshard_t* const reshard = (usearch_sequence_reshard_t*)call->arguments;
     *reshard = (usearch_sequence_reshard_t) {
         .sources_count = sources_count,
@@ -1259,10 +1292,10 @@ static PyObject* SequenceIndex_reshard(PyObject* self, PyObject* const* args, Py
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
         .seed = seed,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.reshard : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_reshard(reshard);
@@ -1318,18 +1351,56 @@ static PyObject* SequencePlan_tp_new(PyTypeObject* type, PyObject* args, PyObjec
     return type->tp_alloc(type, 0);
 }
 
-static PyObject* SequencePlan_get_phase(SequencePlan* self, void* closure) {
+/** Finishes a refine plan dropped unfinished on the executor it was opened with, so the index it
+ *  holds takes writes again, then lets go of both. */
+static void SequenceRefinePlan_dealloc(SequenceRefinePlan* self) {
+    if (self->handle && self->index && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_sequence_refine_plan_finish_t finish = {.index = self->index->handle,
+                                                        .executor = self->head.executor->owned,
+                                                        .outcome = &outcome,
+                                                        .completion = usearch_completion_blocking_k,
+                                                        .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_sequence_refine_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->index);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+/** Finishes a reshard plan dropped unfinished on the executor it was opened with, so the indexes
+ *  it holds take writes again, then lets go of them. */
+static void SequenceReshardPlan_dealloc(SequenceReshardPlan* self) {
+    if (self->handle && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_sequence_reshard_plan_finish_t finish = {.executor = self->head.executor->owned,
+                                                         .outcome = &outcome,
+                                                         .completion = usearch_completion_blocking_k,
+                                                         .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_sequence_reshard_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->sources);
+    Py_XDECREF(self->targets);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyObject* SequencePlan_get_phase(usearch_py_plan_t* self, void* closure) {
     return usearch_py_enum_to_object(&usearch_py_phase, (int)self->progress.phase);
 }
 
 static PyGetSetDef SequencePlan_getset[] = {
     {"phase", (getter)SequencePlan_get_phase, NULL, "Where the last call naming the plan stopped, as a `Phase`.", NULL},
     {"ordinal", usearch_py_size_getter, NULL, "That phase's position among the ones the plan runs.",
-     (void*)offsetof(SequencePlan, progress.ordinal)},
+     (void*)offsetof(usearch_py_plan_t, progress.ordinal)},
     {"completed", usearch_py_size_getter, NULL, "Units of that phase done, entries or islands.",
-     (void*)offsetof(SequencePlan, progress.completed)},
+     (void*)offsetof(usearch_py_plan_t, progress.completed)},
     {"total", usearch_py_size_getter, NULL, "Units of that phase in all.",
-     (void*)offsetof(SequencePlan, progress.total)},
+     (void*)offsetof(usearch_py_plan_t, progress.total)},
     {NULL, NULL, NULL, NULL, NULL},
 };
 
@@ -1337,9 +1408,10 @@ PyTypeObject SequenceRefinePlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.SequenceRefinePlan",
     .tp_doc = doc_SequenceRefinePlan,
-    .tp_basicsize = sizeof(SequencePlan),
+    .tp_basicsize = sizeof(SequenceRefinePlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = SequencePlan_tp_new,
+    .tp_dealloc = (destructor)SequenceRefinePlan_dealloc,
     .tp_getset = SequencePlan_getset,
 };
 
@@ -1347,9 +1419,10 @@ PyTypeObject SequenceReshardPlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.SequenceReshardPlan",
     .tp_doc = doc_SequenceReshardPlan,
-    .tp_basicsize = sizeof(SequencePlan),
+    .tp_basicsize = sizeof(SequenceReshardPlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = SequencePlan_tp_new,
+    .tp_dealloc = (destructor)SequenceReshardPlan_dealloc,
     .tp_getset = SequencePlan_getset,
 };
 
@@ -1402,15 +1475,17 @@ static PyObject* SequenceIndex_refine_plan_finish(PyObject* self, PyObject* plan
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &SequenceRefinePlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    SequencePlan* const plan = (SequencePlan*)plan_object;
+    SequenceRefinePlan* const plan = (SequenceRefinePlan*)plan_object;
     usearch_sequence_refine_plan_finish_t* const finish = (usearch_sequence_refine_plan_finish_t*)call->arguments;
     *finish = (usearch_sequence_refine_plan_finish_t) {.index = handle,
                                                        .executor = receiver.executor,
                                                        .outcome = &call->outcome,
                                                        .completion = receiver.completion,
-                                                       .plan = plan->handle.refine,
+                                                       .plan = plan->handle,
                                                        .report = &report_call->report};
-    plan->handle.refine = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->index);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_refine_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1425,14 +1500,17 @@ static PyObject* SequenceIndex_reshard_plan_finish(PyObject* self, PyObject* pla
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &SequenceReshardPlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    SequencePlan* const plan = (SequencePlan*)plan_object;
+    SequenceReshardPlan* const plan = (SequenceReshardPlan*)plan_object;
     usearch_sequence_reshard_plan_finish_t* const finish = (usearch_sequence_reshard_plan_finish_t*)call->arguments;
     *finish = (usearch_sequence_reshard_plan_finish_t) {.executor = receiver.executor,
                                                         .outcome = &call->outcome,
                                                         .completion = receiver.completion,
-                                                        .plan = plan->handle.reshard,
+                                                        .plan = plan->handle,
                                                         .report = &report_call->report};
-    plan->handle.reshard = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->sources);
+    Py_CLEAR(plan->targets);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_reshard_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1476,8 +1554,8 @@ static PyObject* SequenceIndex_save(PyObject* self, PyObject* const* args, Py_ss
         return NULL;
 
     usearch_bytes_view_t path;
-    if (usearch_py_path_from_object(path_object, &path, &call->holds[callback_slot_k]) != 0 ||
-        usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0)
+    if (usearch_py_path_from_object(path_object, &path, &call->holds.path) != 0 ||
+        usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0)
         return usearch_py_call_discard(&receiver, call);
     usearch_sequence_save_t* const save = (usearch_sequence_save_t*)call->arguments;
     *save = (usearch_sequence_save_t) {
@@ -1486,7 +1564,7 @@ static PyObject* SequenceIndex_save(PyObject* self, PyObject* const* args, Py_ss
         .outcome = &call->outcome,
         .completion = receiver.completion,
         .path = path,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_save(save);
@@ -1541,7 +1619,7 @@ static PyObject* SequenceIndex_save_buffer(PyObject* self, PyObject* const* args
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0 ||
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0 ||
         usearch_py_call_hold_arena(&receiver, call, arena_object) != 0)
         return usearch_py_call_discard(&receiver, call);
     save_buffer_call_t* const save = (save_buffer_call_t*)call->arguments;
@@ -1553,7 +1631,7 @@ static PyObject* SequenceIndex_save_buffer(PyObject* self, PyObject* const* args
         .completion = receiver.completion,
         .monolith = &save->monolith,
         .arena = usearch_py_arena_handle(call->arena),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_save_buffer(&save->arguments);
@@ -2179,7 +2257,7 @@ static PyObject* SequenceIndex_sample(PyObject* self, PyObject* const* args, Py_
         .wanted = wanted,
         .seed = seed,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2243,7 +2321,7 @@ static char const doc_SequenceCursor_next[] =                                   
     "    come from `get`.\n"                                                                     //
     "\n"                                                                                         //
     "Raises:\n"                                                                                  //
-    "  InvalidArgumentError: When the cursor was closed.";
+    "  UninitializedError: When the cursor was closed.";
 
 static PyObject* SequenceCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
                                      PyObject* args_names_tuple) {
@@ -2382,7 +2460,7 @@ static PyObject* SequenceIndex_cursor(PyObject* self, PyObject* const* args, Py_
     atomic_init(&cursor->handle, cursor_handle);
     cursor->index = Py_NewRef(receiver.index);
     if (!receiver.executor) return (PyObject*)cursor;
-    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, (PyObject*)((On*)self)->executor);
     Py_DECREF(cursor);
     return on;
 }
@@ -2414,6 +2492,9 @@ static PyMethodDef SequenceIndex_methods[] = {
      doc_SequenceIndex_metadata_read_buffer},
     {"on", (PyCFunction)SequenceIndex_on, METH_O, doc_SequenceIndex_on},
     {"deferred", (PyCFunction)SequenceIndex_deferred, METH_O, doc_SequenceIndex_deferred},
+    {"close", (PyCFunction)SequenceIndex_close, METH_NOARGS, doc_SequenceIndex_close},
+    {"__enter__", (PyCFunction)SequenceIndex_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)SequenceIndex_exit, METH_FASTCALL, NULL},
     {"cursor", (PyCFunction)SequenceIndex_cursor, usearch_py_method_flags_k, doc_SequenceIndex_cursor},
     {"describe", (PyCFunction)SequenceIndex_describe, METH_NOARGS, doc_SequenceIndex_describe},
     {"reserve", (PyCFunction)SequenceIndex_reserve, usearch_py_method_flags_k, doc_SequenceIndex_reserve},

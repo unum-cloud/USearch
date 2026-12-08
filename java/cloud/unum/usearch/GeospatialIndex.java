@@ -303,7 +303,7 @@ public final class GeospatialIndex implements AutoCloseable {
             if (terrain.path != null) {
                 call.path(at + TERRAIN_PATH, terrain.path);
             }
-            call.pass(terrain);
+            call.terrain = terrain;
         }
     }
 
@@ -470,7 +470,7 @@ public final class GeospatialIndex implements AutoCloseable {
 
         private long expansionFactor;
         private long memoryLimit;
-        private @Nullable PlanCell plan;
+        private @Nullable PlanCell<GeospatialIndex> plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -507,8 +507,8 @@ public final class GeospatialIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds rounds() {
-            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds<GeospatialIndex> rounds() {
+            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -522,7 +522,7 @@ public final class GeospatialIndex implements AutoCloseable {
         private long expansionFactor;
         private long memoryLimit;
         private long seed;
-        private @Nullable PlanCell plan;
+        private @Nullable PlanCell<GeospatialIndex> plan;
         private @Nullable Progress progress;
         private @Nullable DenseTraversalStats stats;
 
@@ -565,8 +565,8 @@ public final class GeospatialIndex implements AutoCloseable {
             return this;
         }
 
-        Rounds rounds() {
-            return new Rounds(expansionFactor, memoryLimit, plan, progress, stats);
+        Rounds<GeospatialIndex> rounds() {
+            return new Rounds<>(expansionFactor, memoryLimit, plan, progress, stats);
         }
     }
 
@@ -578,7 +578,7 @@ public final class GeospatialIndex implements AutoCloseable {
      */
     public static final class GeospatialRefinePlan {
 
-        final PlanCell cell = new PlanCell();
+        final PlanCell<GeospatialIndex> cell = new PlanCell<>();
 
         /** A plan no call has opened yet. */
         public GeospatialRefinePlan() {}
@@ -596,7 +596,7 @@ public final class GeospatialIndex implements AutoCloseable {
      */
     public static final class GeospatialReshardPlan {
 
-        final PlanCell cell = new PlanCell();
+        final PlanCell<GeospatialIndex> cell = new PlanCell<>();
 
         /** A plan no call has opened yet. */
         public GeospatialReshardPlan() {}
@@ -619,7 +619,7 @@ public final class GeospatialIndex implements AutoCloseable {
         private final GeospatialIndex index;
 
         GeospatialCursor(MemorySegment opened, GeospatialIndex index) {
-            this.handle = new Handle(opened, FAMILY.cursorFree());
+            this.handle = new Handle(opened, FAMILY.cursorFree(), index.handle);
             this.index = index;
         }
 
@@ -664,10 +664,14 @@ public final class GeospatialIndex implements AutoCloseable {
             }
         }
 
-        /** Releases the cursor; idempotent. Calls {@code usearch_geospatial_cursor_free}. */
+        /**
+         * Marks the cursor closed, so every later pull on it raises {@link IllegalStateException}; it
+         * never waits and closing again does nothing. The cleaner calls {@code usearch_geospatial_cursor_free} once
+         * nothing reaches it, every deferred call naming it final.
+         */
         @Override
         public void close() {
-            handle.close();
+            handle.retire();
         }
     }
 
@@ -728,12 +732,12 @@ public final class GeospatialIndex implements AutoCloseable {
 
         /** Runs {@link GeospatialIndex#refine()} on this receiver's executor. */
         public RefineReport refine() {
-            return block(BasicCalls.refining(FAMILY, new GeospatialRefineConfig().rounds()));
+            return block(BasicCalls.refining(FAMILY, new GeospatialRefineConfig().rounds(), index));
         }
 
         /** Runs {@link GeospatialIndex#refine(GeospatialRefineConfig)} on this receiver's executor. */
         public RefineReport refine(GeospatialRefineConfig config) {
-            return block(BasicCalls.refining(FAMILY, config.rounds()));
+            return block(BasicCalls.refining(FAMILY, config.rounds(), index));
         }
 
         /** Runs {@link GeospatialIndex#refinePlanFinish} on this receiver's executor. */
@@ -856,7 +860,7 @@ public final class GeospatialIndex implements AutoCloseable {
 
         /** Submits {@link GeospatialIndex#refine(GeospatialRefineConfig)}. Calls {@code usearch_geospatial_refine}. */
         public Deferred<RefineReport> refine(GeospatialRefineConfig config) {
-            return submit(BasicCalls.refining(FAMILY, config.rounds()));
+            return submit(BasicCalls.refining(FAMILY, config.rounds(), index));
         }
 
         /** Submits {@link GeospatialIndex#refinePlanFinish}. Calls {@code usearch_geospatial_refine_plan_finish}. */
@@ -920,7 +924,7 @@ public final class GeospatialIndex implements AutoCloseable {
 
     /** Adopts a created handle, keeping the terrain it views reachable until the handle is freed. */
     private GeospatialIndex(MemorySegment created, @Nullable GeospatialTerrain terrain) {
-        handle = new Handle(created, FAMILY.free(), terrain);
+        handle = new Handle(created, FAMILY.free(), null, terrain == null ? null : terrain.heights);
     }
 
     /** The receiver whose verbs block on {@code executor}. Binding-only. */
@@ -1008,7 +1012,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * @throws USearchException the statuses {@link #refine(GeospatialRefineConfig)} names.
      */
     public RefineReport refine() {
-        return block(BasicCalls.refining(FAMILY, new GeospatialRefineConfig().rounds()));
+        return block(BasicCalls.refining(FAMILY, new GeospatialRefineConfig().rounds(), this));
     }
 
     /**
@@ -1018,7 +1022,7 @@ public final class GeospatialIndex implements AutoCloseable {
      * @throws USearchException READ_ONLY on a view, and INVALID_ARGUMENT on a plan without an executor.
      */
     public RefineReport refine(GeospatialRefineConfig config) {
-        return block(BasicCalls.refining(FAMILY, config.rounds()));
+        return block(BasicCalls.refining(FAMILY, config.rounds(), this));
     }
 
     /**
@@ -1317,14 +1321,15 @@ public final class GeospatialIndex implements AutoCloseable {
     }
 
     /**
-     * Releases the index, after every deferred call naming it is final. It is idempotent. Calls
-     * {@code usearch_geospatial_free}.
-     *
-     * @throws IllegalStateException while another thread's blocking call still runs on it.
+     * Waits out the calls running on the index, then releases its memory and files at once, so
+     * every later call on it and on its cursors, plans and streams fails with
+     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
+     * small handle left once the index and every cursor made from it are unreachable. Calls
+     * {@code usearch_geospatial_close}.
      */
     @Override
     public void close() {
-        handle.close();
+        Library.release(FAMILY.close(), handle.address());
     }
 
     /** Renders the index as the handle it wraps. */
@@ -1444,7 +1449,7 @@ public final class GeospatialIndex implements AutoCloseable {
         for (int order = 0; order != targets.length; ++order) {
             into[order] = targets[order].handle;
         }
-        return BasicCalls.resharding(FAMILY, from, into, config.seed, config.rounds());
+        return BasicCalls.resharding(FAMILY, from, into, sources, targets, config.seed, config.rounds());
     }
 
     /** Fills the placement, bound, terrain and handler every load shares, answering the call for its source. */

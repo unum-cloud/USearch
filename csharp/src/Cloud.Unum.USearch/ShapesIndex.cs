@@ -600,9 +600,12 @@ public sealed unsafe class ShapesIndex : IDisposable
     /// <returns>The cursor, which keeps the index alive until disposed.</returns>
     public ShapesCursor Cursor(ReadOnlySpan<Key> starts = default) => ShapesCursor.Open(this.Handle, starts);
 
-    /// <summary>Releases the index, once every deferred call naming it is final. Calls
-    /// <c>usearch_shapes_free</c>.</summary>
-    public void Dispose() => this._handle.Dispose();
+    /// <summary>Waits out the calls running on the index, then releases its memory and files at once,
+    /// so every later call on it and on its cursors, plans and streams fails with
+    /// <see cref="Status.Uninitialized"/>. It never throws and disposing again does nothing; the
+    /// finalizer frees the small handle left once nothing references the index or its cursors.
+    /// Calls <c>usearch_shapes_close</c>.</summary>
+    public void Dispose() => this._handle.CloseReferenced(NativeMethods.usearch_shapes_close);
 
     private static NativeBytesView View(byte* data, int length) =>
         new() { Data = (IntPtr)data, Length = (nuint)length };
@@ -693,7 +696,8 @@ public readonly unsafe struct ShapesIndexOn
     public RefineReport Refine(
         ulong expansionFactor = 0, ulong memoryLimit = 0, DenseTraversalStats? stats = null,
         Progress? progress = null, ShapesRefinePlan? plan = null) =>
-        Calls.Block(new ShapesRefineCall(this.Handles, expansionFactor, memoryLimit, stats, progress, plan)).Result;
+        Calls.Block(new ShapesRefineCall(
+            this.Handles, this.Index, expansionFactor, memoryLimit, stats, progress, plan)).Result;
 
     /// <summary>Closes a refine plan and frees it whatever the call answers. Calls
     /// <c>usearch_shapes_refine_plan_finish</c>.</summary>
@@ -825,7 +829,8 @@ public readonly struct ShapesIndexDeferredOn
     public Deferred<RefineReport> Refine(
         ulong expansionFactor = 0, ulong memoryLimit = 0, DenseTraversalStats? stats = null,
         Progress? progress = null, ShapesRefinePlan? plan = null) =>
-        Calls.Defer(new ShapesRefineCall(this.Handles, expansionFactor, memoryLimit, stats, progress, plan));
+        Calls.Defer(new ShapesRefineCall(
+            this.Handles, this.Index, expansionFactor, memoryLimit, stats, progress, plan));
 
     /// <inheritdoc cref="ShapesIndexOn.RefinePlanFinish"/>
     public Deferred<RefineReport> RefinePlanFinish(ShapesRefinePlan plan) =>
@@ -875,6 +880,9 @@ public sealed unsafe class ShapesRefinePlan
 {
     private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
 
+    /// <summary>The index the plan refines, held from its first call until its finish.</summary>
+    internal ShapesIndex? Index;
+
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its round
     /// ended.</summary>
     public PhaseProgress Phase => this.Cell->Phase.Lift();
@@ -888,6 +896,12 @@ public sealed unsafe class ShapesRefinePlan
 public sealed unsafe class ShapesReshardPlan
 {
     private readonly PlanCell[] _cell = GC.AllocateArray<PlanCell>(1, pinned: true);
+
+    /// <summary>The indexes the plan moves entries out of, held from its first call until its finish.</summary>
+    internal ShapesIndex[]? Sources;
+
+    /// <summary>The indexes the plan moves entries into, held from its first call until its finish.</summary>
+    internal ShapesIndex[]? Targets;
 
     /// <summary>Where the last call naming the plan stopped, <see cref="Phase.Done"/> once its rounds
     /// ended.</summary>
@@ -1175,8 +1189,8 @@ internal unsafe struct ShapesInsertCall<TScalar>(
 
 /// <summary>A refinement; see <see cref="ShapesIndexOn.Refine"/>.</summary>
 internal unsafe struct ShapesRefineCall(
-    CallHandles handles, ulong expansionFactor, ulong memoryLimit, DenseTraversalStats? stats, Progress? progress,
-    ShapesRefinePlan? plan) : ICall<RefineReport>
+    CallHandles handles, ShapesIndex owner, ulong expansionFactor, ulong memoryLimit, DenseTraversalStats? stats,
+    Progress? progress, ShapesRefinePlan? plan) : ICall<RefineReport>
 {
     private Registration _progress;
 
@@ -1194,6 +1208,11 @@ internal unsafe struct ShapesRefineCall(
             Progress = this._progress.Progress(progress), Stats = (NativeDenseTraversalStats*)outputs->Report,
             Plan = plan is null ? null : &plan.Cell->Handle, Phase = plan is null ? null : &plan.Cell->Phase,
         };
+        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
+        {
+            plan.Index = owner;
+        }
+
         usearch_shapes_refine(&arguments);
     }
 
@@ -1224,6 +1243,7 @@ internal unsafe struct ShapesRefinePlanFinishCall(CallHandles handles, ShapesRef
         };
         usearch_shapes_refine_plan_finish(&arguments);
         plan.Cell->Handle = IntPtr.Zero;
+        plan.Index = null;
     }
 
     public readonly void Release(CallOutputs* outputs) { }
@@ -1316,7 +1336,8 @@ internal unsafe struct ShapesReshardCall(
     ulong memoryLimit, DenseTraversalStats? stats, Progress? progress, ShapesReshardPlan? plan)
     : ICall<RefineReport>
 {
-    private readonly HandleReference[] _references = new HandleReference[sources.Length + targets.Length];
+    private readonly HandleReference[] _sources = new HandleReference[sources.Length];
+    private readonly HandleReference[] _targets = new HandleReference[targets.Length];
     private readonly IntPtr[] _slots = new IntPtr[sources.Length + targets.Length];
     private MemoryHandle _pinnedSlots;
     private Registration _progress;
@@ -1325,11 +1346,22 @@ internal unsafe struct ShapesReshardCall(
 
     public void Submit(CallOutputs* outputs, Completion completion)
     {
-        for (int position = 0; position < this._slots.Length; position++)
+        for (int position = 0; position < sources.Length; position++)
         {
-            ShapesIndex named = position < sources.Length ? sources[position] : targets[position - sources.Length];
-            this._references[position] = HandleReference.Of(named?.Handle, "index");
-            this._slots[position] = this._references[position].Pointer;
+            this._sources[position] = HandleReference.Of(sources[position]?.Handle, "source");
+            this._slots[position] = this._sources[position].Pointer;
+        }
+
+        for (int position = 0; position < targets.Length; position++)
+        {
+            this._targets[position] = HandleReference.Of(targets[position]?.Handle, "target");
+            this._slots[sources.Length + position] = this._targets[position].Pointer;
+        }
+
+        if (plan is not null && plan.Cell->Handle == IntPtr.Zero)
+        {
+            plan.Sources = sources;
+            plan.Targets = targets;
         }
 
         this._pinnedSlots = this._slots.AsMemory().Pin();
@@ -1350,9 +1382,14 @@ internal unsafe struct ShapesReshardCall(
 
     public void Release(CallOutputs* outputs)
     {
-        for (int position = 0; position < this._references.Length; position++)
+        for (int position = 0; position < this._sources.Length; position++)
         {
-            this._references[position].Dispose();
+            this._sources[position].Dispose();
+        }
+
+        for (int position = 0; position < this._targets.Length; position++)
+        {
+            this._targets[position].Dispose();
         }
 
         this._pinnedSlots.Dispose();
@@ -1383,6 +1420,8 @@ internal unsafe struct ShapesReshardPlanFinishCall(CallHandles handles, ShapesRe
         };
         usearch_shapes_reshard_plan_finish(&arguments);
         plan.Cell->Handle = IntPtr.Zero;
+        plan.Sources = null;
+        plan.Targets = null;
     }
 
     public readonly void Release(CallOutputs* outputs) { }
@@ -1975,6 +2014,10 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_shapes_close(IntPtr index);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_shapes_free(IntPtr index);
 
     [LibraryImport(LibraryName)]
@@ -2066,6 +2109,8 @@ internal static unsafe partial class NativeMethods
 internal sealed class NativeShapesIndexHandle : EngineHandle
 {
     /// <inheritdoc/>
+    /// <remarks>Every cursor made from the index holds a reference to it, so the free runs after them;
+    /// every plan is finished first.</remarks>
     protected override bool ReleaseHandle()
     {
         NativeMethods.usearch_shapes_free(this.handle);

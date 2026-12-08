@@ -551,6 +551,9 @@ final class Handler<Body> {
     let body: Body
 
     init(_ body: Body) { self.body = body }
+
+    /// The pointer the trampoline reads the handler through, valid while the handler lives.
+    var state: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 }
 
 /// The trampoline every reporting verb hands the engine.
@@ -623,9 +626,9 @@ public struct PhaseProgress: Sendable {
 /// Everything one call points the library at, held where it cannot move until the call is final.
 ///
 /// Submission copies the argument structure, so only its pointees live here: the outcome, the slots
-/// the call writes, the handlers it calls back, and for a deferred call the copies of what it views
-/// and the objects whose memory it reads. A blocking call releases it on return, and a deferred one
-/// is kept by its `Deferred` until final.
+/// the call writes, the handlers it calls back, the copies of what it views and the objects whose
+/// memory it reads. A blocking call releases it on return, and a deferred one is kept by its
+/// `Deferred` until final.
 final class CallState {
     /// Whether the call blocks or returns once submitted.
     let completion: usearch_completion_t
@@ -633,8 +636,22 @@ final class CallState {
     let outcome = UnsafeMutablePointer<usearch_outcome_t>.allocate(capacity: 1)
     /// The values the call reads or writes through, released with the call state.
     private var slots: [any Allocation] = []
-    /// The handlers the call reads, and the objects whose memory a deferred call reads.
-    private var anchors: [AnyObject] = []
+    /// The handler the call reports its advance to.
+    private var progress: Handler<Progress>?
+    /// The handler a search admits candidates through.
+    var predicate: Handler<Predicate.Body>?
+    /// The handler an attend reads values through.
+    var lookup: Handler<ValueLookup>?
+    /// The telemetry the call writes.
+    var stats: DenseTraversalStats?
+    /// The plan a refine or a reshard continues.
+    var plan: AnyObject?
+    /// The indexes a reshard moves entries out of.
+    var sources: [AnyObject] = []
+    /// The indexes a reshard moves entries into.
+    var targets: [AnyObject] = []
+    /// The storage of the rows the call reads.
+    private var owners: [AnyObject] = []
 
     init(_ completion: usearch_completion_t = usearch_completion_blocking_k) {
         self.completion = completion
@@ -658,16 +675,9 @@ final class CallState {
         return values
     }
 
-    /// Keeps a handler alive until the call is final, answering the pointer its trampoline reads it
-    /// through.
-    func place(_ handler: AnyObject) -> UnsafeMutableRawPointer {
-        anchors.append(handler)
-        return Unmanaged.passUnretained(handler).toOpaque()
-    }
-
-    /// Keeps an object alive until a deferred call is final; a blocking call's caller already does.
-    func anchor(_ object: AnyObject?) {
-        if isDeferred, let object { anchors.append(object) }
+    /// Keeps the storage of `rows` alive until the call is final.
+    func hold(_ rows: RowsView) {
+        if let owner = rows.owner { owners.append(owner) }
     }
 
     /// Passes trivial `values` to the call: in place while a blocking call runs, or as a copy the
@@ -707,7 +717,9 @@ final class CallState {
     /// so the trampoline can never be paired with the wrong state; nil passes a null callback.
     func pass(_ progress: Progress?, steps: Int) -> usearch_progress_t {
         guard let progress else { return usearch_progress_t(callback: nil, state: nil, steps: steps) }
-        return usearch_progress_t(callback: progressTrampoline, state: place(Handler(progress)), steps: steps)
+        let handler = Handler(progress)
+        self.progress = handler
+        return usearch_progress_t(callback: progressTrampoline, state: handler.state, steps: steps)
     }
 
     /// Waits until the call is final, then throws its failure.
@@ -1058,8 +1070,10 @@ public struct Mood: Hashable, Sendable, CustomStringConvertible {
 /// A verb called on the index itself runs on the calling thread - single-threaded on RAM, on the
 /// handle's device and default stream on VRAM. One call holds an executor at a time, and a second
 /// finding it held finishes `contended`, as nothing queues; index handles stay freely shareable. A
-/// deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone finishes
-/// it, while a single thread or a VRAM executor runs it at submission.
+/// deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
+/// sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
+/// without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
+/// returns final unless its documentation says its stream finishes it.
 public final class Executor: @unchecked Sendable {
     /// The native handle, released by `deinit`. Immutable for the object's whole life, so the
     /// engine's own synchronization is the only thing sharing this across threads relies on.
@@ -1173,8 +1187,14 @@ public final class Executor: @unchecked Sendable {
         return Executor(raw: try created(executor))
     }
 
-    /// Every arena made with it holds it, so ARC frees it after them and the refusal never arises.
-    deinit { _ = usearch_executor_free(raw) }
+    /// Every arena made with it holds it, so ARC frees it after them.
+    deinit { usearch_executor_free(raw) }
+
+    /// Waits out the calls holding the executor and its devices' work, then releases its threads,
+    /// devices and scratch at once, or once the last arena it made is freed, so every later call on
+    /// it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small handle
+    /// left.
+    public func close() { usearch_executor_close(raw) }
 
     /// Waits until no call holds this executor, then adopts `mood` until the next call; a failure
     /// is the executor's own, such as a lost device, never one of a drained call.
@@ -1241,9 +1261,14 @@ public final class Arena {
         self.executor = executor
     }
 
-    /// Frees the arena once every deferred call naming it is final. The free refuses only while an
-    /// Arrow export of the outputs is open, and no Swift view opens one, so its status is dropped.
-    deinit { _ = usearch_arena_free(raw) }
+    /// Frees the arena once every deferred call naming it is final; no Swift view opens an Arrow
+    /// export of the outputs, so none outlives it.
+    deinit { usearch_arena_free(raw) }
+
+    /// Waits out the calls writing the arena, then releases its memory at once, so every later call
+    /// naming it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small
+    /// handle left.
+    public func close() { usearch_arena_close(raw) }
 
     /// Reports where the arena's outputs live, as the executor that made it decided.
     public func describe() throws(USearchError) -> ArenaDescription {

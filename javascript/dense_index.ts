@@ -696,6 +696,9 @@ export class DenseRefinePlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
 
+  /** The index it refines, held from the first call until the finish. */
+  index: DenseIndex | undefined;
+
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
     return this.progress.phase;
@@ -714,6 +717,12 @@ export class DenseRefinePlan {
 export class DenseReshardPlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
+
+  /** The indexes it moves entries out of, held from the first call until the finish. */
+  sources: readonly DenseIndex[] | undefined;
+
+  /** The indexes it moves entries into, held from the first call until the finish. */
+  targets: readonly DenseIndex[] | undefined;
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -807,23 +816,32 @@ function denseInsert(
 }
 
 function denseRefine(
-  index: CompiledIndex,
+  index: DenseIndex,
   executor: Executor | undefined,
   config: DenseRefineConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion) =>
-      index.refine(executor, completion, config.expansionFactor, config.memoryLimit, config.stats, config.plan?.state),
+      index.compiled.refine(
+        executor,
+        completion,
+        config.expansionFactor,
+        config.memoryLimit,
+        config.stats,
+        config.plan?.state,
+      ),
     answerReport,
   );
 }
 
 function denseRefinePlanFinish(
-  index: CompiledIndex,
+  index: DenseIndex,
   executor: Executor | undefined,
   plan: DenseRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  return denseCall((completion) => index.refinePlanFinish(executor, completion, plan.state), answerReport);
+  plan.index = undefined;
+  return denseCall((completion) => index.compiled.refinePlanFinish(executor, completion, plan.state), answerReport);
 }
 
 function denseSearch(
@@ -904,6 +922,10 @@ function denseReshard(
   targets: DenseIndex[],
   config: DenseReshardConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") {
+    config.plan.sources = [...sources];
+    config.plan.targets = [...targets];
+  }
   return denseCall(
     (completion) =>
       compiled.CompiledIndex.reshard(
@@ -926,8 +948,10 @@ function denseReshard(
 }
 
 function denseReshardPlanFinish(executor: Executor | undefined, plan: DenseReshardPlan): DenseCall<DenseRefineReport> {
+  const { sources, targets } = plan;
+  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion) => compiled.CompiledIndex.reshardPlanFinish(executor, completion, plan.state),
+    (completion) => compiled.CompiledIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
     answerReport,
   );
 }
@@ -966,39 +990,39 @@ function denseSaveBuffer(index: CompiledIndex, executor: Executor | undefined, a
 /** The verbs of one index, blocking on one executor: `index.on(executor)`. Every call returns with
  *  its outputs written, or contended while another call holds that executor. */
 export class DenseIndexOn {
-  readonly #index: CompiledIndex;
+  readonly #index: DenseIndex;
   /** The executor every verb runs on. */
   readonly executor: Executor;
 
   /** Made by `index.on(executor)`, never directly. */
-  constructor(index: CompiledIndex, executor: Executor) {
+  constructor(index: DenseIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc DenseIndex.reserve} */
   reserve(capacity: number): void {
-    return block(denseReserve(this.#index, this.executor, capacity));
+    return block(denseReserve(this.#index.compiled, this.executor, capacity));
   }
 
   /** {@inheritDoc DenseIndex.clear} */
   clear(): void {
-    return block(denseClear(this.#index, this.executor));
+    return block(denseClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.describe} */
   describe(): DenseIndexDescription {
-    return block(denseDescribe(this.#index, this.executor));
+    return block(denseDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.health} */
   health(): DenseReachability {
-    return block(denseHealth(this.#index, this.executor));
+    return block(denseHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.count} */
   count(key: KeyLike): number {
-    return block(denseCount(this.#index, this.executor, key));
+    return block(denseCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc DenseIndex.contains} */
@@ -1008,7 +1032,7 @@ export class DenseIndexOn {
 
   /** {@inheritDoc DenseIndex.insert} */
   insert(keys: KeysLike, vectors: RowsView | Vector, config: DenseInsertConfig = {}): void {
-    return block(denseInsert(this.#index, this.executor, keys, vectors, config));
+    return block(denseInsert(this.#index.compiled, this.executor, keys, vectors, config));
   }
 
   /** {@inheritDoc DenseIndex.refine} */
@@ -1023,7 +1047,7 @@ export class DenseIndexOn {
 
   /** {@inheritDoc DenseIndex.search} */
   search(queries: RowsView | Vector, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Matches {
-    return block(denseSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return block(denseSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.maxsim} */
@@ -1034,17 +1058,17 @@ export class DenseIndexOn {
     arena: Arena,
     config: DenseMaxsimConfig = {},
   ): DenseProducts {
-    return block(denseMaxsim(this.#index, this.executor, queries, rowsPerQuery, wanted, arena, config));
+    return block(denseMaxsim(this.#index.compiled, this.executor, queries, rowsPerQuery, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.get} */
   get(key: KeyLike, arena: Arena, config: DenseGetConfig = {}): DenseVectors {
-    return block(denseGet(this.#index, this.executor, key, arena, config));
+    return block(denseGet(this.#index.compiled, this.executor, key, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.multiply} */
   multiply(left: RowsView | Vector, arena: Arena, config: DenseMultiplyConfig = {}): DenseProducts {
-    return block(denseMultiply(this.#index, this.executor, left, arena, config));
+    return block(denseMultiply(this.#index.compiled, this.executor, left, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.reshard} */
@@ -1059,22 +1083,24 @@ export class DenseIndexOn {
 
   /** {@inheritDoc DenseIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): DenseDraws {
-    return block(denseSample(this.#index, this.executor, wanted, arena, config));
+    return block(denseSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.save} */
   save(path: string): void {
-    return block(denseSave(this.#index, this.executor, path));
+    return block(denseSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc DenseIndex.saveBuffer} */
   saveBuffer(arena: Arena): Monolith {
-    return block(denseSaveBuffer(this.#index, this.executor, arena));
+    return block(denseSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 
   /** {@inheritDoc DenseIndex.searchStream} */
   searchStream(query: RowsView | Vector, config: DenseSearchStreamInitConfig = {}): DenseSearchStream {
-    return new DenseSearchStream(this.#index.searchStream(this.executor, ...crossing(query), config.expansionFactor));
+    return new DenseSearchStream(
+      this.#index.compiled.searchStream(this.executor, ...crossing(query), config.expansionFactor),
+    );
   }
 }
 
@@ -1084,44 +1110,44 @@ export class DenseIndexOn {
  *
  *  A verb with outputs uses its arena as the blocking one does and waits into the same view. */
 export class DenseIndexDeferredOn {
-  readonly #index: CompiledIndex;
+  readonly #index: DenseIndex;
   /** The executor every verb is submitted to. */
   readonly executor: Executor;
 
   /** Made by `index.deferred(executor)`, never directly. */
-  constructor(index: CompiledIndex, executor: Executor) {
+  constructor(index: DenseIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc DenseIndex.reserve} */
   reserve(capacity: number): Deferred<void> {
-    return defer(denseReserve(this.#index, this.executor, capacity));
+    return defer(denseReserve(this.#index.compiled, this.executor, capacity));
   }
 
   /** {@inheritDoc DenseIndex.clear} */
   clear(): Deferred<void> {
-    return defer(denseClear(this.#index, this.executor));
+    return defer(denseClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.describe} */
   describe(): Deferred<DenseIndexDescription> {
-    return defer(denseDescribe(this.#index, this.executor));
+    return defer(denseDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.health} */
   health(): Deferred<DenseReachability> {
-    return defer(denseHealth(this.#index, this.executor));
+    return defer(denseHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc DenseIndex.count} */
   count(key: KeyLike): Deferred<number> {
-    return defer(denseCount(this.#index, this.executor, key));
+    return defer(denseCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc DenseIndex.insert} */
   insert(keys: KeysLike, vectors: RowsView | Vector, config: DenseInsertConfig = {}): Deferred<void> {
-    return defer(denseInsert(this.#index, this.executor, keys, vectors, config));
+    return defer(denseInsert(this.#index.compiled, this.executor, keys, vectors, config));
   }
 
   /** {@inheritDoc DenseIndex.refine} */
@@ -1136,7 +1162,7 @@ export class DenseIndexDeferredOn {
 
   /** {@inheritDoc DenseIndex.search} */
   search(queries: RowsView | Vector, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Deferred<Matches> {
-    return defer(denseSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return defer(denseSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.maxsim} */
@@ -1147,17 +1173,17 @@ export class DenseIndexDeferredOn {
     arena: Arena,
     config: DenseMaxsimConfig = {},
   ): Deferred<DenseProducts> {
-    return defer(denseMaxsim(this.#index, this.executor, queries, rowsPerQuery, wanted, arena, config));
+    return defer(denseMaxsim(this.#index.compiled, this.executor, queries, rowsPerQuery, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.get} */
   get(key: KeyLike, arena: Arena, config: DenseGetConfig = {}): Deferred<DenseVectors> {
-    return defer(denseGet(this.#index, this.executor, key, arena, config));
+    return defer(denseGet(this.#index.compiled, this.executor, key, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.multiply} */
   multiply(left: RowsView | Vector, arena: Arena, config: DenseMultiplyConfig = {}): Deferred<DenseProducts> {
-    return defer(denseMultiply(this.#index, this.executor, left, arena, config));
+    return defer(denseMultiply(this.#index.compiled, this.executor, left, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.reshard} */
@@ -1172,17 +1198,17 @@ export class DenseIndexDeferredOn {
 
   /** {@inheritDoc DenseIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): Deferred<DenseDraws> {
-    return defer(denseSample(this.#index, this.executor, wanted, arena, config));
+    return defer(denseSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc DenseIndex.save} */
   save(path: string): Deferred<void> {
-    return defer(denseSave(this.#index, this.executor, path));
+    return defer(denseSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc DenseIndex.saveBuffer} */
   saveBuffer(arena: Arena): Deferred<Monolith> {
-    return defer(denseSaveBuffer(this.#index, this.executor, arena));
+    return defer(denseSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
@@ -1211,7 +1237,7 @@ export class DenseIndex implements Disposable {
    *  @param executor - The workers to run on; its residency must match the index's.
    */
   on(executor: Executor): DenseIndexOn {
-    return new DenseIndexOn(this.compiled, executor);
+    return new DenseIndexOn(this, executor);
   }
 
   /**
@@ -1219,7 +1245,7 @@ export class DenseIndex implements Disposable {
    *  @param executor - The workers to run on; its residency must match the index's.
    */
   deferred(executor: Executor): DenseIndexDeferredOn {
-    return new DenseIndexDeferredOn(this.compiled, executor);
+    return new DenseIndexDeferredOn(this, executor);
   }
 
   /**
@@ -1305,7 +1331,7 @@ export class DenseIndex implements Disposable {
    *      dropped, and the `verdict`; loop while it is "improved".
    */
   refine(config: DenseRefineConfig = {}): DenseRefineReport {
-    return block(denseRefine(this.compiled, undefined, config));
+    return block(denseRefine(this, undefined, config));
   }
 
   /**
@@ -1315,7 +1341,7 @@ export class DenseIndex implements Disposable {
    *  @returns What the whole plan did to the graph.
    */
   refinePlanFinish(plan: DenseRefinePlan): DenseRefineReport {
-    return block(denseRefinePlanFinish(this.compiled, undefined, plan));
+    return block(denseRefinePlanFinish(this, undefined, plan));
   }
 
   /**
@@ -1530,14 +1556,22 @@ export class DenseIndex implements Disposable {
     return new DenseVectors(outputs, config.scalar ?? rowsOf(queries).scalar);
   }
 
+  /** Waits out the calls running on the index, then releases its memory and files at once, so every
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
+   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+  close(): void {
+    this.compiled.close();
+  }
+
   /** Releases the handle now, waiting for every deferred call naming it; a freed index refuses
-   *  every later call, and a second `free` does nothing. */
+   *  every later call, and a second `free` does nothing. Free every cursor made from it and finish
+   *  every plan first, as C requires; a cursor left to the collector keeps the index alive. */
   free(): void {
     this.compiled.free();
   }
 
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 
   /**

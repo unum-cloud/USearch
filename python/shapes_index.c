@@ -32,28 +32,28 @@ typedef struct ShapesIndexDescription {
     usearch_shapes_index_description_t description;
 } ShapesIndexDescription;
 
-/** A refine or a reshard in flight, continued by every call naming it until its finish verb. */
-typedef struct ShapesPlan {
-    PyObject ob_base;
+/** A refine in flight, continued by every call naming it until its finish verb. */
+typedef struct ShapesRefinePlan {
+    usearch_py_plan_t head;
 
     /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
-    union {
-        usearch_shapes_refine_plan_t refine;
-        usearch_shapes_reshard_plan_t reshard;
-    } handle;
+    usearch_shapes_refine_plan_t handle;
 
-    /** Where the last call naming the plan stopped. */
-    usearch_phase_progress_t progress;
-} ShapesPlan;
+    /** The index the plan was opened on, held until its finish. */
+    ShapesIndex* index;
+} ShapesRefinePlan;
 
-/** The holds every shapes call keeps in the same slots. */
-enum {
-    progress_slot_k = 0,
-    stats_slot_k = 1,
-    callback_slot_k = 2,
-    sources_slot_k = 3,
-    targets_slot_k = 4,
-};
+/** A reshard in flight, continued by every call naming it until its finish verb. */
+typedef struct ShapesReshardPlan {
+    usearch_py_plan_t head;
+
+    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    usearch_shapes_reshard_plan_t handle;
+
+    /** The sources and targets the plan was opened over, index tuples kept until its finish. */
+    PyObject* sources;
+    PyObject* targets;
+} ShapesReshardPlan;
 
 /**
  *  @brief Reads what @p self names and its live handle, refusing a receiver over another modality.
@@ -73,20 +73,20 @@ static int receiver_from_object(PyObject* self, usearch_py_receiver_t* receiver,
 /** Holds the progress handler and the telemetry a walking verb overwrites in @p call; returns 0 or
  *  -1 with an exception set. */
 static int walk_parse(usearch_py_call_t* call, PyObject* progress_object, PyObject* stats_object) {
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0) return -1;
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0) return -1;
     if (!stats_object || stats_object == Py_None) return 0;
     if (!Py_IS_TYPE(stats_object, &DenseTraversalStatsType)) {
         PyErr_Format(PyExc_TypeError, "the 'stats' option must be a DenseTraversalStats or None, got %S",
                      Py_TYPE(stats_object));
         return -1;
     }
-    call->holds[stats_slot_k] = Py_NewRef(stats_object);
+    call->holds.stats = Py_NewRef(stats_object);
     return 0;
 }
 
 /** The telemetry the library overwrites for @p call, NULL when the caller passed none. */
 static usearch_traversal_stats_t* walk_stats(usearch_py_call_t const* call) {
-    PyObject* const stats = call->holds[stats_slot_k];
+    PyObject* const stats = call->holds.stats;
     return stats ? &((DenseTraversalStats*)stats)->stats : NULL;
 }
 
@@ -98,7 +98,7 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
         PyErr_Format(PyExc_TypeError, "the 'plan' option must be a %s or None, got %S", type->tp_name, Py_TYPE(plan));
         return -1;
     }
-    call->holds[callback_slot_k] = Py_NewRef(plan);
+    call->holds.plan = Py_NewRef(plan);
     return 0;
 }
 
@@ -403,6 +403,28 @@ static void ShapesIndex_dealloc(ShapesIndex* self) {
     usearch_shapes_free(self->handle);
     Py_END_ALLOW_THREADS;
     Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static char const doc_ShapesIndex_close[] =                                                      //
+    "close() -> None\n"                                                                          //
+    "\n"                                                                                         //
+    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n" //
+    "calls on it, and on the cursors and plans made from it, raise `UninitializedError`.\n"      //
+    "Closing twice is safe, it never raises, and leaving a `with` block closes it.";
+
+static PyObject* ShapesIndex_close(PyObject* self, PyObject* unused) {
+    usearch_shapes_index_t const handle = ((ShapesIndex*)self)->handle;
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_shapes_close(handle);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
+}
+
+static PyObject* ShapesIndex_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* ShapesIndex_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return ShapesIndex_close(self, NULL);
 }
 
 static char const doc_ShapesIndex_on[] =                                                       //
@@ -763,7 +785,7 @@ static PyObject* ShapesIndex_insert(PyObject* self, PyObject* const* args, Py_ss
         .keys = {call->keys[0].keys, sizeof(usearch_key_t)},
         .shapes = shapes,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -831,7 +853,11 @@ static PyObject* ShapesIndex_refine(PyObject* self, PyObject* const* args, Py_ss
         plan_parse(call, plan_object, &ShapesRefinePlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    ShapesPlan* const plan = (ShapesPlan*)call->holds[callback_slot_k];
+    ShapesRefinePlan* const plan = (ShapesRefinePlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        Py_XSETREF(plan->index, (ShapesIndex*)Py_NewRef(receiver.index));
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_shapes_refine_t* const refine = (usearch_shapes_refine_t*)call->arguments;
     *refine = (usearch_shapes_refine_t) {
         .index = handle,
@@ -840,10 +866,10 @@ static PyObject* ShapesIndex_refine(PyObject* self, PyObject* const* args, Py_ss
         .completion = receiver.completion,
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.refine : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_refine(refine);
@@ -925,7 +951,7 @@ static PyObject* ShapesIndex_search(PyObject* self, PyObject* const* args, Py_ss
     usearch_tape_view_t queries;
     Matches* matches = NULL;
     if (shapes_from_object(queries_object, receiver.executor, dtype, &call->blocks[0], &count, &queries) != 0 ||
-        usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+        usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &MatchesType)))
         return usearch_py_call_discard(&receiver, call);
@@ -944,8 +970,8 @@ static PyObject* ShapesIndex_search(PyObject* self, PyObject* const* args, Py_ss
         .wanted = wanted,
         .expansion_factor = expansion_factor,
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1194,15 +1220,22 @@ static PyObject* ShapesIndex_reshard(PyObject* self, PyObject* const* args, Py_s
     size_t sources_count = 0, targets_count = 0;
     RefineReport* const report_call = usearch_py_call_result(call, &RefineReportType);
     if (!report_call ||
-        indexes_from_object(sources_object, "sources", &call->holds[sources_slot_k], &call->blocks[0],
-                            &sources_count) != 0 ||
-        indexes_from_object(targets_object, "targets", &call->holds[targets_slot_k], &call->blocks[1],
-                            &targets_count) != 0 ||
+        indexes_from_object(sources_object, "sources", &call->holds.sources, &call->blocks[0], &sources_count) != 0 ||
+        indexes_from_object(targets_object, "targets", &call->holds.targets, &call->blocks[1], &targets_count) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         plan_parse(call, plan_object, &ShapesReshardPlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    ShapesPlan* const plan = (ShapesPlan*)call->holds[callback_slot_k];
+    ShapesReshardPlan* const plan = (ShapesReshardPlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        // Tuples of their own, so a caller's list changing later moves nothing the plan holds
+        PyObject* const sources = PySequence_Tuple(call->holds.sources);
+        PyObject* const targets = sources ? PySequence_Tuple(call->holds.targets) : NULL;
+        if (!targets) return Py_XDECREF(sources), usearch_py_call_discard(&receiver, call);
+        Py_XSETREF(plan->sources, sources);
+        Py_XSETREF(plan->targets, targets);
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_shapes_reshard_t* const reshard = (usearch_shapes_reshard_t*)call->arguments;
     *reshard = (usearch_shapes_reshard_t) {
         .sources_count = sources_count,
@@ -1215,10 +1248,10 @@ static PyObject* ShapesIndex_reshard(PyObject* self, PyObject* const* args, Py_s
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
         .seed = seed,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.reshard : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_reshard(reshard);
@@ -1274,17 +1307,56 @@ static PyObject* ShapesPlan_tp_new(PyTypeObject* type, PyObject* args, PyObject*
     return type->tp_alloc(type, 0);
 }
 
-static PyObject* ShapesPlan_get_phase(ShapesPlan* self, void* closure) {
+/** Finishes a refine plan dropped unfinished on the executor it was opened with, so the index it
+ *  holds takes writes again, then lets go of both. */
+static void ShapesRefinePlan_dealloc(ShapesRefinePlan* self) {
+    if (self->handle && self->index && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_shapes_refine_plan_finish_t finish = {.index = self->index->handle,
+                                                      .executor = self->head.executor->owned,
+                                                      .outcome = &outcome,
+                                                      .completion = usearch_completion_blocking_k,
+                                                      .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_shapes_refine_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->index);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+/** Finishes a reshard plan dropped unfinished on the executor it was opened with, so the indexes
+ *  it holds take writes again, then lets go of them. */
+static void ShapesReshardPlan_dealloc(ShapesReshardPlan* self) {
+    if (self->handle && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_shapes_reshard_plan_finish_t finish = {.executor = self->head.executor->owned,
+                                                       .outcome = &outcome,
+                                                       .completion = usearch_completion_blocking_k,
+                                                       .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_shapes_reshard_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->sources);
+    Py_XDECREF(self->targets);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyObject* ShapesPlan_get_phase(usearch_py_plan_t* self, void* closure) {
     return usearch_py_enum_to_object(&usearch_py_phase, (int)self->progress.phase);
 }
 
 static PyGetSetDef ShapesPlan_getset[] = {
     {"phase", (getter)ShapesPlan_get_phase, NULL, "Where the last call naming the plan stopped, as a `Phase`.", NULL},
     {"ordinal", usearch_py_size_getter, NULL, "That phase's position among the ones the plan runs.",
-     (void*)offsetof(ShapesPlan, progress.ordinal)},
+     (void*)offsetof(usearch_py_plan_t, progress.ordinal)},
     {"completed", usearch_py_size_getter, NULL, "Units of that phase done, entries or islands.",
-     (void*)offsetof(ShapesPlan, progress.completed)},
-    {"total", usearch_py_size_getter, NULL, "Units of that phase in all.", (void*)offsetof(ShapesPlan, progress.total)},
+     (void*)offsetof(usearch_py_plan_t, progress.completed)},
+    {"total", usearch_py_size_getter, NULL, "Units of that phase in all.",
+     (void*)offsetof(usearch_py_plan_t, progress.total)},
     {NULL, NULL, NULL, NULL, NULL},
 };
 
@@ -1292,9 +1364,10 @@ PyTypeObject ShapesRefinePlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.ShapesRefinePlan",
     .tp_doc = doc_ShapesRefinePlan,
-    .tp_basicsize = sizeof(ShapesPlan),
+    .tp_basicsize = sizeof(ShapesRefinePlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = ShapesPlan_tp_new,
+    .tp_dealloc = (destructor)ShapesRefinePlan_dealloc,
     .tp_getset = ShapesPlan_getset,
 };
 
@@ -1302,9 +1375,10 @@ PyTypeObject ShapesReshardPlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.ShapesReshardPlan",
     .tp_doc = doc_ShapesReshardPlan,
-    .tp_basicsize = sizeof(ShapesPlan),
+    .tp_basicsize = sizeof(ShapesReshardPlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = ShapesPlan_tp_new,
+    .tp_dealloc = (destructor)ShapesReshardPlan_dealloc,
     .tp_getset = ShapesPlan_getset,
 };
 
@@ -1357,15 +1431,17 @@ static PyObject* ShapesIndex_refine_plan_finish(PyObject* self, PyObject* plan_o
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &ShapesRefinePlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    ShapesPlan* const plan = (ShapesPlan*)plan_object;
+    ShapesRefinePlan* const plan = (ShapesRefinePlan*)plan_object;
     usearch_shapes_refine_plan_finish_t* const finish = (usearch_shapes_refine_plan_finish_t*)call->arguments;
     *finish = (usearch_shapes_refine_plan_finish_t) {.index = handle,
                                                      .executor = receiver.executor,
                                                      .outcome = &call->outcome,
                                                      .completion = receiver.completion,
-                                                     .plan = plan->handle.refine,
+                                                     .plan = plan->handle,
                                                      .report = &report_call->report};
-    plan->handle.refine = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->index);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_refine_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1380,14 +1456,17 @@ static PyObject* ShapesIndex_reshard_plan_finish(PyObject* self, PyObject* plan_
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &ShapesReshardPlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    ShapesPlan* const plan = (ShapesPlan*)plan_object;
+    ShapesReshardPlan* const plan = (ShapesReshardPlan*)plan_object;
     usearch_shapes_reshard_plan_finish_t* const finish = (usearch_shapes_reshard_plan_finish_t*)call->arguments;
     *finish = (usearch_shapes_reshard_plan_finish_t) {.executor = receiver.executor,
                                                       .outcome = &call->outcome,
                                                       .completion = receiver.completion,
-                                                      .plan = plan->handle.reshard,
+                                                      .plan = plan->handle,
                                                       .report = &report_call->report};
-    plan->handle.reshard = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->sources);
+    Py_CLEAR(plan->targets);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_reshard_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1431,8 +1510,8 @@ static PyObject* ShapesIndex_save(PyObject* self, PyObject* const* args, Py_ssiz
         return NULL;
 
     usearch_bytes_view_t path;
-    if (usearch_py_path_from_object(path_object, &path, &call->holds[callback_slot_k]) != 0 ||
-        usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0)
+    if (usearch_py_path_from_object(path_object, &path, &call->holds.path) != 0 ||
+        usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0)
         return usearch_py_call_discard(&receiver, call);
     usearch_shapes_save_t* const save = (usearch_shapes_save_t*)call->arguments;
     *save = (usearch_shapes_save_t) {
@@ -1441,7 +1520,7 @@ static PyObject* ShapesIndex_save(PyObject* self, PyObject* const* args, Py_ssiz
         .outcome = &call->outcome,
         .completion = receiver.completion,
         .path = path,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_save(save);
@@ -1496,7 +1575,7 @@ static PyObject* ShapesIndex_save_buffer(PyObject* self, PyObject* const* args, 
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0 ||
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0 ||
         usearch_py_call_hold_arena(&receiver, call, arena_object) != 0)
         return usearch_py_call_discard(&receiver, call);
     save_buffer_call_t* const save = (save_buffer_call_t*)call->arguments;
@@ -1508,7 +1587,7 @@ static PyObject* ShapesIndex_save_buffer(PyObject* self, PyObject* const* args, 
         .completion = receiver.completion,
         .monolith = &save->monolith,
         .arena = usearch_py_arena_handle(call->arena),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_shapes_save_buffer(&save->arguments);
@@ -2113,7 +2192,7 @@ static PyObject* ShapesIndex_sample(PyObject* self, PyObject* const* args, Py_ss
         .wanted = wanted,
         .seed = seed,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2177,7 +2256,7 @@ static char const doc_ShapesCursor_next[] =                                     
     "    come from `get`.\n"                                                                     //
     "\n"                                                                                         //
     "Raises:\n"                                                                                  //
-    "  InvalidArgumentError: When the cursor was closed.";
+    "  UninitializedError: When the cursor was closed.";
 
 static PyObject* ShapesCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
                                    PyObject* args_names_tuple) {
@@ -2316,7 +2395,7 @@ static PyObject* ShapesIndex_cursor(PyObject* self, PyObject* const* args, Py_ss
     atomic_init(&cursor->handle, cursor_handle);
     cursor->index = Py_NewRef(receiver.index);
     if (!receiver.executor) return (PyObject*)cursor;
-    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, (PyObject*)((On*)self)->executor);
     Py_DECREF(cursor);
     return on;
 }
@@ -2345,6 +2424,9 @@ static PyMethodDef ShapesIndex_methods[] = {
      doc_ShapesIndex_metadata_read_buffer},
     {"on", (PyCFunction)ShapesIndex_on, METH_O, doc_ShapesIndex_on},
     {"deferred", (PyCFunction)ShapesIndex_deferred, METH_O, doc_ShapesIndex_deferred},
+    {"close", (PyCFunction)ShapesIndex_close, METH_NOARGS, doc_ShapesIndex_close},
+    {"__enter__", (PyCFunction)ShapesIndex_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)ShapesIndex_exit, METH_FASTCALL, NULL},
     {"cursor", (PyCFunction)ShapesIndex_cursor, usearch_py_method_flags_k, doc_ShapesIndex_cursor},
     {"describe", (PyCFunction)ShapesIndex_describe, METH_NOARGS, doc_ShapesIndex_describe},
     {"reserve", (PyCFunction)ShapesIndex_reserve, usearch_py_method_flags_k, doc_ShapesIndex_reserve},

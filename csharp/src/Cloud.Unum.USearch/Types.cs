@@ -1274,9 +1274,11 @@ public enum NVMeClass : int
 /// single-threaded on RAM, on the handle's device and default stream on VRAM.
 /// One call holds an executor at a time, and a second finding it held finishes
 /// <see cref="Status.Contended"/>, as nothing queues, while handles stay freely concurrent - it is
-/// the executor that serializes, never the index. A deferred call on a caller-exclusive pool runs on
-/// the pool's thread 0, so polling alone finishes it, while a single thread or a VRAM executor runs
-/// it at submission.
+/// the executor that serializes, never the index. A deferred call on a RAM or NVMe executor is
+/// handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step,
+/// so polling alone finishes it; a call without an executor, or any call in a build without OS
+/// threads, runs inline, and a VRAM verb returns final unless its documentation says its stream
+/// finishes it.
 /// </para>
 /// <example>
 /// <code>
@@ -1446,11 +1448,16 @@ public sealed unsafe class Executor : IDisposable
     }
 
     /// <summary>
-    /// Waits out the call holding the executor, releases the scratch it owns, and frees it once every
-    /// arena made with it is disposed, because each holds a reference. A freed executor must not be
-    /// used. Calls <c>usearch_executor_free</c>.
+    /// Closes the executor, so every later call naming it fails with <see cref="Status.Uninitialized"/>,
+    /// waits out the call holding it, and releases its threads, devices and queues, or once the last
+    /// arena made with it is freed. Never call it from a callback of a call it holds. Calls
+    /// <c>usearch_executor_close</c>; the handle's release calls <c>usearch_executor_free</c>.
     /// </summary>
-    public void Dispose() => this._handle.Dispose();
+    public void Dispose()
+    {
+        this._handle.CloseReferenced(NativeMethods.usearch_executor_close);
+        this._handle.Dispose();
+    }
 
     /// <summary>The engine handle the verbs reference.</summary>
     internal NativeExecutorHandle Handle => this._handle;
@@ -1527,8 +1534,15 @@ public sealed unsafe class Arena : IDisposable
     /// view a call answers carries it to guard its host reads.</summary>
     internal ArenaDescription Description { get; }
 
-    /// <summary>Frees the arena and every output in it. Calls <c>usearch_arena_free</c>.</summary>
-    public void Dispose() => this._handle.Dispose();
+    /// <summary>Closes the arena, so every later call naming it fails with
+    /// <see cref="Status.Uninitialized"/>, waits out the calls naming it, and frees every output in
+    /// it. Never call it from a callback of a call naming it. Calls <c>usearch_arena_close</c>; the
+    /// handle's release calls <c>usearch_arena_free</c>.</summary>
+    public void Dispose()
+    {
+        this._handle.CloseReferenced(NativeMethods.usearch_arena_close);
+        this._handle.Dispose();
+    }
 
     /// <summary>HandleReferences the arena for the length of one C call, as every handle is referenced.</summary>
     /// <param name="arena">The arena the caller passed; null passes none.</param>
@@ -2298,7 +2312,11 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_executor_free(IntPtr executor);
+    internal static partial void usearch_executor_free(IntPtr executor);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_executor_close(IntPtr executor);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2306,7 +2324,11 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_arena_free(IntPtr arena);
+    internal static partial void usearch_arena_free(IntPtr arena);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_arena_close(IntPtr arena);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -2343,6 +2365,31 @@ internal abstract class EngineHandle : SafeHandle
         THandle handle = new();
         handle.SetHandle(created);
         return handle;
+    }
+
+    /// <summary>Calls the C close <paramref name="close"/>, referencing the handle across it so a
+    /// release running meanwhile never frees it under the close; a released handle was closed by its
+    /// free already.</summary>
+    /// <param name="close">The C close of the handle's kind.</param>
+    internal void CloseReferenced(Action<IntPtr> close)
+    {
+        bool added = false;
+        try
+        {
+            this.DangerousAddRef(ref added);
+            close(this.DangerousGetHandle());
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already released, which freed the handle and closed it first
+        }
+        finally
+        {
+            if (added)
+            {
+                this.DangerousRelease();
+            }
+        }
     }
 }
 
@@ -2394,8 +2441,12 @@ internal sealed class NativeExecutorHandle : EngineHandle
 {
     /// <inheritdoc/>
     /// <remarks>Every arena made with the executor holds a reference to it, so the free runs after
-    /// them and a refusal is reported as a failed release rather than thrown.</remarks>
-    protected override bool ReleaseHandle() => NativeMethods.usearch_executor_free(this.handle) == Status.Success;
+    /// them.</remarks>
+    protected override bool ReleaseHandle()
+    {
+        NativeMethods.usearch_executor_free(this.handle);
+        return true;
+    }
 }
 
 /// <summary>A <c>usearch_arena_t</c>, freed when the owning <see cref="Arena"/> is disposed or
@@ -2406,11 +2457,10 @@ internal sealed class NativeArenaHandle : EngineHandle
     internal HandleReference Executor;
 
     /// <inheritdoc/>
-    /// <remarks>The free refuses only while an Arrow export of the outputs is open, and no C# view
-    /// opens one, so a refusal is reported as a failed release rather than thrown.</remarks>
+    /// <remarks>No C# view opens an Arrow export of the outputs, so none outlives the arena.</remarks>
     protected override bool ReleaseHandle()
     {
-        if (NativeMethods.usearch_arena_free(this.handle) != Status.Success) return false;
+        NativeMethods.usearch_arena_free(this.handle);
         this.Executor.Dispose();
         return true;
     }

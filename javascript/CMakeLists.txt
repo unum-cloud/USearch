@@ -1,12 +1,6 @@
 # The N-API boundary lives in `javascript/*.c` and instantiates nothing: it links the C interface as an archive, so
 # `usearch.node` holds the engine inside it. `cmake-js` drives this from `package.json`.
 
-if (USEARCH_BUILD_STUB)
-    set(usearch_node_library_ usearch_static_stub)
-else ()
-    set(usearch_node_library_ usearch_static)
-endif ()
-
 if (NOT CMAKE_JS_INC)
     message(FATAL_ERROR "The Node addon is built by `cmake-js`, which supplies the headers and the import library.")
 endif ()
@@ -28,7 +22,7 @@ set_target_properties(
 
 target_include_directories(usearch_node PRIVATE ${CMAKE_JS_INC} ${PROJECT_SOURCE_DIR}/c ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(usearch_node PRIVATE NAPI_VERSION=8)
-target_link_libraries(usearch_node PRIVATE ${CMAKE_JS_LIB} ${usearch_node_library_})
+target_link_libraries(usearch_node PRIVATE ${CMAKE_JS_LIB} usearch::static)
 
 if (MSVC)
     target_compile_options(usearch_node PRIVATE /Zc:preprocessor)

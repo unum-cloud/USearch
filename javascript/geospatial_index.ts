@@ -207,6 +207,9 @@ export class GeospatialRefinePlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
 
+  /** The index it refines, held from the first call until the finish. */
+  index: GeospatialIndex | undefined;
+
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
     return this.progress.phase;
@@ -223,6 +226,12 @@ export class GeospatialRefinePlan {
 export class GeospatialReshardPlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
+
+  /** The indexes it moves entries out of, held from the first call until the finish. */
+  sources: readonly GeospatialIndex[] | undefined;
+
+  /** The indexes it moves entries into, held from the first call until the finish. */
+  targets: readonly GeospatialIndex[] | undefined;
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -311,23 +320,35 @@ function geospatialInsert(
 }
 
 function geospatialRefine(
-  index: CompiledGeospatialIndex,
+  index: GeospatialIndex,
   executor: Executor | undefined,
   config: GeospatialRefineConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion: Completion) =>
-      index.refine(executor, completion, config.expansionFactor, config.memoryLimit, config.stats, config.plan?.state),
+      index.compiled.refine(
+        executor,
+        completion,
+        config.expansionFactor,
+        config.memoryLimit,
+        config.stats,
+        config.plan?.state,
+      ),
     answerReport,
   );
 }
 
 function geospatialRefinePlanFinish(
-  index: CompiledGeospatialIndex,
+  index: GeospatialIndex,
   executor: Executor | undefined,
   plan: GeospatialRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  return denseCall((completion: Completion) => index.refinePlanFinish(executor, completion, plan.state), answerReport);
+  plan.index = undefined;
+  return denseCall(
+    (completion: Completion) => index.compiled.refinePlanFinish(executor, completion, plan.state),
+    answerReport,
+  );
 }
 
 function geospatialSearch(
@@ -423,6 +444,10 @@ function geospatialReshard(
   targets: GeospatialIndex[],
   config: GeospatialReshardConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") {
+    config.plan.sources = [...sources];
+    config.plan.targets = [...targets];
+  }
   return denseCall(
     (completion: Completion) =>
       compiled.CompiledGeospatialIndex.reshard(
@@ -444,8 +469,11 @@ function geospatialReshardPlanFinish(
   executor: Executor | undefined,
   plan: GeospatialReshardPlan,
 ): DenseCall<DenseRefineReport> {
+  const { sources, targets } = plan;
+  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion: Completion) => compiled.CompiledGeospatialIndex.reshardPlanFinish(executor, completion, plan.state),
+    (completion: Completion) =>
+      compiled.CompiledGeospatialIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
     answerReport,
   );
 }
@@ -467,39 +495,39 @@ function geospatialSaveBuffer(
 
 /** The verbs of one geospatial index, blocking on one executor: `index.on(executor)`. */
 export class GeospatialIndexOn {
-  readonly #index: CompiledGeospatialIndex;
+  readonly #index: GeospatialIndex;
   /** The executor every verb runs on. */
   readonly executor: Executor;
 
   /** Made by `index.on(executor)`, never directly. */
-  constructor(index: CompiledGeospatialIndex, executor: Executor) {
+  constructor(index: GeospatialIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc GeospatialIndex.reserve} */
   reserve(entries: number): void {
-    return block(geospatialReserve(this.#index, this.executor, entries));
+    return block(geospatialReserve(this.#index.compiled, this.executor, entries));
   }
 
   /** {@inheritDoc GeospatialIndex.clear} */
   clear(): void {
-    return block(geospatialClear(this.#index, this.executor));
+    return block(geospatialClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.describe} */
   describe(): GeospatialIndexDescription {
-    return block(geospatialDescribe(this.#index, this.executor));
+    return block(geospatialDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.health} */
   health(): DenseReachability {
-    return block(geospatialHealth(this.#index, this.executor));
+    return block(geospatialHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.count} */
   count(key: KeyLike): GeospatialKeyStats {
-    return block(geospatialCount(this.#index, this.executor, key));
+    return block(geospatialCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc GeospatialIndex.contains} */
@@ -509,7 +537,7 @@ export class GeospatialIndexOn {
 
   /** {@inheritDoc GeospatialIndex.insert} */
   insert(keys: KeysLike, observations: Float64Array, config: DenseInsertConfig = {}): void {
-    return block(geospatialInsert(this.#index, this.executor, keys, observations, config));
+    return block(geospatialInsert(this.#index.compiled, this.executor, keys, observations, config));
   }
 
   /** {@inheritDoc GeospatialIndex.refine} */
@@ -530,7 +558,7 @@ export class GeospatialIndexOn {
     arena: Arena,
     config: GeospatialSearchConfig = {},
   ): Matches {
-    return block(geospatialSearch(this.#index, this.executor, queries, relation, wanted, arena, config));
+    return block(geospatialSearch(this.#index.compiled, this.executor, queries, relation, wanted, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.within} */
@@ -541,12 +569,12 @@ export class GeospatialIndexOn {
     arena: Arena,
     config: GeospatialWithinConfig = {},
   ): DenseProducts {
-    return block(geospatialWithin(this.#index, this.executor, queries, relation, metres, arena, config));
+    return block(geospatialWithin(this.#index.compiled, this.executor, queries, relation, metres, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.get} */
   get(key: KeyLike, arena: Arena): Float64Array {
-    return block(geospatialGet(this.#index, this.executor, key, arena));
+    return block(geospatialGet(this.#index.compiled, this.executor, key, arena));
   }
 
   /** {@inheritDoc GeospatialIndex.reshard} */
@@ -565,61 +593,61 @@ export class GeospatialIndexOn {
 
   /** {@inheritDoc GeospatialIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): DenseDraws {
-    return block(geospatialSample(this.#index, this.executor, wanted, arena, config));
+    return block(geospatialSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.save} */
   save(path: string): void {
-    return block(geospatialSave(this.#index, this.executor, path));
+    return block(geospatialSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc GeospatialIndex.saveBuffer} */
   saveBuffer(arena: Arena): Monolith {
-    return block(geospatialSaveBuffer(this.#index, this.executor, arena));
+    return block(geospatialSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
 /** The verbs of one geospatial index, submitted to one executor and answered as {@link Deferred}
  *  calls: `index.deferred(executor)`. Cursors and `contains` stay blocking. */
 export class GeospatialIndexDeferredOn {
-  readonly #index: CompiledGeospatialIndex;
+  readonly #index: GeospatialIndex;
   /** The executor every verb is submitted to. */
   readonly executor: Executor;
 
   /** Made by `index.deferred(executor)`, never directly. */
-  constructor(index: CompiledGeospatialIndex, executor: Executor) {
+  constructor(index: GeospatialIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc GeospatialIndex.reserve} */
   reserve(entries: number): Deferred<void> {
-    return defer(geospatialReserve(this.#index, this.executor, entries));
+    return defer(geospatialReserve(this.#index.compiled, this.executor, entries));
   }
 
   /** {@inheritDoc GeospatialIndex.clear} */
   clear(): Deferred<void> {
-    return defer(geospatialClear(this.#index, this.executor));
+    return defer(geospatialClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.describe} */
   describe(): Deferred<GeospatialIndexDescription> {
-    return defer(geospatialDescribe(this.#index, this.executor));
+    return defer(geospatialDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.health} */
   health(): Deferred<DenseReachability> {
-    return defer(geospatialHealth(this.#index, this.executor));
+    return defer(geospatialHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc GeospatialIndex.count} */
   count(key: KeyLike): Deferred<GeospatialKeyStats> {
-    return defer(geospatialCount(this.#index, this.executor, key));
+    return defer(geospatialCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc GeospatialIndex.insert} */
   insert(keys: KeysLike, observations: Float64Array, config: DenseInsertConfig = {}): Deferred<void> {
-    return defer(geospatialInsert(this.#index, this.executor, keys, observations, config));
+    return defer(geospatialInsert(this.#index.compiled, this.executor, keys, observations, config));
   }
 
   /** {@inheritDoc GeospatialIndex.refine} */
@@ -640,7 +668,7 @@ export class GeospatialIndexDeferredOn {
     arena: Arena,
     config: GeospatialSearchConfig = {},
   ): Deferred<Matches> {
-    return defer(geospatialSearch(this.#index, this.executor, queries, relation, wanted, arena, config));
+    return defer(geospatialSearch(this.#index.compiled, this.executor, queries, relation, wanted, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.within} */
@@ -651,12 +679,12 @@ export class GeospatialIndexDeferredOn {
     arena: Arena,
     config: GeospatialWithinConfig = {},
   ): Deferred<DenseProducts> {
-    return defer(geospatialWithin(this.#index, this.executor, queries, relation, metres, arena, config));
+    return defer(geospatialWithin(this.#index.compiled, this.executor, queries, relation, metres, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.get} */
   get(key: KeyLike, arena: Arena): Deferred<Float64Array> {
-    return defer(geospatialGet(this.#index, this.executor, key, arena));
+    return defer(geospatialGet(this.#index.compiled, this.executor, key, arena));
   }
 
   /** {@inheritDoc GeospatialIndex.reshard} */
@@ -675,17 +703,17 @@ export class GeospatialIndexDeferredOn {
 
   /** {@inheritDoc GeospatialIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): Deferred<DenseDraws> {
-    return defer(geospatialSample(this.#index, this.executor, wanted, arena, config));
+    return defer(geospatialSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc GeospatialIndex.save} */
   save(path: string): Deferred<void> {
-    return defer(geospatialSave(this.#index, this.executor, path));
+    return defer(geospatialSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc GeospatialIndex.saveBuffer} */
   saveBuffer(arena: Arena): Deferred<Monolith> {
-    return defer(geospatialSaveBuffer(this.#index, this.executor, arena));
+    return defer(geospatialSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
@@ -707,12 +735,12 @@ export class GeospatialIndex implements Disposable {
 
   /** The same verbs, blocking on `executor`. Binding-only. */
   on(executor: Executor): GeospatialIndexOn {
-    return new GeospatialIndexOn(this.compiled, executor);
+    return new GeospatialIndexOn(this, executor);
   }
 
   /** The same verbs, submitted to `executor`, each answered as a {@link Deferred}. Binding-only. */
   deferred(executor: Executor): GeospatialIndexDeferredOn {
-    return new GeospatialIndexDeferredOn(this.compiled, executor);
+    return new GeospatialIndexDeferredOn(this, executor);
   }
 
   /**
@@ -767,12 +795,12 @@ export class GeospatialIndex implements Disposable {
    *  @param config - Per-call breadth, NVMe workspace, telemetry sink and plan.
    */
   refine(config: GeospatialRefineConfig = {}): DenseRefineReport {
-    return block(geospatialRefine(this.compiled, undefined, config));
+    return block(geospatialRefine(this, undefined, config));
   }
 
   /** Closes a refine plan and frees it whatever the call answers, reporting the whole plan. */
   refinePlanFinish(plan: GeospatialRefinePlan): DenseRefineReport {
-    return block(geospatialRefinePlanFinish(this.compiled, undefined, plan));
+    return block(geospatialRefinePlanFinish(this, undefined, plan));
   }
 
   /**
@@ -864,13 +892,22 @@ export class GeospatialIndex implements Disposable {
     return new DenseCursor(this.compiled.cursor(starts === undefined ? undefined : normalizeKeys(starts)));
   }
 
-  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op. */
+  /** Waits out the calls running on the index, then releases its memory and files at once, so every
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
+   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+  close(): void {
+    this.compiled.close();
+  }
+
+  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op.
+   *  Free its cursors and finish its plans first, as C requires; a cursor left to the collector
+   *  keeps the index alive. */
   free(): void {
     this.compiled.free();
   }
 
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 
   /**

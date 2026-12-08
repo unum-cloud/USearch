@@ -626,11 +626,11 @@ bool usearch_js_disposable(napi_env env, napi_value holder, char const* method) 
            napi_set_property(env, holder, dispose, function) == napi_ok;
 }
 
-/** Gives the instances of @p constructor a @c [Symbol.dispose] calling their @c free. */
+/** Gives the instances of @p constructor a @c [Symbol.dispose] calling their @c close. */
 static bool usearch_js_class_disposable(napi_env env, napi_value constructor) {
     napi_value prototype = NULL;
     return napi_get_named_property(env, constructor, "prototype", &prototype) == napi_ok &&
-           usearch_js_disposable(env, prototype, "free");
+           usearch_js_disposable(env, prototype, "close");
 }
 
 void* usearch_js_unwrap_instance(napi_env env, napi_value value, napi_ref reference, char const* field,
@@ -667,7 +667,6 @@ static void* usearch_js_self(napi_env env, napi_callback_info info, size_t* argu
 
 static void usearch_js_executor_finalize(napi_env env, void* data, void* hint) {
     usearch_js_executor_t* const executor = (usearch_js_executor_t*)data;
-    (void)env;
     (void)hint;
     if (!executor) return;
     usearch_executor_free(executor->handle);
@@ -801,6 +800,21 @@ static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info 
     return usearch_js_executor_adopt(env, &outcome, handle);
 }
 
+/** Unwraps an @c Executor that was not freed yet; @c NULL after throwing. */
+static usearch_js_executor_t* usearch_js_executor_live(napi_env env, napi_value value) {
+    usearch_js_addon_t* const addon = usearch_js_addon(env);
+    usearch_js_executor_t* const executor = addon ? (usearch_js_executor_t*)usearch_js_unwrap_instance(
+                                                        env, value, addon->executor_class, "executor",
+                                                        "must be an Executor")
+                                                  : NULL;
+    // A freed executor would otherwise read as NULL, silently running on the caller's thread.
+    if (executor && !executor->handle) {
+        usearch_js_throw(env, usearch_status_uninitialized_k, "The Executor was already freed");
+        return NULL;
+    }
+    return executor;
+}
+
 static bool usearch_js_nvme_class_from_value(napi_env env, napi_value value, usearch_nvme_class_t* result) {
     int nvme_class = usearch_nvme_class_unknown_k;
     if (!usearch_js_value_absent(env, value) &&
@@ -865,28 +879,18 @@ static napi_value usearch_js_executor_drain(napi_env env, napi_callback_info inf
 static napi_value usearch_js_executor_release(napi_env env, napi_callback_info info) {
     usearch_js_executor_t* const executor = (usearch_js_executor_t*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!executor) return NULL;
-    usearch_status_t const freed = usearch_executor_free(executor->handle);
-    if (freed != usearch_status_success_k) {
-        usearch_js_throw(env, freed, "Free the Arenas made on the Executor before it");
-        return NULL;
-    }
+    usearch_executor_free(executor->handle);
     executor->handle = NULL;
     return usearch_js_undefined(env);
 }
 
-/** Unwraps an @c Executor that was not freed yet; @c NULL with an exception pending. */
-static usearch_js_executor_t* usearch_js_executor_live(napi_env env, napi_value value) {
-    usearch_js_addon_t* const addon = usearch_js_addon(env);
-    usearch_js_executor_t* const executor = addon ? (usearch_js_executor_t*)usearch_js_unwrap_instance(
-                                                        env, value, addon->executor_class, "executor",
-                                                        "must be an Executor")
-                                                  : NULL;
-    // A freed executor would otherwise read as NULL, silently running on the caller's thread.
-    if (executor && !executor->handle) {
-        usearch_js_throw(env, usearch_status_uninitialized_k, "The Executor was already freed");
-        return NULL;
-    }
-    return executor;
+/** @c close() - refuses every later call, waits out the holding call, and releases the workers, or
+ *  once the last arena made on it is freed; a repeat does nothing, and the collector frees it. */
+static napi_value usearch_js_executor_close(napi_env env, napi_callback_info info) {
+    usearch_js_executor_t* const executor = (usearch_js_executor_t*)usearch_js_self(env, info, NULL, NULL, NULL);
+    if (!executor) return NULL;
+    usearch_executor_close(executor->handle);
+    return usearch_js_undefined(env);
 }
 
 bool usearch_js_executor_from_value(napi_env env, napi_value value, usearch_executor_t* handle) {
@@ -901,6 +905,7 @@ bool usearch_js_executor_from_value(napi_env env, napi_value value, usearch_exec
 napi_value usearch_js_executor_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
         {"drain", NULL, usearch_js_executor_drain, NULL, NULL, NULL, napi_default_method, NULL},
+        {"close", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_executor_release, NULL, NULL, NULL, napi_default_method, NULL},
         {"forRam", NULL, usearch_js_executor_for_ram, NULL, NULL, NULL, napi_static, NULL},
         {"forVram", NULL, usearch_js_executor_for_vram, NULL, NULL, NULL, napi_static, NULL},
@@ -951,7 +956,7 @@ static void usearch_js_arena_finalize(napi_env env, void* data, void* hint) {
     if (!arena) return;
     usearch_js_arena_forget(env, arena);
     free(arena->views);
-    // JavaScript opens no export and no view outlives its wrapper, so this free is never refused.
+    // JavaScript opens no export and no view outlives its wrapper, so nothing reads it after this.
     usearch_arena_free(arena->handle);
     usearch_js_arena_unbind(env, arena);
     free(arena);
@@ -992,7 +997,7 @@ static napi_value usearch_js_arena_construct(napi_env env, napi_callback_info in
         free(arena);
         return NULL;
     }
-    // The engine refuses to free an executor under its arena, so the arena holds it until freed.
+    // An executor is freed after its arenas, so the arena holds it until freed.
     if (executor) {
         if (napi_create_reference(env, argument, 1, &arena->executor_reference) != napi_ok) {
             usearch_arena_free(arena->handle);
@@ -1049,13 +1054,21 @@ static napi_value usearch_js_arena_release(napi_env env, napi_callback_info info
     if (!arena) return NULL;
     if (!arena->handle) return usearch_js_undefined(env);
     usearch_js_arena_detach(env, arena);
-    usearch_status_t const status = usearch_arena_free(arena->handle);
-    if (status != usearch_status_success_k) {
-        usearch_js_throw(env, status, "an export of the arena's outputs is still open");
-        return NULL;
-    }
+    usearch_arena_free(arena->handle);
     usearch_js_arena_unbind(env, arena);
     arena->handle = NULL;
+    return usearch_js_undefined(env);
+}
+
+/** @c close() - detaches every view still held over the outputs, refuses every later call naming
+ *  the arena, waits out the calls writing it, and releases its memory; the collector frees the
+ *  shell, and closing again does nothing. */
+static napi_value usearch_js_arena_close(napi_env env, napi_callback_info info) {
+    usearch_js_arena_t* const arena = (usearch_js_arena_t*)usearch_js_self(env, info, NULL, NULL, NULL);
+    if (!arena) return NULL;
+    if (!arena->handle) return usearch_js_undefined(env);
+    usearch_js_arena_detach(env, arena);
+    usearch_arena_close(arena->handle);
     return usearch_js_undefined(env);
 }
 
@@ -1136,10 +1149,10 @@ napi_value usearch_js_arena_view(napi_env env, napi_value arena, napi_typedarray
     return array;
 }
 
-napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, napi_value const* slots) {
+napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots) {
     usearch_js_index_call_t const* const index_call = (usearch_js_index_call_t const*)call;
     usearch_tape_view_t const* const tape = &index_call->tape;
-    napi_value const arena = slots[usearch_js_slot_arena_k];
+    napi_value const arena = slots->arena;
     // The total length below is read from the arena itself, so the host must be able to.
     if (!usearch_js_arena_host(env, arena)) return NULL;
     size_t const entries = index_call->written;
@@ -1168,6 +1181,7 @@ napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, napi_va
 napi_value usearch_js_arena_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
         {"describe", NULL, usearch_js_arena_describe, NULL, NULL, NULL, napi_default_method, NULL},
+        {"close", NULL, usearch_js_arena_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_arena_release, NULL, NULL, NULL, napi_default_method, NULL},
     };
     napi_value arena_class = NULL;
@@ -1184,12 +1198,32 @@ napi_value usearch_js_arena_define(napi_env env) {
 
 #pragma region Deferred Calls and Library Probes
 
+/** Takes a strong reference to @p value unless it is absent; false if the engine refused it. */
+static bool usearch_js_held_open(napi_env env, napi_value value, napi_ref* held) {
+    return usearch_js_value_absent(env, value) || napi_create_reference(env, value, 1, held) == napi_ok;
+}
+
+/** Drops the strong reference @p held keeps, if any; safe to repeat. */
+static void usearch_js_held_close(napi_env env, napi_ref* held) {
+    if (*held) napi_delete_reference(env, *held);
+    *held = NULL;
+}
+
+/** The value @p held keeps, or @c NULL when it keeps none. */
+static napi_value usearch_js_held_value(napi_env env, napi_ref held) {
+    napi_value value = NULL;
+    if (held) napi_get_reference_value(env, held, &value);
+    return value;
+}
+
 /** Drops what a final call holds and owns, keeping its outcome readable; safe to repeat. */
 static void usearch_js_call_release(napi_env env, usearch_js_call_t* call) {
-    for (size_t slot = 0; slot != usearch_js_slots_k; ++slot) {
-        if (call->held[slot]) napi_delete_reference(env, call->held[slot]);
-        call->held[slot] = NULL;
-    }
+    usearch_js_held_t* const held = &call->held;
+    usearch_js_held_close(env, &held->receiver), usearch_js_held_close(env, &held->executor);
+    usearch_js_held_close(env, &held->arena), usearch_js_held_close(env, &held->stats);
+    usearch_js_held_close(env, &held->plan), usearch_js_held_close(env, &held->rows);
+    usearch_js_held_close(env, &held->keys), usearch_js_held_close(env, &held->focus);
+    usearch_js_held_close(env, &held->sources), usearch_js_held_close(env, &held->targets);
     for (size_t block = 0; block != usearch_js_owned_k; ++block) {
         free(call->owned[block]);
         call->owned[block] = NULL;
@@ -1237,9 +1271,8 @@ static napi_value usearch_js_deferred_wait(napi_env env, napi_callback_info info
 }
 
 /** Builds a final call's answer after publishing its telemetry, or throws its failure. */
-static napi_value usearch_js_call_finish(napi_env env, usearch_js_call_t* call, napi_value const* slots) {
-    if (!usearch_js_succeeded(env, &call->outcome) ||
-        !usearch_js_stats_report(env, slots[usearch_js_slot_stats_k], &call->stats))
+static napi_value usearch_js_call_finish(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots) {
+    if (!usearch_js_succeeded(env, &call->outcome) || !usearch_js_stats_report(env, slots->stats, &call->stats))
         return NULL;
     return call->finish(env, call, slots);
 }
@@ -1256,10 +1289,20 @@ static napi_value usearch_js_deferred_result(napi_env env, napi_callback_info in
         usearch_js_throw(env, usearch_status_internal_k, "The call already answered");
         return NULL;
     }
-    napi_value slots[usearch_js_slots_k] = {NULL};
-    for (size_t slot = 0; slot != usearch_js_slots_k; ++slot)
-        if (call->held[slot]) napi_get_reference_value(env, call->held[slot], &slots[slot]);
-    napi_value const result = usearch_js_call_finish(env, call, slots);
+    usearch_js_held_t const* const held = &call->held;
+    usearch_js_slots_t const slots = {
+        .receiver = usearch_js_held_value(env, held->receiver),
+        .executor = usearch_js_held_value(env, held->executor),
+        .arena = usearch_js_held_value(env, held->arena),
+        .stats = usearch_js_held_value(env, held->stats),
+        .plan = usearch_js_held_value(env, held->plan),
+        .rows = usearch_js_held_value(env, held->rows),
+        .keys = usearch_js_held_value(env, held->keys),
+        .focus = usearch_js_held_value(env, held->focus),
+        .sources = usearch_js_held_value(env, held->sources),
+        .targets = usearch_js_held_value(env, held->targets),
+    };
+    napi_value const result = usearch_js_call_finish(env, call, &slots);
     call->finish = NULL;
     usearch_js_call_release(env, call);
     return result;
@@ -1290,15 +1333,22 @@ usearch_js_call_t* usearch_js_call_open(napi_env env, usearch_completion_t compl
 }
 
 bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
-                          napi_value const* slots, napi_value* deferred) {
+                          usearch_js_slots_t const* slots, napi_value* deferred) {
     if (call == local) return true;
     usearch_js_addon_t* const addon = usearch_js_addon(env);
     napi_value const instance = addon ? usearch_js_instantiate(env, addon->deferred_class) : NULL;
-    bool held = instance != NULL;
-    for (size_t slot = 0; held && slot != usearch_js_slots_k; ++slot)
-        if (!usearch_js_value_absent(env, slots[slot]))
-            held = napi_create_reference(env, slots[slot], 1, &call->held[slot]) == napi_ok;
-    if (held && napi_wrap(env, instance, call, usearch_js_deferred_finalize, NULL, NULL) == napi_ok) {
+    usearch_js_held_t* const held = &call->held;
+    bool const holds = instance != NULL && usearch_js_held_open(env, slots->receiver, &held->receiver) &&
+                       usearch_js_held_open(env, slots->executor, &held->executor) &&
+                       usearch_js_held_open(env, slots->arena, &held->arena) &&
+                       usearch_js_held_open(env, slots->stats, &held->stats) &&
+                       usearch_js_held_open(env, slots->plan, &held->plan) &&
+                       usearch_js_held_open(env, slots->rows, &held->rows) &&
+                       usearch_js_held_open(env, slots->keys, &held->keys) &&
+                       usearch_js_held_open(env, slots->focus, &held->focus) &&
+                       usearch_js_held_open(env, slots->sources, &held->sources) &&
+                       usearch_js_held_open(env, slots->targets, &held->targets);
+    if (holds && napi_wrap(env, instance, call, usearch_js_deferred_finalize, NULL, NULL) == napi_ok) {
         *deferred = instance;
         return true;
     }
@@ -1309,7 +1359,7 @@ bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call
 }
 
 napi_value usearch_js_call_answer(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
-                                  napi_value const* slots, napi_value deferred) {
+                                  usearch_js_slots_t const* slots, napi_value deferred) {
     if (call != local) return deferred;
     napi_value const result = usearch_js_call_finish(env, call, slots);
     usearch_js_call_release(env, call);

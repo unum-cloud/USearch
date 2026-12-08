@@ -36,6 +36,7 @@ import cloud.unum.usearch.DenseIndex.ValueLookup;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.Call;
 import cloud.unum.usearch.Types.Executor;
+import cloud.unum.usearch.Types.Handle;
 import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
@@ -119,7 +120,7 @@ final class DenseCalls {
         });
     }
 
-    static Request<RefineReport> refining(DenseRefineConfig config) {
+    static Request<RefineReport> refining(DenseIndex index, DenseRefineConfig config) {
         return new Request<>(DenseIndex.REFINE, call -> {
             MemorySegment report = call.output(DenseIndex.REFINE_REPORT, DenseIndex.REPORT);
             call.size(DenseIndex.REFINE_EXPANSION_FACTOR, config.expansionFactor);
@@ -127,7 +128,7 @@ final class DenseCalls {
             call.progress(DenseIndex.REFINE_PROGRESS, config.progress);
             call.stats(DenseIndex.REFINE_STATS, config.stats);
             if (config.plan != null) {
-                config.plan.pass(call);
+                config.plan.pass(call, index);
             }
             return () -> RefineReport.lift(report);
         });
@@ -249,9 +250,11 @@ final class DenseCalls {
     static Request<RefineReport> resharding(DenseIndex[] sources, DenseIndex[] targets, DenseReshardConfig config) {
         return new Request<>(DenseIndex.RESHARD, call -> {
             call.size(DenseIndex.RESHARD_SOURCES_COUNT, sources.length);
-            call.pointer(DenseIndex.RESHARD_SOURCES, handles(call, sources));
+            call.sources = handles(sources);
+            call.targets = handles(targets);
+            call.pointer(DenseIndex.RESHARD_SOURCES, addresses(call, call.sources));
             call.size(DenseIndex.RESHARD_TARGETS_COUNT, targets.length);
-            call.pointer(DenseIndex.RESHARD_TARGETS, handles(call, targets));
+            call.pointer(DenseIndex.RESHARD_TARGETS, addresses(call, call.targets));
             if (config.memoryDomains != null) {
                 call.ram(call.output(DenseIndex.RESHARD_RAM, Library.RAM_OPTIONS), 0, config.memoryDomains);
             }
@@ -269,7 +272,7 @@ final class DenseCalls {
             call.progress(DenseIndex.RESHARD_PROGRESS, config.progress);
             call.stats(DenseIndex.RESHARD_STATS, config.stats);
             if (config.plan != null) {
-                config.plan.pass(call);
+                config.plan.pass(call, sources, targets);
             }
             return () -> RefineReport.lift(report);
         });
@@ -283,12 +286,20 @@ final class DenseCalls {
         });
     }
 
-    /** Passes every index to the call and copies their handles into the array C reads. */
-    private static MemorySegment handles(Call call, DenseIndex[] indexes) {
-        MemorySegment[] addresses = new MemorySegment[indexes.length];
+    /** The handles of {@code indexes}, which the call keeps until final. */
+    private static Handle[] handles(DenseIndex[] indexes) {
+        Handle[] handles = new Handle[indexes.length];
         for (int order = 0; order != indexes.length; ++order) {
-            addresses[order] = indexes[order].handle.address();
-            call.pass(indexes[order]);
+            handles[order] = indexes[order].handle;
+        }
+        return handles;
+    }
+
+    /** Copies the addresses of {@code handles} into the array C reads. */
+    private static MemorySegment addresses(Call call, Handle[] handles) {
+        MemorySegment[] addresses = new MemorySegment[handles.length];
+        for (int order = 0; order != handles.length; ++order) {
+            addresses[order] = handles[order].address();
         }
         return call.addresses(addresses);
     }

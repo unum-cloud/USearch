@@ -169,6 +169,8 @@ public final class ShapesRefinePlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_shapes_refine_plan_t?, phase: PhaseProgress)>
+    /// The index the plan refines, held from its first call until its finish.
+    var index: ShapesIndex?
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -186,6 +188,10 @@ public final class ShapesReshardPlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_shapes_reshard_plan_t?, phase: PhaseProgress)>
+    /// The indexes the plan moves entries out of, held from its first call until its finish.
+    var sources: [ShapesIndex] = []
+    /// The indexes the plan moves entries into, held from its first call until its finish.
+    var targets: [ShapesIndex] = []
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -214,6 +220,11 @@ public final class ShapesIndex: @unchecked Sendable {
 
     /// Frees the index once every deferred call naming it is final.
     deinit { usearch_shapes_free(raw) }
+
+    /// Waits out the calls running on the index, then releases its memory and files at once, so
+    /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
+    /// closing again does nothing, and `deinit` frees the small handle left.
+    public func close() { usearch_shapes_close(raw) }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
@@ -933,7 +944,7 @@ struct ShapesCall {
         guard keys.count == shapes.count else {
             throw USearchError(status: .shapeMismatch, message: "the key count does not match the shape count")
         }
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(keys) { (keys) throws(USearchError) in
             try callState.pass(tape: shapes, valuesPerElement: 3) { (tape) throws(USearchError) in
@@ -956,8 +967,9 @@ struct ShapesCall {
     }
 
     func refine(config: ShapesRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil { plan.index = index }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_shapes_refine_t(
             index: index.raw,
@@ -987,6 +999,7 @@ struct ShapesCall {
         )
         usearch_shapes_refine_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.index = nil
         return try callState.submitted(report)
     }
 
@@ -1009,7 +1022,7 @@ struct ShapesCall {
         arena: Arena,
         config: DenseSearchConfig
     ) throws(USearchError) -> Submission<Matches> {
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
         try callState.pass(tape: queries, valuesPerElement: 3) { (tape) throws(USearchError) in
             var arguments = usearch_shapes_search_t(
@@ -1039,9 +1052,14 @@ struct ShapesCall {
         targets: [ShapesIndex],
         config: ShapesReshardConfig
     ) throws(USearchError) -> Submission<DenseRefineReport> {
-        for handle in sources + targets { callState.anchor(handle) }
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.sources = sources
+        callState.targets = targets
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.sources = sources
+            plan.targets = targets
+        }
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_shapes_reshard_t(
             sources_count: sources.count,
@@ -1064,6 +1082,8 @@ struct ShapesCall {
     }
 
     func finish(_ plan: ShapesReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+        callState.sources = plan.sources
+        callState.targets = plan.targets
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_shapes_reshard_plan_finish_t(
             executor: executor?.raw,
@@ -1074,6 +1094,8 @@ struct ShapesCall {
         )
         usearch_shapes_reshard_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.sources = []
+        plan.targets = []
         return try callState.submitted(report)
     }
 
@@ -1083,7 +1105,7 @@ struct ShapesCall {
         guard config.shownCoordinates.count == 3 * config.shown.count else {
             throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(config.shown) { (shown) throws(USearchError) in

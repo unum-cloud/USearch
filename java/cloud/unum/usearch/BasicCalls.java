@@ -59,6 +59,7 @@ final class BasicCalls {
             Verb saveBuffer,
             Verb metadataRead,
             Verb metadataReadBuffer,
+            MethodHandle close,
             MethodHandle free,
             MethodHandle cursorFree) {
 
@@ -81,6 +82,7 @@ final class BasicCalls {
                     new Verb(stem + "save_buffer", DenseIndex.SAVE_BUFFER.arguments()),
                     new Verb(stem + "metadata_read", DenseIndex.METADATA_READ.arguments()),
                     new Verb(stem + "metadata_read_buffer", DenseIndex.METADATA_READ.arguments()),
+                    Library.downcall(stem + "close", FunctionDescriptor.ofVoid(Library.POINTER)),
                     Library.downcall(stem + "free", FunctionDescriptor.ofVoid(Library.POINTER)),
                     Library.downcall(stem + "cursor_free", FunctionDescriptor.ofVoid(Library.POINTER)));
         }
@@ -90,10 +92,10 @@ final class BasicCalls {
      * The knobs every refining call shares, and the plan it opens or continues: what a modality's
      * refine and reshard configurations hold, whatever their plan's type.
      */
-    record Rounds(
+    record Rounds<Index>(
             long expansionFactor,
             long memoryLimit,
-            @Nullable PlanCell plan,
+            @Nullable PlanCell<Index> plan,
             @Nullable Progress progress,
             @Nullable DenseTraversalStats stats) {}
 
@@ -101,26 +103,52 @@ final class BasicCalls {
      * The two slots a plan passes every call naming it: the lazy handle C opens, continues and a
      * finish frees, and where the last call stopped. Each modality's plan types hold one.
      */
-    static final class PlanCell {
+    static final class PlanCell<Index> {
 
         private final MemorySegment plan = java.lang.foreign.Arena.ofAuto().allocate(Library.POINTER);
         private final MemorySegment phase = java.lang.foreign.Arena.ofAuto().allocate(Library.PHASE_PROGRESS);
+
+        /** The index a refine plan was opened on, kept reachable until its finish. */
+        private @Nullable Index index;
+
+        /** The sources and targets a reshard plan was opened over, kept reachable until its finish. */
+        private Index @Nullable [] sources;
+        private Index @Nullable [] targets;
 
         /** Where the last call naming the plan stopped. */
         PhaseProgress phase() {
             return PhaseProgress.lift(phase);
         }
 
-        void pass(Call call, VarHandle planField, VarHandle phaseField) {
-            call.pointer(planField, plan);
-            call.pointer(phaseField, phase);
-            call.pass(this);
+        /** Passes a refine's slots, keeping {@code index} reachable when the call opens the plan. */
+        void pass(Call call, VarHandle planField, VarHandle phaseField, Index index) {
+            pass(call, planField, phaseField);
+            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
+                this.index = index;
+            }
+        }
+
+        /** Passes a reshard's slots, keeping both lists reachable when the call opens the plan. */
+        void pass(Call call, VarHandle planField, VarHandle phaseField, Index[] sources, Index[] targets) {
+            pass(call, planField, phaseField);
+            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
+                this.sources = sources;
+                this.targets = targets;
+            }
+        }
+
+        private void pass(Call call, VarHandle planField, VarHandle phaseField) {
+            call.pointer(planField, call.keep(plan));
+            call.pointer(phaseField, call.keep(phase));
         }
 
         /** The open plan a finish frees, leaving this one to open afresh on its next call. */
         MemorySegment take() {
             MemorySegment open = plan.get(Library.POINTER, 0);
             plan.set(Library.POINTER, 0, MemorySegment.NULL);
+            index = null;
+            sources = null;
+            targets = null;
             return open;
         }
     }
@@ -142,7 +170,7 @@ final class BasicCalls {
         });
     }
 
-    static Request<RefineReport> refining(Family family, Rounds rounds) {
+    static <Index> Request<RefineReport> refining(Family family, Rounds<Index> rounds, Index index) {
         return new Request<>(family.refine(), call -> {
             MemorySegment report = call.output(DenseIndex.REFINE_REPORT, DenseIndex.REPORT);
             call.size(DenseIndex.REFINE_EXPANSION_FACTOR, rounds.expansionFactor());
@@ -150,13 +178,13 @@ final class BasicCalls {
             call.progress(DenseIndex.REFINE_PROGRESS, rounds.progress());
             call.stats(DenseIndex.REFINE_STATS, rounds.stats());
             if (rounds.plan() != null) {
-                rounds.plan().pass(call, DenseIndex.REFINE_PLAN, DenseIndex.REFINE_PHASE);
+                rounds.plan().pass(call, DenseIndex.REFINE_PLAN, DenseIndex.REFINE_PHASE, index);
             }
             return () -> RefineReport.lift(report);
         });
     }
 
-    static Request<RefineReport> refinePlanFinishing(Family family, PlanCell plan) {
+    static Request<RefineReport> refinePlanFinishing(Family family, PlanCell<?> plan) {
         return new Request<>(family.refinePlanFinish(), call -> {
             call.pointer(DenseIndex.REFINE_PLAN_FINISH_PLAN, plan.take());
             MemorySegment report = call.output(DenseIndex.REFINE_PLAN_FINISH_REPORT, DenseIndex.REPORT);
@@ -164,13 +192,21 @@ final class BasicCalls {
         });
     }
 
-    static Request<RefineReport> resharding(
-            Family family, Handle[] sources, Handle[] targets, long seed, Rounds rounds) {
+    static <Index> Request<RefineReport> resharding(
+            Family family,
+            Handle[] sources,
+            Handle[] targets,
+            Index[] sourceIndexes,
+            Index[] targetIndexes,
+            long seed,
+            Rounds<Index> rounds) {
         return new Request<>(family.reshard(), call -> {
             call.size(RESHARD_SOURCES_COUNT, sources.length);
-            call.pointer(RESHARD_SOURCES, handles(call, sources));
+            call.pointer(RESHARD_SOURCES, addresses(call, sources));
             call.size(RESHARD_TARGETS_COUNT, targets.length);
-            call.pointer(RESHARD_TARGETS, handles(call, targets));
+            call.pointer(RESHARD_TARGETS, addresses(call, targets));
+            call.sources = sources;
+            call.targets = targets;
             MemorySegment report = call.output(RESHARD_REPORT, DenseIndex.REPORT);
             call.size(RESHARD_EXPANSION_FACTOR, rounds.expansionFactor());
             call.size(RESHARD_MEMORY_LIMIT, rounds.memoryLimit());
@@ -178,13 +214,13 @@ final class BasicCalls {
             call.progress(RESHARD_PROGRESS, rounds.progress());
             call.stats(RESHARD_STATS, rounds.stats());
             if (rounds.plan() != null) {
-                rounds.plan().pass(call, RESHARD_PLAN, RESHARD_PHASE);
+                rounds.plan().pass(call, RESHARD_PLAN, RESHARD_PHASE, sourceIndexes, targetIndexes);
             }
             return () -> RefineReport.lift(report);
         });
     }
 
-    static Request<RefineReport> reshardPlanFinishing(Family family, PlanCell plan) {
+    static Request<RefineReport> reshardPlanFinishing(Family family, PlanCell<?> plan) {
         return new Request<>(family.reshardPlanFinish(), call -> {
             call.pointer(DenseIndex.RESHARD_PLAN_FINISH_PLAN, plan.take());
             MemorySegment report = call.output(DenseIndex.RESHARD_PLAN_FINISH_REPORT, DenseIndex.REPORT);
@@ -256,12 +292,11 @@ final class BasicCalls {
         return MemoryLayout.structLayout(members);
     }
 
-    /** Passes every handle to the call and copies their addresses into the array C reads. */
-    private static MemorySegment handles(Call call, Handle[] handles) {
+    /** Copies the addresses of {@code handles} into the array C reads. */
+    private static MemorySegment addresses(Call call, Handle[] handles) {
         MemorySegment[] addresses = new MemorySegment[handles.length];
         for (int order = 0; order != handles.length; ++order) {
             addresses[order] = handles[order].address();
-            call.pass(handles[order]);
         }
         return call.addresses(addresses);
     }

@@ -86,6 +86,7 @@ matches = DeferredWait[pending];                           (* what the blocking 
 
 `DeferredStatus` reads `usearch_outcome_status` without waiting, and `DeferredWait` parks in `usearch_outcome_wait`, then answers what a blocking receiver would have, once; a second wait fails as `uninitialized`.
 Only the `DeferredCall` that submitted a call polls it, and the kernel releases one nothing references, waiting for its outcome first if nobody waited on it.
+`DenseClose[index]` and its sequence, shapes and geospatial twins release the index's memory and files at once and make every later call on it and on its cursors refuse as `"uninitialized"`, while the kernel frees the small handle left once nothing references it.
 Arrays a deferred call reads cross as `"Shared"`, so the kernel keeps them, uncopied, until the call is final, and its outputs are copied out of the arena when it is waited on.
 `SequenceIndexOn`, `ShapesIndexOn` and `GeospatialIndexOn` and their `Deferred` twins work the same way, and each family's verbs take only its own receivers.
 `DenseValues` and `DenseMultiply` with column keys read the answer of the call they make, so they take only the blocking receivers.
@@ -106,12 +107,14 @@ ExecutorDrain[executor, "parked"]                                    (* or "spin
 
 `ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
 `ExecutorDrain` picks whether the workers sleep or spin once idle, `parked` when the mood is left out.
+`ExecutorClose[executor]` and `ArenaClose[arena]` release what each holds at once, so later calls naming it fail as `uninitialized`, while the kernel frees the small handle left once nothing references it.
 `"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
 
 ## Arenas
 
 Every output whose length only the call knows, such as matches, rows, products and monoliths, lands in an arena you pass.
 `ArenaInit["Executor"->executor]` places it where that executor computes, decided once, and `ArenaInit[]` makes host pages for the kernel's own thread.
+An arena made with an executor returns `Arena[arena, executor]`, which holds the executor while it lives.
 Each call rewinds its arena and copies its outputs into Wolfram arrays, so a steady loop allocates once and every result outlives the next call.
 An arena serves one call at a time, so a second concurrent call fails as `contended`.
 LibraryLink cannot alias memory it did not allocate, so the results stay valid after the arena is released too.
@@ -247,12 +250,12 @@ The last one recuts a RAM index's own shards into as few as fit `n` entries apie
 Every listed index must outlive the call and its plan, and an empty or repeated list fails as `invalid-argument`.
 
 A `Plan` keeps one refine or reshard live across calls.
-`PlanInit[]` makes an empty one, the first `DenseRefine` or `DenseReshard` naming it as `"Plan"` opens it on that receiver's executor, and each later call naming it resumes it, a refine running the next round from the same root.
+`PlanInit[index]` makes an empty one holding the index a refine runs on, and `PlanInit[sources, targets]` one holding a reshard's lists; the first `DenseRefine` or `DenseReshard` naming it as `"Plan"` opens it on that receiver's executor, and each later call naming it resumes it, a refine running the next round from the same root.
 `PlanProgress[plan]` reports where the last call naming it stopped: the `"Phase"` as `usearch_phase_name` spells it, that phase's `"Ordinal"`, and its `"Completed"` and `"Total"` units.
 `DenseRefinePlanFinish[receiver, plan]` and `DenseReshardPlanFinish[receiver, plan]` close it on the executor that opened it, answering the report of every round it ran and leaving the `Plan` empty, so a second finish fails as `invalid-argument`:
 
 ```wolfram
-plan = PlanInit[];
+plan = PlanInit[index];
 DenseRefine[DenseIndexOn[index, executor], "Plan"->plan];
 PlanProgress[plan]["Phase"]                                          (* "done" once its round ended *)
 report = DenseRefinePlanFinish[DenseIndexOn[index, executor], plan];

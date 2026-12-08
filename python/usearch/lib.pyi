@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Buffer, Callable, Generator, Sequence
 from enum import IntEnum
 from types import GenericAlias, TracebackType
-from typing import Any, Final, NoReturn, Protocol, Self, TypedDict, final, overload, type_check_only
+from typing import Any, Final, Never, NoReturn, Protocol, Self, TypedDict, final, overload, type_check_only
 
 from _typeshed import structseq
 
@@ -455,7 +455,16 @@ class NVMeClass(IntEnum):
 class Error(RuntimeError):
     """The base of every failure the library reports, one subclass per failing `Status`."""
 
-    status: Status
+    def __init__(self, status: Status, message: str, /) -> None: ...
+    @property
+    def status(self) -> Status:
+        """The `Status` of the failure."""
+        ...
+
+    @property
+    def message(self) -> str:
+        """The detail of the failure."""
+        ...
 
 class OutOfMemoryError(Error, MemoryError):
     """An allocation or reservation could not be satisfied."""
@@ -556,7 +565,7 @@ class Batch:
 class Executor:
     """The workers a verb runs on, shared across indexes and named by `on` and `deferred`."""
 
-    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def __new__(cls, _factory_token: Never, /) -> Self: ...
     @classmethod
     def for_ram(
         cls,
@@ -598,11 +607,15 @@ class Executor:
         """Waits until no call holds the executor, then sets what idle workers do."""
         ...
 
+    def close(self) -> None:
+        """Closes it for verbs, which raise `UninitializedError` afterwards, and releases its threads once its arenas are gone."""
+        ...
+
     def __enter__(self) -> Self: ...
     def __exit__(
         self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> None:
-        """Closes it for verbs, which raise `UninitializedError` afterwards; its threads live while anything holds it."""
+        """Closes it, as `close` does."""
         ...
 
     def __repr__(self) -> str: ...
@@ -617,6 +630,10 @@ class Arena:
 
     def __new__(cls, executor: Executor | None = None, /) -> Self:
         """Makes one where `executor` computes, or host pages for the calling thread."""
+        ...
+
+    def close(self) -> None:
+        """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory."""
         ...
 
     def describe(self) -> ArenaDescription:
@@ -2888,7 +2905,7 @@ class DenseSearchStream:
 class DenseIndex:
     """Vector search over equidimensional dense embeddings; its verbs run on the calling thread."""
 
-    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def __new__(cls, _factory_token: Never, /) -> Self: ...
     @classmethod
     def init_ram(
         cls,
@@ -3042,6 +3059,20 @@ class DenseIndex:
 
     def deferred(self, executor: Executor, /) -> DeferredOn[DenseIndex]:
         """A receiver whose verbs submit to `executor`, each answering a `Deferred`. Python-only."""
+        ...
+
+    def close(self) -> None:
+        """Waits out the calls in flight, then releases the index's memory and files at once.
+
+        Later calls on it, and on cursors, plans and streams made from it, raise `UninitializedError`;
+        closing twice is safe, and it never raises."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
         ...
 
     def describe(self) -> DenseIndexDescription:
@@ -3404,7 +3435,7 @@ class SequenceCursor:
 class SequenceIndex:
     """Similarity search over variable-length sequences; its verbs run on the calling thread."""
 
-    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def __new__(cls, _factory_token: Never, /) -> Self: ...
     @classmethod
     def init_ram(
         cls,
@@ -3557,6 +3588,20 @@ class SequenceIndex:
 
     def deferred(self, executor: Executor, /) -> DeferredOn[SequenceIndex]:
         """A receiver whose verbs submit to `executor` and answer a `Deferred`."""
+        ...
+
+    def close(self) -> None:
+        """Waits out the calls in flight, then releases the index's memory and files at once.
+
+        Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
+        closing twice is safe, and it never raises."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
         ...
 
     def describe(self) -> SequenceIndexDescription:
@@ -3792,7 +3837,7 @@ class ShapesCursor:
 class ShapesIndex:
     """Similarity search over 3D point clouds of any size; its verbs run on the calling thread."""
 
-    def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
+    def __new__(cls, _factory_token: Never, /) -> Self: ...
     @classmethod
     def init_ram(
         cls,
@@ -3932,6 +3977,20 @@ class ShapesIndex:
 
     def deferred(self, executor: Executor, /) -> DeferredOn[ShapesIndex]:
         """A receiver whose verbs submit to `executor` and answer a `Deferred`."""
+        ...
+
+    def close(self) -> None:
+        """Waits out the calls in flight, then releases the index's memory and files at once.
+
+        Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
+        closing twice is safe, and it never raises."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
         ...
 
     def describe(self) -> ShapesIndexDescription:
@@ -4329,6 +4388,20 @@ class GeospatialIndex:
 
     def deferred(self, executor: Executor, /) -> DeferredOn[GeospatialIndex]:
         """A receiver whose verbs submit to `executor` and answer a `Deferred`."""
+        ...
+
+    def close(self) -> None:
+        """Waits out the calls in flight, then releases the index's memory and files at once.
+
+        Later calls on it, and on cursors and plans made from it, raise `UninitializedError`;
+        closing twice is safe, and it never raises."""
+        ...
+
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
+    ) -> None:
+        """Closes it, as `close` does."""
         ...
 
     def describe(self) -> GeospatialIndexDescription:

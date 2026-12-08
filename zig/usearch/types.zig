@@ -895,9 +895,11 @@ const usearch_executor_for_nvme_t = extern struct {
     executor: *?*anyopaque,
     outcome: *Outcome,
     nvme: usearch_nvme_options_t,
+    ram: usearch_ram_options_t = .{},
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
+    threads: usize,
     nvme_class: NVMeClass = .unknown,
-    ram_executor: ?*anyopaque = null,
-    vram_executor: ?*anyopaque = null,
+    scratch_limit: usize = 0,
 };
 
 const usearch_arena_init_t = extern struct {
@@ -959,16 +961,19 @@ pub const ExecutorForVramConfig = struct {
 pub const ExecutorForNvmeConfig = struct {
     /// The devices of the indexes it will drive; empty leaves every shard where its manifest points.
     paths: []const BytesView = &.{},
+    /// The newest class the threads dispatch as, intersected with what the machine runs; zero means
+    /// no ceiling.
+    cpu_class_ceiling: usearch_cpu_class_t = 0,
+    /// Threads to spawn, one submission ring apiece; zero derives from the devices' queue
+    /// capabilities.
+    threads: usize = 0,
     /// The I/O engine every ring submits through, opened exactly or refused; `.unknown` tries
     /// io_uring, then AIO, then blocking reads.
     nvme_class: NVMeClass = .unknown,
-    /// The RAM executor whose threads issue the I/O, one submission ring per thread, and run the
-    /// calls' host steps; null runs every call inline on the submitting thread and refuses SPDK
-    /// transport identifiers with `Error.InvalidArgument`. It stays the caller's, may serve other
-    /// calls, and must outlive the new executor.
-    ram: ?Executor = null,
-    /// The VRAM executor, kept the same way, though no call claims it yet.
-    vram: ?Executor = null,
+    /// The memory domains the threads and their scratch sit on; empty takes the devices' domain.
+    memory_domains: []const i32 = &.{},
+    /// The ceiling on each thread's scratch bytes; zero takes 1 GiB.
+    scratch_limit: usize = 0,
     /// Where the call's final outcome, its static message included, is copied; null copies nothing.
     diagnostics: ?*Outcome = null,
 };
@@ -982,10 +987,10 @@ pub const ExecutorForNvmeConfig = struct {
 ///
 /// One call holds an executor at a time, and a second finding it held fails with `Error.Contended`,
 /// as nothing queues; handles stay freely concurrent, since the executor serializes, not the index.
-/// A deferred call on a RAM executor is handed to its pool, whose first worker runs the sequential
-/// steps and forks and joins each parallel step, so polling alone finishes it; a call without an
-/// executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns final
-/// unless its documentation says its stream finishes it.
+/// A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
+/// sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
+/// without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
+/// returns final unless its documentation says its stream finishes it.
 pub const Executor = struct {
     /// The opaque `usearch_executor_t` the ABI hands back.
     handle: ?*anyopaque,
@@ -1009,8 +1014,8 @@ pub const Executor = struct {
         return adopt(handle, outcome, config.diagnostics);
     }
 
-    /// Creates an executor for NVMe-resident indexes over the devices `paths` names, its I/O issued
-    /// by the threads of the RAM executor it names.
+    /// Creates an executor of host threads for NVMe-resident indexes, one submission ring apiece,
+    /// across the domains local to the devices `paths` names. Calls `usearch_executor_for_nvme`.
     pub fn forNvme(config: ExecutorForNvmeConfig) Error!Executor {
         var handle: ?*anyopaque = null;
         var outcome: Outcome = .{};
@@ -1018,9 +1023,11 @@ pub const Executor = struct {
             .executor = &handle,
             .outcome = &outcome,
             .nvme = .of(config.paths),
+            .ram = .of(config.memory_domains),
+            .cpu_class_ceiling = config.cpu_class_ceiling,
+            .threads = config.threads,
             .nvme_class = config.nvme_class,
-            .ram_executor = if (config.ram) |ram| ram.handle else null,
-            .vram_executor = if (config.vram) |vram| vram.handle else null,
+            .scratch_limit = config.scratch_limit,
         };
         usearch_executor_for_nvme(&arguments);
         return adopt(handle, outcome, config.diagnostics);
@@ -1063,8 +1070,8 @@ pub const Executor = struct {
     }
 
     /// Waits out the call holding it, releases the scratch and the streams it owns, and frees the
-    /// executor, which is invalid afterwards. Every arena made with it and every NVMe executor
-    /// naming it must be deinitialized first. Calls `usearch_executor_free`.
+    /// executor, which is invalid afterwards. Every arena made with it must be deinitialized first.
+    /// Calls `usearch_executor_free`.
     pub fn deinit(self: *Executor) void {
         usearch_executor_free(self.handle);
         self.* = undefined;

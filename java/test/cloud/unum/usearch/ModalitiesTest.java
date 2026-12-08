@@ -235,7 +235,7 @@ public class ModalitiesTest {
             assertEquals(Phase.DONE, plan.phase().phase());
             assertEquals(
                     64, index.on(POOL).refinePlanFinish(plan).reachability().audited());
-            refuses(Status.INVALID_ARGUMENT, () -> index.on(POOL).refinePlanFinish(plan));
+            refuses(Status.UNINITIALIZED, () -> index.on(POOL).refinePlanFinish(plan));
         }
     }
 
@@ -419,7 +419,7 @@ public class ModalitiesTest {
             assertEquals(Phase.DONE, plan.phase().phase());
             assertEquals(
                     64, index.on(POOL).refinePlanFinish(plan).reachability().audited());
-            refuses(Status.INVALID_ARGUMENT, () -> index.on(POOL).refinePlanFinish(plan));
+            refuses(Status.UNINITIALIZED, () -> index.on(POOL).refinePlanFinish(plan));
         }
     }
 
@@ -598,7 +598,7 @@ public class ModalitiesTest {
             assertEquals(Phase.DONE, plan.phase().phase());
             assertEquals(
                     64, index.on(POOL).refinePlanFinish(plan).reachability().audited());
-            refuses(Status.INVALID_ARGUMENT, () -> index.on(POOL).refinePlanFinish(plan));
+            refuses(Status.UNINITIALIZED, () -> index.on(POOL).refinePlanFinish(plan));
         }
     }
 

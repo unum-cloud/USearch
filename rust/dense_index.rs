@@ -1148,7 +1148,7 @@ impl<Rows: RowsView> From<Rows> for DenseInsertConfig<'_, Rows> {
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
 /// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
-pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan> {
+pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan<'config>> {
     /// The breadth of any walk beside the round; zero derives it from the geometry.
     pub expansion_factor: usize,
     /// Bytes a loaded NVMe handle holds for the one part it rewrites; zero derives what rounds the
@@ -1167,15 +1167,15 @@ pub struct DenseRefineConfig<'config, Plan = &'config mut DenseRefinePlan> {
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl Default for DenseRefineConfig<'_> {
+impl<'config, 'index> Default for DenseRefineConfig<'config, &'config mut DenseRefinePlan<'index>> {
     fn default() -> Self {
         DenseRefineConfig::with_plan(None)
     }
 }
 
-impl From<DenseRefinePlan> for DenseRefineConfig<'_, DenseRefinePlan> {
+impl<'index> From<DenseRefinePlan<'index>> for DenseRefineConfig<'_, DenseRefinePlan<'index>> {
     /// A deferred call owning `plan`, with every other knob derived.
-    fn from(plan: DenseRefinePlan) -> Self {
+    fn from(plan: DenseRefinePlan<'index>) -> Self {
         DenseRefineConfig::with_plan(Some(plan))
     }
 }
@@ -1196,39 +1196,65 @@ impl<Plan> DenseRefineConfig<'_, Plan> {
 
 /// A refine in flight between calls, which [`DenseVerbs::refine_plan_finish`] closes.
 ///
-/// While it lives the index admits no insertion and no save, and every call naming it runs on the
-/// index and executor it was opened with.
+/// [`DenseIndex::refine_plan`] makes a fresh one. While it lives the index admits no insertion and
+/// no save, and every call naming it runs on the index and executor it was opened with. A plan
+/// never outlives its index:
+///
+/// ```compile_fail,E0505
+/// use usearch::*;
+///
+/// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 2, ..DenseOptions::default() }, &[])?;
+/// let plan = index.refine_plan();
+/// drop(index);
+/// drop(plan);
+/// # Ok::<(), usearch::Error>(())
+/// ```
 #[derive(Debug)]
-pub struct DenseRefinePlan {
+pub struct DenseRefinePlan<'index> {
     handle: usearch_dense_refine_plan_t,
+    index: PhantomData<&'index DenseIndex>,
 }
 
 /// A reshard in flight between calls, which [`DenseVerbs::reshard_plan_finish`] closes.
 ///
-/// While it lives every handle it names admits no insertion and no save, and every call naming it
-/// runs on the executor it was opened with.
+/// [`DenseReshardPlan::over`] makes a fresh one over its sources and targets. While it lives every
+/// handle it names admits no insertion and no save, and every call naming it runs on the executor
+/// it was opened with. A plan never outlives the handles it names:
+///
+/// ```compile_fail,E0505
+/// use usearch::*;
+///
+/// let options = DenseOptions { dimensions: 2, ..DenseOptions::default() };
+/// let (index, source) = (DenseIndex::init_ram(&options, &[])?, DenseIndex::init_ram(&options, &[])?);
+/// let plan = DenseReshardPlan::over(&[&source], &[&index]);
+/// drop(source);
+/// drop(plan);
+/// # Ok::<(), usearch::Error>(())
+/// ```
 #[derive(Debug)]
-pub struct DenseReshardPlan {
+pub struct DenseReshardPlan<'indexes> {
     handle: usearch_dense_reshard_plan_t,
+    sources: Vec<usearch_dense_index_t>,
+    targets: Vec<usearch_dense_index_t>,
+    indexes: PhantomData<&'indexes DenseIndex>,
 }
 
-impl Default for DenseRefinePlan {
-    /// A fresh plan, which the first call holding it opens.
-    fn default() -> Self {
-        DenseRefinePlan { handle: ptr::null_mut() }
-    }
-}
-
-impl Default for DenseReshardPlan {
-    /// A fresh plan, which the first call holding it opens.
-    fn default() -> Self {
-        DenseReshardPlan { handle: ptr::null_mut() }
+impl<'indexes> DenseReshardPlan<'indexes> {
+    /// Makes a fresh plan moving the entries of `sources` into `targets`, which the first call
+    /// holding it opens; every call holding it moves these handles rather than its config's.
+    pub fn over(sources: &[&'indexes DenseIndex], targets: &[&'indexes DenseIndex]) -> Self {
+        DenseReshardPlan {
+            handle: ptr::null_mut(),
+            sources: sources.iter().map(|named| named.handle).collect(),
+            targets: targets.iter().map(|named| named.handle).collect(),
+            indexes: PhantomData,
+        }
     }
 }
 
 // Safety: a plan is driven by one call at a time, which the `&mut` holding it enforces.
-unsafe impl Send for DenseRefinePlan {}
-unsafe impl Send for DenseReshardPlan {}
+unsafe impl Send for DenseRefinePlan<'_> {}
+unsafe impl Send for DenseReshardPlan<'_> {}
 
 /// The matches a search keeps and the knobs of its walk; see [`DenseVerbs::search`].
 pub struct DenseSearchConfig<'config> {
@@ -1348,10 +1374,10 @@ impl From<usize> for DenseAttendConfig<'_> {
 ///
 /// A blocking call takes its plan by reference; a deferred one owns it, and
 /// [`Deferred::wait_with_inputs`](crate::Deferred::wait_with_inputs) hands it back.
-pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan> {
-    /// The handles whose entries move, each named once.
+pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan<'config>> {
+    /// The handles whose entries move, each named once; a call holding a plan moves the plan's.
     pub sources: &'config [&'config DenseIndex],
-    /// The handles the entries move into, each a source itself or empty.
+    /// The handles the entries move into, each a source itself or empty; a plan names its own.
     pub targets: &'config [&'config DenseIndex],
     /// NUMA node IDs of a RAM placement recut in place; `None` keeps the placement.
     pub memory_domains: Option<&'config [i32]>,
@@ -1382,15 +1408,15 @@ pub struct DenseReshardConfig<'config, Plan = &'config mut DenseReshardPlan> {
     pub phase: Option<&'config mut PhaseProgress>,
 }
 
-impl Default for DenseReshardConfig<'_> {
+impl<'config, 'indexes> Default for DenseReshardConfig<'config, &'config mut DenseReshardPlan<'indexes>> {
     fn default() -> Self {
         DenseReshardConfig::with_plan(None)
     }
 }
 
-impl From<DenseReshardPlan> for DenseReshardConfig<'_, DenseReshardPlan> {
-    /// A deferred call owning `plan`, naming no handle, since a live plan already holds them.
-    fn from(plan: DenseReshardPlan) -> Self {
+impl<'indexes> From<DenseReshardPlan<'indexes>> for DenseReshardConfig<'_, DenseReshardPlan<'indexes>> {
+    /// A deferred call owning `plan`, naming no handle, since the plan holds its own.
+    fn from(plan: DenseReshardPlan<'indexes>) -> Self {
         DenseReshardConfig::with_plan(Some(plan))
     }
 }
@@ -1485,13 +1511,15 @@ impl<Query: RowsView> From<Query> for DenseSearchStreamInitConfig<Query> {
 }
 
 impl<Rows> Accepts<DenseInsertConfig<'static, Rows>> for Deferring where Deferring: Accepts<Rows> {}
-impl<Plan: 'static> Accepts<DenseRefineConfig<'static, Plan>> for Deferring {}
+impl Accepts<DenseRefineConfig<'static, DenseRefinePlan<'_>>> for Deferring {}
+impl Accepts<DenseRefineConfig<'static, &'static mut DenseRefinePlan<'static>>> for Deferring {}
 impl Accepts<DenseSearchConfig<'static>> for Deferring {}
 impl Accepts<DenseMaxsimConfig<'static>> for Deferring {}
 impl Accepts<DenseMultiplyConfig<'static>> for Deferring {}
 impl Accepts<DenseAttendConfig<'static>> for Deferring {}
 impl<Value> Accepts<ValueLookup<'static, Value>> for Deferring {}
-impl<Plan: 'static> Accepts<DenseReshardConfig<'static, Plan>> for Deferring {}
+impl Accepts<DenseReshardConfig<'static, DenseReshardPlan<'_>>> for Deferring {}
+impl Accepts<DenseReshardConfig<'static, &'static mut DenseReshardPlan<'static>>> for Deferring {}
 impl Accepts<DenseSampleConfig<'static>> for Deferring {}
 impl<Location> Accepts<DenseSaveConfig<'static, Location>> for Deferring where Deferring: Accepts<Location> {}
 impl Accepts<DenseSaveBufferConfig<'static, '_, '_>> for Deferring {}
@@ -1805,7 +1833,7 @@ unsafe impl Sync for DenseIndex {}
 
 impl Drop for DenseIndex {
     fn drop(&mut self) {
-        unsafe { usearch_dense_free(self.handle) }
+        unsafe { usearch_dense_free(self.handle) };
     }
 }
 
@@ -1855,6 +1883,11 @@ impl DenseIndex {
     /// Rust-only.
     pub fn deferred<'index>(&'index self, executor: &'index Executor) -> On<'index, DenseIndex, Deferring> {
         On { index: self, executor, completion: PhantomData }
+    }
+
+    /// Makes a fresh refine plan for this index, which the first call holding it opens.
+    pub fn refine_plan(&self) -> DenseRefinePlan<'_> {
+        DenseRefinePlan { handle: ptr::null_mut(), index: PhantomData }
     }
 
     /// Erases all entries on the calling thread, keeping the reserved capacity and frozen geometry;
@@ -2216,7 +2249,7 @@ pub trait DenseVerbs<'index>: Copy {
     /// may run throughout, on a VRAM one they may not, and insertions never may. A stop answers
     /// [`Status::Cancelled`] at the next barrier; without a plan it closes the round there, leaving
     /// the graph correct, and with one it leaves the plan live for the next call.
-    fn refine<'config, Plan: BorrowMut<DenseRefinePlan>>(
+    fn refine<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>>(
         self,
         config: DenseRefineConfig<'config, Plan>,
     ) -> Result<Deferrable<'index, Self, DenseRefine<'config, Plan>>>
@@ -2233,7 +2266,10 @@ pub trait DenseVerbs<'index>: Copy {
 
     /// Closes a refine plan, whatever the call answers, and answers what the whole plan did to the
     /// graph; a round a stop left closes as a stop at that barrier would.
-    fn refine_plan_finish(self, plan: DenseRefinePlan) -> Result<Deferrable<'index, Self, DenseRefinePlanFinish>> {
+    fn refine_plan_finish<'plan>(
+        self,
+        plan: DenseRefinePlan<'plan>,
+    ) -> Result<Deferrable<'index, Self, DenseRefinePlanFinish<'plan>>> {
         let (index, executor) = self.handles();
         Self::Completion::answer(DenseRefinePlanFinish {
             handles: Handles::of(index, executor),
@@ -2401,7 +2437,7 @@ pub trait DenseVerbs<'index>: Copy {
     /// the caller's: a source the targets do not name ends empty and live. Readers of a RAM target
     /// keep searching throughout, while a VRAM one admits no overlapping search. A stop cuts only
     /// the closing rounds, every entry moved, and answers [`Status::Cancelled`].
-    fn reshard<'config, Plan: BorrowMut<DenseReshardPlan>>(
+    fn reshard<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>>(
         self,
         config: DenseReshardConfig<'config, Plan>,
     ) -> Result<Deferrable<'index, Self, DenseReshard<'config, Plan>>>
@@ -2410,10 +2446,17 @@ pub trait DenseVerbs<'index>: Copy {
     {
         let (_, executor) = self.handles();
         let handles = |named: &[&DenseIndex]| named.iter().map(|named| named.handle).collect();
+        let (sources, targets) = match &config.plan {
+            Some(plan) => {
+                let plan: &DenseReshardPlan = plan.borrow();
+                (plan.sources.clone(), plan.targets.clone())
+            }
+            None => (handles(config.sources), handles(config.targets)),
+        };
         let paths = config.paths.map(path_views).transpose()?.unwrap_or_default();
         let lists = ReshardLists {
-            sources: handles(config.sources),
-            targets: handles(config.targets),
+            sources,
+            targets,
             ram: config.memory_domains.map(ram_options),
             vram: config.devices.map(vram_options),
             nvme: config.paths.map(|_| nvme_options(&paths)),
@@ -2429,7 +2472,10 @@ pub trait DenseVerbs<'index>: Copy {
 
     /// Closes a reshard plan, whatever the call answers, and answers what the whole plan did to
     /// the graph; a plan whose entries have not all moved runs no round and reports zeros.
-    fn reshard_plan_finish(self, plan: DenseReshardPlan) -> Result<Deferrable<'index, Self, DenseReshardPlanFinish>> {
+    fn reshard_plan_finish<'indexes>(
+        self,
+        plan: DenseReshardPlan<'indexes>,
+    ) -> Result<Deferrable<'index, Self, DenseReshardPlanFinish<'indexes>>> {
         let (_, executor) = self.handles();
         Self::Completion::answer(DenseReshardPlanFinish {
             handles: Handles::of(ptr::null_mut(), executor),
@@ -2721,7 +2767,7 @@ pub struct DenseRefine<'config, Plan> {
     report: RefineReport,
 }
 
-impl<'config, Plan: BorrowMut<DenseRefinePlan>> Calling for DenseRefine<'config, Plan> {
+impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Calling for DenseRefine<'config, Plan> {
     type Arguments = usearch_dense_refine_t;
     type Output = RefineReport;
 
@@ -2754,7 +2800,7 @@ impl<'config, Plan: BorrowMut<DenseRefinePlan>> Calling for DenseRefine<'config,
     }
 }
 
-impl<'config, Plan: BorrowMut<DenseRefinePlan>> Submitting for DenseRefine<'config, Plan> {
+impl<'config, 'plan, Plan: BorrowMut<DenseRefinePlan<'plan>>> Submitting for DenseRefine<'config, Plan> {
     type Inputs = DenseRefineConfig<'config, Plan>;
 
     fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
@@ -2763,13 +2809,13 @@ impl<'config, Plan: BorrowMut<DenseRefinePlan>> Submitting for DenseRefine<'conf
 }
 
 /// What [`DenseVerbs::refine_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct DenseRefinePlanFinish {
+pub struct DenseRefinePlanFinish<'plan> {
     handles: Handles,
-    plan: DenseRefinePlan,
+    plan: DenseRefinePlan<'plan>,
     report: RefineReport,
 }
 
-impl Calling for DenseRefinePlanFinish {
+impl Calling for DenseRefinePlanFinish<'_> {
     type Arguments = usearch_dense_refine_plan_finish_t;
     type Output = RefineReport;
 
@@ -3018,7 +3064,7 @@ pub struct DenseReshard<'config, Plan> {
     report: RefineReport,
 }
 
-impl<'config, Plan: BorrowMut<DenseReshardPlan>> Calling for DenseReshard<'config, Plan> {
+impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Calling for DenseReshard<'config, Plan> {
     type Arguments = usearch_dense_reshard_t;
     type Output = RefineReport;
 
@@ -3060,7 +3106,7 @@ impl<'config, Plan: BorrowMut<DenseReshardPlan>> Calling for DenseReshard<'confi
     }
 }
 
-impl<'config, Plan: BorrowMut<DenseReshardPlan>> Submitting for DenseReshard<'config, Plan> {
+impl<'config, 'indexes, Plan: BorrowMut<DenseReshardPlan<'indexes>>> Submitting for DenseReshard<'config, Plan> {
     type Inputs = DenseReshardConfig<'config, Plan>;
 
     fn finish_with_inputs(self, status: Result<()>) -> (Result<RefineReport>, Self::Inputs) {
@@ -3069,13 +3115,13 @@ impl<'config, Plan: BorrowMut<DenseReshardPlan>> Submitting for DenseReshard<'co
 }
 
 /// What [`DenseVerbs::reshard_plan_finish`] runs: the plan it closes and the report it fills.
-pub struct DenseReshardPlanFinish {
+pub struct DenseReshardPlanFinish<'indexes> {
     handles: Handles,
-    plan: DenseReshardPlan,
+    plan: DenseReshardPlan<'indexes>,
     report: RefineReport,
 }
 
-impl Calling for DenseReshardPlanFinish {
+impl Calling for DenseReshardPlanFinish<'_> {
     type Arguments = usearch_dense_reshard_plan_finish_t;
     type Output = RefineReport;
 
@@ -4756,11 +4802,10 @@ mod tests {
         let second = populated_index(COUNT, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap().0;
 
         let executor = executor();
-        let (mut plan, mut phase) = (DenseReshardPlan::default(), PhaseProgress::default());
+        let mut plan = DenseReshardPlan::over(&[&index, &first, &second], &[&index]);
+        let mut phase = PhaseProgress::default();
         let mut watch = Watch::new(Patience::StopAtFirstReport);
         let stopped = index.on(&executor).reshard(DenseReshardConfig {
-            sources: &[&index, &first, &second],
-            targets: &[&index],
             progress: Some(Progress::new(&mut |finished, total| watch.saw(finished, total))),
             plan: Some(&mut plan),
             phase: Some(&mut phase),
@@ -4788,7 +4833,7 @@ mod tests {
         const COUNT: usize = 32;
         let (index, _, _) = populated_index(COUNT, 8, DenseMetric::Angular, Scalar::BF16).unwrap();
         let executor = executor();
-        let (mut plan, mut phase) = (DenseRefinePlan::default(), PhaseProgress::default());
+        let (mut plan, mut phase) = (index.refine_plan(), PhaseProgress::default());
         let mut watch = Watch::new(Patience::StopAtFirstReport);
         let stopped = index.on(&executor).refine(DenseRefineConfig {
             progress: Some(Progress::new(&mut |finished, total| watch.saw(finished, total))),

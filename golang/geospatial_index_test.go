@@ -274,7 +274,7 @@ func TestGeospatialRefinePlanResumesAndFinishes(t *testing.T) {
 	if report, err := on.RefinePlanFinish(&plan); err != nil || report.Reachability.Audited != 64 {
 		t.Errorf("the finished plan reported %+v: %v", report, err)
 	}
-	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a finished plan finished again with %v", err)
 	}
 }

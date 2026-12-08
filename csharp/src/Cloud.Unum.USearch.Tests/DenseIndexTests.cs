@@ -228,7 +228,7 @@ public sealed class DenseIndexTests : IDisposable
     public void ResidenciesTheBuildLacksAreRefusedByTheirOwnConstructors()
     {
         Assert.Equal(
-            Status.UnknownKind,
+            Status.InvalidArgument,
             Assert.Throws<USearchException>(
                 () => DenseIndex.InitRam(SmallOptions() with { Metric = (DenseMetric)9 })).Status);
         Assert.Equal(
@@ -280,21 +280,19 @@ public sealed class DenseIndexTests : IDisposable
     #region Deferred Calls
 
     [Fact]
-    public void DeferredCallsOnOneThreadAreFinalAtSubmission()
+    public void DeferredCallsOnOneThreadRunOnItsWorker()
     {
         using DenseIndex index = SmallIndex();
         DenseIndexDeferredOn deferred = index.Deferred(this._pool);
 
-        // A single-thread executor runs a deferred call at submission, since it has no thread to hand it to.
+        // Even a single-thread executor hands a deferred call to its worker, which holds the executor until the call is final.
         using Deferred inserted = deferred.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
-        using Deferred<Matches> searched = deferred.Search(Rows(RowOf(2f)), wanted: 1, this._arena);
+        inserted.Wait();
         Assert.Equal(Status.Success, inserted.Status);
-        Assert.Equal(Status.Success, searched.Status);
 
+        using Deferred<Matches> searched = deferred.Search(Rows(RowOf(2f)), wanted: 1, this._arena);
         Matches found = searched.Wait();
         Assert.Equal(Status.Success, searched.Status);
-        Assert.Equal(Status.Success, inserted.Status);
-        inserted.Wait();
         Assert.Equal(Key.FromUInt64(2), found[0].Keys[0]);
     }
 
@@ -331,7 +329,7 @@ public sealed class DenseIndexTests : IDisposable
     }
 
     [Fact]
-    public void FreeingAHandleWaitsForTheDeferredCallsNamingIt()
+    public void ClosingAHandleWaitsForTheDeferredCallsNamingIt()
     {
         DenseIndex index = SmallIndex();
         index.Insert(KeysOf(1), Rows(RowOf(1f)));
@@ -536,7 +534,7 @@ public sealed class DenseIndexTests : IDisposable
             Status.InvalidArgument,
             Assert.Throws<USearchException>(() => index.Search(Rows(RowOf(1f)), wanted: -1, this._arena)).Status);
         Assert.Equal(
-            Status.InvalidArgument,
+            Status.Uninitialized,
             Assert.Throws<USearchException>(() => index.Search(Rows(RowOf(1f)), wanted: 1, null!)).Status);
     }
 
@@ -684,7 +682,7 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Phase.Done, plan.Phase.Phase);
         Assert.Equal(RefineVerdict.Converged, index.On(this._pool).RefinePlanFinish(plan).Verdict);
         Assert.Equal(
-            Status.InvalidArgument,
+            Status.Uninitialized,
             Assert.Throws<USearchException>(() => index.On(this._pool).RefinePlanFinish(plan)).Status);
     }
 
@@ -1092,14 +1090,12 @@ public sealed class DenseIndexTests : IDisposable
     }
 
     [Fact]
-    public void CursorsWalkEveryRowOnceAndKeepTheirIndexAlive()
+    public void CursorsWalkEveryRowOnceAndCloseWithTheirIndex()
     {
         DenseIndex index = SmallIndex();
         index.On(this._pool).Insert(KeysOf(1, 2, 3), Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
 
         using DenseCursor cursor = index.Cursor();
-        index.Dispose();
-
         DenseBatch batch = cursor.On(this._pool).Next(2, this._arena); // each pull names its executor
         Assert.Equal(2, batch.Count);
         Assert.Equal(Key.FromUInt64(1), batch.Keys[0]);
@@ -1109,6 +1105,9 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Key.FromUInt64(3), batch.Keys[0]);
         Assert.Throws<InvalidOperationException>(() => batch.Links(0));
         Assert.Equal(0, cursor.Next(2, this._arena).Count);
+
+        index.Dispose();
+        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => cursor.Next(2, this._arena)).Status);
     }
 
     [Fact]

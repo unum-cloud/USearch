@@ -418,7 +418,8 @@ export interface ExecutorForVramConfig {
 export interface ExecutorForNvmeConfig {
   /** Device or directory paths; absent derives them. */
   paths?: string[];
-  /** Workers to spawn, one submission ring apiece; absent derives from the devices' queue capabilities. */
+  /** Workers to spawn, one submission ring apiece; absent derives from the devices' queue
+   *  capabilities. */
   threads?: number;
   /** The newest CPU class dispatch may pick, by canonical name, intersected with what the machine
    *  runs, so a class it lacks narrows rather than refuses; absent means no ceiling. */
@@ -444,9 +445,13 @@ export interface Executor extends Disposable {
    */
   drain(mood?: Mood): void;
 
+  /** Refuses every later call, waits out the call holding it, and joins the workers, or once the
+   *  last arena made on it is freed; closing again does nothing, and `[Symbol.dispose]` closes it.
+   *  Never call it from a callback of a call it holds. */
+  close(): void;
+
   /** Waits out the call holding it and joins the workers now; a freed executor refuses every later
-   *  call, and a second `free` does nothing. Refuses with {@link Status.Contended} while a GPU
-   *  arena made on it is live. */
+   *  call, and a second `free` does nothing. Free every arena made on it first. */
   free(): void;
 }
 
@@ -495,13 +500,17 @@ export const Executor = compiled.Executor as ExecutorConstructor;
  *  waits for it. The collector frees the arena once nothing views it; `free` releases it now, and
  *  every later call naming it is refused with {@link Status.InvalidArgument}.
  *
- *  An arena made with an executor keeps it alive until freed, and the executor's `free` throws
- *  {@link Status.Contended} while one lives; a `Vram` arena also grows, fills and frees on that
- *  executor's first stream, so it serves only calls on that executor. */
+ *  An arena made with an executor keeps it alive until freed, so free the arena first; a `Vram`
+ *  arena also grows, fills and frees on that executor's first stream, so it serves only calls on
+ *  that executor. */
 export interface Arena extends Disposable {
   /** Where its outputs live, as the executor that made it decided; a verb whose outputs land in an
    *  arena the host cannot read throws {@link Status.Device} rather than view device memory. */
   describe(): ArenaDescription;
+
+  /** Detaches every view, refuses every later call naming the arena, waits out the calls writing
+   *  it, and releases its memory; closing again does nothing, and `[Symbol.dispose]` closes it. */
+  close(): void;
 
   /** Releases the memory now, once every deferred call writing it is final; a second call does
    *  nothing. */
@@ -609,8 +618,29 @@ const unfinished = new FinalizationRegistry<CompiledDeferred>((call) => {
   if (call.status() === Status.Deferred) unfinished.register({}, call);
 });
 
-/** Polls a deferred call makes on the event loop's next turns before falling back to a timer. */
-const immediatePolls = 16;
+/** Yields one turn of the event loop: `setImmediate` under Node, a zero timeout in a page. */
+const yieldTurn: (next: () => void) => void = globalThis.setImmediate ?? ((next) => setTimeout(next, 0));
+
+/** Turns a wait yields to the event loop before polling on a 1 ms timer. */
+const turnsBeforeTimer = 16;
+
+/** Resolves once `call` is final: the first polls each yield one turn of the event loop, later ones
+ *  wait 1 ms, the finest a timer waits. */
+function polled(call: CompiledDeferred): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let turns = 0;
+    const poll = (): void => {
+      try {
+        if (call.status() !== Status.Deferred) return resolve();
+        if (turns++ < turnsBeforeTimer) yieldTurn(poll);
+        else setTimeout(poll, 1);
+      } catch (failure) {
+        reject(failure);
+      }
+    };
+    poll();
+  });
+}
 
 /**
  *  A call submitted by a deferred receiver, final once its executor finishes it.
@@ -661,7 +691,7 @@ export class Deferred<T> implements PromiseLike<T>, Disposable {
   ): Promise<Fulfilled | Rejected> {
     this.#settling ??= this.#outcome
       ? Promise.resolve().then(() => this.#unwrap())
-      : this.#polled().then(() => {
+      : polled(this.#call).then(() => {
           this.#settle();
           return this.#unwrap();
         });
@@ -673,13 +703,6 @@ export class Deferred<T> implements PromiseLike<T>, Disposable {
     if (this.#outcome) return;
     this.#call.wait();
     this.#settle();
-  }
-
-  /** Resolves once the call is final: the first polls ride `setImmediate`, later ones a 1 ms timer,
-   *  the finest a timer waits. */
-  async #polled(): Promise<void> {
-    for (let polls = 0; this.#call.status() === Status.Deferred; polls++)
-      await new Promise<void>((resume) => (polls < immediatePolls ? setImmediate(resume) : setTimeout(resume, 1)));
   }
 
   #settle(): void {

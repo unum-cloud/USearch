@@ -1079,7 +1079,8 @@ pub const GeospatialIndex = extern struct {
     }
 
     /// Frees the resources associated with the index, waiting for every deferred call naming it;
-    /// the handle is invalid afterwards. Calls `usearch_geospatial_free`.
+    /// the handle is invalid afterwards. Every cursor made from it must be deinitialized and every
+    /// plan naming it finished first. Calls `usearch_geospatial_free`.
     pub fn deinit(self: *GeospatialIndex) void {
         usearch_geospatial_free(self.handle);
         self.* = undefined;
@@ -1848,7 +1849,7 @@ test "a geospatial refine keeps a stopped round in a plan, and a reshard refuses
     _ = try first.on(executor).refine(.{ .plan = &plan, .phase = &phase });
     try std.testing.expectEqual(types.Phase.done, phase.phase);
     try std.testing.expectEqual(@as(usize, 6), (try first.on(executor).refinePlanFinish(&plan)).reachability.audited);
-    try std.testing.expectError(Error.InvalidArgument, first.on(executor).refinePlanFinish(&plan));
+    try std.testing.expectError(Error.Uninitialized, first.on(executor).refinePlanFinish(&plan));
 
     var second = try GeospatialIndex.initRam(.{}, &.{});
     defer second.deinit();

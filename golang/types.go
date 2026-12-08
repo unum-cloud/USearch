@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/cgo"
+	"slices"
 	"strings"
 	"unsafe"
 )
@@ -660,11 +661,11 @@ func admits(handle *cgo.Handle, handler any, cost C.usearch_predicate_cost_t) C.
 
 // predicate passes an optional predicate as the struct a filtering verb takes. It hands the handle
 // slot rather than the call through the interface, so the call stays off the heap.
-func (call *call) predicate(admitter Admitter) C.usearch_predicate_t {
-	if admitter == nil {
+func (call *call) predicate(filter Admitter) C.usearch_predicate_t {
+	if filter == nil {
 		return C.usearch_predicate_t{}
 	}
-	return admitter.admitter(&call.slots.handles[0])
+	return filter.admitter(&call.slots.predicate)
 }
 
 // progress passes an optional handler and its report count as the struct a reporting verb takes.
@@ -674,16 +675,16 @@ func (call *call) progress(progress ProgressCallback, steps uint) C.usearch_prog
 	}
 	return C.usearch_progress_t{
 		callback: C.usearch_go_continues(),
-		state:    call.callback(1, progress),
+		state:    call.callback(&call.slots.progress, progress),
 		steps:    C.size_t(steps),
 	}
 }
 
 // callback passes a handler to its C trampoline as an opaque handle in the call's slot rather than
 // a Go pointer, since the closure holds Go pointers the cgo rules forbid handing to C.
-func (call *call) callback(slot int, handler any) unsafe.Pointer {
-	call.slots.handles[slot] = cgo.NewHandle(handler)
-	return unsafe.Pointer(&call.slots.handles[slot])
+func (call *call) callback(slot *cgo.Handle, handler any) unsafe.Pointer {
+	*slot = cgo.NewHandle(handler)
+	return unsafe.Pointer(slot)
 }
 
 // endregion: Callbacks
@@ -702,10 +703,13 @@ func (call *call) callback(slot int, handler any) unsafe.Pointer {
 // One call holds an executor at a time, while handles stay freely concurrent - it is the executor
 // that serializes. A second call finding it held finishes StatusContended, and nothing queues.
 //
-// A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone
-// finishes it; a single thread or a VRAM executor runs it at submission.
+// A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the
+// sequential steps and forks and joins each parallel step, so polling alone finishes it; a call
+// without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb
+// returns final unless its documentation says its stream finishes it.
 type Executor struct {
 	handle C.usearch_executor_t
+	life   *life[C.usearch_executor_t]
 }
 
 // Residency is where a handle keeps its payload, and where an executor computes and places the
@@ -1109,12 +1113,13 @@ func ExecutorForVram(
 	return executorOf(block(&call, nil))
 }
 
-// executorOf wraps the handle an executor factory wrote.
+// executorOf wraps the handle an executor factory wrote, freed once nothing reaches it.
 func executorOf(handle C.usearch_executor_t, err error) (*Executor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Executor{handle: handle}, nil
+	freed := newLife(handle, func(handle C.usearch_executor_t) { C.usearch_executor_free(handle) })
+	return &Executor{handle: handle, life: freed}, nil
 }
 
 // Drain waits until no call holds this executor, then adopts mood until the next call; it only
@@ -1145,10 +1150,11 @@ func (executor *Executor) Drain(mood Mood) error {
 // handed out is plain memory the next call overwrites, so it is valid only until then. To keep one
 // call's views past the next, give that call another arena. An arena serves one call at a time,
 // and a second overlapping it fails with StatusContended. Deferred verbs view it as blocking ones
-// do, since Close waits for every deferred call naming it. Views over device memory no Go code may
-// read, as Describe reports it, refuse with StatusDevice; Arrow exports of them stay open.
+// do, since its finalizer waits for every deferred call naming it. Views over device memory no Go
+// code may read, as Describe reports it, refuse with StatusDevice; Arrow exports of them stay open.
 type Arena struct {
 	handle C.usearch_arena_t
+	life   *childLife[C.usearch_arena_t, C.usearch_executor_t]
 	// description is where the outputs live, read once as the arena is made, so a view checks it
 	// without crossing into the library.
 	description ArenaDescription
@@ -1156,10 +1162,9 @@ type Arena struct {
 
 // NewArena makes an empty arena where executor computes, host pages or the memory of its GPU,
 // decided once; a nil executor makes host pages for calls on the calling goroutine. Nothing is
-// allocated until a call writes into it. An arena must not outlive the executor that made it, so
-// defer [Executor.Close] before [Arena.Close]; one made with a nil executor lives until it is
-// closed. A GPU arena grows and frees on its executor's stream, so it serves only calls on that
-// executor, any other or nil finishing StatusDevice.
+// allocated until a call writes into it. An arena keeps the executor that made it alive until the
+// arena itself is freed. A GPU arena grows and frees on its executor's stream, so it serves only
+// calls on that executor, any other or nil finishing StatusDevice.
 func NewArena(executor *Executor) (*Arena, error) {
 	handle, err := executor.lower()
 	if err != nil {
@@ -1178,7 +1183,8 @@ func NewArena(executor *Executor) (*Arena, error) {
 		C.usearch_arena_free(arena)
 		return nil, err
 	}
-	return &Arena{handle: arena, description: description}, nil
+	freed := newChildLife(arena, func(arena C.usearch_arena_t) { C.usearch_arena_free(arena) }, executorLife(executor))
+	return &Arena{handle: arena, life: freed, description: description}, nil
 }
 
 // HostAccess says whether Go code may read an arena's pages.
@@ -1291,10 +1297,12 @@ func (write arenaWrite) close() { C.usearch_arena_export_close(write.arena.handl
 // region: Calls
 
 // slots is what the library reads and writes for every verb: the outcome, and the handles its
-// callbacks reach Go through.
+// callbacks reach Go through, zero where the call passes none.
 type slots struct {
-	outcome C.usearch_outcome_t
-	handles [2]cgo.Handle
+	outcome   C.usearch_outcome_t
+	predicate cgo.Handle
+	lookup    cgo.Handle
+	progress  cgo.Handle
 }
 
 // frame is one call's slots, argument structure and result in a single pinned allocation, whose
@@ -1364,10 +1372,10 @@ func (call *call) settle() error {
 	if call.status() == StatusDeferred {
 		C.usearch_outcome_wait(call.outcome())
 	}
-	for slot, handle := range call.slots.handles {
-		if handle != 0 {
-			handle.Delete()
-			call.slots.handles[slot] = 0
+	for _, slot := range []*cgo.Handle{&call.slots.predicate, &call.slots.lookup, &call.slots.progress} {
+		if *slot != 0 {
+			slot.Delete()
+			*slot = 0
 		}
 	}
 	clear(call.arguments)
@@ -1429,26 +1437,48 @@ func view(text string) C.usearch_bytes_view_t {
 type Deferred[Result any] struct {
 	call    callWithResult[Result]
 	cleanup runtime.Cleanup
+	held    held
+}
+
+// held is what a pending call names and keeps reachable until it settles, so no finalizer frees a
+// handle under it: the index's handle field, pointing into its object, the executor and the arena.
+type held struct {
+	index    unsafe.Pointer
+	executor *Executor
+	arena    *Arena
+}
+
+// held names what a call through this receiver keeps until it settles, writing into arena.
+func (receiver receiver[Handle]) held(arena *Arena) held {
+	return held{index: unsafe.Pointer(receiver.handle), executor: receiver.executor, arena: arena}
 }
 
 // submitted hands the call a verb opened to its caller, who waits on it or closes it, or drops it
-// to the collector; a verb's refusal comes back instead, with nothing submitted.
-func submitted[Result any](deferred *Deferred[Result], refusal error) (*Deferred[Result], error) {
+// to the collector, keeping what it names until it settles; a verb's refusal comes back instead,
+// with nothing submitted.
+func submitted[Result any](deferred *Deferred[Result], named held, refusal error) (*Deferred[Result], error) {
 	if refusal != nil {
 		return nil, refusal
 	}
-	deferred.cleanup = runtime.AddCleanup(deferred, release, deferred.call.call)
+	deferred.held = named
+	deferred.cleanup = runtime.AddCleanup(deferred, release, pending{deferred.call.call, named})
 	return deferred, nil
+}
+
+// pending is what a dropped call's cleanup holds: the call, and what it names until it settles.
+type pending struct {
+	call  call
+	named held
 }
 
 // release settles a dropped call once it is final, and otherwise arms itself again for the next
 // collection, since the collector's goroutine must not block.
-func release(call call) {
-	if call.status() == StatusDeferred {
-		runtime.AddCleanup(&call, release, call)
+func release(dropped pending) {
+	if dropped.call.status() == StatusDeferred {
+		runtime.AddCleanup(&dropped, release, dropped)
 		return
 	}
-	_ = call.settle()
+	_ = dropped.call.settle()
 }
 
 // Status reports StatusDeferred until the call is final, then its final status, without blocking.
@@ -1458,6 +1488,7 @@ func (deferred *Deferred[Result]) Status() Status { return deferred.call.status(
 // every time it is asked.
 func (deferred *Deferred[Result]) Wait() (Result, error) {
 	deferred.cleanup.Stop()
+	defer func() { deferred.held = held{} }()
 	return block(&deferred.call, nil)
 }
 
@@ -1465,6 +1496,7 @@ func (deferred *Deferred[Result]) Wait() (Result, error) {
 // idempotent and safe after Wait.
 func (deferred *Deferred[Result]) Close() error {
 	deferred.cleanup.Stop()
+	defer func() { deferred.held = held{} }()
 	return deferred.call.settle()
 }
 
@@ -1510,18 +1542,24 @@ func (executor *Executor) lower() (C.usearch_executor_t, error) {
 	return executor.handle, nil
 }
 
-// Close waits out the call holding the executor, then releases its threads, rings or streams; every
-// arena it made must be closed first, or it fails with [StatusContended] and frees nothing, so a
-// later Close retries. It is idempotent; a closed executor must not be used again.
+// Close closes the executor, so every later call naming it fails with StatusUninitialized, waits
+// out the call holding it, and releases its threads, rings or streams, or once the last arena made
+// with it is freed. It never fails and closing again does nothing; the finalizer frees the shell.
+// Never call it from a callback of a call the executor holds. Calls usearch_executor_close.
 func (executor *Executor) Close() error {
-	if executor == nil || executor.handle == nil {
+	if executor != nil && executor.handle != nil {
+		C.usearch_executor_close(executor.handle)
+		executor.handle = nil
+	}
+	return nil
+}
+
+// executorLife is the life an arena made with executor keeps reachable, nil for the null executor.
+func executorLife(executor *Executor) *life[C.usearch_executor_t] {
+	if executor == nil {
 		return nil
 	}
-	if status := C.usearch_executor_free(executor.handle); status != C.usearch_status_success_k {
-		return fail(Status(status), "an arena made with this executor is still alive")
-	}
-	executor.handle = nil
-	return nil
+	return executor.life
 }
 
 // lower reports the handle a verb hands across: nil for a nil arena, which the call refuses, and a
@@ -1536,18 +1574,16 @@ func (arena *Arena) lower() (C.usearch_arena_t, error) {
 	return arena.handle, nil
 }
 
-// Close releases the memory, waiting for every deferred call naming the arena, and ends every view
-// over it; it comes before the Close of the executor that made the arena. While an Arrow export of
-// its outputs is unreleased it fails with [StatusContended] and frees nothing, so a later Close
-// retries. It is idempotent, and a closed arena must not be used again.
+// Close closes the arena, so every later call naming it fails with StatusUninitialized, waits out
+// the calls naming it, and frees its memory, which invalidates every view over it. It never fails
+// and closing again does nothing; the finalizer frees the shell, which keeps the executor that
+// made it reachable until then. Never call it from a callback of a call naming the arena. Calls
+// usearch_arena_close.
 func (arena *Arena) Close() error {
-	if arena == nil || arena.handle == nil {
-		return nil
+	if arena != nil && arena.handle != nil {
+		C.usearch_arena_close(arena.handle)
+		arena.handle = nil
 	}
-	if status := C.usearch_arena_free(arena.handle); status != C.usearch_status_success_k {
-		return fail(Status(status), "an export of the arena's outputs is still open")
-	}
-	arena.handle = nil
 	return nil
 }
 
@@ -1960,39 +1996,151 @@ func (call *call) stats(stats *TraversalStats) *C.usearch_traversal_stats_t {
 
 // region: Plans
 
-// livePlan is one long operation kept live across calls: the handle the library opens on the first
-// call naming it, and where the last such call stopped. Every modality's refine and reshard plan is
-// one, each over its own handle type.
-type livePlan[Handle comparable] struct {
+// planOpening is the part of a plan its cleanup reaches once the plan is dropped: the engine plan
+// the library writes, and the finish that closes it on the executor it was opened with.
+type planOpening[Handle comparable] struct {
+	handle Handle
+	finish func(Handle)
+}
+
+// finishDropped closes a plan its caller dropped unfinished, on a goroutine of its own, as the
+// cleanup goroutine must not block.
+func finishDropped[Handle comparable](opening *planOpening[Handle]) {
+	var none Handle
+	if opening.handle != none {
+		go opening.finish(opening.handle)
+	}
+}
+
+// refinePlan is one refine kept live across calls: the handle the library opens on the first call
+// naming it, where the last such call stopped, and the index it was opened on.
+type refinePlan[Handle, Index comparable] struct {
 	// Progress is where the last call naming the plan stopped, PhaseDone once its rounds ended.
 	Progress PhaseProgress
-	handle   Handle
+	opening  *planOpening[Handle]
+	cleanup  runtime.Cleanup
+	// index is the handle of the index the plan was opened on, kept reachable until its finish.
+	index *Index
+}
+
+// reshardPlan is one reshard kept live across calls, holding its own copies of the lists it was
+// opened over.
+type reshardPlan[Handle comparable, Index any] struct {
+	// Progress is where the last call naming the plan stopped, PhaseDone once its rounds ended.
+	Progress PhaseProgress
+	opening  *planOpening[Handle]
+	cleanup  runtime.Cleanup
+	sources  []*Index
+	targets  []*Index
 }
 
 // lower passes the plan's handle and phase to a call, both nil for no plan, pinned by the call's
-// pinner. It takes the pinner rather than being a method of the call, as methods take no type
-// parameters and the plan's handle type is one.
-func (plan *livePlan[Handle]) lower(pinner *runtime.Pinner) (*Handle, *C.usearch_phase_progress_t) {
+// pinner, holding index once the call opens the plan.
+func (plan *refinePlan[Handle, Index]) lower(pinner *runtime.Pinner, index *Index,
+	finish func(Handle)) (*Handle, *C.usearch_phase_progress_t) {
 	if plan == nil {
 		return nil, nil
 	}
+	if plan.opening == nil {
+		plan.opening = &planOpening[Handle]{finish: finish}
+		plan.index = index
+		plan.cleanup = runtime.AddCleanup(plan, finishDropped[Handle], plan.opening)
+	}
 	pinner.Pin(plan)
-	return &plan.handle, (*C.usearch_phase_progress_t)(unsafe.Pointer(&plan.Progress))
+	pinner.Pin(plan.opening)
+	return &plan.opening.handle, (*C.usearch_phase_progress_t)(unsafe.Pointer(&plan.Progress))
 }
 
 // take hands the plan's handle to its finish, leaving the plan fresh; a nil plan hands none, which
 // the library refuses.
-func (plan *livePlan[Handle]) take() Handle {
+func (plan *refinePlan[Handle, Index]) take() Handle {
 	var none Handle
-	if plan == nil {
+	if plan == nil || plan.opening == nil {
 		return none
 	}
-	handle := plan.handle
-	plan.handle = none
+	plan.cleanup.Stop()
+	handle := plan.opening.handle
+	plan.opening = nil
+	plan.index = nil
+	return handle
+}
+
+// lower passes the plan's handle and phase to a call, holding copies of sources and targets once
+// the call opens the plan.
+func (plan *reshardPlan[Handle, Index]) lower(pinner *runtime.Pinner, sources, targets []*Index,
+	finish func(Handle)) (*Handle, *C.usearch_phase_progress_t) {
+	if plan == nil {
+		return nil, nil
+	}
+	if plan.opening == nil {
+		plan.opening = &planOpening[Handle]{finish: finish}
+		plan.sources = slices.Clone(sources)
+		plan.targets = slices.Clone(targets)
+		plan.cleanup = runtime.AddCleanup(plan, finishDropped[Handle], plan.opening)
+	}
+	pinner.Pin(plan)
+	pinner.Pin(plan.opening)
+	return &plan.opening.handle, (*C.usearch_phase_progress_t)(unsafe.Pointer(&plan.Progress))
+}
+
+// take hands the plan's handle to its finish, leaving the plan fresh.
+func (plan *reshardPlan[Handle, Index]) take() Handle {
+	var none Handle
+	if plan == nil || plan.opening == nil {
+		return none
+	}
+	plan.cleanup.Stop()
+	handle := plan.opening.handle
+	plan.opening = nil
+	plan.sources = nil
+	plan.targets = nil
 	return handle
 }
 
 // endregion: Plans
+
+// region: Lives
+
+// life owns one root handle for the finalizer that frees it, kept apart from the binding object
+// whose receivers point into that object, as an object reaching itself never runs its finalizer.
+type life[Handle comparable] struct {
+	handle Handle
+	free   func(Handle)
+}
+
+// newLife registers the finalizer freeing handle through free once nothing reaches the life.
+func newLife[Handle comparable](handle Handle, free func(Handle)) *life[Handle] {
+	owned := &life[Handle]{handle: handle, free: free}
+	runtime.SetFinalizer(owned, (*life[Handle]).release)
+	return owned
+}
+
+// release frees the handle once, from the finalizer or from a child's own Close.
+func (owned *life[Handle]) release() {
+	var none Handle
+	if owned == nil || owned.handle == none {
+		return
+	}
+	owned.free(owned.handle)
+	owned.handle = none
+}
+
+// childLife owns a cursor's, a stream's or an arena's handle and holds the life of the handle it
+// was made from, so a child's finalizer always runs before its parent's.
+type childLife[Handle, Parent comparable] struct {
+	life[Handle]
+	parent *life[Parent]
+}
+
+// newChildLife registers the finalizer freeing handle once nothing reaches it, holding parent,
+// nil for an arena of the null executor, until then.
+func newChildLife[Handle, Parent comparable](handle Handle, free func(Handle), parent *life[Parent]) *childLife[Handle, Parent] {
+	owned := &childLife[Handle, Parent]{life: life[Handle]{handle: handle, free: free}, parent: parent}
+	runtime.SetFinalizer(owned, func(owned *childLife[Handle, Parent]) { owned.release() })
+	return owned
+}
+
+// endregion: Lives
 
 // region: Children
 

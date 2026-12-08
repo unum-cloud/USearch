@@ -565,7 +565,7 @@ def test_refine_plans_stay_live_until_finished() raises:
     var library = Library()
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
-    var plan = DenseRefinePlan()
+    var plan = DenseRefinePlan(index)
     var progress = PhaseProgress()
     var opened = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
     assert_true(plan.address != NULL_ADDRESS, "the first refine opens the plan")
@@ -592,7 +592,7 @@ def test_reshard_gathers_its_sources() raises:
     var parts = List[DenseIndex]()
     parts.append(_basis(library))
     parts.append(shard^)
-    var plan = DenseReshardPlan()
+    var plan = DenseReshardPlan(parts, Span(parts)[0:1])
     var report = dense_reshard(executor, parts, Span(parts)[0:1], DenseReshardConfig(plan=Pointer(to=plan)))
     assert_true(plan.address != NULL_ADDRESS, "a reshard passed a plan opens it")
     assert_equal(Int(parts[0].describe().size), 3, "the shard's entry joined")
@@ -601,7 +601,6 @@ def test_reshard_gathers_its_sources() raises:
     assert_true(report.changed <= report.reselected, "the closing round changes only what it re-selected")
     var finished = dense_reshard_plan_finish_deferred(executor, plan^)
     assert_equal(Int(finished.wait().reachability.audited), 3, "the whole plan reports the gathered target")
-    _ = parts^  # every index a plan names outlives its finish
 
 
 def test_reshard_cuts_and_sample_draws() raises:
@@ -1442,7 +1441,7 @@ def test_sequence_refine_plan_resumes_and_finishes() raises:
     assert_equal(Int(round.reachability.audited), 32, "a round audits every entry")
     assert_true(round.changed <= round.reselected, "and changes only what it re-selected")
 
-    var plan = SequenceRefinePlan()
+    var plan = SequenceRefinePlan(index)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1465,12 +1464,12 @@ def test_sequence_refine_plan_resumes_and_finishes() raises:
     assert_equal(Int(whole.reachability.audited), 32, "the whole plan reports every entry")
     status = Status.SUCCESS
     try:
-        _ = index.on(executor).refine_plan_finish(SequenceRefinePlan())
+        _ = index.on(executor).refine_plan_finish(SequenceRefinePlan(index))
     except error:
         status = error.status
-    assert_true(status == Status.INVALID_ARGUMENT, "a plan no refine opened, or one finished, is refused")
+    assert_true(status == Status.UNINITIALIZED, "a plan no refine opened, or one finished, is refused")
 
-    var inline = SequenceRefinePlan()
+    var inline = SequenceRefinePlan(index)
     status = Status.SUCCESS
     try:
         _ = index.refine(SequenceRefineConfig(plan=Pointer(to=inline)))
@@ -1501,7 +1500,7 @@ def test_sequence_reshard_gathers_cuts_and_refuses() raises:
     cut.append(_sequences(library, executor, 32))
     cut.append(SequenceIndex.init_ram(library))
     cut.append(SequenceIndex.init_ram(library))
-    var plan = SequenceReshardPlan()
+    var plan = SequenceReshardPlan(Span(cut)[0:1], Span(cut)[1:3])
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1676,7 +1675,7 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
     var restored = ShapesIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().total_points), Int(index.describe().total_points), "every point loads back")
 
-    var plan = ShapesRefinePlan()
+    var plan = ShapesRefinePlan(index)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0
@@ -1848,7 +1847,7 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
     var restored = GeospatialIndex.load_ram_buffer(executor, monolith.bytes())
     assert_equal(Int(restored.describe().size), 16, "every entry loads back")
 
-    var plan = GeospatialRefinePlan()
+    var plan = GeospatialRefinePlan(index)
     var progress = PhaseProgress()
     var reports = stack_allocation[1, Int]().unsafe_origin_cast[MutAnyOrigin]()
     reports[unsafe_offset=0] = 0

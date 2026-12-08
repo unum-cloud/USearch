@@ -121,7 +121,8 @@ Closing an unfinished `Deferred` waits for the call before freeing what it passe
 Dropping one never blocks the collector: what it passed stays reachable until the call is final, and only then is it freed.
 One thread owns a `Deferred` at a time: it takes no lock, so polling, joining and closing one from two threads at once is a race, and handing it over through a queue or a future is safe.
 One call holds an executor at a time, so a second call finding it held finishes with `Status.CONTENDED`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by joining the first before submitting the second, since no call holds an ordering field.
 
 ## Executors
@@ -166,7 +167,7 @@ A handle may be shared across threads.
 On a RAM handle, insertions and searches overlap freely: searches read only entries published behind the visibility watermark and never write to the graph, while insertions synchronize through per-node locks and publish in order.
 Serialization is the one exception, demanding a mutation-free window, though concurrent readers keep searching throughout.
 
-Every call references the index it names through the FFM scope its handle lives in, so closing an index while another thread's blocking call still runs on it raises `IllegalStateException` rather than freeing the handle under that call; deferred calls are waited for by the close itself.
+Every call references the index it names through the FFM scope its handle lives in, so the handle is never freed under a call, and an index's `close()` waits out the calls running on it, deferred ones included.
 A pull references its cursor or stream in place of the index, and a call references one scope only, so an executor, or the index under a pull, is closed once no other thread still calls through it.
 An index, executor, arena or deferred call the program drops without closing is released once it is unreachable, and never while a call naming it is unfinished.
 
@@ -235,7 +236,7 @@ long identity = key.toLong();
 Every failure is an unchecked `USearchException`, since nearly every verb can report one, and its `status()` is a `Status` mirroring the C interface's `usearch_status_*_k`.
 The SDK checks only what the engine cannot see, such as a key count against a row count, since the C call holds one count; everything else is the engine's status, forwarded, and a code this build cannot name reads as `Status.INVALID_ARGUMENT`, as in C.
 `Status.DEFERRED` is the one non-final status, which only a `Deferred` reports before its call is final.
-Any verb on a closed handle raises `IllegalStateException` instead.
+Any verb on a closed executor, arena, cursor or deferred call raises `IllegalStateException` instead, while a closed index answers `Status.UNINITIALIZED`.
 
 ```java
 try {
@@ -346,6 +347,7 @@ A cursor walks the index contents, reading each shard's publication watermark as
 Without start keys it yields every entry as stored, and `cursor(starts...)` yields the starts' own entries first, then the entries those link to breadth-first, each once.
 Each pull writes up to a wanted count of keys into the arena, and `nextLinks` the keys each links to beside them; the vectors themselves come from `get`.
 The cursor keeps no executor: a pull on it runs on the calling thread, and one through `cursor.on(executor)` blocks on that executor.
+An index's `close()` releases its memory and files at once and makes every later call on it and on its cursors fail with `Status.UNINITIALIZED`, while the cleaner frees the small handle left once the index and its cursors are unreachable.
 
 ```java
 try (DenseCursor cursor = index.cursor()) {

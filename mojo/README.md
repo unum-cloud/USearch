@@ -117,7 +117,8 @@ threads.drain(Mood.SPINNING)                                                # wa
 
 One call holds an executor at a time, while index handles stay freely concurrent, so threads that genuinely overlap take one executor apiece.
 A second call finding the executor held finishes at once with `Status.CONTENDED`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 
 ## Arenas
 
@@ -347,11 +348,11 @@ while index.on(executor).refine().verdict == RefineVerdict.IMPROVED:
     pass
 ```
 
-A `DenseRefinePlan` passed through the config makes the rounds resumable: the first refine opens it, a cancel from the progress handler leaves it live, the next refine continues where it stopped, and `refine_plan_finish` closes it and reports the whole plan.
+A `DenseRefinePlan` made from the index it refines, which it keeps alive until finished, makes the rounds resumable once passed through the config: the first refine opens it, a cancel from the progress handler leaves it live, the next refine continues where it stopped, and `refine_plan_finish` closes it and reports the whole plan.
 A `PhaseProgress` slot receives where each call stopped, its `Phase` spelled by `library.phase_name`.
 
 ```mojo
-var plan = DenseRefinePlan()
+var plan = DenseRefinePlan(index)
 var progress = PhaseProgress()
 _ = index.on(executor).refine(DenseRefineConfig(plan=Pointer(to=plan), phase=Pointer(to=progress)))
 var whole = index.on(executor).refine_plan_finish(plan^)
@@ -371,7 +372,7 @@ _ = dense_reshard(executor, parts, Span(parts)[0:1])  # gathers the shard into t
 _ = dense_reshard(executor, Span(parts)[0:1], Span(parts)[0:1], DenseReshardConfig(ram=RamOptions(), shard_capacity=10_000_000))
 ```
 
-`dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` resumes it as a refine plan does, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
+`dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources and targets resumes it as a refine plan does, keeping them alive until finished, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
 
 ### Sampling
 

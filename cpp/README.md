@@ -109,7 +109,8 @@ The library reads a deferred call's inputs after the verb returns, so the keys, 
 A deferred call allocates nothing: its outcome and outputs live inside the `deferred`, wherever the caller put it.
 
 One call holds an executor at a time, so a second call finding it held finishes at once with `status_code_t::contended_k`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone finishes it, and its progress handler and predicate run on the pool's threads; an inclusive pool, a single thread, WebAssembly and a VRAM executor run it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second, since no call carries an ordering field.
 
 ## Executors
@@ -152,7 +153,7 @@ An arena serves one call at a time, so each deferred call needs its own.
 Nothing in C++ retires a stale view at compile time, so a view read after its arena's next call reads whatever that call wrote: copy what you keep instead of holding a span across calls.
 An arena from a VRAM executor holds device memory; `arena.describe()` answers where its outputs live, and its `host_access` decides whether host code may read them: refused for CUDA and HIP device memory, readable for Apple's shared memory.
 It grows, fills and frees on that executor's first stream, so it serves only calls on that executor, any other refused with `status_code_t::device_k`.
-Destroy every arena before the executor that made it, whose free refuses while one lives and asserts in Debug builds.
+Destroy every arena before the executor that made it, and every cursor and plan before its index.
 
 ```cpp
 auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()}); // make() is host pages

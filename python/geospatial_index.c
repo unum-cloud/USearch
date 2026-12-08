@@ -44,28 +44,28 @@ typedef struct GeospatialIndexDescription {
     usearch_geospatial_index_description_t description;
 } GeospatialIndexDescription;
 
-/** A refine or a reshard in flight, continued by every call naming it until its finish verb. */
-typedef struct GeospatialPlan {
-    PyObject ob_base;
+/** A refine in flight, continued by every call naming it until its finish verb. */
+typedef struct GeospatialRefinePlan {
+    usearch_py_plan_t head;
 
     /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
-    union {
-        usearch_geospatial_refine_plan_t refine;
-        usearch_geospatial_reshard_plan_t reshard;
-    } handle;
+    usearch_geospatial_refine_plan_t handle;
 
-    /** Where the last call naming the plan stopped. */
-    usearch_phase_progress_t progress;
-} GeospatialPlan;
+    /** The index the plan was opened on, held until its finish. */
+    GeospatialIndex* index;
+} GeospatialRefinePlan;
 
-/** The holds every geospatial call keeps in the same slots. */
-enum {
-    progress_slot_k = 0,
-    stats_slot_k = 1,
-    callback_slot_k = 2,
-    sources_slot_k = 3,
-    targets_slot_k = 4,
-};
+/** A reshard in flight, continued by every call naming it until its finish verb. */
+typedef struct GeospatialReshardPlan {
+    usearch_py_plan_t head;
+
+    /** The engine plan, NULL until a call opens it and once its finish verb closed it. */
+    usearch_geospatial_reshard_plan_t handle;
+
+    /** The sources and targets the plan was opened over, index tuples kept until its finish. */
+    PyObject* sources;
+    PyObject* targets;
+} GeospatialReshardPlan;
 
 /**
  *  @brief Reads what @p self names and its live handle, refusing a receiver over another modality.
@@ -85,20 +85,20 @@ static int receiver_from_object(PyObject* self, usearch_py_receiver_t* receiver,
 /** Holds the progress handler and the telemetry a walking verb overwrites in @p call; returns 0 or
  *  -1 with an exception set. */
 static int walk_parse(usearch_py_call_t* call, PyObject* progress_object, PyObject* stats_object) {
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0) return -1;
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0) return -1;
     if (!stats_object || stats_object == Py_None) return 0;
     if (!Py_IS_TYPE(stats_object, &DenseTraversalStatsType)) {
         PyErr_Format(PyExc_TypeError, "the 'stats' option must be a DenseTraversalStats or None, got %S",
                      Py_TYPE(stats_object));
         return -1;
     }
-    call->holds[stats_slot_k] = Py_NewRef(stats_object);
+    call->holds.stats = Py_NewRef(stats_object);
     return 0;
 }
 
 /** The telemetry the library overwrites for @p call, NULL when the caller passed none. */
 static usearch_traversal_stats_t* walk_stats(usearch_py_call_t const* call) {
-    PyObject* const stats = call->holds[stats_slot_k];
+    PyObject* const stats = call->holds.stats;
     return stats ? &((DenseTraversalStats*)stats)->stats : NULL;
 }
 
@@ -110,7 +110,7 @@ static int plan_parse(usearch_py_call_t* call, PyObject* plan, PyTypeObject* typ
         PyErr_Format(PyExc_TypeError, "the 'plan' option must be a %s or None, got %S", type->tp_name, Py_TYPE(plan));
         return -1;
     }
-    call->holds[callback_slot_k] = Py_NewRef(plan);
+    call->holds.plan = Py_NewRef(plan);
     return 0;
 }
 
@@ -511,6 +511,28 @@ static void GeospatialIndex_dealloc(GeospatialIndex* self) {
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
+static char const doc_GeospatialIndex_close[] =                                                  //
+    "close() -> None\n"                                                                          //
+    "\n"                                                                                         //
+    "Waits out the calls in flight, then releases the index's memory and files at once. Later\n" //
+    "calls on it, and on the cursors and plans made from it, raise `UninitializedError`.\n"      //
+    "Closing twice is safe, it never raises, and leaving a `with` block closes it.";
+
+static PyObject* GeospatialIndex_close(PyObject* self, PyObject* unused) {
+    usearch_geospatial_index_t const handle = ((GeospatialIndex*)self)->handle;
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_geospatial_close(handle);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
+}
+
+static PyObject* GeospatialIndex_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
+
+static PyObject* GeospatialIndex_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
+    return GeospatialIndex_close(self, NULL);
+}
+
 static char const doc_GeospatialIndex_on[] =                                                   //
     "on(executor) -> On[GeospatialIndex]\n"                                                    //
     "\n"                                                                                       //
@@ -856,7 +878,7 @@ static PyObject* GeospatialIndex_insert(PyObject* self, PyObject* const* args, P
         .keys = {call->keys[0].keys, sizeof(usearch_key_t)},
         .observations = observations,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -924,7 +946,11 @@ static PyObject* GeospatialIndex_refine(PyObject* self, PyObject* const* args, P
         plan_parse(call, plan_object, &GeospatialRefinePlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    GeospatialPlan* const plan = (GeospatialPlan*)call->holds[callback_slot_k];
+    GeospatialRefinePlan* const plan = (GeospatialRefinePlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        Py_XSETREF(plan->index, (GeospatialIndex*)Py_NewRef(receiver.index));
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_geospatial_refine_t* const refine = (usearch_geospatial_refine_t*)call->arguments;
     *refine = (usearch_geospatial_refine_t) {
         .index = handle,
@@ -933,10 +959,10 @@ static PyObject* GeospatialIndex_refine(PyObject* self, PyObject* const* args, P
         .completion = receiver.completion,
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.refine : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_refine(refine);
@@ -1024,7 +1050,7 @@ static PyObject* GeospatialIndex_search(PyObject* self, PyObject* const* args, P
     Matches* matches = NULL;
     usearch_geospatial_observation_t const* const queries = observations_from_object(queries_object, receiver.executor,
                                                                                      &count, &call->buffers[0]);
-    if (!queries || usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+    if (!queries || usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &MatchesType)))
         return usearch_py_call_discard(&receiver, call);
@@ -1045,8 +1071,8 @@ static PyObject* GeospatialIndex_search(PyObject* self, PyObject* const* args, P
         .wanted = wanted,
         .expansion_factor = expansion_factor,
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1123,7 +1149,7 @@ static PyObject* GeospatialIndex_within(PyObject* self, PyObject* const* args, P
     DenseProducts* products = NULL;
     usearch_geospatial_observation_t const* const queries = observations_from_object(queries_object, receiver.executor,
                                                                                      &count, &call->buffers[0]);
-    if (!queries || usearch_py_predicate_from_object(predicate_object, &call->holds[callback_slot_k]) != 0 ||
+    if (!queries || usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(products = usearch_py_call_arena(&receiver, call, arena_object, &DenseProductsType)))
         return usearch_py_call_discard(&receiver, call);
@@ -1144,8 +1170,8 @@ static PyObject* GeospatialIndex_within(PyObject* self, PyObject* const* args, P
         .written = &products->pairs,
         .arena = usearch_py_arena_handle(call->arena),
         .traversal = (usearch_traversal_t)traversal,
-        .predicate = usearch_py_predicate_registered(call->holds[callback_slot_k]),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .predicate = usearch_py_predicate_registered(call->holds.predicate),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -1367,15 +1393,22 @@ static PyObject* GeospatialIndex_reshard(PyObject* self, PyObject* const* args, 
     size_t sources_count = 0, targets_count = 0;
     RefineReport* const report_call = usearch_py_call_result(call, &RefineReportType);
     if (!report_call ||
-        indexes_from_object(sources_object, "sources", &call->holds[sources_slot_k], &call->blocks[0],
-                            &sources_count) != 0 ||
-        indexes_from_object(targets_object, "targets", &call->holds[targets_slot_k], &call->blocks[1],
-                            &targets_count) != 0 ||
+        indexes_from_object(sources_object, "sources", &call->holds.sources, &call->blocks[0], &sources_count) != 0 ||
+        indexes_from_object(targets_object, "targets", &call->holds.targets, &call->blocks[1], &targets_count) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         plan_parse(call, plan_object, &GeospatialReshardPlanType) != 0)
         return usearch_py_call_discard(&receiver, call);
 
-    GeospatialPlan* const plan = (GeospatialPlan*)call->holds[callback_slot_k];
+    GeospatialReshardPlan* const plan = (GeospatialReshardPlan*)call->holds.plan;
+    if (plan && !plan->handle) {
+        // Tuples of their own, so a caller's list changing later moves nothing the plan holds
+        PyObject* const sources = PySequence_Tuple(call->holds.sources);
+        PyObject* const targets = sources ? PySequence_Tuple(call->holds.targets) : NULL;
+        if (!targets) return Py_XDECREF(sources), usearch_py_call_discard(&receiver, call);
+        Py_XSETREF(plan->sources, sources);
+        Py_XSETREF(plan->targets, targets);
+        usearch_py_plan_open(&plan->head, &receiver);
+    }
     usearch_geospatial_reshard_t* const reshard = (usearch_geospatial_reshard_t*)call->arguments;
     *reshard = (usearch_geospatial_reshard_t) {
         .sources_count = sources_count,
@@ -1388,10 +1421,10 @@ static PyObject* GeospatialIndex_reshard(PyObject* self, PyObject* const* args, 
         .report = &report_call->report,
         .refine = {.expansion_factor = expansion_factor, .memory_limit = memory_limit},
         .seed = seed,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
-        .plan = plan ? &plan->handle.reshard : NULL,
-        .phase = plan ? &plan->progress : NULL,
+        .plan = plan ? &plan->handle : NULL,
+        .phase = plan ? &plan->head.progress : NULL,
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_reshard(reshard);
@@ -1447,7 +1480,45 @@ static PyObject* GeospatialPlan_tp_new(PyTypeObject* type, PyObject* args, PyObj
     return type->tp_alloc(type, 0);
 }
 
-static PyObject* GeospatialPlan_get_phase(GeospatialPlan* self, void* closure) {
+/** Finishes a refine plan dropped unfinished on the executor it was opened with, so the index it
+ *  holds takes writes again, then lets go of both. */
+static void GeospatialRefinePlan_dealloc(GeospatialRefinePlan* self) {
+    if (self->handle && self->index && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_geospatial_refine_plan_finish_t finish = {.index = self->index->handle,
+                                                          .executor = self->head.executor->owned,
+                                                          .outcome = &outcome,
+                                                          .completion = usearch_completion_blocking_k,
+                                                          .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_geospatial_refine_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->index);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+/** Finishes a reshard plan dropped unfinished on the executor it was opened with, so the indexes
+ *  it holds take writes again, then lets go of them. */
+static void GeospatialReshardPlan_dealloc(GeospatialReshardPlan* self) {
+    if (self->handle && self->head.executor) {
+        usearch_outcome_t outcome = {0};
+        usearch_geospatial_reshard_plan_finish_t finish = {.executor = self->head.executor->owned,
+                                                           .outcome = &outcome,
+                                                           .completion = usearch_completion_blocking_k,
+                                                           .plan = self->handle};
+        Py_BEGIN_ALLOW_THREADS;
+        usearch_geospatial_reshard_plan_finish(&finish);
+        Py_END_ALLOW_THREADS;
+    }
+    Py_XDECREF(self->sources);
+    Py_XDECREF(self->targets);
+    Py_XDECREF(self->head.executor);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyObject* GeospatialPlan_get_phase(usearch_py_plan_t* self, void* closure) {
     return usearch_py_enum_to_object(&usearch_py_phase, (int)self->progress.phase);
 }
 
@@ -1455,11 +1526,11 @@ static PyGetSetDef GeospatialPlan_getset[] = {
     {"phase", (getter)GeospatialPlan_get_phase, NULL, "Where the last call naming the plan stopped, as a `Phase`.",
      NULL},
     {"ordinal", usearch_py_size_getter, NULL, "That phase's position among the ones the plan runs.",
-     (void*)offsetof(GeospatialPlan, progress.ordinal)},
+     (void*)offsetof(usearch_py_plan_t, progress.ordinal)},
     {"completed", usearch_py_size_getter, NULL, "Units of that phase done, entries or islands.",
-     (void*)offsetof(GeospatialPlan, progress.completed)},
+     (void*)offsetof(usearch_py_plan_t, progress.completed)},
     {"total", usearch_py_size_getter, NULL, "Units of that phase in all.",
-     (void*)offsetof(GeospatialPlan, progress.total)},
+     (void*)offsetof(usearch_py_plan_t, progress.total)},
     {NULL, NULL, NULL, NULL, NULL},
 };
 
@@ -1467,9 +1538,10 @@ PyTypeObject GeospatialRefinePlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.GeospatialRefinePlan",
     .tp_doc = doc_GeospatialRefinePlan,
-    .tp_basicsize = sizeof(GeospatialPlan),
+    .tp_basicsize = sizeof(GeospatialRefinePlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = GeospatialPlan_tp_new,
+    .tp_dealloc = (destructor)GeospatialRefinePlan_dealloc,
     .tp_getset = GeospatialPlan_getset,
 };
 
@@ -1477,9 +1549,10 @@ PyTypeObject GeospatialReshardPlanType = {
     PyVarObject_HEAD_INIT(NULL, 0) //
         .tp_name = "usearch.GeospatialReshardPlan",
     .tp_doc = doc_GeospatialReshardPlan,
-    .tp_basicsize = sizeof(GeospatialPlan),
+    .tp_basicsize = sizeof(GeospatialReshardPlan),
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_new = GeospatialPlan_tp_new,
+    .tp_dealloc = (destructor)GeospatialReshardPlan_dealloc,
     .tp_getset = GeospatialPlan_getset,
 };
 
@@ -1532,15 +1605,17 @@ static PyObject* GeospatialIndex_refine_plan_finish(PyObject* self, PyObject* pl
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &GeospatialRefinePlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    GeospatialPlan* const plan = (GeospatialPlan*)plan_object;
+    GeospatialRefinePlan* const plan = (GeospatialRefinePlan*)plan_object;
     usearch_geospatial_refine_plan_finish_t* const finish = (usearch_geospatial_refine_plan_finish_t*)call->arguments;
     *finish = (usearch_geospatial_refine_plan_finish_t) {.index = handle,
                                                          .executor = receiver.executor,
                                                          .outcome = &call->outcome,
                                                          .completion = receiver.completion,
-                                                         .plan = plan->handle.refine,
+                                                         .plan = plan->handle,
                                                          .report = &report_call->report};
-    plan->handle.refine = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->index);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_refine_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1555,14 +1630,17 @@ static PyObject* GeospatialIndex_reshard_plan_finish(PyObject* self, PyObject* p
     usearch_py_call_t* const call = plan_finish_open(self, plan_object, &GeospatialReshardPlanType, &receiver, &handle,
                                                      &stack, &report_call);
     if (!call) return NULL;
-    GeospatialPlan* const plan = (GeospatialPlan*)plan_object;
+    GeospatialReshardPlan* const plan = (GeospatialReshardPlan*)plan_object;
     usearch_geospatial_reshard_plan_finish_t* const finish = (usearch_geospatial_reshard_plan_finish_t*)call->arguments;
     *finish = (usearch_geospatial_reshard_plan_finish_t) {.executor = receiver.executor,
                                                           .outcome = &call->outcome,
                                                           .completion = receiver.completion,
-                                                          .plan = plan->handle.reshard,
+                                                          .plan = plan->handle,
                                                           .report = &report_call->report};
-    plan->handle.reshard = NULL;
+    plan->handle = NULL;
+    Py_CLEAR(plan->sources);
+    Py_CLEAR(plan->targets);
+    Py_CLEAR(plan->head.executor);
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_reshard_plan_finish(finish);
     Py_END_ALLOW_THREADS;
@@ -1606,8 +1684,8 @@ static PyObject* GeospatialIndex_save(PyObject* self, PyObject* const* args, Py_
         return NULL;
 
     usearch_bytes_view_t path;
-    if (usearch_py_path_from_object(path_object, &path, &call->holds[callback_slot_k]) != 0 ||
-        usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0)
+    if (usearch_py_path_from_object(path_object, &path, &call->holds.path) != 0 ||
+        usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0)
         return usearch_py_call_discard(&receiver, call);
     usearch_geospatial_save_t* const save = (usearch_geospatial_save_t*)call->arguments;
     *save = (usearch_geospatial_save_t) {
@@ -1616,7 +1694,7 @@ static PyObject* GeospatialIndex_save(PyObject* self, PyObject* const* args, Py_
         .outcome = &call->outcome,
         .completion = receiver.completion,
         .path = path,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_save(save);
@@ -1671,7 +1749,7 @@ static PyObject* GeospatialIndex_save_buffer(PyObject* self, PyObject* const* ar
         !(call = usearch_py_call_open(&receiver, &stack)))
         return NULL;
 
-    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds[progress_slot_k]) != 0 ||
+    if (usearch_py_callable_from_object(progress_object, "progress", &call->holds.progress) != 0 ||
         usearch_py_call_hold_arena(&receiver, call, arena_object) != 0)
         return usearch_py_call_discard(&receiver, call);
     save_buffer_call_t* const save = (save_buffer_call_t*)call->arguments;
@@ -1683,7 +1761,7 @@ static PyObject* GeospatialIndex_save_buffer(PyObject* self, PyObject* const* ar
         .completion = receiver.completion,
         .monolith = &save->monolith,
         .arena = usearch_py_arena_handle(call->arena),
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
     };
     Py_BEGIN_ALLOW_THREADS;
     usearch_geospatial_save_buffer(&save->arguments);
@@ -2321,7 +2399,7 @@ static PyObject* GeospatialIndex_sample(PyObject* self, PyObject* const* args, P
         .wanted = wanted,
         .seed = seed,
         .expansion_factor = expansion_factor,
-        .progress = usearch_py_progress_registered(call->holds[progress_slot_k], progress_steps),
+        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
         .stats = walk_stats(call),
     };
     Py_BEGIN_ALLOW_THREADS;
@@ -2385,7 +2463,7 @@ static char const doc_GeospatialCursor_next[] =                                 
     "    themselves come from `get`.\n"                                                          //
     "\n"                                                                                         //
     "Raises:\n"                                                                                  //
-    "  InvalidArgumentError: When the cursor was closed.";
+    "  UninitializedError: When the cursor was closed.";
 
 static PyObject* GeospatialCursor_next(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
                                        PyObject* args_names_tuple) {
@@ -2524,7 +2602,7 @@ static PyObject* GeospatialIndex_cursor(PyObject* self, PyObject* const* args, P
     atomic_init(&cursor->handle, cursor_handle);
     cursor->index = Py_NewRef(receiver.index);
     if (!receiver.executor) return (PyObject*)cursor;
-    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, ((On*)self)->executor);
+    PyObject* const on = usearch_py_on_new(&OnType, (PyObject*)cursor, (PyObject*)((On*)self)->executor);
     Py_DECREF(cursor);
     return on;
 }
@@ -2556,6 +2634,9 @@ static PyMethodDef GeospatialIndex_methods[] = {
      doc_GeospatialIndex_metadata_read_buffer},
     {"on", (PyCFunction)GeospatialIndex_on, METH_O, doc_GeospatialIndex_on},
     {"deferred", (PyCFunction)GeospatialIndex_deferred, METH_O, doc_GeospatialIndex_deferred},
+    {"close", (PyCFunction)GeospatialIndex_close, METH_NOARGS, doc_GeospatialIndex_close},
+    {"__enter__", (PyCFunction)GeospatialIndex_enter, METH_NOARGS, NULL},
+    {"__exit__", (PyCFunction)GeospatialIndex_exit, METH_FASTCALL, NULL},
     {"cursor", (PyCFunction)GeospatialIndex_cursor, usearch_py_method_flags_k, doc_GeospatialIndex_cursor},
     {"describe", (PyCFunction)GeospatialIndex_describe, METH_NOARGS, doc_GeospatialIndex_describe},
     {"reserve", (PyCFunction)GeospatialIndex_reserve, METH_O, doc_GeospatialIndex_reserve},

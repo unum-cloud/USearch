@@ -856,43 +856,58 @@ static int call_answer(WolframLibraryData library_data, call_t* call, MArgument 
 
 #pragma region Library Lifecycle
 
-/** Frees a released dense index. */
+/** Frees a released dense index; the kernel binds no cursor, and a plan box released while its plan
+ *  lives leaks the plan rather than freeing it. */
 static void manage_index(WolframLibraryData library_data, mbool mode, mint id) {
-    if (!mode) handles_admit(&indexes, id, empty_slot);
-    else usearch_dense_free((usearch_dense_index_t)handles_release(&indexes, id));
+    if (!mode) {
+        handles_admit(&indexes, id, empty_slot);
+        return;
+    }
+    usearch_dense_free((usearch_dense_index_t)handles_release(&indexes, id));
 }
 
-/** Frees a released sequence index. */
+/** Frees a released sequence index; the kernel binds no cursor, and a plan box released while its
+ *  plan lives leaks the plan rather than freeing it. */
 static void manage_sequence(WolframLibraryData library_data, mbool mode, mint id) {
-    if (!mode) handles_admit(&sequences, id, empty_slot);
-    else usearch_sequence_free((usearch_sequence_index_t)handles_release(&sequences, id));
+    if (!mode) {
+        handles_admit(&sequences, id, empty_slot);
+        return;
+    }
+    usearch_sequence_free((usearch_sequence_index_t)handles_release(&sequences, id));
 }
 
-/** Frees a released shapes index. */
+/** Frees a released shapes index; the kernel binds no cursor, and a plan box released while its
+ *  plan lives leaks the plan rather than freeing it. */
 static void manage_shapes(WolframLibraryData library_data, mbool mode, mint id) {
-    if (!mode) handles_admit(&shapes, id, empty_slot);
-    else usearch_shapes_free((usearch_shapes_index_t)handles_release(&shapes, id));
+    if (!mode) {
+        handles_admit(&shapes, id, empty_slot);
+        return;
+    }
+    usearch_shapes_free((usearch_shapes_index_t)handles_release(&shapes, id));
 }
 
-/** Frees a released geospatial index. */
+/** Frees a released geospatial index; the kernel binds no cursor, and a plan box released while its
+ *  plan lives leaks the plan rather than freeing it. */
 static void manage_geospatial(WolframLibraryData library_data, mbool mode, mint id) {
-    if (!mode) handles_admit(&geospatials, id, empty_slot);
-    else usearch_geospatial_free((usearch_geospatial_index_t)handles_release(&geospatials, id));
+    if (!mode) {
+        handles_admit(&geospatials, id, empty_slot);
+        return;
+    }
+    usearch_geospatial_free((usearch_geospatial_index_t)handles_release(&geospatials, id));
 }
 
-/** Frees a released executor. The engine refuses while an arena made with it lives, which leaks the
- *  executor until the process ends; the kernel may release it before its arenas. */
+/** Frees a released executor. An arena made with it holds its expression, so the kernel releases
+ *  it after them. */
 static void manage_executor(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) {
         handles_admit(&executors, id, empty_slot);
         return;
     }
-    [[maybe_unused]] usearch_status_t const refused = usearch_executor_free(
-        (usearch_executor_t)handles_release(&executors, id));
+    usearch_executor_free((usearch_executor_t)handles_release(&executors, id));
 }
 
-/** Frees a released arena and every output in it. The free refuses only while an Arrow export of
- *  the outputs is open, and the kernel copies every output instead, so its status is dropped. */
+/** Frees a released arena and every output in it; the kernel copies every output and opens no Arrow
+ *  export, so none outlives it. */
 static void manage_arena(WolframLibraryData library_data, mbool mode, mint id) {
     if (!mode) handles_admit(&arenas, id, empty_slot);
     else usearch_arena_free((usearch_arena_t)handles_release(&arenas, id));
@@ -1060,7 +1075,7 @@ EXTERN_C DLLEXPORT int PlanProgress(WolframLibraryData library_data, mint argume
 static int executor_adopt(WolframLibraryData library_data, void** slot, usearch_executor_t handle,
                           usearch_outcome_t const* outcome, MArgument result) {
     if (outcome->status == usearch_status_success_k) *slot = handle;
-    else { [[maybe_unused]] usearch_status_t const refused = usearch_executor_free(handle); }
+    else usearch_executor_free(handle);
     return answer_outcome(library_data, outcome, result);
 }
 
@@ -1195,6 +1210,23 @@ EXTERN_C DLLEXPORT int ExecutorForNvme(WolframLibraryData library_data, mint arg
     free(domains);
     free(paths);
     return executor_adopt(library_data, slot, executor, &outcome, result);
+}
+
+/** Calls @c usearch_executor_close: later calls on the executor refuse as "uninitialized", and its
+ *  threads, devices and queues are released, or once the last arena made with it is freed; the
+ *  kernel frees the small handle left. */
+EXTERN_C DLLEXPORT int ExecutorClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                     MArgument result) {
+    usearch_executor_close(executor_find(MArgument_getInteger(arguments[0])));
+    return answer_nothing(library_data, result);
+}
+
+/** Calls @c usearch_arena_close: later calls naming the arena refuse as "uninitialized", and its
+ *  memory is released; the kernel frees the small handle left. */
+EXTERN_C DLLEXPORT int ArenaClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                  MArgument result) {
+    usearch_arena_close((usearch_arena_t)handles_find(&arenas, MArgument_getInteger(arguments[0])));
+    return answer_nothing(library_data, result);
 }
 
 /** Calls @c usearch_executor_drain: @c executor → @c mood, @c parked or @c spinning. */
@@ -1619,6 +1651,17 @@ EXTERN_C DLLEXPORT int DenseMetadataReadBuffer(WolframLibraryData library_data, 
     int const answered = answer_nothing(library_data, result);
     if (answered == LIBRARY_NO_ERROR) store_metadata(library_data, MArgument_getDataStore(result), &metadata);
     return answered;
+}
+
+/** Calls @c usearch_dense_close, which releases what the index holds at once; later calls
+ *  on the index and on its cursors refuse as "uninitialized", and the kernel frees the
+ *  small handle left. */
+EXTERN_C DLLEXPORT int DenseClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                  MArgument result) {
+    usearch_dense_index_t const index = (usearch_dense_index_t)handles_find(&indexes,
+                                                                            MArgument_getInteger(arguments[0]));
+    usearch_dense_close(index);
+    return answer_nothing(library_data, result);
 }
 
 #pragma endregion Dense Index Lifecycle
@@ -3365,6 +3408,39 @@ EXTERN_C DLLEXPORT int GeospatialMetadataReadBuffer(WolframLibraryData library_d
                                                                                           .buffer = buffer,
                                                                                           .metadata = &metadata});
     return answer_metadata(library_data, &outcome, result, store_geospatial_metadata_any, &metadata);
+}
+
+/** Calls @c usearch_sequence_close, which releases what the index holds at once; later
+ *  calls on the index and on its cursors refuse as "uninitialized", and the kernel frees
+ *  the small handle left. */
+EXTERN_C DLLEXPORT int SequenceClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                     MArgument result) {
+    usearch_sequence_index_t const index = (usearch_sequence_index_t)handles_find(&sequences,
+                                                                                  MArgument_getInteger(arguments[0]));
+    usearch_sequence_close(index);
+    return answer_nothing(library_data, result);
+}
+
+/** Calls @c usearch_shapes_close, which releases what the index holds at once; later calls
+ *  on the index and on its cursors refuse as "uninitialized", and the kernel frees the
+ *  small handle left. */
+EXTERN_C DLLEXPORT int ShapesClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                   MArgument result) {
+    usearch_shapes_index_t const index = (usearch_shapes_index_t)handles_find(&shapes,
+                                                                              MArgument_getInteger(arguments[0]));
+    usearch_shapes_close(index);
+    return answer_nothing(library_data, result);
+}
+
+/** Calls @c usearch_geospatial_close, which releases what the index holds at once; later
+ *  calls on the index and on its cursors refuse as "uninitialized", and the kernel frees the
+ *  small handle left. */
+EXTERN_C DLLEXPORT int GeospatialClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                       MArgument result) {
+    usearch_geospatial_index_t const index = (usearch_geospatial_index_t)handles_find(
+        &geospatials, MArgument_getInteger(arguments[0]));
+    usearch_geospatial_close(index);
+    return answer_nothing(library_data, result);
 }
 
 #pragma endregion Modality Lifecycle

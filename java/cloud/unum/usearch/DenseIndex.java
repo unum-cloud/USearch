@@ -598,7 +598,7 @@ public final class DenseIndex implements AutoCloseable {
         /** Hands the upcall across, keeping it alive until the call is final. */
         void pass(Call call) {
             call.pointer(ATTEND_VALUE_LOOKUP, upcall);
-            call.pass(this);
+            call.valueLookup = this;
         }
 
         /** The geometry and function every call's upcall resolves keys with. */
@@ -1178,6 +1178,9 @@ public final class DenseIndex implements AutoCloseable {
         private final MemorySegment plan = java.lang.foreign.Arena.ofAuto().allocate(Library.POINTER);
         private final MemorySegment phase = java.lang.foreign.Arena.ofAuto().allocate(Library.PHASE_PROGRESS);
 
+        /** The index the plan was opened on, kept reachable until its finish. */
+        private @Nullable DenseIndex index;
+
         /** A plan no call has opened yet. */
         public DenseRefinePlan() {}
 
@@ -1186,16 +1189,19 @@ public final class DenseIndex implements AutoCloseable {
             return PhaseProgress.lift(phase);
         }
 
-        void pass(Call call) {
-            call.pointer(REFINE_PLAN, plan);
-            call.pointer(REFINE_PHASE, phase);
-            call.pass(this);
+        void pass(Call call, DenseIndex index) {
+            call.pointer(REFINE_PLAN, call.keep(plan));
+            call.pointer(REFINE_PHASE, call.keep(phase));
+            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
+                this.index = index;
+            }
         }
 
         /** The open plan a finish frees, leaving this one to open afresh on its next call. */
         MemorySegment take() {
             MemorySegment open = plan.get(Library.POINTER, 0);
             plan.set(Library.POINTER, 0, MemorySegment.NULL);
+            index = null;
             return open;
         }
     }
@@ -1213,6 +1219,10 @@ public final class DenseIndex implements AutoCloseable {
         private final MemorySegment plan = java.lang.foreign.Arena.ofAuto().allocate(Library.POINTER);
         private final MemorySegment phase = java.lang.foreign.Arena.ofAuto().allocate(Library.PHASE_PROGRESS);
 
+        /** The sources and targets the plan was opened over, kept reachable until its finish. */
+        private DenseIndex @Nullable [] sources;
+        private DenseIndex @Nullable [] targets;
+
         /** A plan no call has opened yet. */
         public DenseReshardPlan() {}
 
@@ -1221,16 +1231,21 @@ public final class DenseIndex implements AutoCloseable {
             return PhaseProgress.lift(phase);
         }
 
-        void pass(Call call) {
-            call.pointer(RESHARD_PLAN, plan);
-            call.pointer(RESHARD_PHASE, phase);
-            call.pass(this);
+        void pass(Call call, DenseIndex[] sources, DenseIndex[] targets) {
+            call.pointer(RESHARD_PLAN, call.keep(plan));
+            call.pointer(RESHARD_PHASE, call.keep(phase));
+            if (plan.get(Library.POINTER, 0).equals(MemorySegment.NULL)) {
+                this.sources = sources;
+                this.targets = targets;
+            }
         }
 
         /** The open plan a finish frees, leaving this one to open afresh on its next call. */
         MemorySegment take() {
             MemorySegment open = plan.get(Library.POINTER, 0);
             plan.set(Library.POINTER, 0, MemorySegment.NULL);
+            sources = null;
+            targets = null;
             return open;
         }
     }
@@ -1593,7 +1608,7 @@ public final class DenseIndex implements AutoCloseable {
         private final DenseIndex index;
 
         DenseCursor(MemorySegment opened, DenseIndex index) {
-            this.handle = new Handle(opened, CURSOR_FREE);
+            this.handle = new Handle(opened, CURSOR_FREE, index.handle);
             this.index = index;
         }
 
@@ -1649,13 +1664,13 @@ public final class DenseIndex implements AutoCloseable {
         }
 
         /**
-         * Releases the cursor. It is idempotent. Calls {@code usearch_dense_cursor_free}.
-         *
-         * @throws IllegalStateException while another thread's pull still runs on it.
+         * Marks the cursor closed, so every later pull on it raises {@link IllegalStateException}; it
+         * never waits and closing again does nothing. The cleaner calls {@code usearch_dense_cursor_free}
+         * once nothing reaches it, every deferred call naming it final.
          */
         @Override
         public void close() {
-            handle.close();
+            handle.retire();
         }
     }
 
@@ -1716,7 +1731,7 @@ public final class DenseIndex implements AutoCloseable {
         private final @Nullable Executor executor;
 
         DenseSearchStream(MemorySegment opened, DenseIndex index, @Nullable Executor executor) {
-            this.handle = new Handle(opened, SEARCH_STREAM_FREE);
+            this.handle = new Handle(opened, SEARCH_STREAM_FREE, index.handle);
             this.index = index;
             this.executor = executor;
         }
@@ -1739,14 +1754,14 @@ public final class DenseIndex implements AutoCloseable {
         }
 
         /**
-         * Releases the stream and the walk state it keeps. It is idempotent. Calls
-         * {@code usearch_dense_search_stream_free}.
-         *
-         * @throws IllegalStateException while another thread's pull still runs on it.
+         * Marks the stream closed, so every later pull on it raises {@link IllegalStateException}; it
+         * never waits and closing again does nothing. The cleaner calls
+         * {@code usearch_dense_search_stream_free} once nothing reaches it, every deferred call naming
+         * it final.
          */
         @Override
         public void close() {
-            handle.close();
+            handle.retire();
         }
     }
 
@@ -1807,12 +1822,12 @@ public final class DenseIndex implements AutoCloseable {
 
         /** Runs {@link DenseIndex#refine()} on this receiver's executor. */
         public RefineReport refine() {
-            return block(DenseCalls.refining(new DenseRefineConfig()));
+            return block(DenseCalls.refining(index, new DenseRefineConfig()));
         }
 
         /** Runs {@link DenseIndex#refine(DenseRefineConfig)} on this receiver's executor. */
         public RefineReport refine(DenseRefineConfig config) {
-            return block(DenseCalls.refining(config));
+            return block(DenseCalls.refining(index, config));
         }
 
         /** Runs {@link DenseIndex#refinePlanFinish(DenseRefinePlan)} on this receiver's executor. */
@@ -1974,12 +1989,12 @@ public final class DenseIndex implements AutoCloseable {
 
         /** Submits {@link DenseIndex#refine()}. Calls {@code usearch_dense_refine}. */
         public Deferred<RefineReport> refine() {
-            return submit(DenseCalls.refining(new DenseRefineConfig()));
+            return submit(DenseCalls.refining(index, new DenseRefineConfig()));
         }
 
         /** Submits {@link DenseIndex#refine(DenseRefineConfig)}. Calls {@code usearch_dense_refine}. */
         public Deferred<RefineReport> refine(DenseRefineConfig config) {
-            return submit(DenseCalls.refining(config));
+            return submit(DenseCalls.refining(index, config));
         }
 
         /** Submits {@link DenseIndex#refinePlanFinish}. Calls {@code usearch_dense_refine_plan_finish}. */
@@ -2209,7 +2224,7 @@ public final class DenseIndex implements AutoCloseable {
      * @throws USearchException the statuses {@link #refine(DenseRefineConfig)} names.
      */
     public RefineReport refine() {
-        return block(DenseCalls.refining(new DenseRefineConfig()));
+        return block(DenseCalls.refining(this, new DenseRefineConfig()));
     }
 
     /**
@@ -2228,7 +2243,7 @@ public final class DenseIndex implements AutoCloseable {
      * @throws USearchException READ_ONLY on a view.
      */
     public RefineReport refine(DenseRefineConfig config) {
-        return block(DenseCalls.refining(config));
+        return block(DenseCalls.refining(this, config));
     }
 
     /**
@@ -2859,15 +2874,15 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Releases the index, after every deferred call naming it is final. It is idempotent, and a freed
-     * handle must not be used again; one the program drops without closing is released once it is
-     * unreachable. Calls {@code usearch_dense_free}.
-     *
-     * @throws IllegalStateException while another thread's blocking call still runs on it.
+     * Waits out the calls running on the index, then releases its memory and files at once, so
+     * every later call on it and on its cursors, plans and streams fails with
+     * {@code UNINITIALIZED}. It never throws and closing again does nothing; the cleaner frees the
+     * small handle left once the index and every cursor made from it are unreachable. Calls
+     * {@code usearch_dense_close}.
      */
     @Override
     public void close() {
-        handle.close();
+        Library.release(CLOSE, handle.address());
     }
 
     /** Renders the index as the handle it wraps. */
@@ -3536,7 +3551,11 @@ public final class DenseIndex implements AutoCloseable {
         }
     }
 
-    static final MethodHandle FREE = Library.downcall("usearch_dense_free", FunctionDescriptor.ofVoid(Library.POINTER));
+    private static final MethodHandle CLOSE =
+            Library.downcall("usearch_dense_close", FunctionDescriptor.ofVoid(Library.POINTER));
+
+    static final MethodHandle FREE =
+            Library.downcall("usearch_dense_free", FunctionDescriptor.ofVoid(Library.POINTER));
 
     private static final MethodHandle CURSOR_FREE =
             Library.downcall("usearch_dense_cursor_free", FunctionDescriptor.ofVoid(Library.POINTER));

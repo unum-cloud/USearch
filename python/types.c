@@ -41,16 +41,11 @@ int usearch_py_raise(usearch_status_t status, char const* format, ...) {
     va_end(arguments);
     if (!message) return -1;
 
-    PyObject* const instance = PyObject_CallOneArg(type, message);
+    PyObject* const member = usearch_py_enum_to_object(&usearch_py_status, (int)status);
+    PyObject* const instance = member ? PyObject_CallFunctionObjArgs(type, member, message, NULL) : NULL;
+    Py_XDECREF(member);
     Py_DECREF(message);
     if (!instance) return -1;
-    PyObject* const member = usearch_py_enum_to_object(&usearch_py_status, (int)status);
-    int const attached = member ? PyObject_SetAttrString(instance, "status", member) : -1;
-    Py_XDECREF(member);
-    if (attached != 0) {
-        Py_DECREF(instance);
-        return -1;
-    }
     PyErr_SetRaisedException(instance);
     return -1;
 }
@@ -91,7 +86,7 @@ int usearch_py_raise_from_cause(PyObject* kind, char const* format, ...) {
 }
 
 static char const doc_Error[] =                                                                //
-    "Error(message)\n"                                                                         //
+    "Error(status, message, /)\n"                                                              //
     "\n"                                                                                       //
     "The base of every failure the library reports. Each status shared with the C API\n"       //
     "raises a subclass of its own, such as `ShapeMismatchError`, so a caller catches one\n"    //
@@ -99,10 +94,74 @@ static char const doc_Error[] =                                                 
     "the same fault, so `except ValueError` still catches a `ShapeMismatchError`. A failure\n" //
     "caught before the boundary raises the class the engine would have raised for it.\n"       //
     "\n"                                                                                       //
-    "Attributes:\n"                                                                            //
-    "  status (Status): The status the raised subclass mirrors, such as\n"                     //
-    "    `Status.SHAPE_MISMATCH`.\n"                                                           //
-    "  args (tuple): The detail the status cannot hold, as on any exception.";
+    "Args:\n"                                                                                  //
+    "  status (Status): The failure, such as `Status.SHAPE_MISMATCH`.\n"                       //
+    "  message (str): The detail the status cannot hold.\n"                                    //
+    "\n"                                                                                       //
+    "Example:\n"                                                                               //
+    "  >>> error = usearch.Error(usearch.Status.READ_ONLY, \"a view\")\n"                      //
+    "  >>> error.status, error.message, str(error)\n"                                          //
+    "  (<Status.READ_ONLY: 6>, 'a view', 'READ_ONLY: a view')";
+
+static PyObject* Error_get_status(PyObject* self, void* closure) {
+    PyObject* const args = PyException_GetArgs(self);
+    PyObject* const status = Py_NewRef(args && PyTuple_Size(args) >= 1 ? PyTuple_GetItem(args, 0) : Py_None);
+    Py_XDECREF(args);
+    return status;
+}
+
+static PyObject* Error_get_message(PyObject* self, void* closure) {
+    PyObject* const args = PyException_GetArgs(self);
+    PyObject* const message = Py_NewRef(args && PyTuple_Size(args) >= 2 ? PyTuple_GetItem(args, 1) : Py_None);
+    Py_XDECREF(args);
+    return message;
+}
+
+static PyObject* Error_text(PyObject* self) {
+    PyObject* const args = PyException_GetArgs(self);
+    if (!args || PyTuple_Size(args) != 2) {
+        PyObject* const text = PyObject_Str(args ? args : Py_None);
+        Py_XDECREF(args);
+        return text;
+    }
+    PyObject* const status = PyTuple_GetItem(args, 0);
+    PyObject* const name = PyLong_Check(status) ? PyObject_GetAttrString(status, "name") : NULL;
+    if (!name) PyErr_Clear();
+    PyObject* const text = PyUnicode_FromFormat("%S: %S", name ? name : status, PyTuple_GetItem(args, 1));
+    Py_XDECREF(name);
+    Py_DECREF(args);
+    return text;
+}
+
+/** Collects through @c RuntimeError, visiting the heap type every instance holds. */
+static int Error_traverse(PyObject* self, visitproc visit, void* arg) {
+    Py_VISIT(Py_TYPE(self));
+    return ((traverseproc)PyType_GetSlot((PyTypeObject*)PyExc_RuntimeError, Py_tp_traverse))(self, visit, arg);
+}
+
+/** Frees through @c RuntimeError, which leaves the reference to the heap type to this one. */
+static void Error_dealloc(PyObject* self) {
+    PyTypeObject* const type = Py_TYPE(self);
+    ((destructor)PyType_GetSlot((PyTypeObject*)PyExc_RuntimeError, Py_tp_dealloc))(self);
+    Py_DECREF(type);
+}
+
+static PyGetSetDef Error_getset[] = {
+    {"status", Error_get_status, NULL, "The `Status` of the failure.", NULL},
+    {"message", Error_get_message, NULL, "The detail of the failure.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyType_Slot Error_slots[] = {
+    {Py_tp_doc, (void*)doc_Error},         {Py_tp_str, (void*)Error_text}, {Py_tp_traverse, (void*)Error_traverse},
+    {Py_tp_dealloc, (void*)Error_dealloc}, {Py_tp_getset, Error_getset},   {0, NULL},
+};
+
+static PyType_Spec Error_spec = {
+    .name = "usearch.Error",
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_IMMUTABLETYPE,
+    .slots = Error_slots,
+};
 
 int usearch_py_register_error_types(PyObject* module) {
     /*  One failing status, the dotted name of the class it raises, the built-in it also subclasses, and its doc.
@@ -149,7 +208,7 @@ int usearch_py_register_error_types(PyObject* module) {
          "An argument breaks the verb's contract."},
     };
 
-    ErrorType = PyErr_NewExceptionWithDoc("usearch.Error", (char*)doc_Error, PyExc_RuntimeError, NULL);
+    ErrorType = PyType_FromModuleAndSpec(module, &Error_spec, PyExc_RuntimeError);
     if (!ErrorType || PyModule_AddObjectRef(module, "Error", ErrorType) < 0) return -1;
     for (size_t row = 0; row != usearch_py_table_size_(status_errors); ++row) {
         PyObject* const bases = status_errors[row].builtin ? PyTuple_Pack(2, ErrorType, *status_errors[row].builtin)
@@ -300,12 +359,10 @@ int usearch_py_enum_from_object(PyObject* object, char const* field, usearch_py_
     int overflow = 0;
     long const read = PyLong_AsLongAndOverflow(object, &overflow);
     if (read == -1 && PyErr_Occurred()) return -1;
-    if (!overflow && enum_spelling(mirrored, read)) {
-        *value = (int)read;
-        return 0;
-    }
-    return usearch_py_raise(usearch_status_unknown_kind_k, "the '%s' option takes a usearch.%s, and %R is none", field,
-                            mirrored->name, object);
+    if (overflow || read < INT_MIN || read > INT_MAX)
+        return PyErr_Format(PyExc_OverflowError, "the '%s' option is past a C int", field), -1;
+    *value = (int)read;
+    return 0;
 }
 
 PyObject* usearch_py_enum_to_object(usearch_py_enum_t const* mirrored, int value) {
@@ -995,7 +1052,7 @@ static usearch_scalar_t dlpack_scalar_kind(DLDataType type) {
 
 /**
  *  @brief Synthesizes a @c Py_buffer over the tensor @c __dlpack__ exports, wherever it lives,
- *      asking the producer for no stream, since no call here takes one.
+ *      naming the executor's stream for a device producer and None for a host producer.
  *  @return 1 when the import produced a buffer, 0 when the object exports no DLPack tensor or
  *      refuses to, -1 with an exception set otherwise.
  */
@@ -1006,7 +1063,14 @@ static int buffer_via_dlpack(PyObject* object, usearch_executor_t executor, usea
     PyObject* const method = PyObject_GetAttrString(object, "__dlpack__");
     PyObject* const no_arguments = method ? PyTuple_New(0) : NULL;
     PyObject* keywords = no_arguments ? PyDict_New() : NULL;
-    PyObject* const stream = keywords ? executor_stream_object(executor) : NULL;
+    PyObject* stream = keywords ? executor_stream_object(executor) : NULL;
+    if (stream && stream != Py_None) {
+        PyObject* const device = PyObject_CallMethod(object, "__dlpack_device__", NULL);
+        long kind, ordinal;
+        if (!device || integer_pair_from_object(device, "__dlpack_device__", &kind, &ordinal) != 0) Py_CLEAR(stream);
+        else if (kind == kDLCPU) Py_SETREF(stream, Py_NewRef(Py_None));
+        Py_XDECREF(device);
+    }
     if (keywords && !stream) Py_CLEAR(keywords);
     if (keywords &&
         (usearch_py_dict_steal_item(keywords, "stream", Py_NewRef(stream)) != 0 ||
@@ -2107,7 +2171,15 @@ static void call_release(usearch_py_call_t* call) {
     PyObject* const raised = PyErr_GetRaisedException();
     Py_CLEAR(call->arena);
     Py_CLEAR(call->result);
-    for (size_t slot = 0; slot != usearch_py_holds_k; ++slot) Py_CLEAR(call->holds[slot]);
+    usearch_py_holds_t* const holds = &call->holds;
+    Py_CLEAR(holds->progress);
+    Py_CLEAR(holds->stats);
+    Py_CLEAR(holds->plan);
+    Py_CLEAR(holds->predicate);
+    Py_CLEAR(holds->row_of);
+    Py_CLEAR(holds->path);
+    Py_CLEAR(holds->sources);
+    Py_CLEAR(holds->targets);
     for (size_t slot = 0; slot != usearch_py_buffers_k; ++slot) usearch_py_buffer_release(&call->buffers[slot]);
     for (size_t slot = 0; slot != usearch_py_keys_k; ++slot) usearch_py_keys_release(&call->keys[slot]);
     usearch_py_paths_release(&call->paths);
@@ -2407,10 +2479,17 @@ int usearch_py_receiver_from_object(PyObject* self, usearch_py_receiver_t* recei
     receiver->origin = self;
     receiver->index = self;
     receiver->executor = NULL;
+    receiver->executor_object = NULL;
     receiver->completion = deferred ? usearch_completion_deferred_k : usearch_completion_blocking_k;
     if (!deferred && !Py_IS_TYPE(self, &OnType)) return 0;
     receiver->index = ((On*)self)->index;
-    return usearch_py_executor_from_object(((On*)self)->executor, &receiver->executor);
+    receiver->executor_object = ((On*)self)->executor;
+    return usearch_py_executor_from_object((PyObject*)((On*)self)->executor, &receiver->executor);
+}
+
+void usearch_py_plan_open(usearch_py_plan_t* plan, usearch_py_receiver_t const* receiver) {
+    Py_XINCREF((PyObject*)receiver->executor_object);
+    Py_XSETREF(plan->executor, receiver->executor_object);
 }
 
 PyObject* usearch_py_on_new(PyTypeObject* type, PyObject* index, PyObject* executor) {
@@ -2419,7 +2498,7 @@ PyObject* usearch_py_on_new(PyTypeObject* type, PyObject* index, PyObject* execu
     On* const on = PyObject_New(On, type);
     if (!on) return NULL;
     on->index = Py_NewRef(index);
-    on->executor = Py_NewRef(executor);
+    on->executor = (Executor*)Py_NewRef(executor);
     return (PyObject*)on;
 }
 
@@ -2429,7 +2508,7 @@ static PyObject* On_tp_new(PyTypeObject* type, PyObject* args, PyObject* keyword
 }
 
 static void On_dealloc(On* self) {
-    Py_XDECREF(self->executor);
+    Py_XDECREF((PyObject*)self->executor);
     Py_XDECREF(self->index);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
@@ -2619,7 +2698,15 @@ static int Deferred_traverse(Deferred* self, visitproc visit, void* arg) {
     if (atomic_load(&self->answering) || deferred_status(self) == usearch_status_deferred_k) return 0;
     Py_VISIT(self->call.arena);
     Py_VISIT(self->call.result);
-    for (size_t slot = 0; slot != usearch_py_holds_k; ++slot) Py_VISIT(self->call.holds[slot]);
+    usearch_py_holds_t const* const holds = &self->call.holds;
+    Py_VISIT(holds->progress);
+    Py_VISIT(holds->stats);
+    Py_VISIT(holds->plan);
+    Py_VISIT(holds->predicate);
+    Py_VISIT(holds->row_of);
+    Py_VISIT(holds->path);
+    Py_VISIT(holds->sources);
+    Py_VISIT(holds->targets);
     return 0;
 }
 
@@ -2720,25 +2807,35 @@ static PyObject* Executor_tp_new(PyTypeObject* type, PyObject* args, PyObject* k
 }
 
 static void Executor_dealloc(Executor* executor) {
-    usearch_status_t freed = usearch_status_success_k;
+    // Every Arena holds its Executor, so no Arena outlives the threads this frees
     Py_BEGIN_ALLOW_THREADS;
-    freed = usearch_executor_free(executor->owned);
+    usearch_executor_free(executor->owned);
     Py_END_ALLOW_THREADS;
-    // Every Arena holds its Executor, so the free never refuses; were it to, the threads leak
-    if (freed != usearch_status_success_k) {
-        PyObject* const pending = PyErr_GetRaisedException();
-        usearch_py_raise(freed, "an Executor died while an Arena made with it lived, so its threads leak");
-        PyErr_WriteUnraisable(NULL);
-        PyErr_SetRaisedException(pending);
-    }
     Py_TYPE(executor)->tp_free((PyObject*)executor);
+}
+
+static char const doc_Executor_close[] =                                                          //
+    "close() -> None\n"                                                                           //
+    "\n"                                                                                          //
+    "Stops the executor serving verbs, so a receiver naming it refuses calls afterwards, waits\n" //
+    "out the call running on it, then releases its threads, devices and queues, or once the\n"    //
+    "last arena made with it is gone. Closing twice is safe, and leaving a `with` block closes\n" //
+    "it. Calls `usearch_executor_close`.";
+
+static PyObject* Executor_close(PyObject* self, PyObject* unused) {
+    Executor* const executor = (Executor*)self;
+    atomic_store(&executor->handle, NULL);
+    // The close waits for a call whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_executor_close(executor->owned);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
 }
 
 static PyObject* Executor_enter(PyObject* self, PyObject* unused) { return Py_NewRef(self); }
 
 static PyObject* Executor_exit(PyObject* self, PyObject* const* args, Py_ssize_t count) {
-    atomic_store(&((Executor*)self)->handle, NULL);
-    Py_RETURN_NONE;
+    return Executor_close(self, NULL);
 }
 
 int usearch_py_executor_from_object(PyObject* object, usearch_executor_t* executor) {
@@ -2794,9 +2891,8 @@ static PyObject* Executor_for_ram(PyTypeObject* type, PyObject* const* args, Py_
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_size_from_object(threads_object, "threads", &threads) != 0 ||
         usearch_py_size_from_object(scratch_limit_object, "scratch_limit", &scratch_limit) != 0 ||
-        (cpu_class_ceiling_object && cpu_class_ceiling_object != Py_None &&
-         usearch_py_enum_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
-                                     &cpu_class_ceiling) != 0) ||
+        usearch_py_class_from_object(cpu_class_ceiling_object, "cpu_class_ceiling", &usearch_py_cpu_class,
+                                     &cpu_class_ceiling) != 0 ||
         usearch_py_ordinals_from_object(memory_domains_object, "memory_domains", &memory_domains,
                                         &memory_domains_count) != 0)
         return NULL;
@@ -2853,9 +2949,8 @@ static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py
     if (usearch_py_arguments_parse("for_vram", args, positional_args_count, args_names_tuple, 0, 0, arguments,
                                    usearch_py_table_size_(arguments)) != 0 ||
         usearch_py_size_from_object(scratch_limit_object, "scratch_limit", &scratch_limit) != 0 ||
-        (gpu_class_ceiling_object && gpu_class_ceiling_object != Py_None &&
-         usearch_py_enum_from_object(gpu_class_ceiling_object, "gpu_class_ceiling", &usearch_py_gpu_class,
-                                     &gpu_class_ceiling) != 0) ||
+        usearch_py_class_from_object(gpu_class_ceiling_object, "gpu_class_ceiling", &usearch_py_gpu_class,
+                                     &gpu_class_ceiling) != 0 ||
         usearch_py_ordinals_from_object(devices_object, "devices", &devices, &devices_count) != 0)
         return NULL;
 
@@ -2998,6 +3093,7 @@ static PyMethodDef Executor_methods[] = {
     {"for_vram", (PyCFunction)Executor_for_vram, usearch_py_method_flags_k | METH_CLASS, doc_Executor_for_vram}, //
     {"for_nvme", (PyCFunction)Executor_for_nvme, usearch_py_method_flags_k | METH_CLASS, doc_Executor_for_nvme}, //
     {"drain", (PyCFunction)Executor_drain, usearch_py_method_flags_k, doc_Executor_drain},                       //
+    {"close", (PyCFunction)Executor_close, METH_NOARGS, doc_Executor_close},                                     //
     {"__enter__", (PyCFunction)Executor_enter, METH_NOARGS, NULL},                                               //
     {"__exit__", (PyCFunction)Executor_exit, METH_FASTCALL, NULL},                                               //
     {NULL, NULL, 0, NULL},
@@ -3080,7 +3176,7 @@ static PyObject* arena_new(PyObject* executor_object) {
     }
     arena->handle = handle;
     // Its memory is the executor's to place and free, so the executor lives while it does.
-    if (executor) arena->executor = Py_NewRef(executor_object);
+    if (executor) arena->executor = (Executor*)Py_NewRef(executor_object);
     return (PyObject*)arena;
 }
 
@@ -3121,7 +3217,7 @@ static usearch_status_t arena_follow(Arena* arena, void* stream) {
     if (!stream) return usearch_status_success_k;
     usearch_outcome_t outcome = {0};
     usearch_executor_follow_t follow = {
-        .executor = arena->executor ? ((Executor*)arena->executor)->owned : NULL,
+        .executor = arena->executor ? arena->executor->owned : NULL,
         .position = 0,
         .stream = stream,
         .outcome = &outcome,
@@ -3161,7 +3257,7 @@ static void Arena_dealloc(Arena* self) {
     if (followed != usearch_status_success_k) {
         // The consumers' streams can't be followed, so the arena waits for its own work instead
         usearch_outcome_t outcome = {0};
-        usearch_executor_drain_t drain = {.executor = self->executor ? ((Executor*)self->executor)->owned : NULL,
+        usearch_executor_drain_t drain = {.executor = self->executor ? self->executor->owned : NULL,
                                           .outcome = &outcome,
                                           .mood = usearch_mood_parked_k};
         Py_BEGIN_ALLOW_THREADS;
@@ -3182,7 +3278,7 @@ static void Arena_dealloc(Arena* self) {
     Py_BEGIN_ALLOW_THREADS;
     (void)usearch_arena_free(self->handle);
     Py_END_ALLOW_THREADS;
-    Py_XDECREF(self->executor);
+    Py_XDECREF((PyObject*)self->executor);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
@@ -3230,17 +3326,31 @@ static PyObject* Arena_describe(Arena* self, PyObject* unused) {
     PyObject* fields[5] = {
         usearch_py_enum_to_object(&usearch_py_residency, description.residency),
         description.device >= 0 ? PyLong_FromLong(description.device) : Py_NewRef(Py_None),
-        description.vendor != usearch_gpu_vendor_unknown_k
-            ? usearch_py_enum_to_object(&usearch_py_gpu_vendor, description.vendor)
-            : Py_NewRef(Py_None),
+        usearch_py_class_to_object(&usearch_py_gpu_vendor, description.vendor),
         description.vendor_ordinal >= 0 ? PyLong_FromLong(description.vendor_ordinal) : Py_NewRef(Py_None),
         usearch_py_enum_to_object(&usearch_py_host_access, description.host_access),
     };
     return usearch_py_struct_sequence_steal(&ArenaDescriptionType, fields, 5);
 }
 
+static char const doc_Arena_close[] =                                                            //
+    "close() -> None\n"                                                                          //
+    "\n"                                                                                         //
+    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n" //
+    "memory, which every result viewing it reads; closing twice is safe. Release every DLPack\n" //
+    "export of its outputs first. Calls `usearch_arena_close`.";
+
+static PyObject* Arena_close(Arena* self, PyObject* unused) {
+    // The close waits for calls whose callbacks may need the GIL
+    Py_BEGIN_ALLOW_THREADS;
+    usearch_arena_close(self->handle);
+    Py_END_ALLOW_THREADS;
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef Arena_methods[] = {
     {"describe", (PyCFunction)Arena_describe, METH_NOARGS, doc_Arena_describe},
+    {"close", (PyCFunction)Arena_close, METH_NOARGS, doc_Arena_close},
     {NULL, NULL, 0, NULL},
 };
 
@@ -3274,7 +3384,7 @@ PyObject* usearch_py_arena_for_call(usearch_py_receiver_t const* receiver, PyObj
     else {
         // A call naming no arena makes its own where it computes, and only its result holds it.
         int const on = Py_IS_TYPE(receiver->origin, &OnType) || Py_IS_TYPE(receiver->origin, &DeferredOnType);
-        arena = arena_new(on ? ((On*)receiver->origin)->executor : Py_None);
+        arena = arena_new(on ? (PyObject*)((On*)receiver->origin)->executor : Py_None);
         if (!arena) return NULL;
     }
     return arena;

@@ -610,16 +610,9 @@ class predicate_t {
 
 #pragma region Executors and Arenas
 
-/** Frees @p executor as its owner dies, which every arena made with it refuses while it lives;
- *  declaring the executor before its arenas destroys them first. */
-inline void free_executor(usearch_executor_t executor) noexcept {
-    [[maybe_unused]] usearch_status_t const freed = usearch_executor_free(executor);
-    assert(freed == usearch_status_success_k && "Every arena made with the executor dies before it");
-}
-
 /** Owns one executor; an empty one runs every call on the caller's own thread. */
 class executor_t {
-    owner<usearch_executor_t, free_executor> owner_;
+    owner<usearch_executor_t, usearch_executor_free> owner_;
 
   public:
     usearch_executor_t handle() const noexcept { return owner_.handle(); }
@@ -676,16 +669,10 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ ar
     return opened_<owner_type_>(verb, arguments, field, executor);
 }
 
-/** Frees @p arena as its owner dies, which an open export of its outputs refuses, leaving it to the
- *  export's holder, who closes every export before the owner dies. */
-inline void free_arena(usearch_arena_t arena) noexcept {
-    [[maybe_unused]] usearch_status_t const freed = usearch_arena_free(arena);
-}
-
 /** Owns one arena; every call writing outputs into it rewinds it first. It has to outlive every
- *  Arrow array exported from it, since a free refused while one is open leaves it allocated. */
+ *  Arrow array exported from it, and every export closes before it dies. */
 class arena_t {
-    owner<usearch_arena_t, free_arena> owner_;
+    owner<usearch_arena_t, usearch_arena_free> owner_;
 
   public:
     usearch_arena_t handle() const noexcept { return owner_.handle(); }

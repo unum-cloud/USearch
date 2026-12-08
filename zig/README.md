@@ -89,7 +89,8 @@ Zig has no async keyword left to lean on, so a deferred call is waited on and no
 A `Deferred` has one owner: `wait` and `deinit` never run on two threads at once, while `status` reads from any.
 `message` answers the static detail of the final status, empty until the call is final and on success.
 One call holds an executor at a time, so a second call finding it held finishes at once with `Error.Contended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread, WebAssembly or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second.
 A shape only the binding can check, like a key run longer than its rows, is refused before anything is submitted, so the submitting call itself fails and the slot holds nothing to `deinit`.
 

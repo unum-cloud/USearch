@@ -464,13 +464,13 @@ type GeospatialReshardConfig struct {
 // round's health checks share. The zero value opens on the first Refine naming it, and
 // RefinePlanFinish closes it; while it lives the index admits no insertion and no save, and each
 // call names the index and executor it was opened with.
-type GeospatialRefinePlan = livePlan[C.usearch_geospatial_refine_plan_t]
+type GeospatialRefinePlan = refinePlan[C.usearch_geospatial_refine_plan_t, C.usearch_geospatial_index_t]
 
 // GeospatialReshardPlan is one reshard kept live across calls: its own sources and targets, the
 // entries still to move, then the rounds of every target that took entries. The zero value opens
 // on the first Reshard naming it, and ReshardPlanFinish closes it; while it lives every handle it
 // names admits no insertion and no save, and each call names the executor it was opened with.
-type GeospatialReshardPlan = livePlan[C.usearch_geospatial_reshard_plan_t]
+type GeospatialReshardPlan = reshardPlan[C.usearch_geospatial_reshard_plan_t, GeospatialIndex]
 
 // endregion: Configs
 
@@ -488,6 +488,7 @@ type GeospatialReshardPlan = livePlan[C.usearch_geospatial_reshard_plan_t]
 type GeospatialIndex struct {
 	GeospatialIndexOn
 	handle C.usearch_geospatial_index_t
+	life   *life[C.usearch_geospatial_index_t]
 }
 
 // geospatialIndexOf wraps the handle a lifecycle verb wrote.
@@ -496,18 +497,20 @@ func geospatialIndexOf(handle C.usearch_geospatial_index_t, err error) (*Geospat
 		return nil, err
 	}
 	index := &GeospatialIndex{handle: handle}
+	index.life = newLife(handle, func(handle C.usearch_geospatial_index_t) { C.usearch_geospatial_free(handle) })
 	index.GeospatialIndexOn = GeospatialIndexOn{geospatialReceiver{receiver[C.usearch_geospatial_index_t]{handle: &index.handle}}}
 	return index, nil
 }
 
-// Close releases the index, waiting for every deferred call naming it. It is idempotent, and a
-// closed handle must not be used again.
+// Close waits out the calls running on the index, then releases its memory and files at once, so
+// every later call on it and on its cursors, plans and streams fails with StatusUninitialized. It
+// never fails and closing again does nothing; the small handle left is freed by the finalizer
+// once the index and every cursor and plan made from it are unreachable.
 func (index *GeospatialIndex) Close() error {
 	if index == nil || index.handle == nil {
 		return nil
 	}
-	C.usearch_geospatial_free(index.handle)
-	index.handle = nil
+	C.usearch_geospatial_close(index.handle)
 	return nil
 }
 
@@ -776,7 +779,7 @@ func (on GeospatialIndexOn) Reserve(entries uint) error {
 // Reserve submits GeospatialIndexOn.Reserve.
 func (on GeospatialIndexDeferredOn) Reserve(entries uint) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.reserve(&deferred.call, C.usearch_completion_deferred_k, entries))
+	return submitted(deferred, on.held(nil), on.reserve(&deferred.call, C.usearch_completion_deferred_k, entries))
 }
 
 // Clear erases all entries, keeping the reserved capacity. No other verb may overlap it on the
@@ -790,7 +793,7 @@ func (on GeospatialIndexOn) Clear() error {
 // Clear submits GeospatialIndexOn.Clear.
 func (on GeospatialIndexDeferredOn) Clear() (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.clear(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.clear(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Describe reports the frozen metadata and the current counters in one call.
@@ -802,7 +805,7 @@ func (on GeospatialIndexOn) Describe() (GeospatialIndexDescription, error) {
 // Describe submits GeospatialIndexOn.Describe.
 func (on GeospatialIndexDeferredOn) Describe() (*Deferred[GeospatialIndexDescription], error) {
 	deferred := new(Deferred[GeospatialIndexDescription])
-	return submitted(deferred, on.describe(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.describe(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Count reports how many observations are stored under a key.
@@ -814,7 +817,7 @@ func (on GeospatialIndexOn) Count(key Key) (GeospatialKeyStats, error) {
 // Count submits GeospatialIndexOn.Count.
 func (on GeospatialIndexDeferredOn) Count(key Key) (*Deferred[GeospatialKeyStats], error) {
 	deferred := new(Deferred[GeospatialKeyStats])
-	return submitted(deferred, on.count(&deferred.call, C.usearch_completion_deferred_k, key))
+	return submitted(deferred, on.held(nil), on.count(&deferred.call, C.usearch_completion_deferred_k, key))
 }
 
 // Contains reports whether the index holds at least one entry under a key, as a nonzero Count.
@@ -835,7 +838,7 @@ func (on GeospatialIndexOn) Get(key Key, arena *Arena) (GeospatialObservations, 
 // Get submits GeospatialIndexOn.Get.
 func (on GeospatialIndexDeferredOn) Get(key Key, arena *Arena) (*Deferred[GeospatialObservations], error) {
 	deferred := new(Deferred[GeospatialObservations])
-	return submitted(deferred, on.get(&deferred.call, C.usearch_completion_deferred_k, key, arena))
+	return submitted(deferred, on.held(arena), on.get(&deferred.call, C.usearch_completion_deferred_k, key, arena))
 }
 
 // Insert adds observations under their keys - the native batch operation, where a single
@@ -850,7 +853,7 @@ func (on GeospatialIndexOn) Insert(keys []Key, observations []GeospatialObservat
 func (on GeospatialIndexDeferredOn) Insert(keys []Key, observations []GeospatialObservation,
 	config *GeospatialInsertConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, observations, config))
+	return submitted(deferred, on.held(nil), on.insert(&deferred.call, C.usearch_completion_deferred_k, keys, observations, config))
 }
 
 // Refine re-selects the neighbors of every stored entry against the finished graph, as the dense
@@ -863,7 +866,7 @@ func (on GeospatialIndexOn) Refine(config *GeospatialRefineConfig) (RefineReport
 // Refine submits GeospatialIndexOn.Refine.
 func (on GeospatialIndexDeferredOn) Refine(config *GeospatialRefineConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
+	return submitted(deferred, on.held(nil), on.refine(&deferred.call, C.usearch_completion_deferred_k, config))
 }
 
 // Health measures how much of the graph a search reaches from the root. Read-only.
@@ -875,7 +878,7 @@ func (on GeospatialIndexOn) Health() (Reachability, error) {
 // Health submits GeospatialIndexOn.Health.
 func (on GeospatialIndexDeferredOn) Health() (*Deferred[Reachability], error) {
 	deferred := new(Deferred[Reachability])
-	return submitted(deferred, on.health(&deferred.call, C.usearch_completion_deferred_k))
+	return submitted(deferred, on.held(nil), on.health(&deferred.call, C.usearch_completion_deferred_k))
 }
 
 // Search finds up to wanted nearest entries of each query observation that relation admits,
@@ -891,7 +894,7 @@ func (on GeospatialIndexOn) Search(queries []GeospatialObservation, relation Geo
 func (on GeospatialIndexDeferredOn) Search(queries []GeospatialObservation, relation GeospatialRelation, wanted uint,
 	arena *Arena, config *GeospatialSearchConfig) (*Deferred[MatchesView], error) {
 	deferred := new(Deferred[MatchesView])
-	return submitted(deferred, on.search(&deferred.call, C.usearch_completion_deferred_k, queries, relation, wanted,
+	return submitted(deferred, on.held(arena), on.search(&deferred.call, C.usearch_completion_deferred_k, queries, relation, wanted,
 		arena, config))
 }
 
@@ -907,7 +910,7 @@ func (on GeospatialIndexOn) Within(queries []GeospatialObservation, relation Geo
 func (on GeospatialIndexDeferredOn) Within(queries []GeospatialObservation, relation GeospatialRelation, metres float64,
 	arena *Arena, config *GeospatialWithinConfig) (*Deferred[MatchesTape], error) {
 	deferred := new(Deferred[MatchesTape])
-	return submitted(deferred, on.within(&deferred.call, C.usearch_completion_deferred_k, queries, relation, metres,
+	return submitted(deferred, on.held(arena), on.within(&deferred.call, C.usearch_completion_deferred_k, queries, relation, metres,
 		arena, config))
 }
 
@@ -925,33 +928,33 @@ func (on GeospatialIndexOn) Reshard(sources, targets []*GeospatialIndex, config 
 func (on GeospatialIndexDeferredOn) Reshard(sources, targets []*GeospatialIndex,
 	config *GeospatialReshardConfig) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
+	return submitted(deferred, on.held(nil), on.reshard(&deferred.call, C.usearch_completion_deferred_k, sources, targets, config))
 }
 
 // RefinePlanFinish closes a live refine plan and frees it whatever the call answers, reporting
 // what the whole plan did to the graph.
 func (on GeospatialIndexOn) RefinePlanFinish(plan *GeospatialRefinePlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan))
+	return block(&call, on.refinePlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
 }
 
 // RefinePlanFinish submits GeospatialIndexOn.RefinePlanFinish.
 func (on GeospatialIndexDeferredOn) RefinePlanFinish(plan *GeospatialRefinePlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.held(nil), on.refinePlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
 }
 
 // ReshardPlanFinish closes a live reshard plan on this receiver's executor and frees it whatever
 // the call answers, reporting what the whole plan did.
 func (on GeospatialIndexOn) ReshardPlanFinish(plan *GeospatialReshardPlan) (RefineReport, error) {
 	var call callWithResult[RefineReport]
-	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan))
+	return block(&call, on.reshardPlanFinish(&call, C.usearch_completion_blocking_k, plan.take()))
 }
 
 // ReshardPlanFinish submits GeospatialIndexOn.ReshardPlanFinish.
 func (on GeospatialIndexDeferredOn) ReshardPlanFinish(plan *GeospatialReshardPlan) (*Deferred[RefineReport], error) {
 	deferred := new(Deferred[RefineReport])
-	return submitted(deferred, on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan))
+	return submitted(deferred, on.held(nil), on.reshardPlanFinish(&deferred.call, C.usearch_completion_deferred_k, plan.take()))
 }
 
 // Sample draws up to wanted keys around the config's Focus, or across the whole index, each
@@ -965,7 +968,7 @@ func (on GeospatialIndexOn) Sample(wanted uint, arena *Arena, config *Geospatial
 func (on GeospatialIndexDeferredOn) Sample(wanted uint, arena *Arena, config *GeospatialSampleConfig) (*Deferred[DenseDraws],
 	error) {
 	deferred := new(Deferred[DenseDraws])
-	return submitted(deferred, on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
+	return submitted(deferred, on.held(arena), on.sample(&deferred.call, C.usearch_completion_deferred_k, wanted, arena, config))
 }
 
 // Save writes the index under a path, in the layout its extension picks - one .safegraphs
@@ -979,7 +982,7 @@ func (on GeospatialIndexOn) Save(path string, config *GeospatialSaveConfig) erro
 // Save submits GeospatialIndexOn.Save.
 func (on GeospatialIndexDeferredOn) Save(path string, config *GeospatialSaveConfig) (*Deferred[struct{}], error) {
 	deferred := new(Deferred[struct{}])
-	return submitted(deferred, on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
+	return submitted(deferred, on.held(nil), on.save(&deferred.call, C.usearch_completion_deferred_k, path, config))
 }
 
 // SaveBuffer serializes the index as one monolith into arena.
@@ -992,7 +995,7 @@ func (on GeospatialIndexOn) SaveBuffer(arena *Arena, config *GeospatialSaveBuffe
 func (on GeospatialIndexDeferredOn) SaveBuffer(arena *Arena, config *GeospatialSaveBufferConfig) (*Deferred[Monolith],
 	error) {
 	deferred := new(Deferred[Monolith])
-	return submitted(deferred, on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
+	return submitted(deferred, on.held(arena), on.saveBuffer(&deferred.call, C.usearch_completion_deferred_k, arena, config))
 }
 
 // endregion: Receivers
@@ -1133,7 +1136,11 @@ func (receiver geospatialReceiver) refine(call *callWithResult[RefineReport], co
 		return err
 	}
 	arguments := open[C.usearch_geospatial_refine_t](call)
-	plan, phase := options.Plan.lower(&call.pinner)
+	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
+	plan, phase := options.Plan.lower(&call.pinner, receiver.handle, func(handle C.usearch_geospatial_refine_plan_t) {
+		var dropped callWithResult[RefineReport]
+		_, _ = block(&dropped, receiver.refinePlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
+	})
 	*arguments = C.usearch_geospatial_refine_t{
 		index:      index,
 		executor:   executor,
@@ -1154,7 +1161,7 @@ func (receiver geospatialReceiver) refine(call *callWithResult[RefineReport], co
 }
 
 func (receiver geospatialReceiver) refinePlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	plan *GeospatialRefinePlan) error {
+	handle C.usearch_geospatial_refine_plan_t) error {
 	index, executor, err := receiver.lower()
 	if err != nil {
 		return err
@@ -1165,7 +1172,7 @@ func (receiver geospatialReceiver) refinePlanFinish(call *callWithResult[RefineR
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       plan.take(),
+		plan:       handle,
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_geospatial_refine_plan_finish(arguments)
@@ -1270,7 +1277,11 @@ func (receiver geospatialReceiver) reshard(call *callWithResult[RefineReport], c
 	}
 	sourceHandles, targetHandles := geospatialHandles(sources), geospatialHandles(targets)
 	arguments := open[C.usearch_geospatial_reshard_t](call)
-	plan, phase := options.Plan.lower(&call.pinner)
+	// A plan dropped unfinished is finished by its cleanup on the executor it was opened with
+	plan, phase := options.Plan.lower(&call.pinner, sources, targets, func(handle C.usearch_geospatial_reshard_plan_t) {
+		var dropped callWithResult[RefineReport]
+		_, _ = block(&dropped, receiver.reshardPlanFinish(&dropped, C.usearch_completion_blocking_k, handle))
+	})
 	*arguments = C.usearch_geospatial_reshard_t{
 		sources_count: C.size_t(len(sourceHandles)),
 		sources:       (*C.usearch_geospatial_index_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(sourceHandles)), len(sourceHandles))),
@@ -1304,7 +1315,7 @@ func geospatialHandles(indexes []*GeospatialIndex) []C.usearch_geospatial_index_
 }
 
 func (receiver geospatialReceiver) reshardPlanFinish(call *callWithResult[RefineReport], completion C.usearch_completion_t,
-	plan *GeospatialReshardPlan) error {
+	handle C.usearch_geospatial_reshard_plan_t) error {
 	// A reshard names its handles in its lists, so the receiver passes only its executor.
 	executor, err := receiver.executor.lower()
 	if err != nil {
@@ -1315,7 +1326,7 @@ func (receiver geospatialReceiver) reshardPlanFinish(call *callWithResult[Refine
 		executor:   executor,
 		outcome:    call.outcome(),
 		completion: completion,
-		plan:       plan.take(),
+		plan:       handle,
 		report:     (*C.usearch_refine_report_t)(unsafe.Pointer(call.result)),
 	}
 	C.usearch_geospatial_reshard_plan_finish(arguments)
@@ -1414,6 +1425,7 @@ func (receiver geospatialReceiver) saveBuffer(call *callWithResult[Monolith], co
 type GeospatialCursor struct {
 	GeospatialCursorOn
 	handle C.usearch_geospatial_cursor_t
+	life   *childLife[C.usearch_geospatial_cursor_t, C.usearch_geospatial_index_t]
 }
 
 // GeospatialCursorOn is the receiver whose pulls block until their call is final: on the calling
@@ -1451,6 +1463,7 @@ func (index *GeospatialIndex) Cursor(starts ...Key) (*GeospatialCursor, error) {
 	if cursor.handle, err = block(&call, nil); err != nil {
 		return nil, err
 	}
+	cursor.life = newChildLife(cursor.handle, func(handle C.usearch_geospatial_cursor_t) { C.usearch_geospatial_cursor_free(handle) }, index.life)
 	cursor.childReceiver = childReceiver[C.usearch_geospatial_cursor_t, C.usearch_geospatial_index_t]{
 		receiver: receiver[C.usearch_geospatial_cursor_t]{handle: &cursor.handle}, parent: &index.handle}
 	return cursor, nil
@@ -1498,7 +1511,7 @@ func (cursor *GeospatialCursor) Close() error {
 	if cursor == nil || cursor.handle == nil {
 		return nil
 	}
-	C.usearch_geospatial_cursor_free(cursor.handle)
+	cursor.life.release()
 	cursor.handle = nil
 	return nil
 }

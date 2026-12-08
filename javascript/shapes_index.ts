@@ -153,6 +153,9 @@ export class ShapesRefinePlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
 
+  /** The index it refines, held from the first call until the finish. */
+  index: ShapesIndex | undefined;
+
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
     return this.progress.phase;
@@ -169,6 +172,12 @@ export class ShapesRefinePlan {
 export class ShapesReshardPlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
+
+  /** The indexes it moves entries out of, held from the first call until the finish. */
+  sources: readonly ShapesIndex[] | undefined;
+
+  /** The indexes it moves entries into, held from the first call until the finish. */
+  targets: readonly ShapesIndex[] | undefined;
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -271,23 +280,35 @@ function shapesInsert(
 }
 
 function shapesRefine(
-  index: CompiledShapesIndex,
+  index: ShapesIndex,
   executor: Executor | undefined,
   config: ShapesRefineConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion: Completion) =>
-      index.refine(executor, completion, config.expansionFactor, config.memoryLimit, config.stats, config.plan?.state),
+      index.compiled.refine(
+        executor,
+        completion,
+        config.expansionFactor,
+        config.memoryLimit,
+        config.stats,
+        config.plan?.state,
+      ),
     answerReport,
   );
 }
 
 function shapesRefinePlanFinish(
-  index: CompiledShapesIndex,
+  index: ShapesIndex,
   executor: Executor | undefined,
   plan: ShapesRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  return denseCall((completion: Completion) => index.refinePlanFinish(executor, completion, plan.state), answerReport);
+  plan.index = undefined;
+  return denseCall(
+    (completion: Completion) => index.compiled.refinePlanFinish(executor, completion, plan.state),
+    answerReport,
+  );
 }
 
 function shapesSearch(
@@ -356,6 +377,10 @@ function shapesReshard(
   targets: ShapesIndex[],
   config: ShapesReshardConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") {
+    config.plan.sources = [...sources];
+    config.plan.targets = [...targets];
+  }
   return denseCall(
     (completion: Completion) =>
       compiled.CompiledShapesIndex.reshard(
@@ -377,8 +402,11 @@ function shapesReshardPlanFinish(
   executor: Executor | undefined,
   plan: ShapesReshardPlan,
 ): DenseCall<DenseRefineReport> {
+  const { sources, targets } = plan;
+  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion: Completion) => compiled.CompiledShapesIndex.reshardPlanFinish(executor, completion, plan.state),
+    (completion: Completion) =>
+      compiled.CompiledShapesIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
     answerReport,
   );
 }
@@ -400,39 +428,39 @@ function shapesSaveBuffer(
 
 /** The verbs of one shapes index, blocking on one executor: `index.on(executor)`. */
 export class ShapesIndexOn {
-  readonly #index: CompiledShapesIndex;
+  readonly #index: ShapesIndex;
   /** The executor every verb runs on. */
   readonly executor: Executor;
 
   /** Made by `index.on(executor)`, never directly. */
-  constructor(index: CompiledShapesIndex, executor: Executor) {
+  constructor(index: ShapesIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc ShapesIndex.reserve} */
   reserve(entries: number, points?: number): void {
-    return block(shapesReserve(this.#index, this.executor, entries, points));
+    return block(shapesReserve(this.#index.compiled, this.executor, entries, points));
   }
 
   /** {@inheritDoc ShapesIndex.clear} */
   clear(): void {
-    return block(shapesClear(this.#index, this.executor));
+    return block(shapesClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.describe} */
   describe(): ShapesIndexDescription {
-    return block(shapesDescribe(this.#index, this.executor));
+    return block(shapesDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.health} */
   health(): DenseReachability {
-    return block(shapesHealth(this.#index, this.executor));
+    return block(shapesHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.count} */
   count(key: KeyLike): ShapesKeyStats {
-    return block(shapesCount(this.#index, this.executor, key));
+    return block(shapesCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc ShapesIndex.contains} */
@@ -442,7 +470,7 @@ export class ShapesIndexOn {
 
   /** {@inheritDoc ShapesIndex.insert} */
   insert(keys: KeysLike, shapes: ShapesLike, config: DenseInsertConfig = {}): void {
-    return block(shapesInsert(this.#index, this.executor, keys, shapes, config));
+    return block(shapesInsert(this.#index.compiled, this.executor, keys, shapes, config));
   }
 
   /** {@inheritDoc ShapesIndex.refine} */
@@ -457,12 +485,12 @@ export class ShapesIndexOn {
 
   /** {@inheritDoc ShapesIndex.search} */
   search(queries: ShapesLike, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Matches {
-    return block(shapesSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return block(shapesSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.get} */
   get(key: KeyLike, arena: Arena, config: ShapesGetConfig = {}): Tape {
-    return block(shapesGet(this.#index, this.executor, key, arena, config));
+    return block(shapesGet(this.#index.compiled, this.executor, key, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.reshard} */
@@ -477,61 +505,61 @@ export class ShapesIndexOn {
 
   /** {@inheritDoc ShapesIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): DenseDraws {
-    return block(shapesSample(this.#index, this.executor, wanted, arena, config));
+    return block(shapesSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.save} */
   save(path: string): void {
-    return block(shapesSave(this.#index, this.executor, path));
+    return block(shapesSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc ShapesIndex.saveBuffer} */
   saveBuffer(arena: Arena): Monolith {
-    return block(shapesSaveBuffer(this.#index, this.executor, arena));
+    return block(shapesSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
 /** The verbs of one shapes index, submitted to one executor and answered as {@link Deferred} calls:
  *  `index.deferred(executor)`. Cursors and `contains` stay blocking. */
 export class ShapesIndexDeferredOn {
-  readonly #index: CompiledShapesIndex;
+  readonly #index: ShapesIndex;
   /** The executor every verb is submitted to. */
   readonly executor: Executor;
 
   /** Made by `index.deferred(executor)`, never directly. */
-  constructor(index: CompiledShapesIndex, executor: Executor) {
+  constructor(index: ShapesIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc ShapesIndex.reserve} */
   reserve(entries: number, points?: number): Deferred<void> {
-    return defer(shapesReserve(this.#index, this.executor, entries, points));
+    return defer(shapesReserve(this.#index.compiled, this.executor, entries, points));
   }
 
   /** {@inheritDoc ShapesIndex.clear} */
   clear(): Deferred<void> {
-    return defer(shapesClear(this.#index, this.executor));
+    return defer(shapesClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.describe} */
   describe(): Deferred<ShapesIndexDescription> {
-    return defer(shapesDescribe(this.#index, this.executor));
+    return defer(shapesDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.health} */
   health(): Deferred<DenseReachability> {
-    return defer(shapesHealth(this.#index, this.executor));
+    return defer(shapesHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc ShapesIndex.count} */
   count(key: KeyLike): Deferred<ShapesKeyStats> {
-    return defer(shapesCount(this.#index, this.executor, key));
+    return defer(shapesCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc ShapesIndex.insert} */
   insert(keys: KeysLike, shapes: ShapesLike, config: DenseInsertConfig = {}): Deferred<void> {
-    return defer(shapesInsert(this.#index, this.executor, keys, shapes, config));
+    return defer(shapesInsert(this.#index.compiled, this.executor, keys, shapes, config));
   }
 
   /** {@inheritDoc ShapesIndex.refine} */
@@ -546,12 +574,12 @@ export class ShapesIndexDeferredOn {
 
   /** {@inheritDoc ShapesIndex.search} */
   search(queries: ShapesLike, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Deferred<Matches> {
-    return defer(shapesSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return defer(shapesSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.get} */
   get(key: KeyLike, arena: Arena, config: ShapesGetConfig = {}): Deferred<Tape> {
-    return defer(shapesGet(this.#index, this.executor, key, arena, config));
+    return defer(shapesGet(this.#index.compiled, this.executor, key, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.reshard} */
@@ -570,17 +598,17 @@ export class ShapesIndexDeferredOn {
 
   /** {@inheritDoc ShapesIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): Deferred<DenseDraws> {
-    return defer(shapesSample(this.#index, this.executor, wanted, arena, config));
+    return defer(shapesSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc ShapesIndex.save} */
   save(path: string): Deferred<void> {
-    return defer(shapesSave(this.#index, this.executor, path));
+    return defer(shapesSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc ShapesIndex.saveBuffer} */
   saveBuffer(arena: Arena): Deferred<Monolith> {
-    return defer(shapesSaveBuffer(this.#index, this.executor, arena));
+    return defer(shapesSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
@@ -602,12 +630,12 @@ export class ShapesIndex implements Disposable {
 
   /** The same verbs, blocking on `executor`. Binding-only. */
   on(executor: Executor): ShapesIndexOn {
-    return new ShapesIndexOn(this.compiled, executor);
+    return new ShapesIndexOn(this, executor);
   }
 
   /** The same verbs, submitted to `executor`, each answered as a {@link Deferred}. Binding-only. */
   deferred(executor: Executor): ShapesIndexDeferredOn {
-    return new ShapesIndexDeferredOn(this.compiled, executor);
+    return new ShapesIndexDeferredOn(this, executor);
   }
 
   /**
@@ -664,12 +692,12 @@ export class ShapesIndex implements Disposable {
    *  @param config - Per-call breadth, NVMe workspace, telemetry sink and plan.
    */
   refine(config: ShapesRefineConfig = {}): DenseRefineReport {
-    return block(shapesRefine(this.compiled, undefined, config));
+    return block(shapesRefine(this, undefined, config));
   }
 
   /** Closes a refine plan and frees it whatever the call answers, reporting the whole plan. */
   refinePlanFinish(plan: ShapesRefinePlan): DenseRefineReport {
-    return block(shapesRefinePlanFinish(this.compiled, undefined, plan));
+    return block(shapesRefinePlanFinish(this, undefined, plan));
   }
 
   /**
@@ -731,13 +759,22 @@ export class ShapesIndex implements Disposable {
     return new DenseCursor(this.compiled.cursor(starts === undefined ? undefined : normalizeKeys(starts)));
   }
 
-  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op. */
+  /** Waits out the calls running on the index, then releases its memory and files at once, so every
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
+   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+  close(): void {
+    this.compiled.close();
+  }
+
+  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op.
+   *  Free its cursors and finish its plans first, as C requires; a cursor left to the collector
+   *  keeps the index alive. */
   free(): void {
     this.compiled.free();
   }
 
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 
   /**

@@ -496,7 +496,7 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 	if _, err := arena.Describe(); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a closed arena described itself with %v", err)
 	}
-	if _, err := index.Get(keys[0], ScalarF32, nil); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := index.Get(keys[0], ScalarF32, nil); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a nil arena served with %v", err)
 	}
 	host := ArenaDescription{ResidencyRam, -1, GPUVendorUnknown, -1, HostAccessReadable}
@@ -554,17 +554,27 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 		t.Fatalf("the index must initialize: %v", err)
 	}
 
+	cursor, err := index.Cursor()
+	if err != nil {
+		t.Fatalf("the cursor must open: %v", err)
+	}
+	defer cursor.Close()
+	arena, err := NewArena(nil)
+	if err != nil {
+		t.Fatalf("the arena must open: %v", err)
+	}
+	defer arena.Close()
 	if err := index.Close(); err != nil {
-		t.Fatalf("the first release must succeed: %v", err)
+		t.Fatalf("the first close must succeed: %v", err)
 	}
 	if err := index.Close(); err != nil {
-		t.Fatalf("the second release must be a no-op: %v", err)
+		t.Fatalf("the second close must be a no-op: %v", err)
 	}
 	if _, err := index.Describe(); !errors.Is(err, StatusUninitialized) {
-		t.Errorf("a released handle reported %v", err)
+		t.Errorf("a closed index reported %v", err)
 	}
-	if call, err := index.Deferred(nil).Describe(); call != nil || !errors.Is(err, StatusUninitialized) {
-		t.Errorf("a released handle submitted %v with %v", call, err)
+	if _, err := cursor.NextKeys(1, arena); !errors.Is(err, StatusUninitialized) {
+		t.Errorf("a cursor made before the close pulled with %v", err)
 	}
 
 	var absent *DenseIndex
@@ -1323,7 +1333,7 @@ func TestRefinePlansResumeUntilFinished(t *testing.T) {
 	if err != nil || report.Reachability.Audited != count {
 		t.Fatalf("the finished plan reported %+v: %v", report, err)
 	}
-	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := on.RefinePlanFinish(&plan); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a finished plan finished again with %v", err)
 	}
 }
@@ -1364,10 +1374,10 @@ func TestReshardPlansContinueUntilFinished(t *testing.T) {
 	if err != nil || report.Reachability.Audited != 2*count {
 		t.Fatalf("the finished plan reported %+v: %v", report, err)
 	}
-	if _, err := index.On(executor).ReshardPlanFinish(&plan); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := index.On(executor).ReshardPlanFinish(&plan); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a finished plan finished again with %v", err)
 	}
-	if _, err := index.On(executor).ReshardPlanFinish(nil); !errors.Is(err, StatusInvalidArgument) {
+	if _, err := index.On(executor).ReshardPlanFinish(nil); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a nil plan finished with %v", err)
 	}
 }

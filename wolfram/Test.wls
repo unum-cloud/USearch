@@ -120,14 +120,14 @@ Expect["a refinement", With[{report = DenseRefine[DenseIndexOn[$index, $executor
         report["Reachability"] === DenseHealth[$index]}],
     {True, True}]
 (* A plan keeps its round for the next call naming it, and only a receiver on an executor opens one. *)
-$plan = PlanInit[]
+$plan = PlanInit[$index]
 Expect["an empty plan", PlanProgress[$plan]["Phase"], "none"]
 Expect["a planned round", AssociationQ[DenseRefine[DenseIndexOn[$index, $executor], "Plan" -> $plan]], True]
 Expect["a plan that ran its round", PlanProgress[$plan]["Phase"], "done"]
 Expect["a deferred finish", DeferredWait[DenseRefinePlanFinish[DenseIndexDeferred[$index, $executor], $plan]][
     "Reachability"]["Audited"], 2]
-Expect["a second finish", DenseRefinePlanFinish[DenseIndexOn[$index, $executor], $plan][[1]], "invalid-argument"]
-Expect["a plan on the calling thread", DenseRefine[$index, "Plan" -> PlanInit[]][[1]], "invalid-argument"]
+Expect["a second finish", DenseRefinePlanFinish[DenseIndexOn[$index, $executor], $plan][[1]], "uninitialized"]
+Expect["a plan on the calling thread", DenseRefine[$index, "Plan" -> PlanInit[$index]][[1]], "invalid-argument"]
 Expect["a recut keeps every entry", {AssociationQ[DenseReshard[DenseIndexOn[$index, $executor], {$index}, {$index},
     "MemoryDomains" -> {}, "ShardCapacity" -> 8]], DenseDescribe[$index]["Size"]}, {True, 2}]
 $source = DenseInitRam["inner", "bf16", 5]
@@ -233,16 +233,16 @@ checkFamily[family_String] := Module[{verb = verbOf[family, #] &, say = family <
     Expect[say["a deferred insertion waited on"], DeferredWait[pending], Null];
     Expect[say["a deferred call answers once"], DeferredStatus[pending], "uninitialized"];
     Expect[say["the entries a deferred insertion added"], sizeOf[family, index], 64];
-    plan = PlanInit[];
+    plan = PlanInit[index];
     Expect[say["an empty plan"], PlanProgress[plan]["Phase"], "none"];
     Expect[say["a planned round"], AssociationQ[verb["Refine"][on[index], "Plan" -> plan]], True];
     Expect[say["a plan that ran its round"], {PlanProgress[plan]["Phase"],
         PlanProgress[plan]["Completed"] <= PlanProgress[plan]["Total"]}, {"done", True}];
     Expect[say["a deferred finish"],
         DeferredWait[verb["RefinePlanFinish"][deferred[index], plan]]["Reachability"]["Audited"], 64];
-    Expect[say["a second finish"], verb["RefinePlanFinish"][on[index], plan][[1]], "invalid-argument"];
-    Expect[say["a plan on the calling thread"], verb["Refine"][verb["InitRam"][], "Plan" -> PlanInit[]][[1]],
-        "invalid-argument"];
+    Expect[say["a second finish"], verb["RefinePlanFinish"][on[index], plan][[1]], "uninitialized"];
+    Expect[say["a plan on the calling thread"],
+        With[{fresh = verb["InitRam"][]}, verb["Refine"][fresh, "Plan" -> PlanInit[fresh]][[1]]], "invalid-argument"];
 
     first = build[family, 32];
     donors = {build[family, 32, 32, 1], build[family, 32, 64, 2]};

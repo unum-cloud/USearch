@@ -133,7 +133,8 @@ A `Deferred` dropped without `Wait` or `Close` is released by the collector once
 
 The library reads a deferred call's inputs after the verb returns, so the slices a deferred verb is handed must not change until it is final.
 One call holds an executor at a time, so a second call finding it held finishes at once with `StatusContended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling `Status` alone finishes it, and its progress handler and predicate run on the pool's threads; a single thread or a VRAM executor runs it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `Status` alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second, since no call carries an ordering field.
 
 ## Executors
@@ -154,9 +155,9 @@ err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then ke
 
 `ExecutorForRam` and `ExecutorForNvme` take a thread count, where zero derives one: seven eighths of the cores for RAM, since full occupancy starves the ordered publication path, and the drives' queue capabilities for NVMe.
 The last argument caps each thread's scratch, past which a call fails with `StatusOutOfMemory`, and zero takes 1 GiB; an NVMe executor's memory domains place its threads over the drives' own domain.
-`ExecutorForVram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when it closes; your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead, a stream destroyed when the executor closes and a queue retained.
+`ExecutorForVram` takes no thread count, since one host thread drives one stream per device, which the executor opens with itself and destroys when it closes; your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead, a stream destroyed when the executor closes and a queue retained.
 A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
-`Drain(mood)` waits until no call holds the executor and sets the `Mood` idle workers adopt, and `Close` releases them.
+`Drain(mood)` waits until no call holds the executor and sets the `Mood` idle workers adopt, and the executor's finalizer releases them.
 Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `Executor` in their config, and run on the calling goroutine without one.
 
 One call holds an executor at a time, so goroutines that genuinely overlap take one apiece, while index handles stay freely shared with no lock of your own.
@@ -190,7 +191,7 @@ A slice or segment an accessor returned is valid only until the arena's next cal
 Closing the arena ends every view over it.
 An arena from a VRAM executor may hold device memory: `Describe` reports its `HostAccess`, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
 It grows and frees on that executor's stream, so it serves only calls on that executor, any other finishing `StatusDevice`.
-An arena never outlives the executor that made it, so `defer executor.Close()` comes before `defer arena.Close()`, and an arena from `NewArena(nil)` lives until it is closed.
+`Close` on an executor or arena only marks it closed, so later calls naming it fail with `StatusUninitialized`, while a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
 
 ```go
 arena, err := usearch.NewArena(executor) // NewArena(nil) makes host pages for the calling goroutine
@@ -235,7 +236,7 @@ for position, call := range calls {
 ```
 
 A call that finds its arena serving another call finishes with `StatusContended` and rewinds nothing, so the holder's views stay readable.
-`Close` waits for every deferred call naming the arena and ends its views as a rewind does, so a dropped `Deferred` never leaves it unsafe.
+The arena's finalizer waits for every deferred call naming it before freeing its memory, so a dropped `Deferred` never leaves it unsafe.
 Fixed-size reports, such as stats, descriptions and `Required`, stay plain values, and so does state you carry between calls, like the attention `Carry`.
 
 ## Keys
@@ -271,7 +272,7 @@ case errors.As(err, &failure):
 ```
 
 `Status`, like `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar`, holds the C enumerators' values, and its `String` spells the name the C tables own.
-A handle, executor or arena used after its `Close` answers `StatusUninitialized` before anything crosses, rather than handing the library a dangling handle.
+An executor or arena used after its `Close` answers `StatusUninitialized` before anything crosses, rather than handing the library a dangling handle, and so does every index call after the index's `Close`.
 `StatusUnsupported` marks a verb declared for every residency that this one does not implement yet, and `StatusContended` a call refused rather than waited for.
 A predicate, a progress handler or a value lookup must not panic: a panic unwinding through the library's frames is a bug, and nothing here recovers it.
 
@@ -455,6 +456,7 @@ A cursor walks the contents, each pull writing up to `wanted` keys, and the keys
 `Cursor()` yields every entry as stored, and `Cursor(starts...)` the starts' own entries first, then the entries those link to breadth-first, each once.
 Cursors answer on RAM and NVMe handles, while VRAM entries are read back by key or by search.
 A cursor opens on the index and keeps no executor: `cursor.NextLinks(..)` pulls on the calling goroutine, and `cursor.On(executor).NextLinks(..)` blocks on the executor named for that pull.
+An index's `Close` releases its memory and files at once and makes every later call on it and on its cursors fail with `StatusUninitialized`, while a finalizer frees the small handle left once the index and its cursors and plans are unreachable.
 
 ```go
 cursor, err := index.Cursor()
@@ -756,7 +758,8 @@ The relation is an argument of each call: `Near` widens the radius by both posit
 
 ## Apache Arrow
 
-The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place. An export pins its arena until the array is released: every call naming the arena answers `StatusContended`, and so does `Close`, which frees nothing and can be retried:
+The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place.
+An export pins its arena until the array is released: every call naming the arena answers `StatusContended`, and the arena's `Close` comes after the release, as deferring it before the release's `defer` does:
 
 ```go
 vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)

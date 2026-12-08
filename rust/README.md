@@ -125,7 +125,8 @@ Passing `&[Key]` or `&MatrixView` fails to compile with "a deferred receiver nee
 A `Deferred` keeps its outcome, arguments, inputs and output slots inline, pinned where it is first polled or waited on, so a deferred call allocates nothing, and `Box::pin` happens only if you choose it.
 
 One call holds an executor at a time, so a second call finding it held finishes at once with `Status::Contended`, and nothing queues.
-A deferred call on a caller-exclusive pool runs on the pool's thread 0, so polling alone finishes it, and its progress handler and predicate run on the pool's threads; an inclusive pool, a single thread, WebAssembly and a VRAM executor run it at submission.
+A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second, since no call holds an ordering field.
 
 ## Executors
@@ -149,7 +150,7 @@ threads.drain(Mood::Spinning)?;                                           // wai
 `for_ram` and `for_nvme` take a thread count, where zero derives one.
 `for_nvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and the memory domains its threads sit on, where empty takes the devices' domain.
 Each takes a `scratch_limit`, past which a call on one thread reports `Status::OutOfMemory`, where zero takes 1 GiB.
-`for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
+`for_vram` takes no thread count, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
 `for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, instead: a stream becomes the executor's, which destroys it when dropped, and a queue is retained.
 It stays `unsafe`, since every stream must be live on its device.
 `Executor::default()` owns nothing and runs every call handed to it on the calling thread.
@@ -466,10 +467,10 @@ while receiver.refine(DenseRefineConfig { expansion_factor: 128, ..DenseRefineCo
 
 On a loaded NVMe handle `memory_limit` bounds the bytes a round holds for the one part it rewrites: zero rounds the part in RAM, and a smaller budget streams its rounds from the drives.
 
-A `DenseRefinePlan` holds a round across calls: a stop leaves it live, the next call holding it continues where it stopped, `phase` reports the `Phase` the call stopped in, and `refine_plan_finish` closes it.
+A `DenseRefinePlan` from `index.refine_plan()` holds a round across calls and never outlives the index: a stop leaves it live, the next call holding it continues where it stopped, `phase` reports the `Phase` the call stopped in, and `refine_plan_finish` closes it.
 
 ```rust
-let (mut plan, mut phase) = (DenseRefinePlan::default(), PhaseProgress::default());
+let (mut plan, mut phase) = (index.refine_plan(), PhaseProgress::default());
 while let Err(failure) = receiver.refine(DenseRefineConfig {
     progress: Some(Progress::new(&mut before_the_deadline)),
     plan: Some(&mut plan),
@@ -501,7 +502,7 @@ index.on(&executor).reshard(DenseReshardConfig { sources: &[&index, &first_shard
 index.on(&executor).reshard(DenseReshardConfig { sources: &[&index], targets: &[&left, &right], ..Default::default() })?; // two empty targets take a part each
 ```
 
-A stopped `reshard` cuts only its closing rounds, every entry already moved, and reports `Status::Cancelled`; a `DenseReshardPlan` continues it as a refine plan does, and `reshard_plan_finish` closes it.
+A stopped `reshard` cuts only its closing rounds, every entry already moved, and reports `Status::Cancelled`; a `DenseReshardPlan::over(&sources, &targets)` continues it as a refine plan does, moving its own lists and never outliving them, and `reshard_plan_finish` closes it.
 
 ### Sampling
 

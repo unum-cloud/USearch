@@ -548,6 +548,8 @@ public final class DenseRefinePlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_dense_refine_plan_t?, phase: PhaseProgress)>
+    /// The index the plan refines, held from its first call until its finish.
+    var index: DenseIndex?
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -568,6 +570,10 @@ public final class DenseReshardPlan: @unchecked Sendable {
     /// The handle the library opens, and the phase its last call stopped in, at addresses that hold
     /// for a deferred call.
     let raw: UnsafeMutablePointer<(handle: usearch_dense_reshard_plan_t?, phase: PhaseProgress)>
+    /// The indexes the plan moves entries out of, held from its first call until its finish.
+    var sources: [DenseIndex] = []
+    /// The indexes the plan moves entries into, held from its first call until its finish.
+    var targets: [DenseIndex] = []
 
     public init() {
         raw = .allocate(capacity: 1)
@@ -1050,6 +1056,11 @@ public final class DenseIndex: @unchecked Sendable {
 
     /// Frees the index once every deferred call naming it is final.
     deinit { usearch_dense_free(raw) }
+
+    /// Waits out the calls running on the index, then releases its memory and files at once, so
+    /// every later call on it and on its cursors, plans and streams throws `.uninitialized`;
+    /// closing again does nothing, and `deinit` frees the small handle left.
+    public func close() { usearch_dense_close(raw) }
 
     /// Initializes an empty, mutable index in host memory, one shard per memory domain; an empty
     /// list derives every node the process may allocate on.
@@ -1995,8 +2006,8 @@ struct DenseCall {
         guard keys.count == vectors.rows else {
             throw USearchError(status: .shapeMismatch, message: "the key count does not match the vector row count")
         }
-        callState.anchor(vectors.owner)
-        callState.anchor(config.stats)
+        callState.hold(vectors)
+        callState.stats = config.stats
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(keys) { (keys) throws(USearchError) in
             var arguments = usearch_dense_insert_t(
@@ -2020,8 +2031,9 @@ struct DenseCall {
     }
 
     func refine(config: DenseRefineConfig) throws(USearchError) -> Submission<DenseRefineReport> {
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil { plan.index = index }
         let report = callState.slots(DenseRefineReport())
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         var arguments = usearch_dense_refine_t(
@@ -2055,6 +2067,7 @@ struct DenseCall {
         )
         usearch_dense_refine_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.index = nil
         return try callState.submitted(report)
     }
 
@@ -2077,8 +2090,8 @@ struct DenseCall {
         arena: Arena,
         config: DenseSearchConfig
     ) throws(USearchError) -> Submission<Matches> {
-        callState.anchor(queries.owner)
-        callState.anchor(config.stats)
+        callState.hold(queries)
+        callState.stats = config.stats
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.rows))
         var arguments = usearch_dense_search_t(
             index: index.raw,
@@ -2109,8 +2122,8 @@ struct DenseCall {
         config: DenseMaxsimConfig
     ) throws(USearchError) -> Submission<DenseProducts> {
         let count = try wholeQueries(queries, rowsPerQuery)
-        callState.anchor(queries.owner)
-        callState.anchor(config.stats)
+        callState.hold(queries)
+        callState.stats = config.stats
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: count))
         var arguments = usearch_dense_maxsim_t(
             index: index.raw,
@@ -2142,8 +2155,8 @@ struct DenseCall {
         arena: Arena,
         config: DenseMultiplyConfig
     ) throws(USearchError) -> Submission<DenseProducts> {
-        callState.anchor(left.owner)
-        callState.anchor(config.stats)
+        callState.hold(left)
+        callState.stats = config.stats
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: left.rows))
         var arguments = usearch_dense_multiply_t(
             index: index.raw,
@@ -2178,9 +2191,10 @@ struct DenseCall {
         if let carry = config.carry, carry.count < queries.rows {
             throw USearchError(status: .shapeMismatch, message: "the carry holds fewer states than there are queries")
         }
-        callState.anchor(queries.owner)
-        callState.anchor(lookup.values.owner)
-        callState.anchor(config.stats)
+        callState.hold(queries)
+        callState.stats = config.stats
+        let lookup = Handler(lookup)
+        callState.lookup = lookup
         let outputs = callState.slots(DenseVectors<Value>(arena: ArenaWrite(arena), endIndex: queries.rows))
         var arguments = usearch_dense_attend_t(
             index: index.raw,
@@ -2191,7 +2205,7 @@ struct DenseCall {
             queries: queries.raw,
             head_count: config.headCount,
             value_lookup: valueLookupTrampoline,
-            value_lookup_state: callState.place(Handler(lookup)),
+            value_lookup_state: lookup.state,
             carry: UnsafeMutableRawPointer(config.carry?.baseAddress)?
                 .assumingMemoryBound(to: usearch_dense_softmax_state_t.self),
             outputs: outputs.pointer(to: \.vectors)!,
@@ -2213,9 +2227,14 @@ struct DenseCall {
         targets: [DenseIndex],
         config: DenseReshardConfig
     ) throws(USearchError) -> Submission<DenseRefineReport> {
-        for handle in sources + targets { callState.anchor(handle) }
-        callState.anchor(config.stats)
-        callState.anchor(config.plan)
+        callState.sources = sources
+        callState.targets = targets
+        callState.stats = config.stats
+        callState.plan = config.plan
+        if let plan = config.plan, plan.raw.pointee.handle == nil {
+            plan.sources = sources
+            plan.targets = targets
+        }
         let report = callState.slots(DenseRefineReport())
         let ram = config.memoryDomains.map { domains in
             callState.slots(ramOptions(callState.copied(domains), domains.count))
@@ -2264,6 +2283,8 @@ struct DenseCall {
     }
 
     func finish(_ plan: DenseReshardPlan) throws(USearchError) -> Submission<DenseRefineReport> {
+        callState.sources = plan.sources
+        callState.targets = plan.targets
         let report = callState.slots(DenseRefineReport())
         var arguments = usearch_dense_reshard_plan_finish_t(
             executor: executor?.raw,
@@ -2274,6 +2295,8 @@ struct DenseCall {
         )
         usearch_dense_reshard_plan_finish(&arguments)
         plan.raw.pointee.handle = nil
+        plan.sources = []
+        plan.targets = []
         return try callState.submitted(report)
     }
 
@@ -2283,7 +2306,7 @@ struct DenseCall {
         guard config.shownCoordinates.count == 3 * config.shown.count else {
             throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
-        callState.anchor(config.stats)
+        callState.stats = config.stats
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         func view(_ keys: UnsafePointer<Key>?) -> usearch_keys_view_t {
@@ -2424,11 +2447,9 @@ extension CallState {
     /// Passes an optional predicate as the struct a search takes; nil passes nulls.
     func pass(_ predicate: Predicate?) -> usearch_predicate_t {
         guard let predicate else { return usearch_predicate_t() }
-        return usearch_predicate_t(
-            callback: admissionTrampoline,
-            state: place(Handler(predicate.body)),
-            cost: predicate.cost.raw
-        )
+        let handler = Handler(predicate.body)
+        self.predicate = handler
+        return usearch_predicate_t(callback: admissionTrampoline, state: handler.state, cost: predicate.cost.raw)
     }
 }
 

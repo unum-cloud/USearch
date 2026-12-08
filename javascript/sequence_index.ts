@@ -177,6 +177,9 @@ export class SequenceRefinePlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
 
+  /** The index it refines, held from the first call until the finish. */
+  index: SequenceIndex | undefined;
+
   /** Where the last call stopped, "none" before the first and "done" once its round ended. */
   get phase(): string {
     return this.progress.phase;
@@ -193,6 +196,12 @@ export class SequenceRefinePlan {
 export class SequenceReshardPlan {
   /** The memory the library writes the plan into. */
   readonly state: ArrayBuffer = compiled.CompiledIndex.plan();
+
+  /** The indexes it moves entries out of, held from the first call until the finish. */
+  sources: readonly SequenceIndex[] | undefined;
+
+  /** The indexes it moves entries into, held from the first call until the finish. */
+  targets: readonly SequenceIndex[] | undefined;
 
   /** Where the last call stopped, "none" before the first and "done" once its rounds ended. */
   get phase(): string {
@@ -297,23 +306,35 @@ function sequenceInsert(
 }
 
 function sequenceRefine(
-  index: CompiledSequenceIndex,
+  index: SequenceIndex,
   executor: Executor | undefined,
   config: SequenceRefineConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") config.plan.index = index;
   return denseCall(
     (completion: Completion) =>
-      index.refine(executor, completion, config.expansionFactor, config.memoryLimit, config.stats, config.plan?.state),
+      index.compiled.refine(
+        executor,
+        completion,
+        config.expansionFactor,
+        config.memoryLimit,
+        config.stats,
+        config.plan?.state,
+      ),
     answerReport,
   );
 }
 
 function sequenceRefinePlanFinish(
-  index: CompiledSequenceIndex,
+  index: SequenceIndex,
   executor: Executor | undefined,
   plan: SequenceRefinePlan,
 ): DenseCall<DenseRefineReport> {
-  return denseCall((completion: Completion) => index.refinePlanFinish(executor, completion, plan.state), answerReport);
+  plan.index = undefined;
+  return denseCall(
+    (completion: Completion) => index.compiled.refinePlanFinish(executor, completion, plan.state),
+    answerReport,
+  );
 }
 
 function sequenceSearch(
@@ -377,6 +398,10 @@ function sequenceReshard(
   targets: SequenceIndex[],
   config: SequenceReshardConfig,
 ): DenseCall<DenseRefineReport> {
+  if (config.plan?.phase === "none") {
+    config.plan.sources = [...sources];
+    config.plan.targets = [...targets];
+  }
   return denseCall(
     (completion: Completion) =>
       compiled.CompiledSequenceIndex.reshard(
@@ -398,8 +423,11 @@ function sequenceReshardPlanFinish(
   executor: Executor | undefined,
   plan: SequenceReshardPlan,
 ): DenseCall<DenseRefineReport> {
+  const { sources, targets } = plan;
+  plan.sources = plan.targets = undefined;
   return denseCall(
-    (completion: Completion) => compiled.CompiledSequenceIndex.reshardPlanFinish(executor, completion, plan.state),
+    (completion: Completion) =>
+      compiled.CompiledSequenceIndex.reshardPlanFinish(executor, completion, plan.state, sources, targets),
     answerReport,
   );
 }
@@ -421,39 +449,39 @@ function sequenceSaveBuffer(
 
 /** The verbs of one sequence index, blocking on one executor: `index.on(executor)`. */
 export class SequenceIndexOn {
-  readonly #index: CompiledSequenceIndex;
+  readonly #index: SequenceIndex;
   /** The executor every verb runs on. */
   readonly executor: Executor;
 
   /** Made by `index.on(executor)`, never directly. */
-  constructor(index: CompiledSequenceIndex, executor: Executor) {
+  constructor(index: SequenceIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc SequenceIndex.reserve} */
   reserve(entries: number, payloadBytes?: number): void {
-    return block(sequenceReserve(this.#index, this.executor, entries, payloadBytes));
+    return block(sequenceReserve(this.#index.compiled, this.executor, entries, payloadBytes));
   }
 
   /** {@inheritDoc SequenceIndex.clear} */
   clear(): void {
-    return block(sequenceClear(this.#index, this.executor));
+    return block(sequenceClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.describe} */
   describe(): SequenceIndexDescription {
-    return block(sequenceDescribe(this.#index, this.executor));
+    return block(sequenceDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.health} */
   health(): DenseReachability {
-    return block(sequenceHealth(this.#index, this.executor));
+    return block(sequenceHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.count} */
   count(key: KeyLike): SequenceKeyStats {
-    return block(sequenceCount(this.#index, this.executor, key));
+    return block(sequenceCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc SequenceIndex.contains} */
@@ -463,7 +491,7 @@ export class SequenceIndexOn {
 
   /** {@inheritDoc SequenceIndex.insert} */
   insert(keys: KeysLike, sequences: SequencesLike, config: DenseInsertConfig = {}): void {
-    return block(sequenceInsert(this.#index, this.executor, keys, sequences, config));
+    return block(sequenceInsert(this.#index.compiled, this.executor, keys, sequences, config));
   }
 
   /** {@inheritDoc SequenceIndex.refine} */
@@ -478,12 +506,12 @@ export class SequenceIndexOn {
 
   /** {@inheritDoc SequenceIndex.search} */
   search(queries: SequencesLike, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Matches {
-    return block(sequenceSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return block(sequenceSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc SequenceIndex.get} */
   get(key: KeyLike, arena: Arena): Tape {
-    return block(sequenceGet(this.#index, this.executor, key, arena));
+    return block(sequenceGet(this.#index.compiled, this.executor, key, arena));
   }
 
   /** {@inheritDoc SequenceIndex.reshard} */
@@ -498,61 +526,61 @@ export class SequenceIndexOn {
 
   /** {@inheritDoc SequenceIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): DenseDraws {
-    return block(sequenceSample(this.#index, this.executor, wanted, arena, config));
+    return block(sequenceSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc SequenceIndex.save} */
   save(path: string): void {
-    return block(sequenceSave(this.#index, this.executor, path));
+    return block(sequenceSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc SequenceIndex.saveBuffer} */
   saveBuffer(arena: Arena): Monolith {
-    return block(sequenceSaveBuffer(this.#index, this.executor, arena));
+    return block(sequenceSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
 /** The verbs of one sequence index, submitted to one executor and answered as {@link Deferred}
  *  calls: `index.deferred(executor)`. Cursors and `contains` stay blocking. */
 export class SequenceIndexDeferredOn {
-  readonly #index: CompiledSequenceIndex;
+  readonly #index: SequenceIndex;
   /** The executor every verb is submitted to. */
   readonly executor: Executor;
 
   /** Made by `index.deferred(executor)`, never directly. */
-  constructor(index: CompiledSequenceIndex, executor: Executor) {
+  constructor(index: SequenceIndex, executor: Executor) {
     this.#index = index;
     this.executor = executor;
   }
 
   /** {@inheritDoc SequenceIndex.reserve} */
   reserve(entries: number, payloadBytes?: number): Deferred<void> {
-    return defer(sequenceReserve(this.#index, this.executor, entries, payloadBytes));
+    return defer(sequenceReserve(this.#index.compiled, this.executor, entries, payloadBytes));
   }
 
   /** {@inheritDoc SequenceIndex.clear} */
   clear(): Deferred<void> {
-    return defer(sequenceClear(this.#index, this.executor));
+    return defer(sequenceClear(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.describe} */
   describe(): Deferred<SequenceIndexDescription> {
-    return defer(sequenceDescribe(this.#index, this.executor));
+    return defer(sequenceDescribe(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.health} */
   health(): Deferred<DenseReachability> {
-    return defer(sequenceHealth(this.#index, this.executor));
+    return defer(sequenceHealth(this.#index.compiled, this.executor));
   }
 
   /** {@inheritDoc SequenceIndex.count} */
   count(key: KeyLike): Deferred<SequenceKeyStats> {
-    return defer(sequenceCount(this.#index, this.executor, key));
+    return defer(sequenceCount(this.#index.compiled, this.executor, key));
   }
 
   /** {@inheritDoc SequenceIndex.insert} */
   insert(keys: KeysLike, sequences: SequencesLike, config: DenseInsertConfig = {}): Deferred<void> {
-    return defer(sequenceInsert(this.#index, this.executor, keys, sequences, config));
+    return defer(sequenceInsert(this.#index.compiled, this.executor, keys, sequences, config));
   }
 
   /** {@inheritDoc SequenceIndex.refine} */
@@ -567,12 +595,12 @@ export class SequenceIndexDeferredOn {
 
   /** {@inheritDoc SequenceIndex.search} */
   search(queries: SequencesLike, wanted: number, arena: Arena, config: DenseSearchConfig = {}): Deferred<Matches> {
-    return defer(sequenceSearch(this.#index, this.executor, queries, wanted, arena, config));
+    return defer(sequenceSearch(this.#index.compiled, this.executor, queries, wanted, arena, config));
   }
 
   /** {@inheritDoc SequenceIndex.get} */
   get(key: KeyLike, arena: Arena): Deferred<Tape> {
-    return defer(sequenceGet(this.#index, this.executor, key, arena));
+    return defer(sequenceGet(this.#index.compiled, this.executor, key, arena));
   }
 
   /** {@inheritDoc SequenceIndex.reshard} */
@@ -591,17 +619,17 @@ export class SequenceIndexDeferredOn {
 
   /** {@inheritDoc SequenceIndex.sample} */
   sample(wanted: number, arena: Arena, config: DenseSampleConfig = {}): Deferred<DenseDraws> {
-    return defer(sequenceSample(this.#index, this.executor, wanted, arena, config));
+    return defer(sequenceSample(this.#index.compiled, this.executor, wanted, arena, config));
   }
 
   /** {@inheritDoc SequenceIndex.save} */
   save(path: string): Deferred<void> {
-    return defer(sequenceSave(this.#index, this.executor, path));
+    return defer(sequenceSave(this.#index.compiled, this.executor, path));
   }
 
   /** {@inheritDoc SequenceIndex.saveBuffer} */
   saveBuffer(arena: Arena): Deferred<Monolith> {
-    return defer(sequenceSaveBuffer(this.#index, this.executor, arena));
+    return defer(sequenceSaveBuffer(this.#index.compiled, this.executor, arena));
   }
 }
 
@@ -623,12 +651,12 @@ export class SequenceIndex implements Disposable {
 
   /** The same verbs, blocking on `executor`. Binding-only. */
   on(executor: Executor): SequenceIndexOn {
-    return new SequenceIndexOn(this.compiled, executor);
+    return new SequenceIndexOn(this, executor);
   }
 
   /** The same verbs, submitted to `executor`, each answered as a {@link Deferred}. Binding-only. */
   deferred(executor: Executor): SequenceIndexDeferredOn {
-    return new SequenceIndexDeferredOn(this.compiled, executor);
+    return new SequenceIndexDeferredOn(this, executor);
   }
 
   /**
@@ -685,12 +713,12 @@ export class SequenceIndex implements Disposable {
    *  @param config - Per-call breadth, NVMe workspace, telemetry sink and plan.
    */
   refine(config: SequenceRefineConfig = {}): DenseRefineReport {
-    return block(sequenceRefine(this.compiled, undefined, config));
+    return block(sequenceRefine(this, undefined, config));
   }
 
   /** Closes a refine plan and frees it whatever the call answers, reporting the whole plan. */
   refinePlanFinish(plan: SequenceRefinePlan): DenseRefineReport {
-    return block(sequenceRefinePlanFinish(this.compiled, undefined, plan));
+    return block(sequenceRefinePlanFinish(this, undefined, plan));
   }
 
   /**
@@ -750,13 +778,22 @@ export class SequenceIndex implements Disposable {
     return new DenseCursor(this.compiled.cursor(starts === undefined ? undefined : normalizeKeys(starts)));
   }
 
-  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op. */
+  /** Waits out the calls running on the index, then releases its memory and files at once, so every
+   *  later call on it and on its cursors, plans and streams fails with `Status.Uninitialized`; it
+   *  never throws, closing again does nothing, and the collector frees the small handle left. */
+  close(): void {
+    this.compiled.close();
+  }
+
+  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op.
+   *  Free its cursors and finish its plans first, as C requires; a cursor left to the collector
+   *  keeps the index alive. */
   free(): void {
     this.compiled.free();
   }
 
   [Symbol.dispose](): void {
-    this.free();
+    this.close();
   }
 
   /**
