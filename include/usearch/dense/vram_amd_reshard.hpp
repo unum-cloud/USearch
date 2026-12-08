@@ -41,8 +41,8 @@ namespace unum::usearch::dense {
  *  insertions into any of them answer @c contended_k meanwhile. Searches of the sources run
  *  throughout, since the fold writes only its own buffers, retrying once around the window that
  *  empties each; searches of the target retry around the commits that publish each source's rows.
- *  Every row moves, so the sources end empty, closed and sealed, keeping their shards and storage,
- *  and the plan copies their list.
+ *  Every row moves, so each source reopens empty once copied, keeping its shards and storage, and
+ *  the plan copies their list.
  *
  *  @param[in] sources The device indexes giving their rows up, on the devices @p device_executor
  *      drives.
@@ -281,11 +281,11 @@ struct [[nodiscard]] vram_amd_reshard_plan {
     };
 
     /** The source holding the source shard @p global numbers across the sources in order, and the
-     *  shard's place in it. */
+     *  shard's place in it, counted from the last source, since a copied one may reshape. */
     located_shard_t locate_(std::size_t global) const noexcept {
-        std::size_t source = 0;
-        for (; global >= sources_[source]->shards_.size(); ++source) global -= sources_[source]->shards_.size();
-        return {sources_[source], global};
+        std::size_t source = sources_.size(), first = moves_.size();
+        while (global < first) first -= sources_[--source]->shards_.size();
+        return {sources_[source], global - first};
     }
 
     /** The source shard @p global numbers across the sources in order. */
@@ -632,13 +632,17 @@ struct [[nodiscard]] vram_amd_reshard_plan {
      *  shards number. */
     status_t copy_pending_(ram_indexes_t& target, device_executor_t& device_executor,
                            host_executor_t& host_executor) noexcept {
-        std::size_t first = 0;
-        for (std::size_t source = 0; source != copied_; ++source) first += sources_[source]->shards_.size();
+        // Counted from the last source, since a copied one may reshape.
+        std::size_t first = moves_.size();
+        for (std::size_t source = copied_; source != sources_.size(); ++source)
+            first -= sources_[source]->shards_.size();
         for (; copied_ != sources_.size(); ++copied_) {
             vram_indexes_t& source = *sources_[copied_];
             std::size_t const count = source.shards_.size();
             if (status_t const copied = copy_(target, source, first, device_executor, host_executor); failed(copied))
                 return copied;
+            // Emptied, the source takes insertions again at once.
+            source.shards_.reopen();
             first += count;
         }
         return status_code_t::success_k;

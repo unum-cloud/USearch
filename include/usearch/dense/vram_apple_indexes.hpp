@@ -63,11 +63,10 @@ struct vram_apple_indexes_cursor;
  *  that does every fallible thing first: the source's gate, and a load claiming all the rows each
  *  receiving shard takes. A source shard then crosses as one host copy per column, its keys
  *  beside them; every part goes before any shard publishes. The source then forgets its rows in
- *  place inside its window, keeping its shards and their storage, stays closed and sealed,
- *  consumed, and its shards go among the receiving shards' parts, so at most one source's nodes
- *  are ever held twice. Once the last source was appended, every target shard runs one round: the
- *  appended parts are islands its heal links without a distance, and its gather and restitch mix
- *  them with the rest.
+ *  place inside its window, keeping its shards and their storage, reopens empty, and its shards go
+ *  among the receiving shards' parts, so at most one source's nodes are ever held twice. Once the
+ *  last source was appended, every target shard runs one round: the appended parts are islands its
+ *  heal links without a distance, and its gather and restitch mix them with the rest.
  *
  *  Into several targets, every other source first appends into the first one as into one target,
  *  with no round, and the first source then partitions every shard breadth-first into one part per
@@ -965,8 +964,8 @@ struct vram_apple_indexes {
          *      continues where this one stopped.
          *
          *  A source failing to append stays pending and closed, with every later one, for the
-         *  next call, and an appended one stays empty, closed and sealed. The executor is held
-         *  only for the call.
+         *  next call, and an appended one takes insertions again once emptied. The executor is
+         *  held only for the call.
          *
          *  @par Statuses:
          *  - @c uninitialized_k The plan is empty or finished, or an index keeps it.
@@ -983,10 +982,12 @@ struct vram_apple_indexes {
             if (status_t const paired = fanout_t::pairs_with(target->shards_, executor); failed(paired)) return paired;
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return claim_status;
-            for (; moved_sources_ != incoming_(); ++moved_sources_)
-                if (status_t const moved = target->move_in_(*incoming_source_(moved_sources_), moves_of_(), executor);
-                    failed(moved))
-                    return moved;
+            for (; moved_sources_ != incoming_(); ++moved_sources_) {
+                vram_apple_indexes& source = *incoming_source_(moved_sources_);
+                if (status_t const moved = target->move_in_(source, moves_of_(), executor); failed(moved)) return moved;
+                // Emptied, the source takes insertions again at once.
+                source.shards_.reopen();
+            }
             if (splitting_()) return rounds_.drive_(shard_splits_, on_visited);
             if (rounds_.shard_plans_.empty())
                 if (status_t const opened = rounds_.open_shards_(); failed(opened)) return opened;

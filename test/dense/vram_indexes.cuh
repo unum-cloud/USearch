@@ -549,6 +549,10 @@ void test_dense_vram_indexes_reshard(u64_t seed, typename indexes_type_::executo
     expect_true(result.source_shards == shards_count && result.target_shards == 1 && result.moved_entries == rows);
     expect_true(result.graph.reselected_nodes > 0);
     expect_equal(source.size(), 0u);
+    // Emptied, the source takes insertions again.
+    expect_true(succeeded(
+        source.insert(std::span<key_t const> {keys.data(), 1}, vectors[nk::range(0, 1), nk::slice], driver.executor)
+            .status));
     expect_equal(target.size(), rows);
     expect_true(target.dimensions() == dimensions && target.connectivity() == connectivity_16_k);
     std::size_t miscounted = 0;
@@ -738,6 +742,74 @@ void test_dense_vram_indexes_cut_refused(u64_t seed, typename indexes_type_::exe
     expect_equal(miscounted, 0u);
 }
 
+/** A gather releases each seal where its hold ends: a gather refused by a source another plan holds
+ *  reopens only the indexes it closed, a moved source takes insertions again once emptied, and a
+ *  seal another plan took on it since outlives the gather's finish. */
+template <typename indexes_type_, nk_kernel_kind_t kernel_>
+void test_dense_vram_indexes_gather_reopens(u64_t seed, typename indexes_type_::executor_t& placement) {
+    using key_t = typename indexes_type_::key_t;
+    using scalar_t = typename indexes_type_::scalar_t;
+    std::size_t const rows = 2 * dense_thread_nodes_k, half = rows / 2;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+
+    dense_indexes_executor<indexes_type_> driver {placement};
+    if (failed(driver.status)) return void(expect_true(false));
+    auto& executor = driver.executor;
+    nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "indexes_reopen"));
+    nk::vector<key_t> keys = make_vector<key_t>(rows);
+    for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
+
+    indexes_type_ target {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    indexes_type_ source {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    indexes_type_ held {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    for (indexes_type_* placed : {&target, &source, &held}) {
+        expect_true(succeeded(place_shards(*placed, placement)));
+        expect_true(succeeded(placed->reserve({2 * rows}).status));
+    }
+    expect_true(succeeded(
+        source.insert(std::span<key_t const> {keys.data(), half}, vectors[nk::range(0, half), nk::slice], executor)
+            .status));
+    expect_true(succeeded(held.insert(std::span<key_t const> {keys.data() + half, rows - half},
+                                      vectors[nk::range(half, rows), nk::slice], executor)
+                              .status));
+    // Each probe inserts one row under a key of its own.
+    std::size_t probes = 0;
+    auto insert_late = [&](indexes_type_& into) {
+        key_t const late_key = dense_key<key_t>(rows + ++probes);
+        return into.insert(std::span<key_t const> {&late_key, 1}, vectors[nk::range(0, 1), nk::slice], executor).status;
+    };
+    std::array<indexes_type_*, 2> const sources {&source, &held};
+    std::array<indexes_type_*, 1> const targets {&target};
+    auto plan_gather = [&] {
+        return plan_reshard(std::span<indexes_type_* const> {sources}, std::span<indexes_type_* const> {targets},
+                            executor);
+    };
+
+    {
+        auto [refining, refining_status] = held.plan_refine({}, executor);
+        expect_equal(refining_status, status_code_t::success_k);
+        expect_equal(plan_gather().status, status_code_t::contended_k);
+        expect_equal(insert_late(held), status_code_t::contended_k);
+        expect_equal(insert_late(source), status_code_t::success_k);
+        expect_equal(insert_late(target), status_code_t::success_k);
+    }
+    {
+        auto [plan, plan_status] = plan_gather();
+        expect_equal(plan_status, status_code_t::success_k);
+        expect_equal(drive_run(plan, driver), status_code_t::success_k);
+        expect_true(plan.moved(&source) && source.size() == 0);
+        expect_equal(insert_late(source), status_code_t::success_k);
+        expect_equal(insert_late(target), status_code_t::contended_k);
+        auto [refining, refining_status] = source.plan_refine({}, executor);
+        expect_equal(refining_status, status_code_t::success_k);
+        expect_equal(drive_finish(plan, driver).status, status_code_t::success_k);
+        expect_equal(insert_late(source), status_code_t::contended_k);
+        expect_equal(insert_late(held), status_code_t::success_k);
+        expect_equal(insert_late(target), status_code_t::success_k);
+    }
+    expect_equal(insert_late(source), status_code_t::success_k);
+}
+
 /** Two shards walk as one: a cursor yields every entry once as stored, and from the first key
  *  breadth-first that key first and each reached entry once, every link a key the index holds once
  *  and the offsets closing each entry's run in order; a shard copies its neighbor rows out only
@@ -894,6 +966,7 @@ void test_vram_indexes_configuration(u64_t seed, executor_type_& executor) {
         test_dense_vram_indexes_cut<indexes_t, kernel_>(seed, executor);
     if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
         test_dense_vram_indexes_cut_refused<indexes_t, kernel_>(seed, executor);
+    test_dense_vram_indexes_gather_reopens<indexes_t, kernel_>(seed, executor);
     test_dense_vram_indexes_cursor<indexes_t, kernel_>(seed, executor);
     // Apple's tower has no reshard into RAM.
     if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
