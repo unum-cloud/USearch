@@ -1255,6 +1255,47 @@ def _no_cast_indexing(c):
 
 check("no_cast_indexing", _no_cast_indexing, paths = C_SOURCES, view = "code", patterns = {"cast": r"\(\("})
 
+def _function_pointers_skip_uintptr(c):
+    lines = c.lines(view = "code")
+    pointer_types = {}
+    for line in lines:
+        match = re.search(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\(", line)
+        if match and re.search(r"(^|[^A-Za-z0-9_])typedef([^A-Za-z0-9_]|$)", line):
+            pointer_types[match.group(1)] = True
+    trips = []
+    for number in c.hit_lines(["trip"]):
+        if not c.is_added(number):
+            continue
+        line = lines[number - 1]
+        slot = re.search(r"(^|[^A-Za-z0-9_])Py_[a-z]+_[a-z_]+\s*,", line) or re.search(r"PyType_GetSlot\s*\(", line)
+        for match in re.finditer(r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\**\s*\)\s*\(\s*uintptr_t\s*\)", line):
+            if slot or match.group(1) in pointer_types:
+                trips.append("line %d: %s" % (number, line.strip()))
+                break
+    if not trips:
+        return []
+    return [c.deny(trips, "%s routes a function pointer through `uintptr_t`, which only hides the cast;\n" % c.path() +
+                          "            cast directly, as CPython and NumPy do: `(void *)function` in a slot table, `(type)table[index]`:")]
+
+check("function_pointers_skip_uintptr", _function_pointers_skip_uintptr, paths = C_SOURCES, view = "code",
+      patterns = {"trip": r"\(\s*uintptr_t\s*\)"})
+example(rejects = "function_pointers_skip_uintptr", path = "python/probe.c", text = source_file("python/probe.c", r"""static PyType_Slot probe_slots[] = {
+    {Py_tp_init, (void *)(uintptr_t)probe_initialize},
+    {0, NULL},
+};
+"""))
+example(rejects = "function_pointers_skip_uintptr", path = "python/probe.c", text = source_file("python/probe.c", r"""typedef PyObject *(*probe_lookup_t)(int kind);
+static PyObject *probe_find(void **table, int kind) { return ((probe_lookup_t)(uintptr_t)table[3])(kind); }
+"""))
+example(accepts = "function_pointers_skip_uintptr", path = "python/probe.c", text = source_file("python/probe.c", r"""static PyType_Slot probe_slots[] = {
+    {Py_tp_init, (void *)probe_initialize},
+    {0, NULL},
+};
+"""))
+example(accepts = "function_pointers_skip_uintptr", path = "c/probe.c", text = source_file("c/probe.c", r"""static void *const probe_stand_ins[2] = {(void *)(uintptr_t)0x1000, (void *)(uintptr_t)0x2000};
+static int probe_flagged(unsigned flags, void *closure) { return (flags & (unsigned)(uintptr_t)closure) != 0; }
+"""))
+
 TEX_COMMAND = (r"\\(cdot|times|frac|sum|prod|sqrt|log|ln|exp|text|mathrm|mathbf|left|right|leq?|geq?|neq?|approx|infty|" +
                r"varepsilon|epsilon|alpha|beta|gamma|delta|sigma|lambda|theta|top|circ|bar|hat|ldots|cdots|lfloor|rfloor|" +
                r"lceil|rceil)([^A-Za-z]|$)")
@@ -2456,7 +2497,7 @@ check("include_comment_above", _include_comment_above, paths = C_COMMENTED, view
 C_LIBRARY_HEADERS = ["cassert", "cctype", "cerrno", "cfenv", "cfloat", "cinttypes", "climits", "clocale", "cmath", "csetjmp",
                      "csignal", "cstdarg", "cstddef", "cstdint", "cstdio", "cstdlib", "cstring", "ctime", "cuchar", "cwchar", "cwctype"]
 PLATFORM_HEADERS = ["dirent.h", "dlfcn.h", "errno.h", "fcntl.h", "ftw.h", "poll.h", "pthread.h", "sched.h", "signal.h", "stdio.h",
-                    "stdlib.h", "string.h", "time.h", "unistd.h", "io.h", "windows.h", "bcrypt.h", "malloc.h"]
+                    "stdlib.h", "string.h", "math.h", "ctype.h", "time.h", "unistd.h", "io.h", "windows.h", "bcrypt.h", "malloc.h"]
 INCLUDE_GROUP_LABELS = ["", "C-library", "platform", "C++-standard", "external", "sibling", "own"]
 INCLUDE_LINE = "^\\s*#\\s*include\\s*[<\"]"
 
@@ -2505,6 +2546,12 @@ def _include_groups(c):
             depth -= counted.get(level, 0)
             level -= 1
         if not c.has("include", number):
+            continue
+        # CPython requires `Python.h` before any standard header, so it leads the file as a group of its own.
+        if re.search(r"[<\"]Python\.h[>\"]", line):
+            following = lines[number] if number < len(lines) else ""
+            if (c.is_added(number) or c.is_added(number + 1)) and re.search(INCLUDE_LINE, following):
+                reports.append("line %d: <Python.h> shares its group; follow it with a blank line" % (number + 1))
             continue
         quoted = re.search("include\\s*\"", line) != None
         header = re.sub("[>\"].*$", "", re.sub("^[^<\"]*[<\"]", "", line, 1), 1)
@@ -2560,7 +2607,7 @@ def _include_groups(c):
             block = rank
     if not reports:
         return []
-    return [c.deny(reports, ("%s misgroups its includes - C library, platform, C++ standard, external, <sibling/...>,\n" +
+    return [c.deny(reports, ("%s misgroups its includes - <Python.h> alone, C library, platform, C++ standard, external, <sibling/...>,\n" +
                              "            then \"%s/...\", each group separated by a blank line:") % (path, project))]
 
 check("include_groups", _include_groups, paths = C_COMMENTED, view = "raw",
@@ -2568,6 +2615,15 @@ check("include_groups", _include_groups, paths = C_COMMENTED, view = "raw",
                   "blank": r"^\s*$"})
 example(rejects = "include_groups", path = "include/@project_include_prefix@/probe.h", text = source_file("include/@project_include_prefix@/probe.h", r"""#include <cstdint>
 #include <span>
+"""))
+example(accepts = "include_groups", path = "python/probe.h", text = source_file("python/probe.h", r"""#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+#include <math.h>
+#include <string.h>
+"""))
+example(rejects = "include_groups", path = "python/probe.h", text = source_file("python/probe.h", r"""#include <Python.h>
+#include <string.h>
 """))
 example(accepts = "include_groups", path = "include/@project_include_prefix@/probe.h", text = source_file("include/@project_include_prefix@/probe.h", r"""#include <cstdint>
 
@@ -4183,9 +4239,10 @@ example(accepts = "abbreviations_spelled_out", path = "include/@project_include_
         text = source_file("include/@project_include_prefix@/probe/serial.h",
                            "/** Reads the first value. */\nstatic inline int probe_serial(probe_buf_t values) { return values[0]; }\n"))
 
-def _template_parameter_names(c):
+def _template_parameters(c):
+    """Lists `[line, words]` per template parameter an added line touches, its default and any `...` dropped."""
     lines = c.lines(view = "code")
-    names = []
+    parameters = []
     depth = 0
     parameter = ""
     changed = False
@@ -4223,10 +4280,8 @@ def _template_parameter_names(c):
                     closed = depth == 0
                 if closed:
                     declaration = re.sub("=.*", "", parameter, 1).replace("...", " ").strip()
-                    words = re.split(r"\s+", declaration) if declaration else []
-                    name = words[-1] if words else ""
-                    if changed and len(words) > 1 and re.fullmatch(IDENTIFIER, name) and not name.endswith("_"):
-                        names.append("line %d: %s" % (number, declaration))
+                    if changed and declaration:
+                        parameters.append([number, re.split(r"\s+", declaration)])
                     parameter = ""
                     changed = False
                     continue
@@ -4234,6 +4289,11 @@ def _template_parameter_names(c):
             if not depth:
                 break
             parameter += " "
+    return parameters
+
+def _template_parameter_names(c):
+    names = ["line %d: %s" % (number, " ".join(words)) for number, words in _template_parameters(c)
+             if len(words) > 1 and re.fullmatch(IDENTIFIER, words[-1]) and not words[-1].endswith("_")]
     if not names:
         return []
     return [c.deny(names, "%s exposes a template parameter name; append an underscore and define public aliases inside:" % c.path())]
@@ -4287,6 +4347,25 @@ check("boolean_parameters", paths = C_SOURCES, view = "raw",
       unless = ["named", "fallback", "explicit"],
       message = "{path} takes a bool parameter that selects behaviour - name the states in an enum:")
 example(rejects = "boolean_parameters", path = "include/@project_include_prefix@/probe.h", text = source_file("include/@project_include_prefix@/probe.h", r"""int probe(int key, bool reverse);
+"""))
+
+# An unnamed `bool`, as in `bool = trait_v<type_>`, only selects a partial specialization, and no call site spells it.
+def _boolean_template_parameters(c):
+    flags = ["line %d: %s" % (number, " ".join(words)) for number, words in _template_parameters(c) if len(words) > 1 and "bool" in words[:-1]]
+    if not flags:
+        return []
+    return [c.deny(flags, "%s takes a bool template parameter, which call sites spell as a bare true or false;\n" % c.path() +
+                          "            name the states in an enum class, or pass the type the flag picks:")]
+
+check("boolean_template_parameters", _boolean_template_parameters, paths = C_SOURCES, view = "code", when = "always",
+      patterns = {"template": r"(^|[^A-Za-z0-9_])template\s*<"})
+example(rejects = "boolean_template_parameters", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""template <typename value_type_,
+          bool unsafe_ = false>
+struct probe {};
+"""))
+example(accepts = "boolean_template_parameters", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""enum class probe_bounds_t { checked_k, unchecked_k };
+template <typename value_type_, probe_bounds_t bounds_ = probe_bounds_t::checked_k, bool = std::is_integral_v<value_type_>>
+struct probe {};
 """))
 
 # The void-cast check as data, for a project to register over narrower paths.
@@ -5861,6 +5940,667 @@ inline int probe(int const *items, int seq) noexcept {
 }
 """))
 
+UNROLL_DIRECTIVE = r"^\s*#\s*pragma\s+unroll([^A-Za-z0-9_]|$)|_Pragma\s*\(\s*\"unroll([^A-Za-z0-9_]|$)"
+UNROLL_TOKEN = r"[A-Za-z_][A-Za-z0-9_]*|[0-9][A-Za-z0-9_.']*|->|::|[^\s]"
+UNROLL_JUMPS = ["break", "return", "goto"]
+UNROLL_SKIPPED = ["for", "while", "do", "switch"]
+
+def _unroll_constant(bound):
+    """Whether a loop bound reads as a compile-time constant: literals, `_k` names, ALL_CAPS macros and `sizeof`."""
+    folded = re.sub(r"(sizeof|alignof|__alignof__)\s*\([^()]*\)", "0", bound)
+    folded = re.sub(r"[A-Za-z_][A-Za-z0-9_:]*_k([^A-Za-z0-9_]|$)", "0\\1", folded)
+    folded = re.sub(r"(^|[^A-Za-z0-9_])[A-Z][A-Z0-9_]*([^A-Za-z0-9_]|$)", "\\g<1>0\\2", folded)
+    folded = re.sub(r"(^|[^A-Za-z0-9_])[0-9][A-Za-z0-9]*", "\\g<1>0", folded)
+    return re.fullmatch(r"[0\s+*/%()<>&|^~-]*", folded) != None
+
+def _unrolled_loops(c):
+    """Each unroll directive of the file, read in the code view, with the `for` header that follows it.
+
+    A record holds the directive's `line`, its `count` without brackets, the header's `first` and `last` lines and
+    the `column` after its closing bracket, the loop `counter`, the `condition`,
+    the `limit` it compares the counter with through `!=` or `<`, else None, and that limit again as the `bound` when
+    the loop counts from 0 by one, else None.
+    """
+    code = c.lines(view = "code")
+    loops = []
+    for number in c.hit_lines("unroll"):
+        line = code[number - 1]
+        directive = re.search(r"#\s*pragma\s+unroll(.*)$", line)
+        tail = ""
+        if directive:
+            count = directive.group(1)
+        else:
+            directive = re.search(r"_Pragma\s*\(\s*\"unroll([^\"]*)\"\s*\)(.*)$", line)
+            if not directive:
+                continue
+            count = directive.group(1)
+            tail = directive.group(2)
+        count = re.sub(r"\s+", " ", re.sub(r"\\\s*$", "", count)).strip()
+        if count.startswith("(") and count.endswith(")"):
+            count = count[1:-1].strip()
+        loop = {"line": number, "count": count, "first": 0, "last": 0, "column": 0,
+                "counter": "", "condition": "", "limit": None, "bound": None}
+        loops.append(loop)
+        # The header starts with `for (` on the directive's own line, after `_Pragma`, or on the next code line.
+        start = number
+        offset = len(line) - len(tail)
+        if not re.match(r"\s*for\s*\(", tail):
+            start = 0
+            for following in range(number + 1, min(number + 4, len(code)) + 1):
+                text = code[following - 1]
+                if re.match(r"\s*\\?\s*$", text):
+                    continue
+                if re.match(r"\s*for\s*\(", text):
+                    start = following
+                    offset = 0
+                break
+        if not start:
+            continue
+        depth = 0
+        header = ""
+        opened = False
+        for scanned in range(start, min(start + 8, len(code)) + 1):
+            text = code[scanned - 1]
+            begin = offset if scanned == start else 0
+            for position in range(begin, len(text)):
+                character = text[position]
+                if character == "(":
+                    depth += 1
+                    if depth == 1 and not opened:
+                        opened = True
+                        continue
+                elif character == ")":
+                    depth -= 1
+                    if depth == 0 and opened:
+                        loop["first"], loop["last"], loop["column"] = start, scanned, position + 1
+                        break
+                if opened:
+                    header += character
+            if loop["last"]:
+                break
+            header = re.sub(r"\\\s*$", "", header) + " "
+        parts = header.split(";")
+        if not loop["last"] or len(parts) != 3:
+            continue
+        initial, condition, step = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        named = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*(=|\{)", initial) or re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", condition)
+        if not named:
+            continue
+        counter = named.group(1)
+        loop["counter"], loop["condition"] = counter, re.sub(r"\s+", " ", condition)
+        compared = re.fullmatch(counter + r"\s*(!=|<)\s*(.+)", condition)
+        if compared and not re.search(r"&&|\|\||\?|,", compared.group(2)):
+            loop["limit"] = re.sub(r"\s+", " ", compared.group(2)).strip()
+        if (loop["limit"] != None and
+            re.search(r"(=|\{)\s*0[uUlL]*\s*\}?$", initial) and
+            re.fullmatch(r"\+\+\s*" + counter + "|" + counter + r"\s*\+\+|" + counter + r"\s*\+=\s*1[uU]?", step)):
+            loop["bound"] = loop["limit"]
+    return loops
+
+def _unroll_judgement(loop):
+    """Which count rule a directive breaks: "bare", "mismatch", "depth" or "one" for `unroll 1`, else ""."""
+    count = loop["count"]
+    if count == "":
+        return "bare"
+    if re.fullmatch(r"1[uU]?", count):
+        return "one"
+    if count == loop["bound"]:
+        return ""
+    if re.fullmatch(r"[0-9]+[uUlL]*", count):
+        return "depth"
+    if loop["limit"] != None and not _unroll_constant(loop["limit"]):
+        return ""
+    return "mismatch"
+
+def _unroll_touched(c, loop):
+    """Whether the change adds the directive's line or any line of the loop header it governs."""
+    return any([c.is_added(number) for number in range(loop["line"], max(loop["line"], loop["last"]) + 1)])
+
+def _unroll_count_names_bound(c):
+    if not c.hit_lines("unroll"):
+        return []
+    lines = [loop["line"] for loop in _unrolled_loops(c)
+             if _unroll_touched(c, loop) and (_unroll_judgement(loop) == "bare" or _unroll_judgement(loop) == "mismatch")]
+    if not lines:
+        return []
+    return [c.deny(lines, "%s leaves an unroll count bare or apart from the loop's bound, so the trip count is not visibly fixed;\n" % c.path() +
+                          "            write `#pragma unroll K` over `for (i = 0; i != K; ++i)`, the same token K in both:")]
+
+check("unroll_count_names_bound", _unroll_count_names_bound, paths = C_SOURCES, view = "code",
+      patterns = {"unroll": UNROLL_DIRECTIVE, "loop": r"(^|[^A-Za-z0-9_])for\s*\("})
+example(rejects = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums the lanes. */
+__device__ int probe(int const *values) noexcept {
+    int total = 0;
+#pragma unroll
+    for (int lane = 0; lane != probe_lanes_k; ++lane) total += values[lane];
+    return total;
+}
+"""))
+example(rejects = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums the lanes. */
+__device__ int probe(int const *values) noexcept {
+    int total = 0;
+#pragma unroll probe_rows_k
+    for (int lane = 0; lane < probe_lanes_k; ++lane) total += values[lane];
+    return total;
+}
+"""))
+example(rejects = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Reduces a warp by halving the shuffle offset. */
+__device__ float probe(float partial) noexcept {
+#pragma unroll probe_lanes_log2_k
+    for (unsigned offset = probe_lanes_k / 2; offset; offset >>= 1) partial += __shfl_down_sync(~0u, partial, offset);
+    return partial;
+}
+"""))
+example(accepts = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums the lanes, then the rows in flight. */
+__device__ int probe(int const *values, int band_first, int band_end) noexcept {
+    int total = 0;
+#pragma unroll probe_lanes_k
+    for (int lane = 0; lane != probe_lanes_k; ++lane) total += values[lane];
+#pragma unroll probe_rows_in_flight_k
+    for (int row = band_first; row < band_end; ++row) total += values[row];
+    return total;
+}
+"""))
+example(rejects = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Scans a warp's prefix. */
+__device__ unsigned long long probe(unsigned long long inclusive, unsigned lane) noexcept {
+#pragma unroll
+    for (unsigned offset = 1; offset < 32; offset <<= 1) {
+        unsigned long long const other = __shfl_up_sync(~0u, inclusive, offset);
+        if (lane >= offset) inclusive += other;
+    }
+    return inclusive;
+}
+"""))
+example(accepts = "unroll_count_names_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Scans a warp's prefix. */
+__device__ unsigned long long probe(unsigned long long inclusive, unsigned lane) noexcept {
+#pragma unroll nk_warp_lanes_log2_cuda_k
+    for (unsigned step = 0; step != nk_warp_lanes_log2_cuda_k; ++step) {
+        unsigned const offset = 1u << step;
+        unsigned long long const other = __shfl_up_sync(~0u, inclusive, offset);
+        if (lane >= offset) inclusive += other;
+    }
+    return inclusive;
+}
+"""))
+example(rejects = "unroll_count_names_bound", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_panel_(scores, smallest)                                                                       \
+    do {                                                                                                         \
+        _Pragma("unroll") for (unsigned chunk = 32; chunk < nk_attention_panel_blackwell_k; chunk += 32) {       \
+            smallest = nk_probe_load_(scores + chunk, smallest);                                                 \
+        }                                                                                                        \
+    } while (0)
+"""))
+example(accepts = "unroll_count_names_bound", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_panel_(scores, smallest)                                                                       \
+    do {                                                                                                         \
+        _Pragma("unroll nk_attention_later_chunks_blackwell_k")                                                  \
+        for (unsigned chunk = 0; chunk != nk_attention_later_chunks_blackwell_k; ++chunk) {                      \
+            smallest = nk_probe_load_(scores + (chunk + 1) * 32, smallest);                                      \
+        }                                                                                                        \
+    } while (0)
+"""))
+example(rejects = "unroll_count_names_bound", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_pieces_(values, total)                                                                         \
+    do {                                                                                                         \
+        _Pragma("unroll") for (unsigned offset = 0; offset != piece_values; ++offset) {                         \
+            total += values[offset];                                                                             \
+        }                                                                                                        \
+    } while (0)
+"""))
+example(accepts = "unroll_count_names_bound", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_pieces_(values, total)                                                                         \
+    do {                                                                                                         \
+        _Pragma("unroll piece_values") for (unsigned offset = 0; offset != piece_values; ++offset) {            \
+            total += values[offset];                                                                             \
+        }                                                                                                        \
+    } while (0)
+"""))
+
+def _unroll_reads_counter(condition, names):
+    """Whether a condition's tokens name the counter, or a local derived from it, outside array subscripts."""
+    depth = 0
+    for token in condition:
+        if token == "[":
+            depth += 1
+        elif token == "]":
+            depth -= 1
+        elif depth == 0 and token in names:
+            return True
+    return False
+
+def _unroll_bound_exits(code, loop, limit):
+    """The lines of `break`, `return` and `goto` in the loop's own scope whose nearest `if` condition reads its counter,
+    or a local the loop's own scope declares from it, as `size_t const index = first + step * lanes`.
+
+    One pass over the tokens after the header keeps a stack of brace frames, `[kind, condition, statement, parens,
+    last_if]`: a lambda, a brace initializer, a nested loop or a switch opens a skipped frame, an `if` or `else` body
+    carries its condition, and the frame's `last_if` is the condition an `else` that follows a closed `if` inverts.
+    """
+    names = [loop["counter"]]
+    exits = []
+    frames = [["body", [], [], 0, []]]
+    statement = []
+    parens = 0
+    condition = []
+    condition_start = -1
+    condition_parens = -1
+    condition_end = -1
+    pending_if = False
+    skipped = 0
+    braced = None
+    ending = False
+    for number in range(loop["last"], min(loop["last"] + limit, len(code)) + 1):
+        text = code[number - 1]
+        if number != loop["last"] and re.match(r"\s*#", text):
+            continue
+        tokens = re.findall(UNROLL_TOKEN, text[loop["column"]:] if number == loop["last"] else text)
+        for token in tokens:
+            if ending:
+                if token == "else":
+                    ending = False
+                else:
+                    return exits
+            if braced == None:
+                braced = token == "{"
+                if braced:
+                    continue
+            if token == "\\":
+                continue
+            if token == "(":
+                if pending_if:
+                    pending_if = False
+                    condition_start = len(statement) + 1
+                    condition_parens = parens
+                parens += 1
+            elif token == ")":
+                parens -= 1
+                if parens == condition_parens:
+                    condition = statement[condition_start:]
+                    condition_parens = -1
+                    condition_end = len(statement) + 1
+            elif token == "if" and parens == 0:
+                pending_if = True
+            elif token == "{":
+                kind = "skip"
+                if parens == 0 and not any([word in statement for word in UNROLL_SKIPPED]):
+                    if not statement:
+                        kind = "block"
+                    elif statement[0] in ["if", "else"] and len(statement) == condition_end:
+                        kind = "if"
+                    elif statement[-1] == "else":
+                        kind = "else"
+                carried = condition if kind == "if" else frames[-1][4] if kind == "else" else []
+                frames.append([kind, carried, statement, parens, []])
+                skipped += 1 if kind == "skip" else 0
+                statement, parens, condition, condition_end = [], 0, [], -1
+                continue
+            elif token == "}":
+                frame = frames.pop()
+                if not frames:
+                    return exits
+                skipped -= 1 if frame[0] == "skip" else 0
+                if frame[0] == "skip" and (frame[3] > 0 or (frame[2] and not any([word in frame[2] for word in UNROLL_SKIPPED]))):
+                    statement, parens = frame[2], frame[3]
+                    continue
+                frames[-1][4] = frame[1] if frame[0] == "if" else []
+                statement, parens, condition, condition_end = [], 0, [], -1
+                if len(frames) == 1 and not braced:
+                    ending = True
+                continue
+            elif token == ";" and parens == 0:
+                assigned = statement.index("=") if "=" in statement else 0
+                if (assigned > 1 and skipped == 0 and not statement[0] in ["if", "else", "return"] and
+                    re.match(r"[A-Za-z_]", statement[assigned - 1]) and statement[assigned + 1:assigned + 2] != ["="] and
+                    _unroll_reads_counter(statement[assigned + 1:], names)):
+                    names.append(statement[assigned - 1])
+                frames[-1][4] = condition if statement and statement[0] in ["if", "else"] else []
+                statement, condition, condition_end = [], [], -1
+                if len(frames) == 1 and not braced:
+                    return exits
+                continue
+            elif token in UNROLL_JUMPS and parens == 0 and skipped == 0 and not any([word in statement for word in UNROLL_SKIPPED]):
+                nearest = condition
+                if not nearest and statement and statement[0] == "else":
+                    nearest = frames[-1][4]
+                if not nearest and not statement:
+                    nearest = frames[-1][1]
+                if _unroll_reads_counter(nearest, names):
+                    exits.append(number)
+            statement.append(token)
+    return exits
+
+def _unrolled_loop_exits_on_bound(c):
+    if not c.hit_lines("unroll"):
+        return []
+    code = blank(c.lines(view = "code"), "literals")
+    raw = c.lines(view = "raw")
+    lines = []
+    for loop in _unrolled_loops(c):
+        if not loop["last"] or not loop["counter"] or _unroll_judgement(loop) == "one":
+            continue
+        touched = _unroll_touched(c, loop)
+        for number in _unroll_bound_exits(code, loop, len(code)):
+            reasoned = "//" in raw[number - 1] or (number > 1 and re.match(COMMENT_LINE, raw[number - 2]) != None)
+            if (touched or c.is_added(number)) and not reasoned and not number in lines:
+                lines.append(number)
+    if not lines:
+        return []
+    return [c.deny(sorted(lines), "%s leaves an unrolled loop on a check of its counter, which rolls it back with a stack frame;\n" % c.path() +
+                                  "            skip the step with `continue`, keep `break` or `return` for exits on data,\n" +
+                                  "            or say on the line above why leaving early is cheaper here:")]
+
+check("unrolled_loop_exits_on_bound", _unrolled_loop_exits_on_bound, paths = C_SOURCES, view = "code",
+      patterns = {"unroll": UNROLL_DIRECTIVE, "loop": r"(^|[^A-Za-z0-9_])for\s*\(",
+                  "exit": r"(^|[^A-Za-z0-9_])(break|return|goto)([^A-Za-z0-9_]|$)"})
+example(accepts = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Shifts the entries above a rank. */
+__device__ void probe(unsigned rank, unsigned *entries) noexcept {
+#pragma unroll 4
+    for (unsigned step = 0; step != 4; ++step) {
+        unsigned const level = 3 - step;
+        // Lower levels keep their ranks, and leaving skips their shuffles.
+        if ((level + 1) * 32 <= rank) break;
+        entries[level] = entries[level] + 1;
+    }
+}
+"""))
+example(rejects = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Folds a batch of keys. */
+__device__ void probe(nk_size_t first, nk_reduce_arguments_t const *arguments, nk_u64_t const *raws) noexcept {
+    nk_i64_t key;
+#pragma unroll nk_reduce_batch_simt_k
+        for (unsigned step = 0; step != nk_reduce_batch_simt_k; ++step) {
+            nk_size_t const index = first + step * nk_reduce_lanes_simt_();
+            if (index >= arguments->count) break;
+            if (!nk_reduce_order_simt_(raws[step], &key)) continue;
+        }
+}
+"""))
+example(accepts = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Folds a batch of keys. */
+__device__ void probe(nk_size_t first, nk_reduce_arguments_t const *arguments, nk_u64_t const *raws) noexcept {
+    nk_i64_t key;
+#pragma unroll nk_reduce_batch_simt_k
+        for (unsigned step = 0; step != nk_reduce_batch_simt_k; ++step) {
+            nk_size_t const index = first + step * nk_reduce_lanes_simt_();
+            if (index >= arguments->count) continue;
+            if (!nk_reduce_order_simt_(raws[step], &key)) continue;
+        }
+}
+"""))
+example(rejects = "unrolled_loop_exits_on_bound", also = ["unroll_count_names_bound"], path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Runs the automaton over a window. */
+__device__ sz_size_t probe(sz_u8_t const *table, sz_u8_t const *columns, sz_size_t count, sz_u8_t *state) noexcept {
+    sz_size_t index;
+#pragma unroll
+    for (index = 0; index != sz_regex_run_bytes_simt_k; ++index) {
+        if (index == count) break;
+        *state = sz_regex_move_simt_(table, *state, columns[index]);
+        if (*state == 0) return index + 1;
+    }
+    return index;
+}
+"""))
+example(accepts = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Runs the automaton over a window. */
+__device__ sz_size_t probe(sz_u8_t const *table, sz_u8_t const *columns, sz_size_t count, sz_u8_t *state) noexcept {
+    sz_size_t index;
+#pragma unroll sz_regex_run_bytes_simt_k
+    for (index = 0; index != sz_regex_run_bytes_simt_k; ++index) {
+        if (index >= count) continue;
+        *state = sz_regex_move_simt_(table, *state, columns[index]);
+        if (*state == 0) return index + 1;
+        if (columns[index] == '"') return index;
+    }
+    return index;
+}
+"""))
+example(accepts = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Finds the first lane whose entry is unexpanded, skipping the rows past the count. */
+__device__ int probe(probe_entry_t const *entries, unsigned count) noexcept {
+    int found = -1;
+#pragma unroll probe_steps_k
+    for (unsigned step = 0; step != probe_steps_k; ++step) {
+        auto const lane_of = [&](unsigned lane) {
+            if (lane >= step) return lane;
+            return step;
+        };
+        for (unsigned row = 0; row != count; ++row)
+            if (row + step >= count) break;
+        switch (step) {
+        case 0: break;
+        default: found = lane_of(step);
+        }
+        if (entries[step].expanded == 0) return step;
+    }
+    return found;
+}
+"""))
+example(accepts = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Steps the automaton over the four bytes of a quad, leaving on an accepting state. */
+__device__ sz_bool_t probe(sz_u32_t quad, sz_u32_t state) noexcept {
+    unsigned lane;
+#pragma unroll 4
+    for (lane = 0; lane != 4; ++lane) {
+        state = sz_probe_step_(state, (sz_u8_t)(quad >> (lane * 8)));
+        if (sz_probe_accepts_(state)) return sz_true_k;
+    }
+    return sz_false_k;
+}
+"""))
+example(rejects = "unrolled_loop_exits_on_bound", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Copies a batch, leaving at the end of the input. */
+__device__ void probe(float *batch, float const *values, unsigned first, unsigned count) noexcept {
+#pragma unroll probe_batch_k
+    for (unsigned step = 0; step != probe_batch_k; ++step) {
+        if (first + step < count) {
+            batch[step] = values[first + step];
+        }
+        else {
+            return;
+        }
+    }
+}
+"""))
+
+def _unroll_bound_is_constant(c):
+    if not c.hit_lines("unroll"):
+        return []
+    lines = []
+    for loop in _unrolled_loops(c):
+        if not loop["last"] or not _unroll_touched(c, loop) or (loop["count"] != "" and loop["count"] != loop["bound"]):
+            continue
+        condition = re.sub(r"(sizeof|alignof|__alignof__)\s*\(", "(", loop["condition"])
+        if re.search(r"->|[A-Za-z0-9_\])]\s*\.\s*[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*\s*\(", condition):
+            lines.append(loop["first"])
+    if not lines:
+        return []
+    return [c.deny(lines, "%s fully unrolls a loop bounded by a field, a pointer or a call, which unrolls only while it folds;\n" % c.path() +
+                          "            run to a named capacity and guard each step: `for (i = 0; i != capacity_k; ++i) if (i < count) ...`:")]
+
+check("unroll_bound_is_constant", _unroll_bound_is_constant, paths = C_SOURCES, view = "code",
+      patterns = {"unroll": UNROLL_DIRECTIVE, "loop": r"(^|[^A-Za-z0-9_])for\s*\("})
+example(rejects = "unroll_bound_is_constant", also = ["unroll_count_names_bound"], path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Clears the output tiles. */
+__device__ void probe(nk_attention_frame_ampere_t frame) noexcept {
+    nk_fui32_t output[nk_attention_wide_depth_ampere_k / 8][4];
+#pragma unroll
+    for (unsigned tile = 0; tile < frame.max_tiles; ++tile)
+#pragma unroll
+        for (unsigned element = 0; element < 4; ++element) output[tile][element].u = 0;
+}
+"""))
+example(accepts = "unroll_bound_is_constant", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Clears the output tiles. */
+__device__ void probe(unsigned max_tiles) noexcept {
+    nk_fui32_t output[nk_attention_tiles_ampere_k][4];
+#pragma unroll nk_attention_tiles_ampere_k
+    for (unsigned tile = 0; tile != nk_attention_tiles_ampere_k; ++tile)
+        if (tile < max_tiles)
+#pragma unroll 4
+            for (unsigned element = 0; element != 4; ++element) output[tile][element].u = 0;
+    unsigned long long bytes = 0;
+#pragma unroll sizeof(nk_fui32_t)
+    for (unsigned byte = 0; byte != sizeof(nk_fui32_t); ++byte) bytes += byte;
+}
+"""))
+example(rejects = "unroll_bound_is_constant", also = ["unroll_count_names_bound"], path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums the steps of a schedule. */
+__device__ unsigned probe(probe_schedule_t const *schedule) noexcept {
+    unsigned total = 0;
+#pragma unroll
+    for (unsigned step = 0; step < probe_steps(schedule); ++step) total += step;
+    return total;
+}
+"""))
+example(accepts = "unroll_bound_is_constant", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Folds the equality masks of a lane's words. */
+__device__ sz_u64_t probe(sz_u64_t const *masks, sz_size_t words_per_lane) noexcept {
+    sz_u64_t folded = 0;
+#pragma unroll sz_levenshtein_thread_words_max_simt_k
+    for (sz_size_t word = 0; word != sz_levenshtein_thread_words_max_simt_k; ++word) {
+        if (word >= words_per_lane) continue;
+        sz_u64_t const equality = masks[word];
+        folded |= equality;
+    }
+    return folded;
+}
+"""))
+
+def _unroll_depth_is_named(c):
+    if not c.hit_lines("unroll"):
+        return []
+    lines = [loop["line"] for loop in _unrolled_loops(c) if _unroll_touched(c, loop) and _unroll_judgement(loop) == "depth"]
+    if not lines:
+        return []
+    return [c.deny(lines, "%s unrolls by a literal depth that is not the loop's bound;\n" % c.path() +
+                          "            name the depth as a constant whose doc comment says what hardware it trades and where it was measured:")]
+
+check("unroll_depth_is_named", _unroll_depth_is_named, paths = C_SOURCES, view = "code",
+      patterns = {"unroll": UNROLL_DIRECTIVE, "loop": r"(^|[^A-Za-z0-9_])for\s*\("})
+example(rejects = "unroll_depth_is_named", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums a column band in order. */
+__device__ float probe(std::size_t band_first, std::size_t band_end, float const *values) noexcept {
+    float total = 0;
+#pragma unroll 16 // keeps the band's loads in flight ahead of the ordered sum
+    for (std::size_t row = band_first; row < band_end; ++row) total += values[row];
+    return total;
+}
+"""))
+example(accepts = "unroll_depth_is_named", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums a column band in order. */
+__device__ float probe(std::size_t band_first, std::size_t band_end, float const *values) noexcept {
+    float total = 0;
+#pragma unroll util::band_loads_in_flight_k
+    for (std::size_t row = band_first; row < band_end; ++row) total += values[row];
+    return total;
+}
+"""))
+example(rejects = "unroll_depth_is_named", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Scores the fragments of a row. */
+__device__ float probe(probe_storage_t const &storage, float const *query) noexcept {
+    float score = 0;
+#pragma unroll 4
+    for (unsigned fragment = 0; fragment != storage.geometry.row_fragments; ++fragment) score += query[fragment];
+    return score;
+}
+"""))
+example(accepts = "unroll_depth_is_named", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Scores the fragments of a row. */
+template <typename schedule_>
+__device__ float probe(probe_storage_t const &storage, float const *query) noexcept {
+    float score = 0;
+#pragma unroll schedule_::pairwise_fragments_in_flight_k
+    for (unsigned fragment = 0; fragment != storage.geometry.row_fragments; ++fragment) score += query[fragment];
+    return score;
+}
+"""))
+
+def _unroll_one_has_reason(c):
+    raw = c.lines()
+    lines = []
+    for hit in c.hits("one"):
+        line = raw[hit.line - 1]
+        above = raw[hit.line - 2] if hit.line >= 2 else ""
+        if "_Pragma" in hit.text or re.search(r"\\\s*$", line):
+            reasoned = re.search(r"/\*.*\*/", line[hit.end:]) or re.match(r"\s*/\*.*\*/\s*\\?\s*$", above)
+        else:
+            reasoned = "//" in line[hit.end:] or re.match(r"\s*//", above)
+        if not reasoned:
+            lines.append(hit.line)
+    if not lines:
+        return []
+    return [c.deny(lines, "%s keeps a loop rolled with `unroll 1` and gives no reason; say why on its line or the line above,\n" % c.path() +
+                          "            in a `//` comment, or a `/* */` one inside a macro:")]
+
+check("unroll_one_has_reason", _unroll_one_has_reason, paths = C_SOURCES, view = "code",
+      patterns = {"one": r"(#\s*pragma\s+unroll|_Pragma\s*\(\s*\"unroll)\s+1[uU]?([^A-Za-z0-9_.]|$)"})
+example(rejects = "unroll_one_has_reason", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Visits the candidates in order. */
+__device__ unsigned probe(unsigned candidates_count) noexcept {
+    unsigned visited = 0;
+#pragma unroll 1
+    for (unsigned candidate = 0; candidate < candidates_count; ++candidate) visited += candidate;
+    return visited;
+}
+"""))
+example(accepts = "unroll_one_has_reason", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Visits the candidates in order. */
+__device__ unsigned probe(unsigned candidates_count) noexcept {
+    unsigned visited = 0;
+    // Each visit waits on the previous one's write, so copies only grow the kernel.
+#pragma unroll 1
+    for (unsigned candidate = 0; candidate < candidates_count; ++candidate) visited += candidate;
+#pragma unroll 1 // A runtime trip, and the body is already latency-bound.
+    for (unsigned candidate = 0; candidate < candidates_count; ++candidate) visited -= candidate;
+    return visited;
+}
+"""))
+example(rejects = "unroll_one_has_reason", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_chunks_(first, chunks, threads, total)                                                         \
+    do {                                                                                                         \
+        _Pragma("unroll 1") for (nk_size_t chunk = first; chunk < chunks; chunk += threads) {                    \
+            total += chunk;                                                                                      \
+        }                                                                                                        \
+    } while (0)
+"""))
+example(accepts = "unroll_one_has_reason", path = "include/@project_include_prefix@/probe.cuh", text = source_file("include/@project_include_prefix@/probe.cuh", r"""#define nk_probe_chunks_(first, chunks, threads, total)                                                         \
+    do {                                                                                                         \
+        /* A grid-stride walk: its trip count is the grid's, so copies only grow the kernel. */                  \
+        _Pragma("unroll 1") for (nk_size_t chunk = first; chunk < chunks; chunk += threads) {                    \
+            total += chunk;                                                                                      \
+        }                                                                                                        \
+    } while (0)
+"""))
+
+UNROLL_COMPILER_GATE = r"^\s*#\s*(el)?if.*(__clang__|__GNUC__|__NVCC__|__CUDACC__|__CUDA_ARCH__|__HIP__|__HIPCC__|_MSC_VER|__INTEL_COMPILER|__INTEL_LLVM_COMPILER)"
+
+def _unroll_spelling(c):
+    lines = [hit.line for hit in c.hits("spelling")]
+    code = c.lines(view = "code")
+    for hit in c.hits("directive"):
+        if hit.line >= 2 and re.search(UNROLL_COMPILER_GATE, code[hit.line - 2]) and not hit.line in lines:
+            lines.append(hit.line)
+        elif hit.line >= 2 and re.match(r"\s*#\s*(el|else)", code[hit.line - 2]) and not hit.line in lines:
+            for above in range(hit.line - 2, max(0, hit.line - 6), -1):
+                if re.search(UNROLL_COMPILER_GATE, code[above - 1]):
+                    lines.append(hit.line)
+                    break
+    if not lines:
+        return []
+    return [c.deny(sorted(lines), "%s spells an unroll for one compiler, in brackets or with a literal GCC count; write `#pragma unroll K`\n" % c.path() +
+                                  "            on GPUs, `_Pragma(\"unroll K\")` in macros and `#pragma GCC unroll K` on CPUs, with a named K and no #if:")]
+
+check("unroll_spelling", _unroll_spelling, paths = C_SOURCES, view = "code",
+      patterns = {"spelling": r"#\s*pragma\s+clang\s+loop\s+unroll|(#\s*pragma\s+|_Pragma\s*\(\s*\")GCC\s+unroll\s+\(?[0-9]|" +
+                              r"(#\s*pragma\s+|_Pragma\s*\(\s*\")unroll\s*\(",
+                  "directive": r"#\s*pragma\s+(GCC\s+)?unroll([^A-Za-z0-9_]|$)|#\s*pragma\s+clang\s+loop\s+unroll|_Pragma\s*\(\s*\"(GCC\s+)?unroll"})
+example(rejects = "unroll_spelling", path = "include/@project_include_prefix@/probe.h", text = source_file("include/@project_include_prefix@/probe.h", r"""/** Counts the classes a line break may follow. */
+static sz_size_t probe(sz_u8_t const *classes) {
+    sz_size_t total = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 64
+#endif
+    for (sz_size_t cls = 0; cls < sz_line_break_class_count_k; ++cls) total += classes[cls];
+    return total;
+}
+"""))
+example(accepts = "unroll_spelling", path = "include/@project_include_prefix@/probe.h", text = source_file("include/@project_include_prefix@/probe.h", r"""/** Counts the classes a line break may follow. */
+static sz_size_t probe(sz_u8_t const *classes) {
+    sz_size_t total = 0;
+#pragma GCC unroll sz_line_break_class_count_k
+    for (sz_size_t cls = 0; cls != sz_line_break_class_count_k; ++cls) total += classes[cls];
+    return total;
+}
+"""))
+example(rejects = "unroll_spelling", path = "src/probe.cu", text = source_file("src/probe.cu", r"""/** Sums the lanes. */
+__device__ int probe(int const *values) noexcept {
+    int total = 0;
+#pragma unroll (probe_lanes_k)
+    for (int lane = 0; lane != probe_lanes_k; ++lane) total += values[lane];
+    return total;
+}
+"""))
+
 # endregion C and C++ Idioms
 
 # region Formatters
@@ -6742,6 +7482,109 @@ jobs:
         run: yum install -y gcc-c++ make
 """))
 
+# A compiler version in a build file pins every developer and CI row to one install; build files name unversioned
+# tools, and CC, CXX or CMAKE_<LANG>_COMPILER choose the version.
+VERSIONED_COMPILER = r"(^|[^\w.-])(clang|clang\+\+|gcc|g\+\+|lld|ld\.lld|llvm-[a-z]+|[a-z0-9_]+-linux-gnu[a-z]*-(gcc|g\+\+))-[0-9]+([^\w.]|$)"
+
+check("build_files_name_no_compiler_version", paths = ["CMakePresets.json", "*CMakeLists.txt", "*.cmake"], view = "raw",
+      patterns = {"versioned": VERSIONED_COMPILER},
+      message = "{path} names a compiler version; build files name unversioned tools, such as `clang` or\n" +
+                "            `<triple>-gcc`, and CC, CXX or CMAKE_<LANG>_COMPILER choose the version:")
+example(rejects = "build_files_name_no_compiler_version", path = "cmake/probe.cmake", text = source_file("cmake/probe.cmake", r"""find_program(probe_clang_ NAMES clang-23 clang REQUIRED)
+"""))
+example(rejects = "build_files_name_no_compiler_version", path = "CMakePresets.json", text = source_file("CMakePresets.json", r"""{
+    "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "aarch64-linux-gnu-g++-16"
+    }
+}
+"""))
+example(accepts = "build_files_name_no_compiler_version", path = "cmake/probe.cmake", text = source_file("cmake/probe.cmake", r"""find_program(probe_clang_ NAMES clang REQUIRED)
+find_program(probe_gcc_ NAMES aarch64-linux-gnu-gcc REQUIRED)
+"""))
+example(accepts = "build_files_name_no_compiler_version", path = "CMakeLists.txt", text = source_file("CMakeLists.txt", r"""if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    message(FATAL_ERROR "GCC 15 or newer")
+endif ()
+"""))
+
+# Raw flags in a preset clobber the `_INIT` flags a toolchain file sets for its target, so presets name project options,
+# and each project's CMake turns them into target flags.
+check("presets_set_options_only", paths = ["CMakePresets.json"], view = "raw",
+      patterns = {"raw": r"\"CMAKE_[A-Z_]*(_FLAGS|_FLAGS_[A-Z]+|_STANDARD_LIBRARIES)\"\s*:"},
+      message = "{path} sets raw compiler or linker flags in a preset; name a project option instead,\n" +
+                "            and turn it into target flags in the project's CMake:")
+example(rejects = "presets_set_options_only", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-pthread"
+    }
+}
+""")
+example(rejects = "presets_set_options_only", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "CMAKE_EXE_LINKER_FLAGS": "-Wl,--max-memory=4294967296"
+    }
+}
+""")
+example(accepts = "presets_set_options_only", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PROBE_MARCH": "v128relaxed"
+    }
+}
+""")
+
+def _toolchain_files_document_usage(c):
+    lines = c.lines()
+    header = []
+    for line in lines:
+        if not line.startswith("#"):
+            break
+        header.append(line)
+    fences = [line for line in header if line.strip() == "# ~~~"]
+    if len(header) > 2 and re.match(r"# \S", header[0]) and len(fences) >= 2:
+        return []
+    return [c.deny([1], "%s lacks its opening one-line summary and its `# ~~~` block of the commands a developer\n" % c.path() +
+                        "            runs: install or locate the SDK, the variable the file reads, configure, build, test:")]
+
+check("toolchain_files_document_usage", _toolchain_files_document_usage, paths = ["cmake/toolchain-*.cmake"], view = "raw")
+example(rejects = "toolchain_files_document_usage", path = "cmake/toolchain-probe.cmake", text = r"""# A probe target, run under QEMU.
+set(CMAKE_SYSTEM_NAME Linux)
+""")
+example(accepts = "toolchain_files_document_usage", path = "cmake/toolchain-probe.cmake", text = r"""# A probe target, run under QEMU.
+#
+# ~~~
+#   sudo apt install crossbuild-essential-arm64 qemu-user
+#   cmake -B build_probe -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-probe.cmake
+#   cmake --build build_probe
+# ~~~
+set(CMAKE_SYSTEM_NAME Linux)
+""")
+
+def _toolchain_files_name_no_project(c):
+    prefix = c.setting("project_name").upper() + "_"
+    named = [number for number, line in enumerate(c.lines(), 1)
+             if c.is_added(number) and not line.lstrip().startswith("#") and
+             re.search(r"(^|[^A-Za-z0-9_])" + prefix + r"[A-Z0-9]", line)]
+    if not named:
+        return []
+    return [c.deny(named, "%s names this project's %s options; a toolchain file states one target for any project,\n" % (c.path(), prefix) +
+                          "            and presets or the project's CMake set its options:")]
+
+check("toolchain_files_name_no_project", _toolchain_files_name_no_project, paths = ["cmake/toolchain-*.cmake"], view = "raw")
+example(rejects = "toolchain_files_name_no_project", path = "cmake/toolchain-probe.cmake", text = r"""# A probe target.
+#
+# ~~~
+#   cmake -B build_probe -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-probe.cmake
+# ~~~
+message(STATUS "${PROBE_MARCH}")
+""", settings = {"project_name": "Probe"})
+example(accepts = "toolchain_files_name_no_project", path = "cmake/toolchain-probe.cmake", text = r"""# A probe target.
+#
+# ~~~
+#   cmake -B build_probe -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-probe.cmake
+# ~~~
+set(CMAKE_SYSTEM_PROCESSOR wasm32)
+""", settings = {"project_name": "Probe"})
+
 BANNER_PATHS = ["*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hxx", "*.cu", "*.cuh", "*.hip", "*.metal", "*.pml",
                 "*.py", "*.pyi", "*.pyx", "*.rs", "*.go", "*.zig", "*.mojo", "*.js", "*.mjs", "*.cjs", "*.ts", "*.mts",
                 "*.tsx", "*.swift", "*.java", "*.kt", "*.cs", "*.toml", "*.yml", "*.yaml", "*.cmake", "*CMakeLists.txt",
@@ -7182,7 +8025,7 @@ def _executor_comparisons_absent(c):
     compared = [line for line in added_hit_lines(c, ["executor"])
                 if re.search(r"executor\s*[!=]=[^=]|[!=]=\s*[A-Za-z_][A-Za-z0-9_.>-]*executor([^A-Za-z0-9_(.>-]|$)", code[line - 1]) and
                 not re.search(r"executor\s*[!=]=\s*(nullptr|NULL)([^A-Za-z0-9_]|$)", code[line - 1]) and
-                not re.search(r"^\s*if\s*\(([^()]|\([^()]*\))*->executor\s*!=\s*[A-Za-z_][A-Za-z0-9_.>-]*([^()]|\([^()]*\))*\)\s*$", code[line - 1])]
+                not re.search(r"^\s*if\s*\(([^()]|\([^()]*\))*(->|\.)executor\s*!=\s*[A-Za-z_][A-Za-z0-9_.>-]*([^()]|\([^()]*\))*\)\s*$", code[line - 1])]
     if not compared:
         return []
     return [c.deny(compared, "%s compares executor addresses; no engine picks a path by executor, and only the C layer\n" % c.path() +
@@ -7199,6 +8042,12 @@ example(accepts = "executor_comparisons_absent", path = "src/probe.cpp", text = 
 """), settings = {"shared_bindings": True})
 example(accepts = "executor_comparisons_absent", path = "src/probe.cpp", text = source_file("src/probe.cpp", r"""int probe_check(probe_arena_t const* arena, probe_executor_t const* executor) noexcept {
     if (arena->executor && arena->executor != executor)
+        return -1;
+    return 0;
+}
+"""), settings = {"shared_bindings": True})
+example(accepts = "executor_comparisons_absent", path = "src/probe.cpp", text = source_file("src/probe.cpp", r"""int probe_finish(probe_arguments_t const& arguments, probe_plan_t const* plan) noexcept {
+    if (arguments.executor != plan->opened_with)
         return -1;
     return 0;
 }
@@ -7262,8 +8111,10 @@ def _static_objects_absent(c):
         parenthesis = declared.find("(")
         if parenthesis >= 0:
             arguments = re.sub(r"\)[^)]*$", "", declared[parenthesis + 1:], 1)
+            # A parameter list that wraps after a comma is a function's, named parameters or not
             if (re.search(r"^\s*(void)?\s*$", arguments) or
                 re.search(r"[A-Za-z0-9_>*&][\s*&]+[A-Za-z_][A-Za-z0-9_]*\s*(,|\[|$)", arguments) or
+                (not ")" in declared[parenthesis:] and re.search(r",\s*$", arguments)) or
                 re.search(r"\)\s*(const\s*)?(noexcept|->|override|\{)", line)):
                 continue
             declared = declared[:parenthesis]
@@ -7280,6 +8131,79 @@ def _static_objects_absent(c):
                             "            queue set, stream or handle exists, so whoever needs one creates and frees it:")]
 
 check("static_objects_absent", _static_objects_absent, paths = LIBRARY_SOURCES, patterns = {"static": r"static\s"})
+
+def _static_asserts_state_reasons(c):
+    lines = c.lines(view = "raw")
+    bare = []
+    for number in added_hit_lines(c, ["assert"]):
+        start = lines[number - 1].find("static_assert")
+        if start < 0:
+            start = lines[number - 1].find("_Static_assert")
+        if start < 0:
+            continue
+        text = lines[number - 1][start:]
+        depth = text.count("(") - text.count(")")
+        for following in range(number, min(len(lines), number + 8)):
+            if depth <= 0:
+                break
+            text += " " + lines[following].strip()
+            depth += lines[following].count("(") - lines[following].count(")")
+        # The message is the assertion's own second argument, never a string inside a nested call
+        arguments = text[text.find("(") + 1:]
+        depth = 0
+        quoted = False
+        split = -1
+        for position in range(len(arguments)):
+            character = arguments[position]
+            if quoted:
+                quoted = character != "\"" or arguments[position - 1] == "\\"
+            elif character == "\"":
+                quoted = True
+            elif character in "([{":
+                depth += 1
+            elif character in ")]}":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif character == "," and depth == 0:
+                split = position
+        message = re.match(r"\s*\"((\\.|[^\"\\])*)\"\s*\)", arguments[split + 1:]) if split >= 0 else None
+        words = re.findall(r"[A-Za-z]{2,}", message.group(1)) if message else []
+        if len([word for word in words if word.lower() not in ("must", "be", "is", "bytes", "byte", "size", "sizeof", "equal", "to", "the")]) < 3:
+            bare.append("    " + lines[number - 1].strip())
+    if not bare:
+        return []
+    return [c.deny(bare, "%s adds a static_assert without its reason; state the logic the condition protects,\n" % c.path() +
+                         "            such as \"An operation record fits one cache line, so each completion touches one line\", never a restated number:")]
+
+check("static_asserts_state_reasons", _static_asserts_state_reasons, paths = C_SOURCES, view = "raw", patterns = {"assert": r"(static_assert|_Static_assert)\s*\("})
+example(rejects = "static_asserts_state_reasons", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""struct probe_t {
+    void* first;
+    void* second;
+};
+static_assert(sizeof(probe_t) == 2 * sizeof(void*));
+"""))
+example(rejects = "static_asserts_state_reasons", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""struct probe_t {
+    void* first;
+    void* second;
+};
+static_assert(sizeof(probe_t) == 16, "probe_t must be 16 bytes");
+"""))
+example(rejects = "static_asserts_state_reasons", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""inline constexpr bool probe_even(unsigned long size) noexcept { return size % 2 == 0; }
+static_assert(probe_even(sizeof("probe the length of this phrase")));
+"""))
+example(accepts = "static_asserts_state_reasons", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""struct probe_t {
+    void* first;
+    void* second;
+};
+static_assert(sizeof(probe_t) <= 64,
+              "A probe record fits one cache line, so each completion touches one line");
+"""))
+example(accepts = "static_objects_absent", path = "src/probe.cuh", text = source_file("src/probe.cuh", r"""static __device__ __forceinline__ float probe_bound(int, float const&,
+                                                    float const& target) noexcept {
+    return target;
+}
+"""), settings = {"shared_bindings": True})
 example(rejects = "static_objects_absent", path = "src/probe.hpp", text = source_file("src/probe.hpp", r"""inline int probe_count() noexcept {
     static int calls = 0;
     return ++calls;
@@ -7932,7 +8856,7 @@ inline void test_probe(int value) { assert(value > 0); }
 """))
 example(accepts = "test_oracle_never_compiled_out", path = "test/probe/probe.hpp", text = source_file("test/probe/probe.hpp", r"""namespace @project_namespace@::test::probe {
 inline void test_probe(int value) {
-    static_assert(sizeof(int) >= 4);
+    static_assert(sizeof(int) >= 4, "The probe counts past 65535, which a 16-bit int would not hold");
     expect_true(value > 0);
 }
 } // namespace @project_namespace@::test::probe
@@ -8247,6 +9171,8 @@ def _control_nesting_records(c, limit):
 
     `["D", line, depth]` marks a line whose control flow nests `limit` deep or more, `["N", line]` an `if constexpr`
     inside another's branch, and `["R", line, condition_line]` a `requires` inside an `if constexpr` condition.
+    A brace-less `if` whose body is one `continue`, `break`, `return` or `goto` on the same line is an early exit, so
+    its line stays at the enclosing depth unless an `else` follows it.
     """
     records = []
     scalar = {"top": 0, "depth": 0, "constant_depth": 0, "conditions": 0, "condition_line": 0, "settled": False,
@@ -8262,6 +9188,10 @@ def _control_nesting_records(c, limit):
     frame_header = {}
     pending_kind = {}
     pending_constant = {}
+    pending_line = {}
+    pending_chained = {}
+    frame_guard = {}
+    closed_guard = {}
     saved = {}
 
     def push(kind, control, constant):
@@ -8274,6 +9204,7 @@ def _control_nesting_records(c, limit):
         closed[top] = ""
         closed_constant[top] = 0
         condition[top] = 0
+        frame_guard[top] = None
         scalar["depth"] += control
         scalar["constant_depth"] += constant
 
@@ -8288,9 +9219,11 @@ def _control_nesting_records(c, limit):
         top = scalar["top"]
         kind = body_kind.get(top, "")
         constant = frame_constant.get(top, 0)
+        guard = frame_guard.get(top)
         pop()
         closed[scalar["top"]] = kind
         closed_constant[scalar["top"]] = constant
+        closed_guard[scalar["top"]] = guard
 
     def close_braceless():
         for _ in range(scalar["top"]):
@@ -8309,14 +9242,19 @@ def _control_nesting_records(c, limit):
                 break
             close_frame()
 
-    def open_body(braced):
+    def open_body(braced, token = ""):
         top = scalar["top"]
         constant = pending_constant.get(top, 0)
         kind = pending_kind.get(top, "")
+        guard = (not braced and kind == "if" and token in ["continue", "break", "return", "goto"] and
+                 not pending_chained.get(top, False) and pending_line.get(top, 0) == scalar["line"])
+        depth = scalar["depth"] + 1
         state[top] = ""
         closed[top] = ""
-        push("control" if braced else "braceless", 1, constant)
+        push("control" if braced else "braceless", 0 if guard else 1, constant)
         body_kind[scalar["top"]] = kind
+        if guard:
+            frame_guard[scalar["top"]] = [scalar["line"], depth]
 
     def note():
         if scalar["depth"] > scalar["line_depth"]:
@@ -8327,10 +9265,14 @@ def _control_nesting_records(c, limit):
         if state.get(top, "") == "armed" and pending_kind.get(top, "") == "else" and token == "if":
             state[top] = "await"
             pending_kind[top] = "if"
+            pending_chained[top] = True
             scalar["settled"] = False
             return
         if state.get(top, "") == "armed":
-            open_body(False)
+            open_body(False, token)
+        if scalar["settled"]:
+            close_braceless_before(token)
+        scalar["settled"] = False
         note()
         top = scalar["top"]
         if state.get(top, "") == "await" and pending_kind.get(top, "") == "if" and (token == "constexpr" or token == "consteval"):
@@ -8341,11 +9283,12 @@ def _control_nesting_records(c, limit):
             return
         if token == "requires" and scalar["conditions"] > 0:
             records.append(["R", scalar["line"], scalar["condition_line"]])
-        if scalar["settled"]:
-            close_braceless_before(token)
-        scalar["settled"] = False
-        top = scalar["top"]
         if token == "else":
+            guard = closed_guard.get(top) if closed.get(top, "") == "if" else None
+            if guard and guard[0] == scalar["line"]:
+                scalar["line_depth"] = max(scalar["line_depth"], guard[1])
+            elif guard and guard[1] >= limit:
+                records.append(["D", guard[0], guard[1]])
             if closed.get(top, "") == "if":
                 state[top] = "armed"
                 pending_kind[top] = "else"
@@ -8368,6 +9311,8 @@ def _control_nesting_records(c, limit):
             state[top] = "await"
             pending_kind[top] = "if" if token == "if" else "loop"
             pending_constant[top] = 0
+            pending_line[top] = scalar["line"]
+            pending_chained[top] = False
         elif token == "do" or token == "try":
             state[top] = "armed"
             pending_kind[top] = token
@@ -8421,6 +9366,7 @@ def _control_nesting_records(c, limit):
                 pop()
                 closed[scalar["top"]] = kind
                 closed_constant[scalar["top"]] = constant
+                closed_guard[scalar["top"]] = None
                 scalar["settled"] = kind != ""
             note()
         elif character == ";":
@@ -8562,6 +9508,106 @@ def _constexpr_nesting(c):
                          "            or split an overload per case:")]
 
 check("constexpr_nesting", _constexpr_nesting, paths = C_SOURCES)
+example(accepts = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", head = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first) {
+        for (int second = 0; second != count; ++second) {
+            for (int third = 0; third != count; ++third) {
+                for (int fourth = 0; fourth != count; ++fourth)
+                    for (int fifth = 0; fifth != count; ++fifth)
+                        total += values[fifth];
+            }
+        }
+    }
+    return total;
+}
+"""), text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first) {
+        for (int second = 0; second != count; ++second) {
+            for (int third = 0; third != count; ++third) {
+                for (int fourth = 0; fourth != count; ++fourth)
+                    for (int fifth = 0; fifth != count; ++fifth)
+                        total += values[fifth];
+                total -= values[third];
+            }
+        }
+    }
+    return total;
+}
+"""))
+example(rejects = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", head = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first) {
+        for (int second = 0; second != count; ++second) {
+            for (int third = 0; third != count; ++third) {
+                for (int fourth = 0; fourth != count; ++fourth)
+                    for (int fifth = 0; fifth != count; ++fifth)
+                        total += values[fifth];
+            }
+        }
+    }
+    return total;
+}
+"""), text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first) {
+        for (int second = 0; second != count; ++second) {
+            for (int third = 0; third != count; ++third) {
+                for (int fourth = 0; fourth != count; ++fourth)
+                    for (int fifth = 0; fifth != count; ++fifth)
+                        total += values[fifth] * 2;
+            }
+        }
+    }
+    return total;
+}
+"""))
+example(accepts = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first)
+        for (int second = 0; second != count; ++second)
+            for (int third = 0; third != count; ++third) {
+                if (first + second + third >= count) continue;
+                total += values[first] * values[second] * values[third];
+            }
+    return total;
+}
+"""))
+example(rejects = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first)
+        for (int second = 0; second != count; ++second)
+            for (int third = 0; third != count; ++third) {
+                if (first + second + third >= count) { continue; }
+                total += values[first] * values[second] * values[third];
+            }
+    return total;
+}
+"""))
+example(rejects = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first)
+        for (int second = 0; second != count; ++second)
+            for (int third = 0; third != count; ++third) {
+                if (first + second + third >= count) total = 0;
+                total += values[first] * values[second] * values[third];
+            }
+    return total;
+}
+"""))
+example(rejects = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
+    int total = 0;
+    for (int first = 0; first != count; ++first)
+        for (int second = 0; second != count; ++second)
+            for (int third = 0; third != count; ++third) {
+                if (first + second + third >= count) return total;
+                else total += 1;
+                total += values[first] * values[second] * values[third];
+            }
+    return total;
+}
+"""))
 example(rejects = "constexpr_nesting", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline int probe(int const *values, int count) noexcept {
     int total = 0;
     for (int first = 0; first != count; ++first)

@@ -123,8 +123,8 @@ repair-wheel-command = "auditwheel repair --lib-sdir . -w {dest_dir} {wheel}"
 
 # The glibc wheels build in FatWheels' `manylinux_2_28` image, pinned by digest, whose GCC and CMake meet the floors.
 # The `musllinux` ones keep PyPA's image, tracked on Quay: https://quay.io/search?q=musllinux
-manylinux-aarch64-image = "ghcr.io/ashvardanian/fatwheels:manylinux@sha256:06e1f84e620916e95343782dd3ad585e9c1dfbbb7708b873ac4bf1387e6b5e82"
-manylinux-x86_64-image = "ghcr.io/ashvardanian/fatwheels:manylinux@sha256:06e1f84e620916e95343782dd3ad585e9c1dfbbb7708b873ac4bf1387e6b5e82"
+manylinux-aarch64-image = "ghcr.io/ashvardanian/fatwheels:sdk-python@sha256:4fbf4a19dc07a18553d82740c6e31152d0a6807604c82bca8cfb5e57bc696001"
+manylinux-x86_64-image = "ghcr.io/ashvardanian/fatwheels:sdk-python@sha256:4fbf4a19dc07a18553d82740c6e31152d0a6807604c82bca8cfb5e57bc696001"
 musllinux-aarch64-image = "musllinux_1_2"
 musllinux-x86_64-image = "musllinux_1_2"
 

@@ -1,0 +1,102 @@
+name: Test Portable Core
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build_portable_tests:
+    name: Build Portable C Tests for ${{ matrix.machine }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [x86_64, aarch64]
+    env:
+      CC: ${{ matrix.machine }}-portable-linux-gnu-clang
+      CXX: ${{ matrix.machine }}-portable-linux-gnu-clang++
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build the Shared Library and Its Test
+        run: |
+          cmake --preset library -B build_portable -D CMAKE_SYSTEM_NAME=Linux \
+            -D CMAKE_SYSTEM_PROCESSOR=${{ matrix.machine }} -D USEARCH_BUILD_TEST=ON
+          cmake --build build_portable --target usearch_shared usearch_test_c
+          mkdir -p portable && cp build_portable/libusearch_shared.so* portable/
+          for test in usearch_test_c; do
+            cp "$(find build_portable -name "$test" -type f | head -1)" portable/
+          done
+      - name: Check Portability
+        run: fatwheels-portable-check portable/libusearch_shared.so
+      - name: Upload Tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-tests-${{ matrix.machine }}
+          path: portable
+          retention-days: 1
+
+  test_alma8:
+    name: Test Portable Core on AlmaLinux 8 for ${{ matrix.machine }}
+    needs: build_portable_tests
+    runs-on: ${{ matrix.machine == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    container: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [x86_64, aarch64]
+    steps:
+      - name: Download Tests
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-tests-${{ matrix.machine }}
+          path: portable
+      - name: Run the C Tests
+        run: |
+          chmod +x portable/usearch_test_c
+          portable/usearch_test_c
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/portable
+          USEARCH_SCALE: 0.01
+
+  # Dispatch forced down by the emulated CPU: the same binaries must pick a narrower class, never trap.
+  test_cpu_floors:
+    name: Test Portable Core on ${{ matrix.machine }} as ${{ matrix.cpu }}
+    needs: build_portable_tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: x86_64, cpu: x86-64-v1, emulator: "qemu-x86_64 -cpu qemu64" }
+          - { machine: x86_64, cpu: x86-64-v2, emulator: "qemu-x86_64 -cpu Nehalem" }
+          - { machine: x86_64, cpu: Haswell, emulator: "sde64 -hsw --" }
+          # SDE reports waitpkg for Sapphire Rapids but doesn't emulate UMONITOR.
+          - { machine: x86_64, cpu: Sapphire Rapids, emulator: "sde64 -spr -disable_feature WAITPKG --" }
+          - { machine: aarch64, cpu: Armv8.0, emulator: "qemu-aarch64 -cpu cortex-a53" }
+          - { machine: aarch64, cpu: Neoverse without SVE, emulator: "qemu-aarch64 -cpu max,sve=off,sme=off" }
+    steps:
+      - name: Download Tests
+        uses: actions/download-artifact@v8
+        with:
+          name: portable-tests-${{ matrix.machine }}
+          path: portable
+      # A row proves the library loads and dispatches on that CPU; a run still going at three minutes is a hang.
+      - name: Run the C Tests
+        run: |
+          chmod +x portable/usearch_test_c
+          timeout 180 ${{ matrix.emulator }} portable/usearch_test_c
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/portable
+          # The runner's loader cache would hand a 2.28 loader the host's libc, so the guest takes the cross libraries.
+          QEMU_LD_PREFIX: /usr/${{ matrix.machine }}-linux-gnu
+          USEARCH_SCALE: 0.01

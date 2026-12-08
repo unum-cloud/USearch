@@ -12,6 +12,23 @@ project(
     HOMEPAGE_URL "https://www.unum.cloud/docs/usearch"
 )
 
+# The floors are the newest GCC and Clang an Ubuntu LTS packages; the Android NDK pins a Clang of its own.
+foreach (language_ C CXX)
+    set(compiler_ "${CMAKE_${language_}_COMPILER_ID}")
+    set(version_ "${CMAKE_${language_}_COMPILER_VERSION}")
+    if (compiler_ STREQUAL "GNU" AND version_ VERSION_LESS 15)
+        message(FATAL_ERROR "${language_} needs GCC 15 or newer, not ${version_}")
+    elseif (
+        compiler_ STREQUAL "Clang"
+        AND NOT ANDROID
+        AND version_ VERSION_LESS 22
+    )
+        message(FATAL_ERROR "${language_} needs Clang 22 or newer, not ${version_}")
+    elseif (compiler_ STREQUAL "MSVC" AND MSVC_VERSION VERSION_LESS 1950)
+        message(FATAL_ERROR "${language_} needs Visual Studio 2026 or newer, not MSVC ${version_}")
+    endif ()
+endforeach ()
+
 # No target uses C++20 modules, and a Clang installed without `clang-scan-deps` would fail every C++ unit.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
@@ -125,6 +142,22 @@ endforeach ()
 # The compiled siblings land as archives inside our shared objects, so every one is position-independent.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# An installed core's imported targets would collide with in-tree ones, so a binding over it builds nothing else.
+set(USEARCH_LIBRARY_DIR
+    ""
+    CACHE PATH "The lib/ of an installed portable core, which bindings wrap instead of a build"
+)
+if (USEARCH_LIBRARY_DIR)
+    find_package(usearch CONFIG REQUIRED PATHS "${USEARCH_LIBRARY_DIR}/cmake/usearch" NO_DEFAULT_PATH)
+    if (USEARCH_BUILD_PYTHON)
+        add_subdirectory(python)
+    endif ()
+    if (USEARCH_BUILD_NODE)
+        add_subdirectory(javascript)
+    endif ()
+    return()
+endif ()
+
 # The engine of `include/` over the C types of `usearch::abi`, define-free, which every unit compiled here links
 # privately, taking the siblings' include directories from `usearch_setup_target`. It carries no compile feature, so the
 # pure-C targets keep their standard. `usearch::header` is the same tree as the header-only deployment, with
@@ -143,6 +176,10 @@ target_link_libraries(
 )
 target_include_directories(usearch_header INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_definitions(usearch_header INTERFACE USEARCH_HEADER_ONLY=1)
+if (CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
+    target_compile_definitions(usearch_engine_ INTERFACE _FILE_OFFSET_BITS=64)
+    target_compile_definitions(usearch_header INTERFACE _FILE_OFFSET_BITS=64)
+endif ()
 target_compile_features(usearch_header INTERFACE cxx_std_23)
 # What the tree includes, linked here for the build tree and by the package for the installed one, which cannot name the
 # siblings' targets in its export; ForkUnion's archive serves `forkunion.h`.
@@ -161,7 +198,7 @@ target_compile_options(
 # and each only for the builds that compile against it.
 include(FetchContent)
 
-if (CMAKE_HOST_SYSTEM_NAME MATCHES "Darwin")
+if (APPLE)
     set(CMAKE_THREAD_LIBS_INIT "-lpthread")
     set(CMAKE_HAVE_THREADS_LIBRARY 1)
     set(CMAKE_USE_WIN32_THREADS_INIT 0)
@@ -221,7 +258,7 @@ function (usearch_setup_target target_)
         target_compile_options(${target_} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-ffast-math -fno-finite-math-only>)
         target_link_libraries(${target_} PRIVATE Threads::Threads)
     endif ()
-    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_HOST_SYSTEM_NAME MATCHES "Darwin")
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND APPLE)
         target_link_libraries(${target_} PRIVATE "-framework CoreFoundation" "-framework Security")
     endif ()
     target_link_libraries(${target_} PRIVATE $<BUILD_INTERFACE:usearch_warnings> $<BUILD_INTERFACE:usearch_sanitizers>)
@@ -270,9 +307,17 @@ function (usearch_setup_target target_)
         target_include_directories(${target_} SYSTEM PRIVATE ${usearch_spdk_INCLUDE_DIRS})
         # An object library hands its link items to every consumer, which links the archives whole once already.
         if (NOT target_type_ STREQUAL "OBJECT_LIBRARY")
+            # Each library keeps a private SPDK, so its symbols stay inside and never bind another copy's
             target_link_libraries(
-                ${target_} PRIVATE "-Wl,--whole-archive" "-Wl,-Bstatic" ${usearch_spdk_LDFLAGS} "-Wl,-Bdynamic"
-                                   "-Wl,--no-whole-archive" ${usearch_spdk_system_STATIC_LDFLAGS}
+                ${target_}
+                PRIVATE "-Wl,--whole-archive"
+                        "-Wl,-Bstatic"
+                        ${usearch_spdk_LDFLAGS}
+                        "-Wl,-Bdynamic"
+                        "-Wl,--no-whole-archive"
+                        ${usearch_spdk_system_STATIC_LDFLAGS}
+                        "-Wl,--exclude-libs,ALL"
+                        "-Wl,-Bsymbolic"
             )
         endif ()
     endif ()
@@ -309,6 +354,9 @@ endif ()
 add_subdirectory(src EXCLUDE_FROM_ALL)
 if (USEARCH_BUILD_STUB)
     add_subdirectory(src_stub)
+    add_library(usearch::static ALIAS usearch_static_stub)
+else ()
+    add_library(usearch::static ALIAS usearch_static)
 endif ()
 if (USEARCH_BUILD_TEST)
     add_subdirectory(test)

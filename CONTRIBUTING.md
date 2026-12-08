@@ -87,6 +87,7 @@ Every preset writes into `build_<preset name>` and exports a `compile_commands.j
 The development ones build with LLVM through Ninja and link with `lld`; `tsan` uses GCC, and CI rows pick their compiler once, through `CC` and `CXX`.
 `check` compiles every suite at `-O0` with warnings as errors.
 The rest match CI: `library` for the C library alone, `linux_arm64`, `linux_riscv64`, `linux_ppc64le`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
+The cross-compiling presets build through `cmake/toolchain-<target>.cmake`, each opening with the commands that install or locate its compiler, SDK and runner.
 Three of them are about GPUs: `cuda` compiles the CUDA suites for the host GPU alone, which is the fastest way to iterate and the tree the repo's `.clangd` reads, while `cuda_release` emits a fat binary spanning every architecture through both Blackwell lines; `rocm` and `metal` do the same for AMD and Apple.
 `xeon4_hopper`, `xeon6_blackwell`, `grace_hopper` and `vera_rubin` compile the C library for one machine alone: its CPU through `USEARCH_MARCH` in a monoversioned build, `USEARCH_MULTIVERSIONED=OFF`, and its one GPU code through `USEARCH_CUDA_ARCH`.
 `cuda_trace` adds `-ftime-trace`, dropping a profile beside every object for when a translation unit starts dominating the build.
@@ -1056,7 +1057,8 @@ Nothing in a binding takes a lock, sends a notification or adds synchronization 
 The object that submitted a deferred call is the only one that polls its outcome, so no other thread ever waits on it, and whatever a second caller asks, the library answers.
 A blocking `wait` calls `usearch_outcome_wait`.
 An asynchronous bridge never parks a thread: it reads `usearch_outcome_status` and, while the call is deferred, yields to its runtime.
-A runtime that can reschedule a task reads again on its next turn with no sleep, like Python's `loop.call_soon`, a C++ scheduler's `post(poll, state)` and Mojo's runtime, while one that resumes only on a timer pauses with a backoff growing from about 1 µs to 1 ms, like Swift's `Task.sleep`, JavaScript's `setTimeout` and C#'s `Task.Delay`.
+A runtime that can reschedule a task reads again on its next turn with no sleep, like Python's `loop.call_soon`, a C++ scheduler's `post(poll, state)` and Mojo's runtime.
+A runtime that resumes only on a timer yields 16 turns and then polls every 1 ms, as JavaScript does with one `Promise` per wait over `setImmediate` and `setTimeout`, and C# with `Task.Yield` and `Task.Delay`; Swift sleeps between polls, doubling from 1 µs to 1 ms with `Task.sleep`.
 A Rust future yields only: `poll` reads the status and, while it is deferred, calls `wake_by_ref` and returns `Poll::Pending`, with no sleep and no timer thread.
 
 A callback never raises into the library.
@@ -1476,6 +1478,11 @@ Publishing starts every `release-<binding>.yml` at once, and each runs `check-re
 
 CI rows run inside the FatWheels images, pinned by digest, which carry every toolchain: see FatWheels' Scope for the vocabulary.
 A row chooses its compiler once, through the image default or `CC` and `CXX`, and never installs a compiler, edits `PATH` or `LD_LIBRARY_PATH` for one, or repeats it as `-D CMAKE_*_COMPILER`.
+CMake stops below GCC 15, Clang 22 or Visual Studio 2026, so no build file names a compiler version.
+A toolchain file states one target for any project: target facts, inputs through standard names such as `CC`, `CXX`, `CMAKE_SYSROOT` and one SDK root variable, limits and a runner.
+Presets set this project's options and cache knobs, never raw compiler or linker flags, and `cmake/usearch_flags.cmake` turns those options into target flags.
+It also defines the `Check`, `Profile`, `Develop`, `Trace` and `Sanitize` build types that the `check`, `profile`, `cuda`, `rocm`, `cuda_trace` and `tsan` presets name, and keeps build paths out of every Release build.
+The hooks refuse a compiler version in a build file, raw flags in a preset, and a toolchain file that lacks its usage block or names a `USEARCH_` option.
 This project's own dependencies, such as liburing, SPDK and jemalloc, install in its CI or vendor in its build, never in an image.
 
 ## Working on Sub-Modules

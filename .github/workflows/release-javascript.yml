@@ -56,46 +56,52 @@ jobs:
           path: prebuilds
           retention-days: 1
 
-  build_javascript_linux:
-    name: Build JavaScript Native Modules for Linux
+  build_core:
+    name: Build Portable Core
     needs: hooks
-    runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    uses: ./.github/workflows/build-core.yml
+
+  build_javascript_linux:
+    name: Build JavaScript Native Modules for Linux ${{ matrix.machine }}
+    needs: build_core
+    runs-on: ${{ matrix.machine == 'aarch64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     defaults:
       run:
         shell: bash
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: x86_64, node_arch: x64 }
+          - { machine: aarch64, node_arch: arm64 }
     env:
-      CC: gcc-15
-      CXX: g++-15
+      CC: ${{ matrix.machine }}-portable-linux-gnu-clang
+      CXX: ${{ matrix.machine }}-portable-linux-gnu-clang++
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
-      - name: Pull Git Submodules
-        run: git submodule update --init --recursive
+      - name: Download the Portable Core
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-${{ matrix.machine }}
+          path: core
       - name: Set Up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install Dependencies
         run: npm install --ignore-scripts
-      - name: Prebuild for x64
-        run: npm run prebuild
-      - name: Prebuild for Arm64
-        env:
-          CC: aarch64-linux-gnu-gcc-15
-          CXX: aarch64-linux-gnu-g++-15
-          AR: aarch64-linux-gnu-ar
-          AS: aarch64-linux-gnu-as
-          LD: aarch64-linux-gnu-ld
-          STRIP: aarch64-linux-gnu-strip
+      - name: Prebuild over the Core
         run: |
-          npm run prebuild-arm64
-          aarch64-linux-gnu-strip prebuilds/linux-arm64/*node
+          npx cmake-js compile --out build_node --CDUSEARCH_BUILD_NODE=ON --CDUSEARCH_LIBRARY_DIR="$PWD/core/lib" \
+            --target usearch_node
+          node javascript/stage-prebuild.js build_node ${{ matrix.node_arch }}
       - name: Upload Prebuilds
         uses: actions/upload-artifact@v7
         with:
-          name: prebuilds-ubuntu-26.04-x64
+          name: prebuilds-ubuntu-26.04-${{ matrix.node_arch }}
           path: prebuilds
           retention-days: 1
 

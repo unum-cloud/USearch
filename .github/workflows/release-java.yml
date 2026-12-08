@@ -19,46 +19,32 @@ jobs:
       - name: Check the Release Commit
         run: .github/scripts/check-release.sh "$GITHUB_REF_NAME"
 
-  create_linux_library:
-    name: Create Library for Linux ${{ matrix.arch }}
+  build_core:
+    name: Build Portable Core
     needs: hooks
+    uses: ./.github/workflows/build-core.yml
+
+  create_linux_library:
+    name: Create Library for Linux ${{ matrix.machine }} ${{ matrix.platform }}
+    needs: build_core
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
-    defaults:
-      run:
-        shell: bash
     timeout-minutes: 10
-    env:
-      CC: clang
-      CXX: clang++
-      AR: llvm-ar
-      NM: llvm-nm
-      RANLIB: llvm-ranlib
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, target: x86_64-linux-gnu, machine: x86-64, platform: linux-amd64 }
-          - { arch: arm64, target: aarch64-linux-gnu, machine: aarch64, platform: linux-arm64 }
+          - { machine: x86_64, platform: linux-amd64 }
+          - { machine: aarch64, platform: linux-arm64 }
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-      - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-      - name: Build Library
-        run: |
-          cmake --preset library -B build_release \
-            -D CMAKE_C_COMPILER_TARGET=${{ matrix.target }} \
-            -D CMAKE_CXX_COMPILER_TARGET=${{ matrix.target }} \
-            -D CMAKE_SYSTEM_NAME=Linux \
-            -D CMAKE_SYSTEM_PROCESSOR=${{ matrix.arch }}
-          cmake --build build_release --target usearch_shared
-      # A missing Clang falls back to the host GCC, which drops the cross target without an error.
+      - name: Download the Portable Core
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-${{ matrix.machine }}
+          path: core
       - name: Stage Library
         run: |
           mkdir -p native/${{ matrix.platform }}
-          cp build_release/libusearch_shared.so native/${{ matrix.platform }}/
-          readelf --file-header native/${{ matrix.platform }}/libusearch_shared.so | grep -qi 'Machine:.*${{ matrix.machine }}'
+          cp core/lib/libusearch_shared.so native/${{ matrix.platform }}/
       - name: Upload Library
         uses: actions/upload-artifact@v7
         with:
@@ -138,7 +124,7 @@ jobs:
     name: Create Library for Android ${{ matrix.arch }}
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
+    container: ghcr.io/ashvardanian/fatwheels:sdk-android@sha256:6bc194f0d4fc0d4cb5ec274ad01b8125dce91c290086f8794b039e27c954779b
     defaults:
       run:
         shell: bash

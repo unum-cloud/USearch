@@ -63,27 +63,26 @@ jobs:
           path: ${{ github.workspace }}/csharp/lib/**/*
 
   # A container sees the workspace at its own mount, which `github.workspace` does not name, so paths stay relative.
-  build_csharp_linux:
-    name: Build C Dependencies for C# on Linux
+  build_core:
+    name: Build Portable Core
     needs: hooks
+    uses: ./.github/workflows/build-core.yml
+
+  build_csharp_linux:
+    name: Stage C Dependencies for C# on Linux
+    needs: build_core
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
-    defaults:
-      run:
-        shell: bash
     timeout-minutes: 10
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-      - name: Pull Git Submodules
-        run: git submodule update --init --recursive
-      - name: Build C Library
+      - name: Download the Portable Core
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-x86_64
+          path: core
+      - name: Stage C Library
         run: |
-          apt-get update && apt-get install -y libjemalloc-dev
-          cmake --preset library -B build_artifacts -D USEARCH_WITH_JEMALLOC=1
-          cmake --build build_artifacts
           mkdir -p csharp/lib/runtimes/linux-x64/native
-          cp build_artifacts/libusearch_shared.so csharp/lib/runtimes/linux-x64/native
+          cp core/lib/libusearch_shared.so csharp/lib/runtimes/linux-x64/native
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7
         with:

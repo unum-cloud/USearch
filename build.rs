@@ -114,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let chosen = selected()?;
     let target_os = env::var("CARGO_CFG_TARGET_OS")?;
 
-    // CMake gives every archive the `lib` prefix, Windows included, so it is linked by its verbatim name.
+    // CMake gives every archive the `lib` prefix, Windows included.
     let archive = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
         "msvc" => format!("lib{}.lib", chosen.library),
         _ => format!("lib{}.a", chosen.library),
@@ -131,7 +131,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => build_library(&manifest, chosen, &target_os)?,
     }
-    println!("cargo:rustc-link-lib=static:+verbatim={archive}");
+    // Apple's linker has no `-l:` form, so only MSVC links the archive by its verbatim name, which
+    // keeps the `lib` prefix there too.
+    match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
+        "msvc" => println!("cargo:rustc-link-lib=static:+verbatim={archive}"),
+        _ => println!("cargo:rustc-link-lib=static={}", chosen.library),
+    }
 
     // The archive is C++, so the standard library it was compiled against has to come along; the
     // `numkong` crate emits its own directives for the SIMD kernels.

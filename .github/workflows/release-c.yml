@@ -22,36 +22,33 @@ jobs:
       - name: Check the Release Commit
         run: .github/scripts/check-release.sh "$GITHUB_REF_NAME"
 
-  create_linux_deb_package:
-    name: Create Debian Package for ${{ matrix.arch }} ${{ matrix.target }}
+  build_core:
+    name: Build Portable Core
     needs: hooks
-    runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
-    defaults:
-      run:
-        shell: bash
-    timeout-minutes: 10
-    env:
-      CC: clang
-      CXX: clang++
-      AR: llvm-ar
-      NM: llvm-nm
-      RANLIB: llvm-ranlib
+    uses: ./.github/workflows/build-core.yml
 
+  create_linux_deb_package:
+    name: Create Debian Package for ${{ matrix.arch }} ${{ matrix.machine }}
+    needs: build_core
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
-            target: x86_64-linux-gnu
+            machine: x86_64
           - arch: arm64
-            target: aarch64-linux-gnu
+            machine: aarch64
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
-      - name: Pull Git Submodules
-        run: git submodule update --init --recursive
+      - name: Download the Portable Core
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-${{ matrix.machine }}
+          path: core
 
       - name: Get Version
         id: set_version
@@ -59,18 +56,9 @@ jobs:
           version=$(cat VERSION)
           echo "version=$version" >> $GITHUB_OUTPUT
 
-      - name: Build C/C++
+      - name: Package the Core
         run: |
-          # Configure and build the project
-          cmake --preset library -B build_release \
-            -D CMAKE_C_COMPILER_TARGET=${{ matrix.target }} \
-            -D CMAKE_CXX_COMPILER_TARGET=${{ matrix.target }} \
-            -D CMAKE_SYSTEM_NAME=Linux \
-            -D CMAKE_SYSTEM_PROCESSOR=${{ matrix.arch }}
-
-          cmake --build build_release
-
-          cp build_release/libusearch_shared.so "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}.so"
+          cp core/lib/libusearch_shared.so "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}.so"
 
           mkdir -p "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/DEBIAN"
           touch "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/DEBIAN/control"
@@ -79,7 +67,7 @@ jobs:
           for root in c include cpp; do
             cp -r $root/usearch "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/usr/local/include/"
           done
-          cp build_release/libusearch_shared.so "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/usr/local/lib/"
+          cp core/lib/libusearch_shared.so "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/usr/local/lib/"
           echo -e "Package: usearch\nVersion: ${{ steps.set_version.outputs.version }}\nMaintainer: Ash Vardanian\nArchitecture: ${{ matrix.arch }}\nDescription: Faster & Smaller Single-File Search Engine for Vectors & Texts" > "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}/DEBIAN/control"
           dpkg-deb --build "usearch_linux_${{ matrix.arch }}_${{ steps.set_version.outputs.version }}"
 
@@ -208,7 +196,7 @@ jobs:
     name: Create Library for Android ${{ matrix.abi }}
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:android@sha256:70621cd5f5a483875975ca82f36ec4f59a73e591d78136d698d72d27a42fd2d1
+    container: ghcr.io/ashvardanian/fatwheels:sdk-android@sha256:6bc194f0d4fc0d4cb5ec274ad01b8125dce91c290086f8794b039e27c954779b
     defaults:
       run:
         shell: bash
@@ -259,7 +247,7 @@ jobs:
     name: Create WASM Library for ${{ matrix.archive }}
     needs: hooks
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:wasm@sha256:162450827c228b4c70d21a5d4f3d714253cc4a9b6f844a1408920e2f7bd65a7b
+    container: ghcr.io/ashvardanian/fatwheels:sdk-wasm@sha256:1cc2261b3d63f3a16beb3d569e8ed7e96eaeef5ec0e262aaaf0606d77285d721
     defaults:
       run:
         shell: bash

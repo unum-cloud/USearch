@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "0c784effea3787127e1567be5c163908f4d364a1062e715474497a66202ec2f8",
+    shared_sha256 = "ffb989aa6f512a828fae90806e0c7990cfeb3e1eaa05097c273f59420cf9bdbe",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -18,11 +18,11 @@ settings(
     member_names_refused = ["bits", "current", "state", "data", "flags", "tmp", "scratch", "bitset", "buffer"],
     # Names the word lists above let pass: spellings of the languages and libraries called, qualified as `fu::pool_t`
     # or ending in `*` for a prefix.
-    identifier_words_exempt = ["fu_pool_*", "fu::pool_t", "fu::dummy_pool_t", "seen_k", "borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
+    identifier_words_exempt = ["fu_pool_*", "fu::pool_t", "fu::dummy_pool_t", "seen_k", "usearch_geospatial_relation_seen_k", "borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
     # Name prefixes of third-party APIs the code calls, whose abbreviations are not this project's to spell out.
-    third_party_identifier_prefixes = ["vec_"],
+    third_party_identifier_prefixes = ["vec_", "Py"],
     # The static objects that predate the hardening rules: the GPU driver tables each process loads once.
-    static_objects_kept = ["gpu_runtime_t"],
+    static_objects_kept = ["gpu_runtime_t", "linux_spdk_process_t"],
     width_free_directories = ["include/usearch/utilities", "include/usearch/basic"],
     rustfmt_command = "cargo +stable fmt",
     std_collections_baseline_paths = [],
@@ -1029,7 +1029,7 @@ check("call_value_unwrap", paths = CPP_SOURCES, view = "code", patterns = {"valu
 example(rejects = "call_value_unwrap", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline int probe(text_t text) { return parse(text).value; }\n"))
 example(accepts = "call_value_unwrap", path = "include/usearch/probe.hpp",
-        text = source_file("include/usearch/probe.hpp", "inline int probe(text_t text) { auto [value, status] = parse(text); static_assert(std::is_same_v<int, int> && std::is_integral<int>::value); return value; }\n"))
+        text = source_file("include/usearch/probe.hpp", "inline int probe(text_t text) { auto [value, status] = parse(text); static_assert(std::is_same_v<int, int> && std::is_integral<int>::value, \"The parsed value stays an int, so callers read it as one\"); return value; }\n"))
 
 check("expected_local_binding", paths = CPP_SOURCES, view = "code", unless = ["keyword"], patterns = {
     "expected": r"^\s*([A-Za-z_]+::)?expected<[^()]*>(\s+const)?\s+[A-Za-z_][A-Za-z0-9_]*\s*(=|\{)\s*[A-Za-z_]",
@@ -1638,7 +1638,7 @@ def _hot_entry_asserts(c):
     if not unpinned:
         return []
     return [c.deny(unpinned, "%s adds a hot entry without pinning its size; a struct a thread moves along a hot path is 8, 16\n" % c.path() +
-                             "            or 32 bytes, so write static_assert(sizeof(entry_t) == 16) right below it:")]
+                             "            or 32 bytes, so pin it right below with static_assert(sizeof(entry_t) == 16, \"<why that size>\"):")]
 
 check("hot_entry_asserts", _hot_entry_asserts, paths = ENGINE_HEADERS, unless = ["brace", "assert"], patterns = {
     "entry": r"^\s*(template\s*<[^>]*>\s*)?struct\s+(alignas\([^)]*\)\s+)?[A-Za-z_][A-Za-z0-9_]*(_entry_t|_match_t|_node_t|_flight|_payload)([^A-Za-z0-9_]|$)",
@@ -1656,7 +1656,7 @@ example(accepts = "hot_entry_asserts", path = "include/usearch/dense/probe.hpp",
     u32_t node;
     f32_t distance;
 };
-static_assert(sizeof(probe_entry_t) == 8);
+static_assert(sizeof(probe_entry_t) == 8, "A probe entry packs eight to a cache line, so a walk reads them in one pass");
 """))
 
 DENSE_WORD = r"(^|[^A-Za-z0-9_])(rows?|vectors?|dimensions?|norms?|heads?)([^A-Za-z0-9_]|$)"

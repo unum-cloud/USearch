@@ -13,7 +13,7 @@ jobs:
   test_csharp_ubuntu_gcc:
     name: Test C# on Ubuntu with GCC 16
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     defaults:
       run:
         shell: bash
@@ -27,12 +27,11 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
       - name: Install Dependencies
-        run: apt-get update && apt-get install -y libjemalloc-dev libicu-dev
+        run: apt-get update && apt-get install -y libicu-dev
       # No preset, as the development ones name Clang, so CMake takes the row's compiler from CC and CXX alone.
       - name: Build the Shared C Library
         run: |
-          cmake -B build_relwithdebinfo -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo -D USEARCH_BUILD_LIBRARIES=ON \
-            -D USEARCH_WITH_JEMALLOC=ON
+          cmake -B build_relwithdebinfo -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo -D USEARCH_BUILD_LIBRARIES=ON
           cmake --build build_relwithdebinfo --target usearch_shared
       - name: Set Up .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v6
@@ -50,7 +49,7 @@ jobs:
   test_csharp_ubuntu_clang:
     name: Test C# on Ubuntu with Clang 23
     runs-on: ubuntu-26.04
-    container: ghcr.io/ashvardanian/fatwheels:cpu@sha256:dea62ae1cefc270388aabe2301e55970f5408693df8bf59d3b9d88ed5e527f7e
+    container: ghcr.io/ashvardanian/fatwheels:core-cpu@sha256:93472cd443a241391adf8e56c2c4b29ffd7535931eed38ede2018ccccf0e0295
     defaults:
       run:
         shell: bash
@@ -61,10 +60,10 @@ jobs:
       - name: Pull Git Submodules
         run: git submodule update --init --recursive
       - name: Install Dependencies
-        run: apt-get update && apt-get install -y libjemalloc-dev libicu-dev
+        run: apt-get update && apt-get install -y libicu-dev
       - name: Build the Shared C Library
         run: |
-          cmake --preset relwithdebinfo -D USEARCH_BUILD_LIBRARIES=1 -D USEARCH_WITH_JEMALLOC=1
+          cmake --preset relwithdebinfo -D USEARCH_BUILD_LIBRARIES=1
           cmake --build --preset relwithdebinfo --target usearch_shared
       - name: Set Up .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v6

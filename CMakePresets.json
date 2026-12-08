@@ -35,8 +35,7 @@
       "inherits": "clang",
       "description": "Clang and `lld`, which links the template-heavy targets several times faster than `bfd`.",
       "cacheVariables": {
-        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
-        "CMAKE_SHARED_LINKER_FLAGS": "-fuse-ld=lld"
+        "CMAKE_LINKER_TYPE": "LLD"
       }
     },
     {
@@ -190,10 +189,7 @@
       "displayName": "Host Check - fastest compile cycle, warnings as errors",
       "description": "Does it still compile without a warning, nothing more. `-O0` is the one flag that moves the needle on these instantiation grids: measured per shard, -O3 and -O1 both cost ~9.8s while -O0 costs 3.5s, against a 2.8s front-end floor.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O0 -g0 -DNDEBUG",
-        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O0 -Xcicc -O1 -Xptxas -O0 -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Check",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_BENCH": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -252,8 +248,6 @@
       "description": "The full CPU matrix: C++ suite, benchmarks, the C 99 library and its test.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_BENCH": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON"
@@ -269,9 +263,7 @@
       "displayName": "Host Profile - benchmarks under perf",
       "description": "The profiling tree behind bench/README.md: full optimization, plus the symbols `perf` needs to attribute samples.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O3 -g -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Profile",
         "USEARCH_BUILD_BENCH": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON"
       }
@@ -286,9 +278,7 @@
       "displayName": "Host TSan - concurrency suites under ThreadSanitizer",
       "description": "ThreadSanitizer over RelWithDebInfo, apart from `asan`, as TSan cannot share a process with ASan & LSan. -O1 keeps the instrumented suites tolerable, and the mutex annotations in sanitizers.hpp light up under this preset alone. The siblings inherit it, so ForkUnion leaves out the atomics written in assembly, which TSan cannot see. Built with Clang, whose compiler-rt holds the TSan runtime.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer",
+        "CMAKE_BUILD_TYPE": "Sanitize",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_SANITIZERS": "thread"
       }
@@ -312,10 +302,7 @@
       "displayName": "CUDA RelWithDebInfo - everything, CUDA included",
       "description": "The iteration tree, and the only one covering the `.cu` units - so `.clangd` reads its database. Optimized enough to run, with line tables instead of full DWARF and the fat binary narrowed to the host GPU.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
-        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O2 -lineinfo -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Develop",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_BENCH": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -328,7 +315,7 @@
       "displayName": "CUDA Trace - where the build time goes",
       "description": "Emits a .json next to every object; open them in a flame-graph viewer or aggregate with ClangBuildAnalyzer to see which instantiations dominate.",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG -ftime-trace"
+        "CMAKE_BUILD_TYPE": "Trace"
       }
     },
     {
@@ -338,9 +325,6 @@
       "description": "Same targets as `cuda`, at Release and emitting every architecture rather than the host GPU - what shipping artifacts and cross-machine runs need.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
-        "CMAKE_CUDA_FLAGS": "-Xcompiler=-ffile-prefix-map=${sourceDir}=.",
         "USEARCH_CUDA_ARCH": "all"
       }
     },
@@ -354,8 +338,7 @@
       "description": "One machine: its CPU floor, every kernel-library capability spelled as 1 or 0, and its one GPU code. It names no compiler, so CC, CXX and CUDAHOSTCXX pick them, and links through `lld`.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld",
-        "CMAKE_SHARED_LINKER_FLAGS": "-fuse-ld=lld",
+        "CMAKE_LINKER_TYPE": "LLD",
         "USEARCH_BUILD_TEST": "OFF",
         "USEARCH_BUILD_BENCH": "OFF",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -536,9 +519,7 @@
       "cacheVariables": {
         "CMAKE_C_COMPILER": "/opt/rocm/llvm/bin/clang",
         "CMAKE_CXX_COMPILER": "/opt/rocm/llvm/bin/clang++",
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
-        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -gline-tables-only -DNDEBUG",
+        "CMAKE_BUILD_TYPE": "Develop",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",
         "USEARCH_ROCM_ARCH": "gfx942"
@@ -551,8 +532,6 @@
       "description": "Same targets as `rocm`, at Release and embedding code objects for every AMD class - what shipping artifacts need.",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
-        "CMAKE_CXX_FLAGS": "-ffile-prefix-map=${sourceDir}=.",
         "USEARCH_ROCM_ARCH": "all"
       }
     },
@@ -639,14 +618,20 @@
     {
       "name": "linux_riscv64",
       "inherits": "cross",
-      "displayName": "Linux RISC-V 64 under QEMU through GCC 16",
+      "displayName": "Linux RISC-V 64 under QEMU through GCC",
       "toolchainFile": "${sourceDir}/cmake/toolchain-riscv64-gnu.cmake"
     },
     {
       "name": "linux_ppc64le",
       "inherits": "cross",
-      "displayName": "Linux POWER under QEMU through GCC 15",
+      "displayName": "Linux POWER under QEMU through GCC",
       "toolchainFile": "${sourceDir}/cmake/toolchain-ppc64le-gnu.cmake"
+    },
+    {
+      "name": "linux_armv7",
+      "inherits": "cross",
+      "displayName": "Linux ARMv7 under QEMU",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-armv7-gnu.cmake"
     },
     {
       "name": "android_arm64",
@@ -676,8 +661,7 @@
       ],
       "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-emscripten.cmake",
       "cacheVariables": {
-        "USEARCH_MARCH": "v128",
-        "CMAKE_CROSSCOMPILING_EMULATOR": "node"
+        "USEARCH_MARCH": "v128"
       }
     },
     {
@@ -688,8 +672,7 @@
       ],
       "toolchainFile": "${sourceDir}/cmake/toolchain-wasm64-emscripten.cmake",
       "cacheVariables": {
-        "USEARCH_MARCH": "v128relaxed",
-        "CMAKE_CROSSCOMPILING_EMULATOR": "node"
+        "USEARCH_MARCH": "v128relaxed"
       }
     },
     {
@@ -701,6 +684,18 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-wasi.cmake",
       "cacheVariables": {
         "USEARCH_MARCH": "v128"
+      }
+    },
+    {
+      "name": "wasm32_wasi_threads",
+      "inherits": [
+        "base",
+        "wasm"
+      ],
+      "displayName": "WebAssembly 32-bit under WASI with threads",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32-wasi-threads.cmake",
+      "cacheVariables": {
+        "USEARCH_MARCH": "v128relaxed"
       }
     },
     {
@@ -898,6 +893,17 @@
       "jobs": 0
     },
     {
+      "name": "linux_armv7",
+      "configurePreset": "linux_armv7",
+      "jobs": 0,
+      "targets": [
+        "usearch_shared",
+        "usearch_static",
+        "usearch_test_c",
+        "usearch_test_cpp"
+      ]
+    },
+    {
       "name": "android_arm64",
       "configurePreset": "android_arm64",
       "jobs": 0
@@ -928,6 +934,15 @@
     {
       "name": "wasm32_wasi",
       "configurePreset": "wasm32_wasi",
+      "jobs": 0,
+      "targets": [
+        "usearch_static",
+        "usearch_test_c"
+      ]
+    },
+    {
+      "name": "wasm32_wasi_threads",
+      "configurePreset": "wasm32_wasi_threads",
       "jobs": 0,
       "targets": [
         "usearch_static",
@@ -1021,6 +1036,16 @@
       "configurePreset": "linux_ppc64le"
     },
     {
+      "name": "linux_armv7",
+      "inherits": "base",
+      "configurePreset": "linux_armv7",
+      "filter": {
+        "include": {
+          "name": "^usearch_test_(c|cpp)$"
+        }
+      }
+    },
+    {
       "name": "wasm32_emscripten",
       "inherits": "base",
       "configurePreset": "wasm32_emscripten",
@@ -1044,6 +1069,16 @@
       "name": "wasm32_wasi",
       "inherits": "base",
       "configurePreset": "wasm32_wasi",
+      "filter": {
+        "include": {
+          "name": "^usearch_test_c$"
+        }
+      }
+    },
+    {
+      "name": "wasm32_wasi_threads",
+      "inherits": "base",
+      "configurePreset": "wasm32_wasi_threads",
       "filter": {
         "include": {
           "name": "^usearch_test_c$"
@@ -1180,6 +1215,23 @@
         {
           "type": "test",
           "name": "wasm32_wasi"
+        }
+      ]
+    },
+    {
+      "name": "wasm32_wasi_threads",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "wasm32_wasi_threads"
+        },
+        {
+          "type": "build",
+          "name": "wasm32_wasi_threads"
+        },
+        {
+          "type": "test",
+          "name": "wasm32_wasi_threads"
         }
       ]
     }

@@ -31,6 +31,11 @@ jobs:
     needs: hooks
     uses: ./.github/workflows/test-c.yml
 
+  test_portable:
+    name: Test Portable Core
+    needs: hooks
+    uses: ./.github/workflows/test-portable.yml
+
   test_cpp:
     name: Test C++
     needs: hooks

@@ -280,7 +280,7 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
         # CUDA is no enabled language here, so a build type's CUDA flags reach this pass only by name.
         if (CMAKE_BUILD_TYPE STREQUAL "Check")
             separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_CHECK}")
-        elseif (CMAKE_BUILD_TYPE STREQUAL "Develop")
+        elseif (CMAKE_BUILD_TYPE STREQUAL "Develop" OR CMAKE_BUILD_TYPE STREQUAL "Trace")
             separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_DEVELOP}")
         elseif (CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" AND DEFINED CMAKE_CUDA_FLAGS_RELWITHDEBINFO)
             separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_RELWITHDEBINFO}")

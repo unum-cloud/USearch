@@ -16,8 +16,13 @@ env:
   PYTHONFAULTHANDLER: 1
 
 jobs:
+  build_core:
+    name: Build Portable Core
+    uses: ./.github/workflows/build-core.yml
+
   build_wheels:
     name: Build Python Wheels for ${{ matrix.os }} cp${{ matrix.python-version }}
+    needs: build_core
     runs-on: ${{ matrix.os }}
     timeout-minutes: 270
     strategy:
@@ -41,6 +46,12 @@ jobs:
           retry_wait_seconds: 10
           timeout_minutes: 180
           command: python -m pip install 'cibuildwheel==4.3.5'
+      - name: Download the Portable Core
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: core-linux-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}
+          path: core
       - name: Build Wheels
         uses: nick-fields/retry@v4
         with:
@@ -51,6 +62,7 @@ jobs:
         env:
           CIBW_BUILD: cp${{ matrix.python-version }}-*
           CIBW_ARCHS_LINUX: native
+          CIBW_ENVIRONMENT_LINUX: SKBUILD_CMAKE_DEFINE=USEARCH_LIBRARY_DIR=/project/core/lib
       - name: Upload Wheels
         uses: actions/upload-artifact@v7
         with:
