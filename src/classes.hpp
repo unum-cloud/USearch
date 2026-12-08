@@ -176,7 +176,8 @@ enum class gpu_class_t : util::u32_t {
 };
 
 static_assert(usearch_cpu_class_serial_k == 1 && usearch_cpu_class_monoversioned_k == 2 &&
-              usearch_cpu_class_ibm_power10_k == 18);
+                  usearch_cpu_class_ibm_power10_k == 18,
+              "Bindings pass CPU classes as plain integers, so the C enum's values never move");
 
 /** Every CPU class the C enum names, in value order: the one table ceilings are checked against and
  *  names are read back from, so a value naming no class this build has is never one. */
@@ -381,7 +382,8 @@ consteval std::size_t compiled_rungs(cpu_ladder<classes_...>) noexcept {
 #if USEARCH_TARGET_MONOVERSIONED
 using cpu_ladder_t = cpu_ladder<cpu_class_t::monoversioned_k>;
 inline constexpr cpu_class_t cpu_ladder_floor_k = cpu_class_t::monoversioned_k;
-static_assert(compiled_rungs(cpu_ladder_t {}) <= 1);
+static_assert(compiled_rungs(cpu_ladder_t {}) <= 1,
+              "A monoversioned build compiles exactly one class, so its ladder holds at most one rung");
 #else
 using cpu_ladder_t =
     cpu_ladder<cpu_class_t::intel_diamond_k, cpu_class_t::intel_granite_k, cpu_class_t::intel_sapphire_k,
@@ -854,7 +856,8 @@ consteval std::size_t compiled_rungs(gpu_ladder<classes_...>) noexcept {
 
 #if USEARCH_TARGET_MONOVERSIONED
 static_assert(compiled_rungs(nvidia_ladder_t {}) <= 1 && compiled_rungs(amd_ladder_t {}) <= 1 &&
-              compiled_rungs(apple_ladder_t {}) <= 1);
+                  compiled_rungs(apple_ladder_t {}) <= 1,
+              "A monoversioned build compiles exactly one class, so each GPU ladder holds at most one rung");
 #endif
 
 #pragma endregion GPU Classes

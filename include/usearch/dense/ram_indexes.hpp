@@ -170,7 +170,8 @@ struct ram_indexes {
     /* Predicate payloads */
     using walk_payload_t = typename index_t::walk_payload_t;
     using scan_payload_t = dense::scan_payload_t;
-    static_assert(an_index_family<index_t> && an_index_claim<shard_capacity_claim_t>);
+    static_assert(an_index_family<index_t> && an_index_claim<shard_capacity_claim_t>,
+                  "The sharded engine reaches its shards and their capacity claims only through these concepts");
 
     /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = index_t::vector_dtype_k;

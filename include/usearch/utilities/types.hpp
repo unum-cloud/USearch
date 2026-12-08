@@ -142,7 +142,8 @@ struct uuid128_t {
         return std::memcmp(bytes, other.bytes, sizeof(bytes)) == 0;
     }
 };
-static_assert(std::is_trivially_copyable_v<uuid128_t> && sizeof(uuid128_t) == 16);
+static_assert(std::is_trivially_copyable_v<uuid128_t> && sizeof(uuid128_t) == 16,
+              "Keys cross the C interface and index files as sixteen raw bytes");
 
 /** The @c uuid128_t every binding renders the integer @p identity as: big-endian in the trailing
  *  eight bytes. */
@@ -235,7 +236,7 @@ inline constexpr global_allocator_t global_allocator {};
 /** The padding that keeps two threads' words off one line; see @c USEARCH_DEFAULT_ALIGNMENT. */
 inline constexpr std::size_t default_alignment_k = USEARCH_DEFAULT_ALIGNMENT;
 static_assert(default_alignment_k >= 8 && (default_alignment_k & (default_alignment_k - 1)) == 0,
-              "USEARCH_DEFAULT_ALIGNMENT must be a power of two, no narrower than a pointer pair");
+              "Aligned allocations and alignas take this width, which must be a power of two covering a 64-bit word");
 
 /** The user-space virtual address width of x86-64 and Arm64 under four-level paging, which bounds
  *  how many records any one collection can ever place. */
@@ -2031,7 +2032,8 @@ struct highest_kit<caps_, floor_, head_, tail_...> {
  */
 template <typename word_type_>
 constexpr word_type_ multiply_high(word_type_ first, word_type_ second) noexcept {
-    static_assert(std::is_integral_v<word_type_> && std::is_unsigned_v<word_type_>);
+    static_assert(std::is_integral_v<word_type_> && std::is_unsigned_v<word_type_>,
+                  "The limb split relies on unsigned wrap-around");
     constexpr unsigned half_bits_k = sizeof(word_type_) * 4u;
     constexpr word_type_ half_mask_k = (word_type_(1) << half_bits_k) - word_type_(1);
     word_type_ const first_low = first & half_mask_k, first_high = first >> half_bits_k;

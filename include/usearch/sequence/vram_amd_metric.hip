@@ -271,7 +271,8 @@ struct utf8_cdna3_containment_kit_t {
 
     /** A rung is its lanes per sequence. */
     static constexpr u32_t canonical_lanes_per_entry(u32_t lanes) noexcept { return lanes; }
-    static_assert(canonical_rungs_k[std::size(canonical_rungs_k) - 1] <= warp_t::width_k);
+    static_assert(canonical_rungs_k[std::size(canonical_rungs_k) - 1] <= warp_t::width_k,
+                  "A rung's lanes vote within one wavefront, so the widest rung must fit it");
 
     /** The widest rung whose lanes each take two aligned words of a @p longest -byte sequence, or
      *  past every rung for one longer than a window table places its windows in. */
@@ -343,7 +344,8 @@ struct utf8_cdna3_containment_kit_t {
                                                         byte_t* sketch, u32_t sketch_bytes, byte_t* scratch) noexcept {
         // Copied by constant index, as device code takes no address of a host constant.
         sz_size_t const widths[] = {containment_window_widths_k[0], containment_window_widths_k[1]};
-        static_assert(std::size(widths) == std::size(containment_window_widths_k));
+        static_assert(std::size(widths) == std::size(containment_window_widths_k),
+                      "The copied widths must cover every window the score counts");
         if (warp_t::width_k <= 32 || lane < 32)
             sz_ngrams_sketch_simt(reinterpret_cast<sz_cptr_t>(sequence.start), sequence.bytes, widths,
                                   std::size(widths), reinterpret_cast<sz_u32_t*>(scratch), sketch_bytes,
@@ -380,7 +382,8 @@ struct utf8_cdna5_containment_kit_t {
 
     /** A rung is its lanes per sequence. */
     static constexpr u32_t canonical_lanes_per_entry(u32_t lanes) noexcept { return lanes; }
-    static_assert(canonical_rungs_k[std::size(canonical_rungs_k) - 1] <= warp_t::width_k);
+    static_assert(canonical_rungs_k[std::size(canonical_rungs_k) - 1] <= warp_t::width_k,
+                  "A rung's lanes vote within one wavefront, so the widest rung must fit it");
 
     /** The widest rung whose lanes each take two aligned words of a @p longest -byte sequence, or
      *  past every rung for one longer than a window table places its windows in. */
@@ -452,7 +455,8 @@ struct utf8_cdna5_containment_kit_t {
                                                         byte_t* sketch, u32_t sketch_bytes, byte_t* scratch) noexcept {
         // Copied by constant index, as device code takes no address of a host constant.
         sz_size_t const widths[] = {containment_window_widths_k[0], containment_window_widths_k[1]};
-        static_assert(std::size(widths) == std::size(containment_window_widths_k));
+        static_assert(std::size(widths) == std::size(containment_window_widths_k),
+                      "The copied widths must cover every window the score counts");
         if (warp_t::width_k <= 32 || lane < 32)
             sz_ngrams_sketch_simt(reinterpret_cast<sz_cptr_t>(sequence.start), sequence.bytes, widths,
                                   std::size(widths), reinterpret_cast<sz_u32_t*>(scratch), sketch_bytes,

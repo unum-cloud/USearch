@@ -393,11 +393,9 @@ pub struct usearch_executor_for_nvme_t {
     pub executor: *mut usearch_executor_t,
     pub outcome: *mut usearch_outcome_t,
     pub nvme: usearch_nvme_options_t,
-    pub ram: usearch_ram_options_t,
-    pub cpu_class_ceiling: usearch_cpu_class_t,
-    pub threads: usize,
     pub nvme_class: usearch_nvme_class_t,
-    pub scratch_limit: usize,
+    pub ram_executor: usearch_executor_t,
+    pub vram_executor: usearch_executor_t,
 }
 
 pub type usearch_mood_t = c_int;
@@ -418,10 +416,10 @@ unsafe extern "C" {
     pub fn usearch_executor_for_vram(arguments: *mut usearch_executor_for_vram_t);
     pub fn usearch_executor_for_nvme(arguments: *mut usearch_executor_for_nvme_t);
     pub fn usearch_executor_drain(arguments: *mut usearch_executor_drain_t);
-    pub fn usearch_executor_free(executor: usearch_executor_t) -> usearch_status_t;
+    pub fn usearch_executor_free(executor: usearch_executor_t);
 
     pub fn usearch_arena_init(arguments: *mut usearch_arena_init_t);
-    pub fn usearch_arena_free(arena: usearch_arena_t) -> usearch_status_t;
+    pub fn usearch_arena_free(arena: usearch_arena_t);
     pub fn usearch_arena_describe(arguments: *mut usearch_arena_describe_t);
 
     pub fn usearch_status_name(status: usearch_status_t) -> *const c_char;
@@ -563,7 +561,7 @@ pub enum Status {
 
 impl Status {
     /// Lifts the C status word, reading a value this binding has no name for as `Internal`.
-    fn from_raw(value: usearch_status_t) -> core::result::Result<(), Self> {
+    pub(crate) fn from_raw(value: usearch_status_t) -> core::result::Result<(), Self> {
         let status = match value {
             usearch_status_success_k => return Ok(()),
             usearch_status_deferred_k => Status::Deferred,
@@ -1537,12 +1535,13 @@ impl ArrowExport<'_> {
     }
 
     /// Hands the column over past the arena's lifetime, for a consumer that takes the structures by
-    /// value. The arena counts the export until the array is released: its calls answer
-    /// [`Status::Contended`] meanwhile, and dropping it leaves the memory to the export.
+    /// value. The arena counts the export until the array is released, and its calls answer
+    /// [`Status::Contended`] meanwhile.
     ///
     /// # Safety
     ///
-    /// Its buffers must be host memory, which the bare [`ArrowArray`] cannot say otherwise.
+    /// Its buffers must be host memory, which the bare [`ArrowArray`] cannot say otherwise, and the
+    /// array must be released before the arena drops, as the arena's free does not wait for it.
     pub unsafe fn into_parts(self) -> (ArrowSchema, ArrowArray) {
         (self.schema, self.array.array)
     }
@@ -2097,29 +2096,45 @@ impl FromStr for Traversal {
 ///
 /// One call holds an executor at a time, and a second call finding it held fails with
 /// [`Status::Contended`], as nothing queues, so threads wanting to overlap take one apiece; it is
-/// `Send` but not `Sync`. A deferred call on a caller-exclusive pool runs on the pool's thread 0,
-/// so polling alone finishes it, while a single thread or a VRAM executor runs it at submission.
+/// `Send` but not `Sync`. A deferred call on a RAM executor is handed to its pool, whose first
+/// worker runs the sequential steps and forks and joins each parallel step, so polling alone
+/// finishes it; a call without an executor, or any call in a build without OS threads, runs inline,
+/// and a VRAM verb returns final unless its documentation says its stream finishes it.
 /// [`Arena::new_in`] places an arena where it computes, and the arena refers to it, so the executor
 /// outlives every arena it made. Dropping an executor drains it, then frees it.
+///
+/// `'named` refers to the executors an NVMe executor names, which therefore outlive it:
+///
+/// ```compile_fail,E0505
+/// use usearch::*;
+/// # fn main() -> Result<()> {
+/// let threads = Executor::for_ram(&[], None, 1, 0)?;
+/// let drives = Executor::for_nvme(&[] as &[&str], None, Some(&threads), None)?;
+/// drop(threads);
+/// drop(drives);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
-pub struct Executor {
+pub struct Executor<'named> {
     pub(crate) handle: usearch_executor_t,
+    named: PhantomData<&'named ()>,
 }
 
 // Safety: nothing in an executor is tied to the thread that created it, so it may move to another;
 // staying out of `Sync` keeps submissions to it on one thread at a time.
-unsafe impl Send for Executor {}
+unsafe impl Send for Executor<'_> {}
 
-impl Default for Executor {
+impl Default for Executor<'_> {
     fn default() -> Self {
         Executor::adopt(ptr::null_mut())
     }
 }
 
-impl Executor {
+impl<'named> Executor<'named> {
     /// Owns the handle a constructor filled, which is null for the executor that owns nothing.
     fn adopt(handle: usearch_executor_t) -> Self {
-        Executor { handle }
+        Executor { handle, named: PhantomData }
     }
 
     /// Spawns host workers for RAM-resident indexes, interleaved across the compute domains local
@@ -2155,27 +2170,21 @@ impl Executor {
         check(outcome).map(|()| executor)
     }
 
-    /// Spawns host workers for NVMe-resident indexes, one submission ring apiece, across the
-    /// compute domains local to the devices `paths` names.
-    ///
-    /// Zero `threads` derives from those devices' queue capabilities.
-    ///
-    /// A `cpu_class_ceiling` caps the class the threads' waiters and atomics dispatch as,
-    /// narrowing to what the machine runs.
+    /// Opens an executor for NVMe-resident indexes over the devices `paths` names.
     ///
     /// Every ring submits through `nvme_class`, opened exactly or refused, while `None` tries
     /// io_uring, then AIO, then blocking reads.
     ///
-    /// The threads and their scratch sit on the first of `memory_domains`, empty taking the
-    /// devices' domain, and a call carving more than `scratch_limit` bytes of one thread's scratch
-    /// reports [`Status::OutOfMemory`]; zero takes 1 GiB.
+    /// The threads of `ram` issue its I/O, one submission ring apiece, and run its calls' host
+    /// steps, while `None` runs every call inline on the submitting thread and refuses SPDK
+    /// transport identifiers with [`Status::InvalidArgument`]. This executor holds `vram` for its
+    /// lifetime, though no call claims it yet. Both stay the caller's and may serve other calls
+    /// meanwhile, and a call finding `ram` held fails with [`Status::Contended`].
     pub fn for_nvme(
         paths: &[impl AsRef<Path>],
-        cpu_class_ceiling: Option<CPUClass>,
-        threads: usize,
         nvme_class: Option<NVMeClass>,
-        memory_domains: &[i32],
-        scratch_limit: usize,
+        ram: Option<&'named Executor<'_>>,
+        vram: Option<&'named Executor<'_>>,
     ) -> Result<Self> {
         let views = path_views(paths)?;
         let mut handle = ptr::null_mut();
@@ -2185,11 +2194,9 @@ impl Executor {
                 executor: &mut handle,
                 outcome: &mut outcome,
                 nvme: nvme_options(&views),
-                ram: ram_options(memory_domains),
-                cpu_class_ceiling: cpu_class_ceiling.map_or(0, |class| class as _),
-                threads,
                 nvme_class: nvme_class.map_or(0, |nvme_class| nvme_class as usearch_nvme_class_t),
-                scratch_limit,
+                ram_executor: ram.map_or(ptr::null_mut(), |ram| ram.handle),
+                vram_executor: vram.map_or(ptr::null_mut(), |vram| vram.handle),
             })
         };
         let executor = Executor::adopt(handle);
@@ -2260,10 +2267,10 @@ impl Executor {
     }
 }
 
-impl Drop for Executor {
+impl Drop for Executor<'_> {
     fn drop(&mut self) {
-        // Arenas borrow the executor, so none lives here and the free cannot be refused.
-        let _status = unsafe { usearch_executor_free(self.handle) };
+        // Every arena and NVMe executor naming it holds its lifetime, so each is dropped first.
+        unsafe { usearch_executor_free(self.handle) };
     }
 }
 
@@ -2320,7 +2327,7 @@ impl Arena<'static> {
 impl<'executor> Arena<'executor> {
     /// Makes an arena where `executor` computes, serving the calls of its residency, or only those
     /// on `executor` itself for a GPU arena.
-    pub fn new_in(executor: &'executor Executor) -> Result<Self> {
+    pub fn new_in(executor: &'executor Executor<'_>) -> Result<Self> {
         Arena::made_by(executor.handle)
     }
 
@@ -2372,10 +2379,9 @@ impl<'executor> Arena<'executor> {
 
 impl Drop for Arena<'_> {
     fn drop(&mut self) {
-        // Borrows end every view first, so only an Arrow export moved out through
-        // `ArrowExport::into_parts` and still unreleased refuses the free, which leaves the memory
-        // to that export.
-        let _status = unsafe { usearch_arena_free(self.handle) };
+        // Every view and export holds the arena's lifetime, so each ends first; an export moved
+        // out through `ArrowExport::into_parts` is released before the arena drops.
+        unsafe { usearch_arena_free(self.handle) };
     }
 }
 
@@ -2485,7 +2491,7 @@ pub(crate) unsafe fn arena_slice<'arena, Value>(data: *const Value, length: usiz
 #[derive(Debug)]
 pub struct On<'index, Index, Completion = Blocking> {
     pub(crate) index: &'index Index,
-    pub(crate) executor: &'index Executor,
+    pub(crate) executor: &'index Executor<'index>,
     pub(crate) completion: PhantomData<Completion>,
 }
 
@@ -2916,7 +2922,7 @@ mod tests {
     /// An NVMe executor opens the engine it names, and blocking reads open everywhere.
     #[test]
     fn nvme_executors_open_the_named_engine() {
-        Executor::for_nvme(&[] as &[&Path], None, 1, Some(NVMeClass::Posix), &[], 0).unwrap();
+        Executor::for_nvme(&[] as &[&Path], Some(NVMeClass::Posix), None, None).unwrap();
     }
 
     /// Host reads refuse memory the host may not read, and pass shared or managed device memory.

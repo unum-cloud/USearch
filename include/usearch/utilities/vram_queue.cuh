@@ -150,7 +150,8 @@ struct vram_scored_node<u32_t> {
     __device__ __forceinline__ bool operator==(vram_scored_node other) const noexcept { return bits_ == other.bits_; }
 };
 static_assert(sizeof(vram_scored_node<u32_t>) == gpu_scored_node_bytes<u32_t>, "Entries shuffle as one 64-bit word");
-static_assert(std::is_trivially_copyable_v<vram_scored_node<u32_t>>);
+static_assert(std::is_trivially_copyable_v<vram_scored_node<u32_t>>,
+              "Lane shuffles move entries as raw words, which only a trivially-copyable entry allows");
 
 /**
  *  @brief One traversal candidate with a 64-bit ID, in two words ordered by distance, then ID:
@@ -199,7 +200,8 @@ struct vram_scored_node<u64_t> {
     }
 };
 static_assert(sizeof(vram_scored_node<u64_t>) == gpu_scored_node_bytes<u64_t>, "Entries shuffle as two words");
-static_assert(std::is_trivially_copyable_v<vram_scored_node<u64_t>>);
+static_assert(std::is_trivially_copyable_v<vram_scored_node<u64_t>>,
+              "Lane shuffles move entries as raw words, which only a trivially-copyable entry allows");
 
 /** Lane shuffles have no user-type overloads - an entry shuffles its raw words. */
 template <typename warp_type_, typename node_id_type_>
@@ -1185,7 +1187,8 @@ struct vram_arena_shape_t {
     }
 };
 
-static_assert(sizeof(gpu_arena_shape_t) == sizeof(vram_arena_shape_t));
+static_assert(sizeof(gpu_arena_shape_t) == sizeof(vram_arena_shape_t),
+              "The host's arena shape reaches kernels as raw bytes, so its device twin must match it");
 
 /** The device twin of the host's arena shape, field by field. */
 constexpr vram_arena_shape_t vram_view(gpu_arena_shape_t shape) noexcept {

@@ -150,16 +150,22 @@ So a caller that reads success may resubmit on the same executor or free a handl
 
 A call submitted while another holds the executor finishes at once with `usearch_status_contended_k`, and nothing queues, so submitting never allocates.
 Every `*_free` waits until each executor call naming its handle has ended, so a handle may be dropped at any moment, though never from a callback of a call naming it.
+Frees return nothing and cannot fail, so free children before their parents: cursors, streams and plans before their index, and arenas before their executor.
+`usearch_dense_close` and its sequence, shapes and geospatial twins return nothing: they wait out the calls running on the index, then release everything it holds at once, leaving a small shell that answers every later call on the index, and on its cursors, plans and streams, with `usearch_status_uninitialized_k`.
+While a plan opened on the index is open, the release waits for that plan's finish, which frees it.
+Never close or free an index from a callback of a call naming it, as either would wait on that call.
+Close exists for languages that share references, where the last owner is unknown; C, C++ and Rust may call the free alone, which closes first when no close ran.
 The handles a reshard's lists name are the exception: each must outlive the call and, with a plan, the plan's finish.
 Waits, drains and frees only wait: none of them runs another thread's call.
 
-## Inclusive and Exclusive Executors
+## Where Calls Run
 
-A caller-inclusive pool, a single thread or a WebAssembly build needs its caller to make progress, so a deferred call on it runs at submission and is final when the verb returns.
-A caller-exclusive pool, which `usearch_executor_for_ram` and `usearch_executor_for_nvme` spawn whenever they spawn more than one OS thread, delegates a deferred call to its own thread 0.
-That thread runs the call in the caller's place and forks the other threads as the caller would, so the call finishes while the caller does something else, one call per executor at a time.
-Progress handlers and predicates of a delegated call therefore run on the pool's threads.
-VRAM executors run every verb at submission, since each verb reads its device results back on the host before it ends.
+The submitting thread is the thread that calls the C verb.
+A call that runs inline runs its sequential host steps on the submitting thread, joins its parallel host steps, waits for any device work, and returns with the call final.
+A deferred call on a RAM or NVMe executor is handed to the pool: the submitting thread copies the arguments, and the pool's first worker runs the sequential steps, forks and joins each parallel step across the pool, and finishes the call, one call per executor at a time.
+Progress handlers and predicates of a call handed to the pool therefore run on the pool's threads.
+A call without an executor, or any call in a build without OS threads, runs inline.
+On a VRAM executor the submitting thread runs the sequential host steps and submits the device work; a verb whose documentation says its stream finishes it returns before the device finishes, and its completion callback publishes the final outcome, while every other VRAM verb waits for its device and returns with the call final.
 Together these let one manager thread in `int main()` overlap a RAM, an NVMe and a VRAM executor: it submits a deferred call to each and polls their outcomes.
 
 ## Executors
@@ -178,7 +184,7 @@ usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor,
                                                         .threads = 0});      // zero takes 7/8 of those cores
 ```
 
-Threads interleave across the named domains, so a half-size executor takes half of every socket rather than all of one, and the default stops at 7/8 because full occupancy starves ordered publication.
+Threads interleave across the named domains, so a half-size executor takes half of every socket rather than all of one, and the default stops at 7/8 of the cores it spawns on, those near the one domain it names or the whole machine, because full occupancy starves ordered publication.
 `usearch_executor_for_vram` opens one non-blocking stream per device and destroys it with the executor, or adopts the caller's `streams`, a CUDA or HIP stream becoming the executor's and a Metal queue retained, and `usearch_executor_for_nvme` spawns one thread per submission ring.
 An executor's kind must match the residency of every handle it drives, and a mismatch reports `usearch_status_device_k`.
 
@@ -188,7 +194,7 @@ A second call on a held executor finishes `usearch_status_contended_k`, so calle
 `usearch_executor_drain` waits until no call holds the executor, then sets its threads' mood until the next call: `usearch_mood_parked_k`, the default, lets idle threads sleep in the kernel, `usearch_mood_spinning_k` keeps them hot.
 The drain holds the executor as a call would until it returns, so a call submitted meanwhile finishes `usearch_status_contended_k`.
 A blocking verb called from inside a progress handler or predicate of a call on the same executor reports `usearch_status_contended_k`, and so does a drain on the thread running that call's body; a drain from any other of its threads would wait on itself.
-`usearch_executor_free` waits out the call holding the executor before it releases the threads, and answers `usearch_status_contended_k`, freeing nothing, while an arena made with it lives.
+`usearch_executor_free` waits out the call holding the executor before it releases the threads.
 A VRAM executor shares its streams with other libraries: `usearch_executor_stream` names the native stream at a position, `usearch_executor_accepts` checks that a consumer's stream sits on the same device, and `usearch_executor_follow` queues a wait for a foreign event or stream, so the next call reads a producer's memory once it is written, without the host waiting.
 
 ## Arenas
@@ -967,7 +973,7 @@ The stand-in scans every entry exactly, keeps the doubles inserted, refuses ever
 - __Deferred calls report through the same outcome.__
   `usearch_outcome_status` polls and `usearch_outcome_wait` blocks, both with the acquire ordering the final store pairs with.
 - __No life of its own.__
-  Threads live only in executors, and a deferred call only on its executor's thread 0; every `*_free` waits for the calls naming its handle first.
+  Threads live only in executors, and a deferred call is handed only to its executor's pool; every `*_free` waits for the calls naming its handle first.
 - __Arenas belong to the caller and are reused, never shared.__
   Every output whose length scales with the call lands in an arena the caller passes; each call rewinds it, so the previous call's views go stale the moment the next one starts.
 - __Nothing costs anything until it is used.__

@@ -729,7 +729,6 @@ struct [[nodiscard]] nvme_reshard_plan {
         ram_cursor<ram_index_t, synchronization_t::immutable_k, arena_allocator<byte_t, forkunion_allocator_t>>;
 
     inline static constexpr node_id_t sentinel_k = node_id_unknown_k;
-    static_assert(sizeof(vector_norms_t) == 2 * sizeof(dot_result_t), "A norms row is a sum and a square");
 
     /** One part of a source, flattened across the sources: where its rows arrive and which of its
      *  edges survive. */

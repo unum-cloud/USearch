@@ -20,6 +20,7 @@
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the batch's contexts & snapshot
 #include "usearch/utilities/ram_device.hpp"  // `forkunion_allocator` - where the snapshot & the frame live
+#include "usearch/utilities/ram_shards.hpp"  // `epoch_watch_t` - the epoch a submitted read started under
 
 namespace unum::usearch::utilities {
 
@@ -29,6 +30,15 @@ template <typename shards_type_, typename executor_type_>
 std::size_t stream_of(shards_type_ const& shards, executor_type_ const& executor, std::size_t shard) noexcept {
     return stream_on(executor, static_cast<std::size_t>(shards[shard].index->device_specs().ordinal));
 }
+
+/** A batched read submitted to its device and not waited on: the stream that runs its work last,
+ *  the executor's claim the read keeps until that stream finished, and the epoch it read under. */
+template <typename executor_type_>
+struct submitted_search {
+    typename executor_type_::stream_t* lead = nullptr;
+    typename executor_type_::claim_t claim;
+    epoch_watch_t watch;
+};
 
 /**
  *  @brief One batched read over every shard of a device tower: the executor's claim, a context per
@@ -156,8 +166,8 @@ struct vram_shard_fanout {
      *
      *  @p usage is the arguments of a shard's @c traversal_memory_usage. The sizing repeats for a
      *  shard generation opened meanwhile. A call that never ranks through @ref search_every_shard
-     *  passes zero @p wanted. The outputs an await's submissions carve beside that scratch are
-     *  sized by each @ref await_every_shard.
+     *  passes zero @p wanted. The outputs a fan-out's submissions carve beside that scratch are
+     *  sized by each @ref submit_every_shard.
      *
      *  @par Statuses:
      *  - @c contended_k Another call holds the executor.
@@ -188,15 +198,23 @@ struct vram_shard_fanout {
         }
     }
 
+    /** What @ref submit_every_shard submitted, which @ref await_submitted waits out: the shards it
+     *  submitted to, the refuser included, the first refusal among them and the merge, and whether
+     *  the first shard's stream follows every other, so one wait on it covers them all. */
+    struct submitted_shards_t {
+        std::size_t shards = 0;
+        status_t submitted;
+        status_t followed;
+    };
+
     /**
-     *  @brief Rewinds every stream's run, queues @p submit under the snapshot on every shard, then
-     *      @p merge on the first shard's stream behind every other shard's, and sleeps once until
-     *      the awaited work finishes, never polling.
+     *  @brief Rewinds every stream's run, submits @p submit under the snapshot on every shard,
+     *      then @p merge on the first shard's stream behind every other shard's, returning before
+     *      any of it finishes.
      *
      *  @p submit is called as <tt>submit(shard, traversal, visible) → status_t</tt>, and @p merge, only
      *  once every shard queued, as <tt>merge(traversal) → status_t</tt> with the first shard's context,
-     *  its device current. The telemetry sums over every shard; the caller reads its own outputs,
-     *  the merged count included, once this returns.
+     *  its device current. Neither is called again, so both may capture locals of the caller.
      *
      *  Each shard's submission carves up to @p outputs_bytes from its stream's run, beside the
      *  scratch @ref begin sized, so a run grows at most once per call and a warm call grows none;
@@ -207,42 +225,58 @@ struct vram_shard_fanout {
      *  - each shard's context records its event behind its submission, a release of everything its
      *    stream wrote, the counters it copies to the host included;
      *  - the first shard's stream waits on every other shard's event, the refuser's included, an
-     *    acquire on the device, so @p merge reads every shard's writes;
-     *  - the first shard's context records its blocking-sync event behind @p merge, and the host
-     *    sleeps on it, an acquire on the host, before reading any output or counter;
-     *  - the staging is a DMA target until that wait returns, so nothing returns before it, and a
-     *    staging carve is reused only by a later window or call, both queued after this wait.
+     *    acquire on the device, so @p merge reads every shard's writes.
      *
-     *  When the first stream cannot wait on another's event, the host sleeps on every queued
-     *  shard's event in turn instead, and @p merge never runs.
+     *  When the first stream cannot wait on another's event, @p merge never runs, and
+     *  @ref await_submitted sleeps on every submitted shard's event in turn.
      */
     template <typename submit_type_, typename merge_type_>
-    expected<search_result_t> await_every_shard(std::size_t outputs_bytes, submit_type_&& submit,
-                                                merge_type_&& merge) noexcept {
+    submitted_shards_t submit_every_shard(std::size_t outputs_bytes, submit_type_&& submit,
+                                          merge_type_&& merge) noexcept {
         if (status_t const sized = reserve_paired_(shards_, executor_, walk_bytes_per_shard_ + outputs_bytes, 0,
                                                    stream_at_);
             failed(sized))
-            return {{}, sized};
+            return {0, sized, sized};
         auto [queued, queued_status] = queue_every_shard_(submit);
-        traversal_context_t& first = *traversals_[0];
         status_t followed = status_code_t::success_k;
         for (std::size_t shard = 1; shard != queued && succeeded(followed); ++shard)
             followed = stream_of_(0).follow(stream_of_(shard));
         if (succeeded(followed)) followed = enter(shards_, 0);
-        if (succeeded(followed) && succeeded(queued_status)) queued_status = merge(first);
+        if (succeeded(followed) && succeeded(queued_status)) queued_status = merge(*traversals_[0]);
+        return {queued, queued_status, followed};
+    }
 
+    /**
+     *  @brief Sleeps once until everything @p submission submitted finishes, never polling, and
+     *      sums the telemetry over every shard; the caller reads its own outputs, the merged count
+     *      included, once this returns.
+     *
+     *  The first shard's context records its blocking-sync event behind the merge, and the host
+     *  sleeps on it, an acquire on the host, before reading any output or counter. The staging is
+     *  a DMA target until that wait returns, so nothing returns before it, and a staging carve is
+     *  reused only by a later window or call, both submitted after this wait.
+     */
+    expected<search_result_t> await_submitted(submitted_shards_t const& submission) noexcept {
         status_t awaited = status_code_t::success_k;
-        if (succeeded(followed)) awaited = first.wait();
+        if (succeeded(submission.followed)) awaited = traversals_[0]->wait();
         else
-            for (std::size_t shard = 0; shard != queued; ++shard)
+            for (std::size_t shard = 0; shard != submission.shards; ++shard)
                 if (status_t const drained = traversals_[shard]->wait(); succeeded(awaited)) awaited = drained;
-        if (succeeded(queued_status)) queued_status = succeeded(followed) ? awaited : followed;
+        status_t status = submission.submitted;
+        if (succeeded(status)) status = succeeded(submission.followed) ? awaited : submission.followed;
 
         search_result_t merged;
         if (succeeded(awaited))
-            for (std::size_t shard = 0; shard != queued; ++shard) add_spent_(merged, *traversals_[shard]);
-        return {merged, queued_status};
+            for (std::size_t shard = 0; shard != submission.shards; ++shard) add_spent_(merged, *traversals_[shard]);
+        return {merged, status};
     }
+
+    /** The first shard's stream, which runs the merge behind every other shard's work once
+     *  @ref submit_every_shard answered it followed them. */
+    typename executor_t::stream_t& lead() noexcept { return stream_of_(0); }
+
+    /** Hands the executor's hold over to a caller whose submitted work outlives the fan-out. */
+    typename executor_t::claim_t hand_over_claim() noexcept { return std::move(claim_); }
 
     /**
      *  @brief Queues on shard @p shard 's stream a wait for everything the first shard's stream
@@ -253,8 +287,8 @@ struct vram_shard_fanout {
      */
     status_t follow_first(std::size_t shard) noexcept { return stream_of_(shard).follow(stream_of_(0)); }
 
-    /** Shard @p shard 's context, whose counters a caller reads once @ref await_every_shard
-     *  returned. */
+    /** Shard @p shard 's context, whose counters a caller reads once
+     *  @ref await_submitted returned. */
     traversal_context_t const& traversal(std::size_t shard) const noexcept { return *traversals_[shard]; }
 
     /** The merge of a call that merges on the host after the one wait, queuing nothing more. */
@@ -335,7 +369,7 @@ struct vram_shard_fanout {
             }
         };
         for (std::size_t& count : counts) count = 0;
-        auto [found, status] = await_every_shard(0, submit_shard, merge_nothing);
+        auto [found, status] = await_submitted(submit_every_shard(0, submit_shard, merge_nothing));
         if (failed(status)) return {found, status};
         for (std::size_t shard = 0; shard != shards; ++shard) merge_shard(shard);
         for (std::size_t const count : counts) found.count += count;
@@ -474,7 +508,7 @@ struct vram_shard_fanout {
     growing_buffer<traversal_context_t*, forkunion_allocator_t> traversals_;
 
     /** The position of the stream on each device in the executor, as @ref reserve_paired_ found it
-     *  once per call, which pairing and the joins read. */
+     *  once per call, which pairing and the fan-outs read. */
     std::size_t stream_at_[gpu_devices_capacity_k] = {};
 
     /** The widest shard's traversal bytes @ref begin sized every run for, per shard it serves,

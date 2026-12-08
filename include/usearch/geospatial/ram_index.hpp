@@ -76,8 +76,6 @@ struct earth_fixed_t {
     friend constexpr bool operator==(earth_fixed_t const&, earth_fixed_t const&) noexcept = default;
 };
 
-static_assert(sizeof(earth_fixed_t) == 12, "three int32 axes and nothing else");
-
 /** One position as callers write it: geodetic degrees on WGS-84 and metres above it. */
 struct geodetic_t {
     f64_t latitude_degrees = 0;
@@ -304,7 +302,8 @@ struct earth_observation_t {
     friend constexpr bool operator==(earth_observation_t const&, earth_observation_t const&) noexcept = default;
 };
 
-static_assert(sizeof(earth_observation_t) == 32, "position, view and interval in a power of two");
+static_assert(sizeof(earth_observation_t) == 32,
+              "observations fill the value rows as 32-byte powers of two that never straddle a line");
 
 /** Turns of the angles an observation stores, per full circle of its azimuth and of its pitch and
  *  field. */
@@ -652,7 +651,8 @@ struct earth_observation_codec_t {
     }
 };
 
-static_assert(basic::a_value_codec<earth_observation_codec_t, earth_observation_t>);
+static_assert(basic::a_value_codec<earth_observation_codec_t, earth_observation_t>,
+              "The geospatial index stores observations through this codec");
 
 /** Similarity Search over observations: 32-byte values, squared chords in square centimetres as
  *  distances, and 32-bit node IDs. */

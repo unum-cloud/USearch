@@ -541,7 +541,8 @@ struct vram_shard_core {
     /** Every kit accumulates the scalar's own dot type, which the norms column stores; the device
      *  writes that plain accumulator into these bytes, so the two must share a representation. */
     using dot_t = typename dot_result_t::raw_t;
-    static_assert(sizeof(dot_result_t) == sizeof(dot_t));
+    static_assert(sizeof(dot_result_t) == sizeof(dot_t),
+                  "The device writes the raw accumulator into the norms column, so the wrapper must add no bytes");
     using norms_t = vector_norms<dot_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
     using vector_view_t = nk::vector_view<scalar_t>;
@@ -573,7 +574,9 @@ struct vram_shard_core {
      *  narrow floats spend their range on direction, the one thing such an index reads. */
     inline static constexpr bool unit_rms_scalar_k = vector_dtype_ == nk_f16_k || vector_dtype_ == nk_e4m3_k ||
                                                      vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
-                                                     vector_dtype_ == nk_e3m2_k;
+                                                     vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
+                                                     vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
+                                                     vector_dtype_ == nk_u4_k;
 
     /** The caller-visible identity of every node. */
     using key_t = key_type_;
@@ -1054,7 +1057,8 @@ struct vram_shard_core {
                                                shards * (dimensions() * sizeof(f32_t) + sizeof(softmax_state_t)) +
                                                dimensions() * sizeof(f64_t)) +
                                        import_bytes_(rows, nk_f64_k);
-        std::size_t const walk_bytes = kernels_.traversal_memory_usage(*this, head_count ? rows / head_count : rows, config);
+        std::size_t const walk_bytes = kernels_.traversal_memory_usage(*this, head_count ? rows / head_count : rows,
+                                                                       config);
         if (!walk_bytes) return 0;
         return walk_bytes + divide_round_up<std::size_t>(rows_bytes, default_alignment_k) * default_alignment_k;
     }
@@ -1289,7 +1293,8 @@ struct vram_shard_core {
         void operator()(round_counters_t* counters) const noexcept { pinned_slots->give_back(counters); }
     };
     using round_counters_ptr_t = std::unique_ptr<round_counters_t, round_counters_return_t>;
-    static_assert(sizeof(round_counters_t) <= vendor_t::pinned_slots_t::slot_bytes_k);
+    static_assert(sizeof(round_counters_t) <= vendor_t::pinned_slots_t::slot_bytes_k,
+                  "A round's counters borrow one pinned slot, which they must not overrun");
 
     /** How a round over @c entries entries sizes its columns: the hubs one gather draws at most and
      *  the most entries a neighborhood holds, as RAM names them, then the room for the starts with
@@ -1588,8 +1593,7 @@ struct vram_shard_core {
          *      context's event; never waits and never allocates anything at all.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers, or @ref status
-         *    keeps it.
+         *  - @c uninitialized_k The plan is unbound, or @ref status keeps it.
          *  - @c config_mismatch_k The @p context rides another device, or the plan keeps it.
          *  - @c device_k A launch or a copy failed, or the plan keeps it.
          */
@@ -1948,7 +1952,7 @@ struct vram_shard_core {
          *      target's round's, as @ref refine_plan_t::queue does; never waits or allocates.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c config_mismatch_k The @p context rides another device, or the plan keeps it.
          *  - @c device_k A launch or a copy failed, or the plan keeps it.
          */
@@ -2679,7 +2683,7 @@ struct vram_shard_core {
          *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The task is empty, @p columns cannot hold its rows or hold rows
          *    wider than the index's, or the rebased IDs pass the plan.
-         *  - @c io_k A read into a staging slot ended short, which never restarts on the host.
+         *  - @c io_k A read into a staging slot ended short.
          */
         template <typename key_of_type_>
         status_t load(task_t const& task, columns_view_t columns, iota_view<node_id_t> source_range,
@@ -3749,7 +3753,8 @@ struct vram_shard_core {
      *  which the rounds' mirrors already sized, as the host bytes, and queues the upload of the
      *  targets' columns and of the roots that @p seed picks. */
     status_t carve_split_(split_t& split, u64_t seed, traversal_context_t& context) noexcept {
-        static_assert(sizeof(norms_t) % sizeof(u32_t) == 0 && sizeof(key_t) % sizeof(u32_t) == 0);
+        static_assert(sizeof(norms_t) % sizeof(u32_t) == 0 && sizeof(key_t) % sizeof(u32_t) == 0,
+                      "The split kernels move norms and keys as 32-bit words, so both must be whole words");
         std::size_t const entries = split.entries, parts = split.targets.size();
         split_layout_t const bytes = split_layout_(entries, parts);
         split.device_bytes.reset(context.allocator_.allocate(bytes.device_bytes));

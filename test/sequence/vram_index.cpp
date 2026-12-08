@@ -472,12 +472,12 @@ struct apple_cells_t {
     static status_t launch(executor_t& executor, module_t::function_t kernel, u32_t blocks,
                            argument_types_ const&... arguments) noexcept {
         executor_t::stream_t& stream = executor.stream(0);
-        metal_launch_t commands {*stream.handle.context()->api, stream.handle.queue(), kernel};
+        metal_launch_t commands {*stream.handle.context()->api, stream.handle.commands(), kernel};
         std::size_t slot = 0;
         (bind(commands, arguments, slot++), ...);
         if (status_t const submitted = commands.submit(blocks, metal_simdgroup_width_k); failed(submitted))
             return submitted;
-        return commands.wait();
+        return stream.wait();
     }
 
     /** A kernel takes a buffer bound at its slot and a value copied into its slot. */

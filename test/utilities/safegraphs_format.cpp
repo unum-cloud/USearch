@@ -142,10 +142,13 @@ struct embeddings_fixture {
 
 using embeddings_fixture_t = embeddings_fixture<u64_t, u32_t>;
 
-static_assert(a_value<embedding_t>);
-static_assert(a_metric<angular_metric_t, embedding_t, f32_t>);
-static_assert(a_value_codec<embedding_codec_t, embedding_t>);
-static_assert(an_interchange_value_codec<embedding_codec_t>);
+static_assert(a_value<embedding_t>, "The fixture's embedding is a value the index stores");
+static_assert(a_metric<angular_metric_t, embedding_t, f32_t>,
+              "The angular metric scores embeddings as the index walks");
+static_assert(a_value_codec<embedding_codec_t, embedding_t>,
+              "The embedding codec stores embeddings the index saves and loads");
+static_assert(an_interchange_value_codec<embedding_codec_t>,
+              "The embedding codec writes the interchange format SafeGraphs files carry");
 
 /** A UUID-keyed RAM index over the embeddings, the target every narrower key column widens into. */
 using widened_index_t = ram_index<embedding_t, util::uuid128_t, u32_t, f32_t, dummy_waiter_t, fu::standard_atomic_ref,
@@ -247,6 +250,8 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
         expect_equal(spawn_status, status_code_t::success_k);
         widened_view_t viewed {forkunion_allocator_t {}};
         expect_equal(viewed.view(path, {}, embeddings_fixture_t::metric_k, executor), status_code_t::success_k);
+        expect_equal(viewed.hold_keys(forkunion_allocator_t {no_memory_domain_k}, 0, executor),
+                     status_code_t::success_k);
         expect_equal(viewed.size(), nodes_k);
         nk::vector<std::size_t> entries = make_vector<std::size_t>(expected_keys.size());
         expect_equal(viewed.count(to_span(expected_keys), to_writable_span(entries), executor),

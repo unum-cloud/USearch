@@ -438,7 +438,10 @@ usearch_status_t usearch_shapes_metric_from_name(usearch_bytes_view_t name, usea
 void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_if(arguments->metric > usearch_shapes_metric_rna_superposition_k, usearch_status_invalid_argument_k,
+                  "Unknown metric", outcome))
+        return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
         return;
     usearch_shapes_index_handle_t* const index = new (std::nothrow) usearch_shapes_index_handle_t();
@@ -446,24 +449,27 @@ void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     index->options = {arguments->metric, arguments->quantization, arguments->points,
                       arguments->connectivity ? arguments->connectivity : util::connectivity_16_k,
                       arguments->values_per_key};
-    index->shard_capacity = arguments->ram.shard_capacity;
+    index->shard_capacity = arguments->shard_capacity;
     *arguments->index = index;
 }
 
 void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_if(arguments->metric > usearch_shapes_metric_rna_superposition_k, usearch_status_invalid_argument_k,
+                  "Unknown metric", outcome))
+        return;
     if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
         return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
     if (through_executor<usearch_shapes_load_ram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome)) return;
     usearch_shapes_index_handle_t* const index = open_parts<usearch_shapes_index_handle_t>(
@@ -490,8 +496,8 @@ void usearch_shapes_load_vram(usearch_shapes_load_vram_t* arguments) {
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     if (reject_checkpoint_metric(blob, outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_shapes_load_vram_buffer(usearch_shapes_load_vram_buffer_t* arguments) {
@@ -499,14 +505,14 @@ void usearch_shapes_load_vram_buffer(usearch_shapes_load_vram_buffer_t* argument
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_shapes_view_ram(usearch_shapes_view_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
     // Entries are still copied out of the mapping, so only the view's refusals are mirrored, not
@@ -524,7 +530,7 @@ void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
     if (through_executor<usearch_shapes_view_nvme>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->nvme.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
     // Serves the drives' checkpoint as the RAM view does, mirroring only the residency's refusals.
@@ -538,14 +544,14 @@ void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_shapes_free(usearch_shapes_index_t handle) {
-    wait_for_calls_using(handle);
-    delete handle;
-}
+void usearch_shapes_close(usearch_shapes_index_t handle) { close_index(handle); }
+
+void usearch_shapes_free(usearch_shapes_index_t handle) { free_index(handle); }
 
 void usearch_shapes_reserve(usearch_shapes_reserve_t* arguments) {
     if (through_executor<usearch_shapes_reserve>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -556,6 +562,7 @@ void usearch_shapes_reserve(usearch_shapes_reserve_t* arguments) {
 void usearch_shapes_clear(usearch_shapes_clear_t* arguments) {
     if (through_executor<usearch_shapes_clear>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -567,6 +574,7 @@ void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
     if (through_executor<usearch_shapes_describe>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->description = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     // Held shared like every other reader, so a size taken beside an insertion is not a data race.
     std::shared_lock readers(index.mutex);
@@ -591,6 +599,7 @@ void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     usearch_traversal_stats_t* const stats = arguments->stats;
     reset(stats);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     usearch_tape_view_t const& shapes = arguments->shapes;
@@ -630,6 +639,7 @@ static void refine_body(usearch_shapes_refine_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     reset(arguments->stats);
     if (arguments->report) *arguments->report = {};
+    if (reject_index(arguments->index, outcome)) return;
     refine_and_report<usearch_shapes_refine_plan_handle_t>(*arguments, *arguments->index, outcome);
 }
 
@@ -644,6 +654,7 @@ void usearch_shapes_health(usearch_shapes_health_t* arguments) {
     if (through_executor<usearch_shapes_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->reachability = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     // An exact scan reaches every entry it holds in one level.
@@ -656,6 +667,7 @@ void usearch_shapes_search(usearch_shapes_search_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     reset(arguments->stats);
     *arguments->matches = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     usearch_tape_view_t const& queries = arguments->queries;
@@ -679,6 +691,7 @@ void usearch_shapes_count(usearch_shapes_count_t* arguments) {
     if (through_executor<usearch_shapes_count>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->key_stats = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     auto const range = index.by_key.equal_range(uuid_of(arguments->key));
@@ -696,6 +709,7 @@ void usearch_shapes_get(usearch_shapes_get_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     *arguments->shapes = {};
     if (arguments->written) *arguments->written = 0;
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_scalar(arguments->outputs_scalar, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
@@ -734,6 +748,7 @@ void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* ar
 void usearch_shapes_cursor_init(usearch_shapes_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
+    if (reject_index(arguments->index, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -752,8 +767,8 @@ void usearch_shapes_cursor_next(usearch_shapes_cursor_next_t* arguments) {
     *arguments->written = 0;
     *arguments->keys = {};
     if (arguments->links) *arguments->links = {};
-    if (reject_if(!arguments->cursor, usearch_status_invalid_argument_k, "The cursor must not be null", outcome))
-        return;
+    if (reject_index(arguments->index, outcome)) return;
+    if (reject_if(!arguments->cursor, usearch_status_uninitialized_k, "The cursor must not be null", outcome)) return;
     usearch_shapes_cursor_handle_t& cursor = *arguments->cursor;
     if (reject_if(arguments->index != cursor.opened_on, usearch_status_invalid_argument_k,
                   "The cursor was opened on another index", outcome))
@@ -781,6 +796,7 @@ void usearch_shapes_cursor_free(usearch_shapes_cursor_t handle) {
 void usearch_shapes_sample(usearch_shapes_sample_t* arguments) {
     if (through_executor<usearch_shapes_sample>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_metric(index, outcome)) return;
     auto const score = [&](shapes_payload_t const& first, shapes_payload_t const& second) {
@@ -792,6 +808,7 @@ void usearch_shapes_sample(usearch_shapes_sample_t* arguments) {
 void usearch_shapes_save(usearch_shapes_save_t* arguments) {
     if (through_executor<usearch_shapes_save>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
     if (reject_if(index.residency == usearch_residency_nvme_k, usearch_status_unsupported_k,
                   "An NVMe view already is its checkpoint", outcome))

@@ -336,8 +336,10 @@ class chord_metric {
 
 using chord_metric_t = chord_metric<i32_serial_geospatial_kit_t>;
 
-static_assert(basic::a_metric<chord_metric_t, earth_observation_t, nk_u64_t>);
-static_assert(basic::a_transparent_metric<chord_metric_t>);
+static_assert(basic::a_metric<chord_metric_t, earth_observation_t, nk_u64_t>,
+              "The geospatial index scores observations through this metric");
+static_assert(basic::a_transparent_metric<chord_metric_t>,
+              "The chord metric also takes geodetic points, not only stored observations");
 
 #pragma endregion Metric
 

@@ -454,7 +454,8 @@ struct vram_nvidia_kernels {
      *  @p rows rows under @p config, writing @c config.count columns per row, one aligned term per
      *  carve the verb makes; zero for a walker's slice past 32 bits, which the walk refuses. */
     std::size_t traversal_memory_usage(core_t const& core, std::size_t rows, search_config_t config) const noexcept {
-        static_assert(sizeof(dot_t) == sizeof(distance_t));
+        static_assert(sizeof(dot_t) == sizeof(distance_t),
+                      "Multiplies write dots where searches write distances, so one column width sizes both");
         if (!core.dimensions() || !core.device_.multiprocessor_count) return 0;
         auto aligned = [](std::size_t bytes) noexcept {
             return divide_round_up<std::size_t>(bytes, default_alignment_k) * default_alignment_k;
@@ -888,7 +889,9 @@ struct vram_nvidia_kernels {
         cuda_function_handle_t const back_link = kernel_function_(*kernels, vram_kernel_t::back_link_k, 0);
         // Both launches carve their warps' slices from the one arena, sized for the insert's grid,
         // which the back-link's resident count matches.
-        static_assert(resident_blocks_(vram_kernel_t::back_link_k, 0) == resident_blocks_(vram_kernel_t::insert_k, 0));
+        static_assert(
+            resident_blocks_(vram_kernel_t::back_link_k, 0) == resident_blocks_(vram_kernel_t::insert_k, 0),
+            "Both launches carve their warps' slices from the insert's arena, so the back-link keeps its residency");
         u32_t const blocks = core.device_.multiprocessor_count *
                              resident_blocks_(vram_kernel_t::insert_k, candidate_slots);
         u32_t const back_link_rows = core.reselection_nodes_();

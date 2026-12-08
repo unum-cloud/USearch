@@ -188,11 +188,12 @@ struct bioinformatics_fixture {
 
 using bioinformatics_fixture_t = bioinformatics_fixture<>;
 
-static_assert(a_value<dna_t>);
-static_assert(a_metric<alignment_metric_t, dna_t, u64_t>);
-static_assert(!a_transparent_metric<alignment_metric_t>);
-static_assert(a_query<dna_t, alignment_metric_t, dna_t>);
-static_assert(a_value_codec<packed_dna_codec_t, dna_t>);
+static_assert(a_value<dna_t>, "The fixture's DNA is a value the index stores");
+static_assert(a_metric<alignment_metric_t, dna_t, u64_t>, "Alignment scores DNA as a metric the index walks with");
+static_assert(!a_transparent_metric<alignment_metric_t>,
+              "Alignment takes stored DNA only, so the index never hands it a foreign query");
+static_assert(a_query<dna_t, alignment_metric_t, dna_t>, "Queries reach the alignment metric as DNA");
+static_assert(a_value_codec<packed_dna_codec_t, dna_t>, "The packed codec stores DNA two bits a base");
 
 /** The codec on its own: a bit-exact pack/unpack roundtrip at every length modulo
  *  four, and a length prefix disagreeing with its slice refused as malformed. */

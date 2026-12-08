@@ -157,11 +157,15 @@ struct sentences_fixture {
 
 using sentences_fixture_t = sentences_fixture<flaky_waiter_t>;
 
-static_assert(a_value<std::string>);
-static_assert(a_metric<levenshtein_metric_t, std::string, u64_t>);
-static_assert(a_transparent_metric<levenshtein_metric_t>);
-static_assert(a_query<std::string_view, levenshtein_metric_t, std::string>);
-static_assert(a_value_codec<sentence_codec_t, std::string>);
+static_assert(a_value<std::string>, "The fixture's sentence is a value the index stores");
+static_assert(a_metric<levenshtein_metric_t, std::string, u64_t>,
+              "Levenshtein scores sentences as a metric the index walks with");
+static_assert(a_transparent_metric<levenshtein_metric_t>,
+              "Levenshtein also takes query forms other than the stored string");
+static_assert(a_query<std::string_view, levenshtein_metric_t, std::string>,
+              "Queries reach the Levenshtein metric as string views");
+static_assert(a_value_codec<sentence_codec_t, std::string>,
+              "The sentence codec stores sentences the index saves and loads");
 
 /** The transparency case: a @c string_view query - never a stored value - opens the
  *  metric's rounds, and its self-match still ranks at distance zero. */

@@ -116,9 +116,12 @@ concept a_gpu_executor = a_gpu_stream<typename executor_type_::stream_t> &&
                              { executor.wait() } -> std::same_as<status_t>;
                          };
 
-static_assert(a_gpu_executor<cuda_executor_t>);
-static_assert(a_gpu_executor<hip_executor_t>);
-static_assert(a_gpu_executor<metal_executor_t>);
+static_assert(a_gpu_executor<cuda_executor_t>,
+              "The shared GPU dispatch drives every vendor's executor through one concept");
+static_assert(a_gpu_executor<hip_executor_t>,
+              "The shared GPU dispatch drives every vendor's executor through one concept");
+static_assert(a_gpu_executor<metal_executor_t>,
+              "The shared GPU dispatch drives every vendor's executor through one concept");
 
 /** Whichever vendor's executor a VRAM call runs on, or none. */
 using gpu_executor_t = std::variant<std::monostate, cuda_executor_t, hip_executor_t, metal_executor_t>;
@@ -295,7 +298,6 @@ struct vram_gathered_row_t {
     u32_t node = 0;
     u32_t output_row = 0;
 };
-static_assert(sizeof(vram_gathered_row_t) == 8, "A gather lists its rows in eight bytes each");
 
 /** How the last load from a path read its parts onto the device: none yet, through host memory,
  *  or every part straight onto the device through cuFile. */

@@ -358,10 +358,9 @@ typedef struct usearch_sequence_init_vram_t {
  *    negative gap, a pair above its mean self-score, or DNA overlap costs that do not fold into the
  *    four letters' classes.
  *  - @c usearch_status_config_mismatch_k Devices of two classes.
- *  - @c usearch_status_unsupported_k A @c values_per_key bound, or devices that load no class under
- *    @c gpu_class_ceiling.
- *  - @c usearch_status_device_k A device past the listing, one whose vendor no kernel serves, or
- *    a build without GPU kernels.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
+ *    values_per_key bound, or devices that load no class under @c gpu_class_ceiling.
+ *  - @c usearch_status_device_k A device past the listing.
  */
 USEARCH_EXPORT void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments);
 
@@ -561,15 +560,15 @@ typedef struct usearch_sequence_load_vram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns,
  *    sums or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k A @c values_per_key bound, or devices that load no class under
- *    @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
+ *    values_per_key bound, or devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, or the executor driving no stream
  *    on some shard's device.
  *  - @c usearch_status_config_mismatch_k A @c connectivity narrower than the checkpoint's or not a
  *    power of two, or the checkpoint's columns differing from the shards' in dtype, shape or key
  *    width.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, a build without GPU kernels, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.
  *  - @c usearch_status_io_k A read of the checkpoint failed mid-load.
@@ -632,11 +631,12 @@ typedef struct usearch_sequence_load_vram_buffer_t {
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header, columns, sums
  *    or recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k A @c buffer in device memory, a @c values_per_key bound, or
- *    devices that load no class under @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
+ *    buffer in device memory, a @c values_per_key bound, or devices that load no class under @c
+ *    gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k The mismatches @c usearch_sequence_load_vram lists.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, a build without GPU kernels, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap.
  */
@@ -668,8 +668,7 @@ typedef struct usearch_sequence_view_ram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header or its
  *    recorded costs and byte classes do not parse.
  *  - @c usearch_status_unknown_kind_k A checkpoint of an unknown metric.
- *  - @c usearch_status_unsupported_k Every other checkpoint, as RAM shards cannot serve a mapping
- *    in place yet.
+ *  - @c usearch_status_unsupported_k Every other checkpoint.
  */
 USEARCH_EXPORT void usearch_sequence_view_ram(usearch_sequence_view_ram_t* arguments);
 
@@ -737,9 +736,24 @@ typedef struct usearch_sequence_view_nvme_t {
  */
 USEARCH_EXPORT void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments);
 
-/** Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so takes
- *  no outcome.
- *  Waits out every executor call naming the handle; never call it from their callbacks. */
+/**
+ *  @brief Closes @p index: every later call on it, or on a cursor, plan or stream made from it,
+ *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
+ *      small shell; @c NULL and a second close do nothing.
+ *
+ *  Waits out the calls running on the handle, then releases its vectors, graph, keys, mapped or
+ *  viewed files, device memory, the NVMe queues it owns and its scratch at once, or, while a plan
+ *  opened on the index is open, once that plan's finish frees it. Never call it from a callback of
+ *  a call naming the index, which it would wait on. Close exists for languages that share
+ *  references, where the last owner is unknown; C, C++ and Rust may call @ref usearch_sequence_free
+ *  alone, which closes first when no close ran.
+ */
+USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_index_t index);
+
+/** Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so takes no
+ *  outcome. Does the work of @ref usearch_sequence_close first unless a close ran, then deletes the
+ *  shell once every executor call naming the handle ran out; never call it from their callbacks.
+ *  Free every cursor and plan made from the index first. */
 USEARCH_EXPORT void usearch_sequence_free(usearch_sequence_index_t index);
 
 /** The arguments of @c usearch_sequence_reserve. */
@@ -961,8 +975,8 @@ typedef struct usearch_sequence_refine_plan_finish_t {
  *  describes, its verdict reading stopped; a round that ended reports again.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened on another index or
- *    executor; the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened on another index or executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_sequence_refine_plan_finish(usearch_sequence_refine_plan_finish_t* arguments);
 
@@ -1081,7 +1095,6 @@ typedef struct usearch_sequence_search_t {
  *  A cancelled search reports @c usearch_status_cancelled_k and leaves @c matches @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A @c predicate on a VRAM handle, or @c hints on any handle but
  *    a RAM one.
  *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
@@ -1178,7 +1191,6 @@ typedef struct usearch_sequence_get_t {
  *  or case-folded UTF-8.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, or another call holds an NVMe
  *    view's executor or its pool.
@@ -1279,8 +1291,7 @@ typedef struct usearch_sequence_reshard_t {
  *  - @c usearch_status_config_mismatch_k A handle of another residency, class, scalar, kind or
  *    geometry than the first source, a target neither a source nor empty, or a source cut into
  *    targets that include it.
- *  - @c usearch_status_unsupported_k One handle as its only source and target, since a handle of
- *    one shard has nothing to recut.
+ *  - @c usearch_status_unsupported_k One handle as its only source and target.
  *  - @c usearch_status_contended_k An insertion or refinement in flight on a handle named; nothing
  *    moves.
  *  - @c usearch_status_overflow_k A part passes a target shard's ceiling.
@@ -1315,8 +1326,8 @@ typedef struct usearch_sequence_reshard_plan_finish_t {
  *  holding what it held when the plan stopped.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened with another executor;
- *    the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened with another executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t* arguments);
 
@@ -1354,7 +1365,7 @@ typedef struct usearch_sequence_cursor_init_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which walks no links yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  */
 USEARCH_EXPORT void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments);
 
@@ -1405,8 +1416,7 @@ typedef struct usearch_sequence_cursor_next_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
- *  - @c usearch_status_invalid_argument_k A @c NULL @c cursor, or @c index not the handle the
- *    cursor was opened on.
+ *  - @c usearch_status_invalid_argument_k An @c index not the handle the cursor was opened on.
  */
 USEARCH_EXPORT void usearch_sequence_cursor_next(usearch_sequence_cursor_next_t* arguments);
 
@@ -1505,7 +1515,7 @@ typedef struct usearch_sequence_sample_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c shown or @c focus for a nonzero count, or
  *    @c shown_coordinates not three @c usearch_scalar_f32_k columns.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which does not sample yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  */
 USEARCH_EXPORT void usearch_sequence_sample(usearch_sequence_sample_t* arguments);
@@ -1545,7 +1555,7 @@ typedef struct usearch_sequence_save_t {
  *  - @c usearch_status_invalid_argument_k An empty @c path, or a part or manifest path that does
  *    not parse.
  *  - @c usearch_status_device_k The executor's kind does not match the residency.
- *  - @c usearch_status_unsupported_k The handle is an NVMe view, which already is its checkpoint.
+ *  - @c usearch_status_unsupported_k The handle is an NVMe view.
  *  - @c usearch_status_contended_k Another call holds the executor or its pool, a dispensed batch
  *    has yet to publish, or a call, batch, load or plan holds the handle.
  *  - @c usearch_status_uninitialized_k The executor holds no pool workers.
@@ -1591,13 +1601,11 @@ typedef struct usearch_sequence_save_buffer_t {
  *  again. A cancelled call leaves @c monolith->data @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, another call holds the
  *    executor or its pool, a dispensed batch has yet to publish, or a call, batch, load or plan
  *    holds the handle.
- *  - @c usearch_status_unsupported_k The handle is an NVMe view, which already is its checkpoint,
- *    or lives on a GPU, which writes no checkpoint into memory yet.
+ *  - @c usearch_status_unsupported_k The handle is an NVMe view, or lives on a GPU.
  *  - @c usearch_status_uninitialized_k No shard is live, or the executor holds no pool workers.
  *  - @c usearch_status_config_mismatch_k A stored value disagrees with the shape its column
  *    records.

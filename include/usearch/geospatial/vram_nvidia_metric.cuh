@@ -168,7 +168,7 @@ struct i32_ampere_geospatial_kit_t {
     }
 
     /** No header bounds a chord. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const&,
                                                                        vram_bytes_view_u32_t) noexcept {
         return 0;
     }

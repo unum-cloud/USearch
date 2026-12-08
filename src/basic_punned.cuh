@@ -501,9 +501,12 @@ struct sequence_traits_t {
     using amd_gpu_ladder_t = amd_ladder_t;
     using apple_gpu_ladder_t = gpu_ladder<gpu_class_t::apple_metal7_k>;
 
-    /** Takes the metric, the connectivity and the sketch bytes an init states. */
+    /** Takes the metric, the connectivity and the sketch bytes an init states, refusing a metric no
+     *  enumerator names. */
     template <typename arguments_type_>
-    static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t*) noexcept {
+    static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t* outcome) noexcept {
+        if (arguments.metric > usearch_sequence_metric_utf8_containment_k)
+            return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric");
         geometry.metric = arguments.metric;
         geometry.connectivity = arguments.connectivity;
         geometry.sketch_bytes = arguments.sketch_bytes;
@@ -733,7 +736,9 @@ struct shapes_traits_t {
     using apple_gpu_ladder_t = gpu_ladder<gpu_class_t::apple_metal7_k>;
 
     template <typename arguments_type_>
-    static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t*) noexcept {
+    static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t* outcome) noexcept {
+        if (arguments.metric > usearch_shapes_metric_rna_superposition_k)
+            return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric");
         geometry = {arguments.metric, arguments.quantization, arguments.points, arguments.connectivity};
         return true;
     }

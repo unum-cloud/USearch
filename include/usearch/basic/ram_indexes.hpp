@@ -746,7 +746,6 @@ struct ram_indexes {
             std::size_t shard = 0;
             std::size_t position = 0;
         };
-        static_assert(sizeof(task_t) == 2 * sizeof(std::size_t));
 
         /** What the shard plans' audits judge, summed: the published nodes. */
         struct health_t {

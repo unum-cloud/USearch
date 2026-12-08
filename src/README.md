@@ -26,21 +26,24 @@ None of it is a public header: the C libraries, the C test and every binding lin
 
 ## From a Verb to an Engine Template
 
-Every exported verb takes one argument structure and runs the same three steps:
+Every exported verb takes one argument structure, and its body is a `serve_` function the router calls:
 
 ```cpp
-USEARCH_EXPORT void usearch_dense_search(usearch_dense_search_t* arguments) {
-    if (submitted<usearch_dense_search>(arguments)) return;
-    call_outcome_t outcome(*arguments);
+static prepared_call_t serve_dense_search(usearch_dense_search_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
     // ... validate the shapes, claim the arena, carve the outputs
-    visit_punned(*arguments->index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
+    visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
         /* punned.verbs.search(punned.index, ...) */
     });
+    return prepared;
 }
+
+USEARCH_EXPORT void usearch_dense_search(usearch_dense_search_t* arguments) { route<&serve_dense_search>(arguments); }
 ```
 
-- `submitted<verb>` claims the executor and runs the body now or on pool thread 0, as described under [Holding Calls](#holding-calls).
-- `call_outcome_t` marks the outcome pending, collects every step's status privately, and on unwinding releases the arena before the one final store.
+- `route<serve>` refuses what `admit` refuses, claims the executor and serves the body on the submitting thread or hands it to the pool, as described under [Holding Calls](#holding-calls).
+- The body records every step's status into the outcome it answers, which the router publishes once it let go of everything the call held.
   A path that forgot to report finishes `usearch_status_internal_k` rather than hanging its waiters.
 - `visit_punned` reaches the table of the handle's residency, whose entries cast the handle's `void*` index back to its variant and forward to the engine's sharded index templates from `include/usearch/dense/`.
 
@@ -121,25 +124,25 @@ A null executor builds one for that call alone, with no pool, thread, ring or st
 `usearch_arena_handle_t` owns a growing arena of host pages and, under CUDA, one of device memory on the first device of the VRAM executor it was created with.
 `claim_arena` holds it for one call and rewinds it, freeing the previous call's outputs, after refusing:
 
-- a null arena, with `usearch_status_invalid_argument_k`;
 - an arena on another device than the call computes on, with `usearch_status_device_k`;
 - an arena another call holds, with `usearch_status_contended_k`;
 - an input that lies inside the arena, with `usearch_status_invalid_argument_k`.
 
-`carve` then hands out the call's outputs, and `call_outcome_t` lets go of the arena just before the final store, so a waiter that sees the status may reuse it at once.
+`carve` then hands out the call's outputs, and the router lets go of the arena just before the final store, so a waiter that sees the status may reuse it at once.
 
 ## Holding Calls
 
-Every call naming an executor enters through `submitted<verb>`, and one call holds an executor at a time:
+Every call enters through `route<serve>`, and one call holds an executor at a time:
 
-- It takes `holding_call.claim` by exchange; a call finding it held finishes `usearch_status_contended_k`, and nothing queues.
+- `admit` refuses a `NULL` handle the call reads with `usearch_status_uninitialized_k` and an enum field holding no enumerator with `usearch_status_invalid_argument_k`, before anything is taken.
+- A call without an executor runs inline through `run_alone`, which raises the handle counts, serves the body, lets go of the arena and publishes.
+- A call on an executor takes `holding_call.claim` by exchange; a call finding it held finishes `usearch_status_contended_k`, and nothing queues.
 - It raises `named_calls` on every index, cursor, plan and arena it names, which every free and every reshard naming the handle waits to fall to zero.
-- A blocking call, or a deferred one on a pool that needs its caller, runs the verb's body on the calling thread.
-- A deferred call on a caller-exclusive pool copies its arguments into `holding_call.delegated_arguments` and dispatches them with `fu_pool_unsafe_for_threads`, whose slice on thread 0 runs the body and `end_call` while the others return at once; the body's fan-outs fork the other threads as a caller's would.
-- The next call, a drain and a free first take the claim, then await any dispatch in flight, which waits at most for the tail of thread 0's slice; only the claim holder joins or parks the pool, as exactly one thread joins each split dispatch.
-- The body meets its own arguments again in `submitted`, recognised by `holding_call.arguments`, and runs in place; `call_outcome_t` records into `holding_call.recorded`.
-- `end_call` lowers the counts, gives back the claim, then publishes the message and the status.
-- Drains and frees wait for the claim to fall free and take it in `take_idle_claim`, where a call would finish contended; a drain holds it through the park and the device drain. VRAM verbs all run at submission, since each reads its device results back before it ends.
+- A blocking call, or a deferred one on a pool that needs its caller, is served on the submitting thread.
+- A deferred call on a caller-exclusive pool copies its arguments into `holding_call.delegated_arguments` and is handed to the pool with `fu_pool_unsafe_for_threads`: the pool's first worker serves the body and runs `end_call` while the others return at once, and the body's fan-outs fork the other threads as a caller's would.
+- The next call, a drain and a free first take the claim, then await the dispatch the pool's first worker finished in, which waits at most for the tail of its slice; only the claim holder joins or parks the pool, as exactly one thread joins each split dispatch.
+- `end_call` lets go of the arena, lowers the counts, gives back the claims, then publishes the message and the status.
+- Drains and frees wait for the claim to fall free and take it in `take_idle_claim`, where a call would finish contended; a drain holds it through the park and the device drain, and one from a body's own thread answers contended. VRAM verbs all run inline, since each reads its device results back before it finishes.
 - `usearch_executor_follow` tries the claim instead, answering `contended` while a call holds it, then takes the GPU executor's own claim, as a device Arrow export does.
 
 ## NVMe

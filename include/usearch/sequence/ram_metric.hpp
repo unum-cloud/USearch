@@ -1025,7 +1025,6 @@ constexpr u32_t spectrum_window_width(std::size_t classes) noexcept {
         ++width;
     return width;
 }
-static_assert(spectrum_window_width(24) == 3);
 
 /** Windows of position a column's step takes to turn by its own draw: a step's deviation is one
  *  radian over this many windows, at the window count the tables name as their reference. */
@@ -1040,7 +1039,6 @@ inline constexpr f64_t spectrum_bandwidth_share_k = 0.086;
  *  windows, so the bandwidth is those windows times @c spectrum_step_windows_k over the count. */
 inline constexpr u32_t spectrum_reference_windows_k = static_cast<u32_t>(
     spectrum_step_windows_k / spectrum_bandwidth_share_k + 0.5);
-static_assert(spectrum_reference_windows_k == 140);
 
 /** Bits a column's sum of a folded alphabet drops before it saturates to an @c int8. */
 inline constexpr u32_t spectrum_shift_k = 7;

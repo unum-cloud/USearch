@@ -30,7 +30,8 @@ inline constexpr node_id_t node_id_unknown_k = node_id_limits<node_id_t>::unknow
 
 /** The form every dense tower names its entries by. */
 using shard_node_t = shard_node<node_id_t>;
-static_assert(sizeof(shard_node_t) == 8);
+static_assert(sizeof(shard_node_t) == 8,
+              "A shard node is an 8-byte hot entry of every sharded walk, a power of two that never straddles a line");
 
 /** Capability cascade for every scalar, shared by all its metrics: each capability group - the
  *  CPU's in @c ram_metric.hpp, NVIDIA's in @c vram_nvidia_metric.cuh - specializes it under a
@@ -407,7 +408,8 @@ struct index_header_t {
     /** Published nodes in the payload; the chunk layout re-derives from it. */
     u32_t node_count;
 };
-static_assert(sizeof(index_header_t) == 32 && std::is_trivially_copyable_v<index_header_t>);
+static_assert(sizeof(index_header_t) == 32 && std::is_trivially_copyable_v<index_header_t>,
+              "Index files store the header as its 32 raw bytes, read back with a plain copy");
 
 /** Whether @p scalar_type_ stores real numbers, as indexer scoring needs of its keys. */
 template <typename scalar_type_>
@@ -613,7 +615,8 @@ struct maxsim_ranked {
 };
 
 static_assert(sizeof(maxsim_ranked<nk::f32_t>) == 8 && sizeof(maxsim_ranked<nk::i64_t>) == 16 &&
-              sizeof(maxsim_ranked<nk::u64_t>) == 16);
+                  sizeof(maxsim_ranked<nk::u64_t>) == 16,
+              "Ranked candidates fill a hot array per query, so each stays an 8- or 16-byte power of two");
 
 /** One ranked hit while @c maxsim_reducer folds a query, then one document's summed maxima. */
 template <typename key_type_>

@@ -341,11 +341,14 @@ struct unit_alignment_fixture_t {
     }
 };
 
-static_assert(a_value<sequence_value_t>);
-static_assert(a_metric<containment_fixture_t::metric_t, sequence_value_t, sz_size_t>);
-static_assert(a_metric<alignment_fixture_t::metric_t, sequence_value_t, sz_size_t>);
-static_assert(a_query<std::string_view, containment_fixture_t::metric_t, sequence_value_t>);
-static_assert(a_value_codec<codec_t, sequence_value_t>);
+static_assert(a_value<sequence_value_t>, "The fixture's packed sequence is a value the index stores");
+static_assert(a_metric<containment_fixture_t::metric_t, sequence_value_t, sz_size_t>,
+              "Containment scores sequences as a metric the index walks with");
+static_assert(a_metric<alignment_fixture_t::metric_t, sequence_value_t, sz_size_t>,
+              "Alignment scores sequences as a metric the index walks with");
+static_assert(a_query<std::string_view, containment_fixture_t::metric_t, sequence_value_t>,
+              "Queries reach the containment metric as plain text");
+static_assert(a_value_codec<codec_t, sequence_value_t>, "The codec stores sequences the index saves and loads");
 
 /** @p count strings as @c unit_alignment_fixture_t stores them, in host memory of no ledger. */
 static std::vector<std::string> generate_packed_texts(std::size_t count, u64_t seed) {
@@ -532,7 +535,7 @@ template <sz_capability_t capability_>
 void test_smooth_sketch_kit(u64_t seed) {
     using packed_kit_t = typename alignment_ladder<capability_>::kit_t;
     constexpr std::size_t texts_k = 10000, longest_k = 48, columns_k = 512;
-    static_assert(a_sketching_kit<packed_kit_t>);
+    static_assert(a_sketching_kit<packed_kit_t>, "The alignment kit must sketch, or this test checks nothing");
 
     alignment_alphabet_t alphabet {};
     alignment_costs_t costs {};
@@ -651,8 +654,9 @@ void test_hash_sketch_kit(u64_t seed) {
     using kit_t = typename containment_ladder<capability_>::kit_t;
     constexpr std::size_t texts_k = 2000, longest_k = 600;
     constexpr std::size_t slots_k = hash_sketch_bytes_default_k;
-    static_assert(a_sketching_kit<kit_t>);
-    static_assert(!a_sketching_kit<typename banded_overlap_ladder<capability_>::kit_t>);
+    static_assert(a_sketching_kit<kit_t>, "The containment kit must sketch, or this test checks nothing");
+    static_assert(!a_sketching_kit<typename banded_overlap_ladder<capability_>::kit_t>,
+                  "The banded overlap kit must not sketch, so only the kits that do are seeded by sketches");
     std::array<u8_t, slots_k> sketch, expected, previous {};
     std::vector<byte_t> ranks(kit_t::sketch_scratch_bytes(slots_k));
     bytes_span_t const scratch = bytes_of(ranks.data(), ranks.size());

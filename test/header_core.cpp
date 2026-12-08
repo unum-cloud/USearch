@@ -62,9 +62,12 @@ struct scalar_codec_t {
 using shard_t = basic::ram_index<util::f32_t, util::u64_t, util::u32_t>;
 using indexes_t = basic::ram_indexes<shard_t>;
 
-static_assert(basic::a_metric<scalar_metric_t, util::f32_t, util::f64_t>);
-static_assert(basic::a_value_codec<scalar_codec_t, util::f32_t>);
-static_assert(std::is_same_v<indexes_t::allocator_t, std::allocator<util::byte_t>>);
+static_assert(basic::a_metric<scalar_metric_t, util::f32_t, util::f64_t>,
+              "The scalar metric scores floats as a metric the index walks with");
+static_assert(basic::a_value_codec<scalar_codec_t, util::f32_t>,
+              "The scalar codec stores floats the index saves and loads");
+static_assert(std::is_same_v<indexes_t::allocator_t, std::allocator<util::byte_t>>,
+              "The dependency-free core places its bytes through the standard allocator, with no sibling library");
 
 int main() {
     constexpr std::size_t entries_k = 64, connectivity_k = 8;

@@ -595,7 +595,8 @@ void dense_expect_guards(make_index_type_ const& make_index, allocation_ledger_t
 
     // Geometries no row can take are refused at the first growth, and a ceiling is never
     // positional.
-    static_assert(!std::is_constructible_v<typename index_type_::reserve_capacity_t, std::size_t, connectivity_t>);
+    static_assert(!std::is_constructible_v<typename index_type_::reserve_capacity_t, std::size_t, connectivity_t>,
+                  "A reservation names its fields, so no positional pair can pass a geometry for a ceiling");
     std::unique_ptr<index_type_> const dimensionless_ptr = make_index(ledger, {0, connectivity_16_k});
     expect_equal(dimensionless_ptr->reserve({64}).status, status_code_t::config_mismatch_k);
     std::unique_ptr<index_type_> const uneven_ptr = make_index(ledger, {dimensions, static_cast<connectivity_t>(24)});

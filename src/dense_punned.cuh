@@ -72,6 +72,15 @@ struct attention_arguments_t {
     std::span<dense::softmax_state_t> carry;
 };
 
+/** A search submitted to its device and left to the stream that runs it last: that stream,
+ *  the GPU executor's claim the call keeps until the stream finished, and the epoch the
+ *  read began under. */
+struct submitted_search_t {
+    lead_stream_t lead;
+    device_claim_t claim;
+    util::epoch_watch_t watch;
+};
+
 #pragma endregion Scaffolding
 
 #pragma region Variant Tables
@@ -181,6 +190,13 @@ struct dense_verbs {
     util::expected<util::traversal_stats_t> (*search)(void* index, rows_view_t queries, ranked_hints_view_t hints,
                                                       ranked_matches_span_t matches, search_config_t config,
                                                       predicate_t predicate, executor_t& executor) noexcept;
+
+    /** Submits the batched @c search and leaves it to the stream that runs it last, when the index
+     *  sits on one device and the queries fit one window, ranking into @p matches on that device;
+     *  @c unsupported_k, submitting nothing, for every other search and on every residency but
+     *  NVIDIA and AMD. */
+    util::expected<submitted_search_t> (*submit_search)(void* index, rows_view_t queries, ranked_matches_span_t matches,
+                                                        search_config_t config, executor_t& executor) noexcept;
 
     /** Keeps the largest dot products of each left row, up to the tape's stride, packed into @p
      *  products from its first offset, and on the host the pairs each row scored into @p scored. */

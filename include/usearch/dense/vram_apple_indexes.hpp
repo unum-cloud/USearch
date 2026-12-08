@@ -88,8 +88,8 @@ struct vram_apple_indexes_cursor;
  *  @par Statuses:
  *  - @c invalid_argument_k No sources or no targets, a null index, or one named twice within a
  *    list.
- *  - @c unsupported_k A nonzero @c shard_capacity, which the moves cannot honour; a source shard
- *    past the target's shard capacity, which would have to be cut.
+ *  - @c unsupported_k A nonzero @c shard_capacity, or a source shard past the target's shard
+ *    capacity.
  *  - @c uninitialized_k A target with no shards, or an index keeping it, as its @c status says.
  *  - @c config_mismatch_k Another metric or geometry, a device the @p executor does not drive, a
  *    split's source among its targets, or a split target of another shard count or device.
@@ -182,7 +182,8 @@ struct vram_apple_indexes {
     };
     using refine_report_t = typename index_t::refine_report_t;
     using reachability_t = typename index_t::reachability_t;
-    static_assert(an_index_family<index_t>);
+    static_assert(an_index_family<index_t>,
+                  "The sharded engine reaches its shards only through the index family concept");
 
     /** The stored scalar vocabulary, re-exported for dispatchers gating crossing rows. */
     inline static constexpr nk_dtype_t vector_dtype_k = vector_dtype_;
@@ -892,8 +893,10 @@ struct vram_apple_indexes {
             status_t outcome = status_code_t::success_k;
             std::size_t advancing = 0;
             do {
-                for (std::size_t shard = 0; shard != plans.size(); ++shard) [[maybe_unused]]
-                    status_t const queued = plans[shard].queue(traversals_[shard], config_);
+                for (std::size_t shard = 0; shard != plans.size(); ++shard) {
+                    [[maybe_unused]] status_t const queued = plans[shard].queue(traversals_[shard], config_);
+                    traversals_[shard].record();
+                }
                 for (std::size_t shard = 0; shard != plans.size(); ++shard)
                     if (status_t const waited = plans[shard].wait(traversals_[shard]);
                         failed(waited) && succeeded(outcome))
@@ -1269,7 +1272,7 @@ struct vram_apple_indexes {
      *    query is not as wide as the index.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      */
     expected<search_result_t> search(vector_view_t query_vector, std::span<key_t> keys, std::span<distance_t> distances,
                                      search_config_t config, executor_t& executor) noexcept {
@@ -1322,7 +1325,7 @@ struct vram_apple_indexes {
      *    than one packed row apart.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped the
      *    read twice.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      */
     template <typename score_type_>
     expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
@@ -1362,7 +1365,7 @@ struct vram_apple_indexes {
      *    sit closer than one packed row apart.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,
@@ -1536,8 +1539,7 @@ struct vram_apple_indexes {
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of, or the queries hold
-     *    unequal rows, which its reduction takes uniform.
+     *  - @c unsupported_k A scan is asked, or the queries hold unequal rows.
      */
     template <typename score_type_>
     expected<search_result_t> maxsim(rows_view_t queries, std::span<std::size_t const> query_offsets,
@@ -1611,9 +1613,9 @@ struct vram_apple_indexes {
     }
 
     /**
-     *  Grouped-query attention of every token over every shard, vetted as on NVIDIA and AMD, then
-     *  answered by the first shard's face on its own stream; @c config_mismatch_k unless the shards
-     *  score by dot.
+     *  @brief Grouped-query attention of every token over every shard, vetted as on NVIDIA and AMD,
+     *      then answered by the first shard's face on its own stream; @c config_mismatch_k unless
+     *      the shards score by dot.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The shards score by another metric than dot, the @p executor drives
@@ -1621,7 +1623,7 @@ struct vram_apple_indexes {
      *    queries are not as wide as the index.
      *  - @c uninitialized_k The index has no shards.
      *  - @c shape_mismatch_k The @p head_count is zero or does not divide the rows.
-     *  - @c unsupported_k Any rows at all, as the first shard's face refuses attention.
+     *  - @c unsupported_k Any rows at all.
      */
     template <typename value_lookup_type_>
     expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
@@ -2162,12 +2164,14 @@ struct vram_apple_indexes {
             std::size_t const shards = shards_.size();
             status_t first_refusal = status_code_t::success_k;
             std::size_t queued = 0;
-            for (; queued != shards; ++queued)
+            for (; queued != shards; ++queued) {
                 if (status_t const submitted = submit(queued, traversals_[queued], visible_[queued]);
                     failed(submitted)) {
                     first_refusal = submitted;
                     break;
                 }
+                traversals_[queued].record();
+            }
 
             // The refuser is awaited too, since it may have committed work before refusing.
             std::size_t const awaited = failed(first_refusal) ? queued + 1 : queued;
@@ -2707,7 +2711,7 @@ struct vram_apple_indexes_cursor {
          *
          *  @par Statuses:
          *  - @c malformed_k The @p node is at or past the snapshot.
-         *  - @c config_mismatch_k The shard holds fewer rows than the snapshot, as a clear left it.
+         *  - @c config_mismatch_k The shard holds fewer rows than the snapshot.
          */
         status_t seek(index_t& shard, node_id_t node) noexcept {
             if (node >= visible_count_) return status_code_t::malformed_k;

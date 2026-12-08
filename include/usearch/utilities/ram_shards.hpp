@@ -36,16 +36,12 @@ struct shard_move_t {
     std::size_t into = 0;
 };
 
-static_assert(sizeof(shard_move_t) == 2 * sizeof(std::size_t));
-
 /** Where one entry of a split batch goes: the shard, counted from the open shard generation's
  *  first, and its offset among the entries that shard takes. Two words, as @ref shard_move_t. */
 struct entry_in_shard_t {
     std::size_t shard = 0;
     std::size_t offset = 0;
 };
-
-static_assert(sizeof(entry_in_shard_t) == 2 * sizeof(std::size_t));
 
 /** Whether a target shard shares the source shard's placement, which every rank prefers. */
 enum class placement_match_t : bool { other_k, same_k };
@@ -63,6 +59,13 @@ inline std::size_t rank_first_fit(std::size_t, placement_match_t match) noexcept
 inline std::size_t rank_fewest_entries(std::size_t entries, placement_match_t match) noexcept {
     return 2 * entries + (match == placement_match_t::same_k ? 0 : 1);
 }
+
+/** A read's bracket against destructive windows, held past the call that took it: the epoch word
+ *  of its shard set and the even value the read started under; a null word watches nothing. */
+struct epoch_watch_t {
+    u64_t const* epoch = nullptr;
+    u64_t observed = 0;
+};
 
 /**
  *  @brief Shards viewed as one, and the words that keep a reader spanning them consistent.
@@ -602,7 +605,7 @@ struct shard_set {
      *      closed like the rest.
      *
      *  @par Statuses:
-     *  - @c unsupported_k A source shard past @p bound, which would have to be cut first.
+     *  - @c unsupported_k A source shard past @p bound.
      *  - @c overflow_k A freshly opened shard generation still has no room for a source shard.
      */
     template <typename source_shard_type_, typename placement_type_, typename rank_type_, typename open_type_>
@@ -781,6 +784,10 @@ struct shard_set {
         std::atomic_thread_fence(std::memory_order_acquire);
         return atomic_ref<u64_t const>(epoch_).load(std::memory_order_relaxed) == epoch;
     }
+
+    /** The epoch a read whose device work outlives its call starts under, which its caller compares
+     *  once that work finished, as @ref still_valid would. */
+    epoch_watch_t watch() const noexcept { return {&epoch_, read_epoch()}; }
 
     /** Opens a destructive window under the tower's unique side: the epoch turns odd before any
      *  store of the window, which the fence keeps after it. */

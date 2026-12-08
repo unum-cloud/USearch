@@ -109,6 +109,56 @@ __device__ __forceinline__ dot_type_ vram_reduce(dot_type_ partial, u32_t lanes_
     return partial;
 }
 
+/** The integer dtypes an angular VRAM index narrows into through @ref vram_absmax_cast. */
+template <nk_dtype_t dtype_>
+concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtype_ == nk_i4_k || dtype_ == nk_u4_k;
+
+/** Narrows one launch's f32 rows into the integer @p dtype_ with each row's largest magnitude at
+ *  the type's top, one block per row, as the CPU kits do: NumKong's device integer RMS-casts read
+ *  integer dots, and an angular index is blind to magnitude. Unsigned types scale by the largest
+ *  positive value, so negatives saturate at zero; a row of zeros or holding an infinity narrows to
+ *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column high. */
+template <typename warp_type_, nk_dtype_t dtype_>
+__device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
+    constexpr bool is_signed_k = dtype_ == nk_i8_k || dtype_ == nk_i4_k;
+    constexpr bool packed_k = dtype_ == nk_i4_k || dtype_ == nk_u4_k;
+    constexpr f32_t bottom_k = dtype_ == nk_i8_k ? -128.0f : dtype_ == nk_i4_k ? -8.0f : 0.0f;
+    constexpr f32_t top_k = dtype_ == nk_i8_k ? 127.0f : dtype_ == nk_u8_k ? 255.0f : dtype_ == nk_i4_k ? 7.0f : 15.0f;
+    __shared__ f32_t partials[1024 / warp_type_::width_k];
+    u32_t const warps = blockDim.x / warp_type_::width_k;
+    for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
+        f32_t const* const x = reinterpret_cast<f32_t const*>(arguments.x + row * arguments.x_stride);
+        nk_u8_t* const y = reinterpret_cast<nk_u8_t*>(arguments.y + row * arguments.y_stride);
+        f32_t largest = 0;
+        for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x)
+            largest = fmaxf(largest, is_signed_k ? fabsf(x[column]) : x[column]);
+        for (u32_t offset = warp_type_::width_k / 2; offset; offset >>= 1)
+            largest = fmaxf(largest, warp_type_::shuffle_xor(largest, offset));
+        if (threadIdx.x % warp_type_::width_k == 0) partials[threadIdx.x / warp_type_::width_k] = largest;
+        __syncthreads();
+        largest = partials[0];
+        for (u32_t warp = 1; warp < warps; ++warp) largest = fmaxf(largest, partials[warp]);
+        __syncthreads();
+        // Dividing first keeps rows under about 3.7e-37, whose reciprocal overflows, finite
+        bool const spread = largest > 0 && largest < std::numeric_limits<f32_t>::infinity();
+        auto const code = [&](nk_size_t column) noexcept -> nk_i32_t {
+            f32_t const scaled = spread ? x[column] / largest * top_k : 0.0f;
+            return nk_cast_f32_rint_simt_(scaled, bottom_k, top_k);
+        };
+        if constexpr (packed_k) {
+            for (nk_size_t pair = threadIdx.x; pair * 2 < arguments.columns; pair += blockDim.x) {
+                nk_i32_t const high = code(pair * 2);
+                nk_i32_t const low = pair * 2 + 1 < arguments.columns ? code(pair * 2 + 1) : 0;
+                y[pair] = nk_u8_t(((high & 0x0F) << 4) | (low & 0x0F));
+            }
+        }
+        else {
+            for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x)
+                y[column] = nk_u8_t(code(column));
+        }
+    }
+}
+
 /** Full-warp reduction of a two-component norms accumulator, {sum,sumsq} for the arithmetic kits
  *  and {popcount,popcount} for the binary ones, in one step per component where the scan kit sums
  *  its integers so. */
@@ -2056,7 +2106,8 @@ __device__ __forceinline__ void vram_top_k(f64_t const* totals, vram_products_ta
 
 #pragma region Views
 
-static_assert(sizeof(vram_scored_node<node_id_t>) == gpu_scored_node_bytes<node_id_t>);
+static_assert(sizeof(vram_scored_node<node_id_t>) == gpu_scored_node_bytes<node_id_t>,
+              "The host sizes frontier scratch by gpu_scored_node_bytes, so a scored node must take exactly that");
 
 /** The shared views and sinks, field by field from the host's records. */
 template <a_vram_quads_kit kit_>

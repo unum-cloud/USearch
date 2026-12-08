@@ -300,8 +300,8 @@ typedef struct usearch_geospatial_init_ram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A terrain both pointing at @c heights and naming a
  *    @c callback, or a @c cpu_class_ceiling no class takes.
- *  - @c usearch_status_unsupported_k A terrain @c path, which no residency reads yet, or a
- *    @c cpu_class_ceiling below every compiled class this CPU runs.
+ *  - @c usearch_status_unsupported_k A terrain @c path, or a @c cpu_class_ceiling below every
+ *    compiled class this CPU runs.
  *  - @c usearch_status_config_mismatch_k A terrain whose row or column step is not positive.
  */
 USEARCH_EXPORT void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments);
@@ -344,13 +344,12 @@ typedef struct usearch_geospatial_init_vram_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A terrain both pointing at @c heights and naming a
  *    @c callback, or a @c gpu_class_ceiling no class takes.
- *  - @c usearch_status_unsupported_k A terrain @c path or @c callback, a @c values_per_key bound,
- *    devices that load no class under @c gpu_class_ceiling, or an Apple GPU, which no geospatial
- *    kernel serves to the f64 contract.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
+ *    terrain @c path or @c callback, a @c values_per_key bound, devices that load no class under @c
+ *    gpu_class_ceiling, or an Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, or a terrain whose row or column
  *    step is not positive.
- *  - @c usearch_status_device_k A device past the listing, one this build holds no kernels for,
- *    or a build without GPU kernels.
+ *  - @c usearch_status_device_k A device past the listing.
  */
 USEARCH_EXPORT void usearch_geospatial_init_vram(usearch_geospatial_init_vram_t* arguments);
 
@@ -552,15 +551,15 @@ typedef struct usearch_geospatial_load_vram_t {
  *    @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part, its header, columns or
  *    sums do not parse.
- *  - @c usearch_status_unsupported_k A terrain @c path or @c callback, a @c values_per_key bound,
- *    devices that load no class under @c gpu_class_ceiling, or an Apple GPU, which no geospatial
- *    kernel serves to the f64 contract.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
+ *    terrain @c path or @c callback, a @c values_per_key bound, devices that load no class under @c
+ *    gpu_class_ceiling, or an Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a terrain whose row or column
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
  *    the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, a build without GPU kernels, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap, or
  *    @c connectivity rounds past what a 32-bit neighbor row holds.
@@ -621,15 +620,15 @@ typedef struct usearch_geospatial_load_vram_buffer_t {
  *    and naming a @c callback, or a @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_malformed_k The manifest lists no part, or a part, its header, columns or
  *    sums do not parse.
- *  - @c usearch_status_unsupported_k A @c buffer in device memory, a terrain @c path or
- *    @c callback, a @c values_per_key bound, devices that load no class under
- *    @c gpu_class_ceiling, or an Apple GPU, which no geospatial kernel serves to the f64 contract.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a @c
+ *    buffer in device memory, a terrain @c path or @c callback, a @c values_per_key bound, devices
+ *    that load no class under @c gpu_class_ceiling, or an Apple GPU.
  *  - @c usearch_status_config_mismatch_k Devices of two classes, a terrain whose row or column
  *    step is not positive, the executor driving no stream on some shard's device, a
  *    @c connectivity narrower than the checkpoint's, or the checkpoint's columns differing from
  *    the shards' in dtype, shape or key width.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, a build without GPU kernels, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound or its key multimap, or
  *    @c connectivity rounds past what a 32-bit neighbor row holds.
@@ -666,8 +665,7 @@ typedef struct usearch_geospatial_view_ram_t {
  *  - @c usearch_status_malformed_k The checkpoint lists no part, or a part or its header does not
  *    parse.
  *  - @c usearch_status_config_mismatch_k A terrain whose row or column step is not positive.
- *  - @c usearch_status_unsupported_k Every other checkpoint, as RAM shards cannot serve a mapping
- *    in place yet.
+ *  - @c usearch_status_unsupported_k Every other checkpoint.
  */
 USEARCH_EXPORT void usearch_geospatial_view_ram(usearch_geospatial_view_ram_t* arguments);
 
@@ -734,9 +732,24 @@ typedef struct usearch_geospatial_view_nvme_t {
  */
 USEARCH_EXPORT void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments);
 
-/** Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so takes
- *  no outcome.
- *  Waits out every executor call naming the handle; never call it from their callbacks. */
+/**
+ *  @brief Closes @p index: every later call on it, or on a cursor, plan or stream made from it,
+ *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
+ *      small shell; @c NULL and a second close do nothing.
+ *
+ *  Waits out the calls running on the handle, then releases its vectors, graph, keys, mapped or
+ *  viewed files, device memory, the NVMe queues it owns and its scratch at once, or, while a plan
+ *  opened on the index is open, once that plan's finish frees it. Never call it from a callback of
+ *  a call naming the index, which it would wait on. Close exists for languages that share
+ *  references, where the last owner is unknown; C, C++ and Rust may call
+ *  @ref usearch_geospatial_free alone, which closes first when no close ran.
+ */
+USEARCH_EXPORT void usearch_geospatial_close(usearch_geospatial_index_t index);
+
+/** Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so takes no
+ *  outcome. Does the work of @ref usearch_geospatial_close first unless a close ran, then deletes
+ *  the shell once every executor call naming the handle ran out; never call it from their
+ *  callbacks. Free every cursor and plan made from the index first. */
 USEARCH_EXPORT void usearch_geospatial_free(usearch_geospatial_index_t index);
 
 /** The arguments of @c usearch_geospatial_reserve. */
@@ -945,7 +958,7 @@ typedef struct usearch_geospatial_refine_t {
  *  - @c usearch_status_invalid_argument_k A @c plan without an executor, or a live @c plan opened
  *    on another index or executor.
  *  - @c usearch_status_read_only_k The handle is an NVMe view.
- *  - @c usearch_status_unsupported_k An Apple GPU handle, which no basic tower serves.
+ *  - @c usearch_status_unsupported_k An Apple GPU handle.
  *  - @c usearch_status_contended_k An insertion or another refinement holds the handle.
  *  - @c usearch_status_overflow_k The @c refine.expansion_factor passes 32 bits.
  */
@@ -980,8 +993,8 @@ typedef struct usearch_geospatial_refine_plan_finish_t {
  *  describes, its verdict reading stopped; a round that ended reports again.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened on another index or
- *    executor; the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened on another index or executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_geospatial_refine_plan_finish(usearch_geospatial_refine_plan_finish_t* arguments);
 
@@ -1097,7 +1110,7 @@ typedef struct usearch_geospatial_search_t {
  *  A cancelled search reports @c usearch_status_cancelled_k and leaves @c matches @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k A @c relation or @c traversal this build does not know.
+ *  - @c usearch_status_unknown_kind_k A @c relation this build does not know.
  *  - @c usearch_status_unsupported_k A @c visible relation on a handle without terrain, or a
  *    @c predicate on a VRAM handle.
  *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
@@ -1175,9 +1188,8 @@ typedef struct usearch_geospatial_within_t {
  *  A cancelled call reports @c usearch_status_cancelled_k and leaves the outputs @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A tolerance of zero metres, since containment needs a
- *    radius.
- *  - @c usearch_status_unknown_kind_k A @c relation or @c traversal this build does not know.
+ *  - @c usearch_status_invalid_argument_k A tolerance of zero metres.
+ *  - @c usearch_status_unknown_kind_k A @c relation this build does not know.
  *  - @c usearch_status_unsupported_k A @c visible relation on a handle without terrain, or a
  *    scan of a VRAM handle, or a @c predicate on one.
  */
@@ -1260,7 +1272,6 @@ typedef struct usearch_geospatial_get_t {
  *  An absent key leaves @c observations @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, or another call holds an NVMe
  *    view's executor or its pool.
@@ -1364,8 +1375,8 @@ typedef struct usearch_geospatial_reshard_t {
  *  - @c usearch_status_config_mismatch_k A handle of another residency, class, scalar, kind or
  *    geometry than the first source, a target neither a source nor empty, or a source cut into
  *    targets that include it.
- *  - @c usearch_status_unsupported_k One handle as its only source and target, since a handle of
- *    one shard has nothing to recut, or a handle on an Apple GPU, which no tower serves.
+ *  - @c usearch_status_unsupported_k One handle as its only source and target, or a handle on an
+ *    Apple GPU.
  *  - @c usearch_status_contended_k An insertion or refinement in flight on a handle named; nothing
  *    moves.
  *  - @c usearch_status_overflow_k A part passes a target shard's ceiling.
@@ -1400,8 +1411,8 @@ typedef struct usearch_geospatial_reshard_plan_finish_t {
  *  holding what it held when the plan stopped.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened with another executor;
- *    the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened with another executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_finish_t* arguments);
 
@@ -1439,7 +1450,7 @@ typedef struct usearch_geospatial_cursor_init_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which walks no links yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  */
 USEARCH_EXPORT void usearch_geospatial_cursor_init(usearch_geospatial_cursor_init_t* arguments);
 
@@ -1490,8 +1501,7 @@ typedef struct usearch_geospatial_cursor_next_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
- *  - @c usearch_status_invalid_argument_k A @c NULL @c cursor, or @c index not the handle the
- *    cursor was opened on.
+ *  - @c usearch_status_invalid_argument_k An @c index not the handle the cursor was opened on.
  */
 USEARCH_EXPORT void usearch_geospatial_cursor_next(usearch_geospatial_cursor_next_t* arguments);
 
@@ -1589,7 +1599,7 @@ typedef struct usearch_geospatial_sample_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c shown or @c focus for a nonzero count, or
  *    @c shown_coordinates not three @c usearch_scalar_f32_k columns.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which does not sample yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  */
 USEARCH_EXPORT void usearch_geospatial_sample(usearch_geospatial_sample_t* arguments);
@@ -1629,7 +1639,7 @@ typedef struct usearch_geospatial_save_t {
  *  - @c usearch_status_invalid_argument_k An empty @c path, or a part or manifest path that does
  *    not parse.
  *  - @c usearch_status_device_k The executor's kind does not match the residency.
- *  - @c usearch_status_unsupported_k The handle is an NVMe view, which already is its checkpoint.
+ *  - @c usearch_status_unsupported_k The handle is an NVMe view.
  *  - @c usearch_status_contended_k Another call holds the executor or its pool, a dispensed batch
  *    has yet to publish, or a call, batch, load or plan holds the handle.
  *  - @c usearch_status_uninitialized_k The executor holds no pool workers.
@@ -1675,13 +1685,11 @@ typedef struct usearch_geospatial_save_buffer_t {
  *  again. A cancelled call leaves @c monolith->data @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, another call holds the
  *    executor or its pool, a dispensed batch has yet to publish, or a call, batch, load or plan
  *    holds the handle.
- *  - @c usearch_status_unsupported_k The handle is an NVMe view, which already is its checkpoint,
- *    or lives on a GPU, which writes no checkpoint into memory yet.
+ *  - @c usearch_status_unsupported_k The handle is an NVMe view, or lives on a GPU.
  *  - @c usearch_status_uninitialized_k No shard is live, or the executor holds no pool workers.
  *  - @c usearch_status_config_mismatch_k A stored value disagrees with the shape its column
  *    records.

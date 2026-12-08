@@ -112,10 +112,16 @@ function (usearch_cpu_class class_ target_macro_)
     )
 endfunction ()
 
-# A WebAssembly module holds the one SIMD capability its toolchain declares, so its verdicts read the compiler's own
-# macros rather than a probe that would pass the capability's flags itself.
+# A WebAssembly module holds one SIMD tier, so probe the macros with the same flags its targets use.
 if (CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state()
+    foreach (flag_ IN LISTS usearch_target_arch_flags_)
+        string(APPEND CMAKE_REQUIRED_FLAGS " ${flag_}")
+    endforeach ()
+    unset(usearch_target_v128_compiles_ CACHE)
+    unset(usearch_target_v128relaxed_compiles_ CACHE)
     check_cxx_source_compiles(
         "#if !defined(__wasm_simd128__)\n#error\n#endif\nint main() { return 0; }" usearch_target_v128_compiles_
     )
@@ -123,6 +129,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR CMAKE_SYSTEM_NAME STREQUAL "WASI"
         "#if !defined(__wasm_relaxed_simd__)\n#error\n#endif\nint main() { return 0; }"
         usearch_target_v128relaxed_compiles_
     )
+    cmake_pop_check_state()
 endif ()
 
 usearch_cpu_class(intel_haswell INTEL_HASWELL OVER serial haswell)
@@ -270,8 +277,12 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
         set(optimization_ "$<$<CONFIG:Debug>:-O0$<SEMICOLON>-Xcicc$<SEMICOLON>-O1$<SEMICOLON>-Xptxas$<SEMICOLON>-O0>"
                           "$<$<NOT:$<CONFIG:Debug>>:-O3>"
         )
-        # CUDA is no enabled language here, so the presets' RelWithDebInfo CUDA flags reach this pass only by name.
-        if (CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" AND DEFINED CMAKE_CUDA_FLAGS_RELWITHDEBINFO)
+        # CUDA is no enabled language here, so a build type's CUDA flags reach this pass only by name.
+        if (CMAKE_BUILD_TYPE STREQUAL "Check")
+            separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_CHECK}")
+        elseif (CMAKE_BUILD_TYPE STREQUAL "Develop")
+            separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_DEVELOP}")
+        elseif (CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo" AND DEFINED CMAKE_CUDA_FLAGS_RELWITHDEBINFO)
             separate_arguments(optimization_ UNIX_COMMAND "${CMAKE_CUDA_FLAGS_RELWITHDEBINFO}")
         endif ()
         # The toolkit may be newer than this Clang knows; NVCC compiles the device side, so the check only warns.
@@ -1040,7 +1051,6 @@ endforeach ()
 # Each flavor joins an export set, which the root's install lists name, so `find_package(usearch)` names them
 # `usearch::shared` and `usearch::static`.
 add_library(usearch_static STATIC ${USEARCH_PUNNED_OBJECTS} $<TARGET_OBJECTS:yyjson> $<TARGET_OBJECTS:forkunion_static>)
-add_library(${PROJECT_NAME}::static ALIAS usearch_static)
 set_target_properties(usearch_static PROPERTIES LINKER_LANGUAGE CXX EXPORT_NAME static)
 # Installs name the include directory through `INCLUDES DESTINATION`; `FetchContent` consumers need the source tree's.
 target_include_directories(usearch_static INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/c>)
@@ -1049,6 +1059,8 @@ target_compile_options(
     usearch_static INTERFACE "$<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/utf-8>"
 )
 usearch_setup_target(usearch_static)
+# The archive holds the punned objects rather than linking their target, so it names their `dlopen` home itself.
+target_link_libraries(usearch_static PRIVATE ${CMAKE_DL_LIBS})
 
 # WASI SDK's `libc++.a` is not position-independent, so WASI builds the static flavor alone.
 if (CMAKE_SYSTEM_NAME STREQUAL "WASI")
@@ -1085,14 +1097,8 @@ else ()
         target_link_options(
             usearch_shared PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_BINARY_DIR}/usearch_shared.map"
         )
-    elseif (NOT MSVC)
+    elseif (NOT WIN32) # ? PE exports only what `dllexport` marks, and MinGW `lld` rejects the flag
         target_link_options(usearch_shared PRIVATE "LINKER:--exclude-libs,ALL")
-    endif ()
-
-    # The shared flavor brings JeMalloc into the processes that load it, as `usearch_setup_target` does for executables;
-    # an archive links nothing.
-    if (USEARCH_WITH_JEMALLOC)
-        target_link_libraries(usearch_shared PRIVATE ${USEARCH_JEMALLOC_LIBRARY})
     endif ()
 
     # `SOVERSION` holds the major alone, the only break the C ABI admits.

@@ -379,6 +379,7 @@ typedef struct usearch_dense_init_vram_t {
  *      vectors without a reservation. @ref dense_index_gpu_acceleration
  *
  *  @par Statuses:
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices.
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes.
  *  - @c usearch_status_config_mismatch_k Zero @c dimensions, a @c connectivity that is not a
  *    power of two, or on NVIDIA and AMD a geometry whose walks cannot fit the device's shared
@@ -522,14 +523,14 @@ typedef struct usearch_dense_load_vram_t {
  *    column does not parse, or its connectivity or dimensions are unusable.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
  *    score, or a kernel a shard cannot finalize.
- *  - @c usearch_status_unsupported_k A quantization this build leaves out, or devices that load no
- *    class under @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
+ *    quantization this build leaves out, or devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k Devices of more than one vendor or generation, a
  *    @c connectivity narrower than the checkpoint's or not a power of two, the executor driving no
  *    stream on some shard's device, or the checkpoint's geometry, dtypes or metric differing from
  *    the shards'.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound.
  *  - @c usearch_status_io_k A read of the checkpoint failed mid-load.
@@ -659,14 +660,14 @@ typedef struct usearch_dense_load_vram_buffer_t {
  *    column does not parse, or its connectivity or dimensions are unusable.
  *  - @c usearch_status_unknown_kind_k An unknown quantization, a metric its quantization does not
  *    score, or a kernel a shard cannot finalize.
- *  - @c usearch_status_unsupported_k A quantization this build leaves out, or devices that load no
- *    class under @c gpu_class_ceiling.
+ *  - @c usearch_status_unsupported_k A build without GPU kernels or with none for the devices, a
+ *    quantization this build leaves out, or devices that load no class under @c gpu_class_ceiling.
  *  - @c usearch_status_config_mismatch_k Devices of more than one vendor or generation, a
  *    @c connectivity narrower than the checkpoint's or not a power of two, the executor driving no
  *    stream on some shard's device, or the checkpoint's geometry, dtypes or metric differing from
  *    the shards'.
- *  - @c usearch_status_device_k An ordinal past the listing, devices this build holds no kernels
- *    for, or an executor that is not a VRAM executor.
+ *  - @c usearch_status_device_k An ordinal past the listing, or an executor that is not a VRAM
+ *    executor.
  *  - @c usearch_status_contended_k Another call holds the executor.
  *  - @c usearch_status_overflow_k A part passes a shard's bound.
  */
@@ -697,7 +698,7 @@ typedef struct usearch_dense_view_ram_t {
  *  files must stay unmodified until the handle is freed.
  *
  *  @par Statuses:
- *  - @c usearch_status_unsupported_k Always, as RAM shards cannot serve a mapping in place yet.
+ *  - @c usearch_status_unsupported_k Always.
  */
 USEARCH_EXPORT void usearch_dense_view_ram(usearch_dense_view_ram_t* arguments);
 
@@ -727,7 +728,9 @@ typedef struct usearch_dense_view_nvme_t {
     usearch_cpu_class_t cpu_class_ceiling;
 
     /** The @b optional bytes of a key table the view holds on the memory domain of @c executor 's
-     *  threads; zero holds nothing per entry, so key lookups and hints refuse. */
+     *  threads; zero holds nothing per entry, so key lookups and hints refuse. On an NVMe executor
+     *  naming no RAM executor, the table is built inline on the submitting thread, inside this
+     *  call, as every call on such an executor runs. */
     size_t key_table_limit;
 } usearch_dense_view_nvme_t;
 
@@ -823,9 +826,9 @@ typedef struct usearch_dense_load_nvme_t {
  *  - @c usearch_status_invalid_argument_k An empty @c path, a path that does not parse, a
  *    @c key_table_limit without an @c executor to scan the keys on, or a @c cpu_class_ceiling no
  *    class takes.
- *  - @c usearch_status_unsupported_k A lone monolith, which has no manifest to replace, so save it
- *    as a one-part manifest first; @c nvme naming paths; a transport identifier; a quantization
- *    this build leaves out, or a @c cpu_class_ceiling below every compiled class this CPU runs.
+ *  - @c usearch_status_unsupported_k A lone monolith, @c nvme naming paths, a transport identifier,
+ *    a quantization this build leaves out, or a @c cpu_class_ceiling below every compiled class
+ *    this CPU runs.
  *  - @c usearch_status_contended_k Another writable handle holds the manifest's lock.
  *  - @c usearch_status_io_k A part or the manifest that cannot be opened for writing.
  *  - @c usearch_status_out_of_memory_k The key table passes @c key_table_limit.
@@ -838,11 +841,27 @@ typedef struct usearch_dense_load_nvme_t {
 USEARCH_EXPORT void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments);
 
 /**
+ *  @brief Closes @p index: every later call on it, or on a cursor, plan or stream made from it,
+ *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
+ *      small shell; @c NULL and a second close do nothing.
+ *
+ *  Waits out the calls running on the handle, then releases its vectors, graph, keys, mapped or
+ *  viewed files, device memory, the NVMe queues it owns and its scratch at once, or, while a plan
+ *  opened on the index is open, once that plan's finish frees it. Never call it from a callback of
+ *  a call naming the index, which it would wait on. Close exists for languages that share
+ *  references, where the last owner is unknown; C, C++ and Rust may call @ref usearch_dense_free
+ *  alone, which closes first when no close ran.
+ */
+USEARCH_EXPORT void usearch_dense_close(usearch_dense_index_t index);
+
+/**
  *  @brief Frees the resources associated with the index; @c NULL is safe, and it cannot fail, so
  *      takes no outcome.
  *  @param[in,out] index The handle to be freed; invalid afterwards.
  *
- *  Waits out every executor call naming the handle; never call it from their callbacks.
+ *  Does the work of @ref usearch_dense_close first unless a close ran, then deletes the shell once
+ *  every executor call naming the handle ran out; never call it from their callbacks. Free every
+ *  cursor, stream and plan made from the index first.
  */
 USEARCH_EXPORT void usearch_dense_free(usearch_dense_index_t index);
 
@@ -1143,8 +1162,8 @@ typedef struct usearch_dense_refine_plan_finish_t {
  *  describes, its verdict reading stopped; a round that ended reports again.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened on another index or
- *    executor; the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened on another index or executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_dense_refine_plan_finish(usearch_dense_refine_plan_finish_t* arguments);
 
@@ -1274,6 +1293,11 @@ typedef struct usearch_dense_search_t {
  *  fit. They are advisory, so a key no entry holds is skipped and counted in @c missing_hints. An
  *  NVMe view resolves them through its key table, confirming each entry with one key read.
  *
+ *  A search of an NVIDIA or AMD index on one device, into a device arena on that device, with no
+ *  stats, hints, predicate or progress handler and queries that fit one window, is finished by its
+ *  stream, which publishes the final outcome: a deferred one returns before the device finishes.
+ *  Every other VRAM search waits for its devices and returns with the call final.
+ *
  *  A cancelled search reports @c usearch_status_cancelled_k and leaves @c matches @c NULL, since a
  *  query resolved before the stop is indistinguishable from one that never ran. A zero @c wanted,
  *  or an index holding no entries, succeeds without walking and writes only the counts, every one
@@ -1298,7 +1322,6 @@ typedef struct usearch_dense_search_t {
  *  @endcode
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A scan of an AMD or Apple VRAM handle, a @c predicate or
  *    @c hints on any VRAM handle, or @c hints on an NVMe view holding no key table.
  *  - @c usearch_status_invalid_argument_k @c hints naming no counts, or columns but no keys.
@@ -1386,7 +1409,6 @@ typedef struct usearch_dense_get_t {
  *  @par Statuses:
  *  - @c usearch_status_unknown_kind_k An unknown @c outputs_scalar.
  *  - @c usearch_status_shape_mismatch_k Sub-byte vectors ending inside a byte.
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, another call holds the
  *    executor or its pool, or a destructive window overlapped the read twice.
@@ -1543,10 +1565,9 @@ typedef struct usearch_dense_reshard_t {
  *  - @c usearch_status_config_mismatch_k A target neither a source nor empty, a source cut into
  *    targets that include it, or a placement of another residency than the handles'.
  *  - @c usearch_status_config_mismatch_k A @c cpu_class_ceiling or @c gpu_class_ceiling that
- *    resolves to another variant than the handles', as creating a handle with it would.
+ *    resolves to another variant than the handles'.
  *  - @c usearch_status_unsupported_k Named memory domains on RAM, named devices on VRAM or named
- *    paths on NVMe, which would place shards anew; on RAM a shard past @c shard_capacity, which
- *    would have to be cut first; on VRAM any @c shard_capacity.
+ *    paths on NVMe; on RAM a shard past @c shard_capacity; on VRAM any @c shard_capacity.
  *  - @c usearch_status_contended_k An insertion in flight on a handle named, or on VRAM a save of
  *    one; nothing moves.
  *  - @c usearch_status_overflow_k A part passes a target's capacity or its node IDs, or on NVMe
@@ -1582,8 +1603,8 @@ typedef struct usearch_dense_reshard_plan_finish_t {
  *  holding what it held when the plan stopped.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c plan, or one opened with another executor;
- *    the plan is still freed.
+ *  - @c usearch_status_invalid_argument_k A plan opened with another executor; the plan
+ *    is still freed.
  */
 USEARCH_EXPORT void usearch_dense_reshard_plan_finish(usearch_dense_reshard_plan_finish_t* arguments);
 
@@ -1621,7 +1642,7 @@ typedef struct usearch_dense_cursor_init_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which walks no links yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  */
 USEARCH_EXPORT void usearch_dense_cursor_init(usearch_dense_cursor_init_t* arguments);
 
@@ -1671,8 +1692,7 @@ typedef struct usearch_dense_cursor_next_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
- *  - @c usearch_status_invalid_argument_k A @c NULL @c cursor, or @c index not the handle the
- *    cursor was opened on.
+ *  - @c usearch_status_invalid_argument_k An @c index not the handle the cursor was opened on.
  */
 USEARCH_EXPORT void usearch_dense_cursor_next(usearch_dense_cursor_next_t* arguments);
 
@@ -1771,7 +1791,7 @@ typedef struct usearch_dense_sample_t {
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c shown or @c focus for a nonzero count, or
  *    @c shown_coordinates not three @c usearch_scalar_f32_k columns.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, which does not sample yet.
+ *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  */
 USEARCH_EXPORT void usearch_dense_sample(usearch_dense_sample_t* arguments);
@@ -1841,8 +1861,7 @@ typedef struct usearch_dense_search_stream_next_t {
  *  stream end.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL stream, as one freed and cleared, or @c index
- *    is not the handle the stream was opened on.
+ *  - @c usearch_status_invalid_argument_k An @c index not the handle the stream was opened on.
  */
 USEARCH_EXPORT void usearch_dense_search_stream_next(usearch_dense_search_stream_next_t* arguments);
 
@@ -1929,13 +1948,11 @@ typedef struct usearch_dense_save_buffer_t {
  *  @c monolith->data @c NULL.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL @c arena.
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, another call holds the
  *    executor or its pool, a dispensed batch has yet to publish, or a call, batch, load or plan
  *    holds the handle.
- *  - @c usearch_status_unsupported_k The handle is an NVMe view, which already is its checkpoint,
- *    or a loaded NVMe one, which commits through @c usearch_dense_refine.
+ *  - @c usearch_status_unsupported_k The handle is an NVMe view or a loaded NVMe one.
  *  - @c usearch_status_uninitialized_k No shard is placed, or the executor holds no pool workers.
  *  - @c usearch_status_unknown_kind_k The stored scalar has no interchange dtype.
  *  - @c usearch_status_config_mismatch_k The executor drives no stream on some VRAM shard's
@@ -2195,7 +2212,6 @@ typedef struct usearch_dense_multiply_t {
  *  @c alpha and @c beta, no leading-dimension triple, and nothing accumulating into @c C.
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A scan, or a @c predicate on a VRAM handle.
  *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
@@ -2355,7 +2371,6 @@ typedef struct usearch_dense_attend_t {
  *  - @c usearch_status_invalid_argument_k @c value_lookup is NULL.
  *  - @c usearch_status_shape_mismatch_k @c head_count does not divide @c count, or a lookup yields
  *    a NULL row.
- *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_unsupported_k A scan, or a @c predicate on a VRAM handle.
  *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
@@ -2470,7 +2485,6 @@ typedef struct usearch_dense_maxsim_t {
  *  @endcode
  *
  *  @par Statuses:
- *  - @c usearch_status_unknown_kind_k A @c traversal other than a walk or a scan.
  *  - @c usearch_status_shape_mismatch_k A query without rows, or @c query_offsets decreasing.
  *  - @c usearch_status_unsupported_k A scan, a @c predicate, @c hints, ragged @c query_offsets or a
  *    zero @c wanted on a VRAM handle; on an NVMe view holding no key table, a walk with @c hints,

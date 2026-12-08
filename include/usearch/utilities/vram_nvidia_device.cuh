@@ -43,7 +43,8 @@ struct cuda_warp_t {
     using mask_t = u32_t;
     inline static constexpr u32_t width_k = 32;
     inline static constexpr u32_t width_log2_k = 5;
-    static_assert((1u << width_log2_k) == width_k, "A warp spans two to the width_log2_k lanes");
+    static_assert((1u << width_log2_k) == width_k,
+                  "Lane math shifts by width_log2_k in place of multiplying by width_k, so the two must agree");
     inline static constexpr mask_t all_k = 0xFFFFFFFFu;
 
     template <typename value_type_>

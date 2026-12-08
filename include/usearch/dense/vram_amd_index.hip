@@ -37,8 +37,10 @@ bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type
     using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
     using warp_t = typename schedule_ladder<capability_k>::schedule_t::warp_t;
     static_assert(std::is_same_v<typename kit_t::norms_t, norms_t> &&
-                  sizeof(typename kit_t::fragment_t) == core_t::fragment_bytes_k);
-    static_assert(warp_t::width_k == wave_lanes());
+                      sizeof(typename kit_t::fragment_t) == core_t::fragment_bytes_k,
+                  "The host sizes walk scratch by the core's norms and fragments, so the kit must use the same");
+    static_assert(warp_t::width_k == wave_lanes(),
+                  "Walk scratch is sized per wavefront, so the schedule's warp must span the device's wave");
     return std::size_t {vram_warps_per_block_k} *
                (core.row_bytes() + fold_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
            core.device_.shared_memory_per_block_bytes;
@@ -202,8 +204,10 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
              unit < arguments.cast.plan.units; unit += threads)
             nk_cast_unit_simt_(&arguments.cast, unit);
     }
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
+        vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k) {
-        // Only narrow floats take a unit-RMS import; every other dtype exports one never launched.
+        // Narrow floats import at unit RMS; other dtypes never launch theirs.
         if constexpr (dtype_ == nk_f16_k) nk_each_rmscast_f16_rocm_vectors_(arguments.rmscast);
         else if constexpr (dtype_ == nk_e4m3_k) nk_each_rmscast_e4m3_rocm_vectors_(arguments.rmscast);
         else if constexpr (dtype_ == nk_e5m2_k) nk_each_rmscast_e5m2_rocm_vectors_(arguments.rmscast);

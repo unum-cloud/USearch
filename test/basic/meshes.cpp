@@ -242,10 +242,11 @@ struct meshes_fixture {
 
 using meshes_fixture_t = meshes_fixture<>;
 
-static_assert(a_value<mesh_t>);
-static_assert(a_metric<spectra_metric_t, mesh_t, f64_t>);
-static_assert(!a_transparent_metric<spectra_metric_t>);
-static_assert(a_value_codec<mesh_codec_t, mesh_t>);
+static_assert(a_value<mesh_t>, "The fixture's mesh is a value the index stores");
+static_assert(a_metric<spectra_metric_t, mesh_t, f64_t>, "Spectra score meshes as a metric the index walks with");
+static_assert(!a_transparent_metric<spectra_metric_t>,
+              "The spectra metric takes stored meshes only, so the index never hands it a foreign query");
+static_assert(a_value_codec<mesh_codec_t, mesh_t>, "The mesh codec stores meshes the index saves and loads");
 
 /** The invariance case: a rigidly moved cloud must sit at spectra distance zero
  *  from its original - the property that makes the metric a GW lower bound. */

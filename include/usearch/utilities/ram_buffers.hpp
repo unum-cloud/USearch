@@ -80,7 +80,8 @@ concept a_buffer_allocator = requires(allocator_ allocator, typename allocator_:
     allocator.deallocate(pointer, count);
 };
 
-static_assert(a_buffer_allocator<std::allocator<byte_t>>);
+static_assert(a_buffer_allocator<std::allocator<byte_t>>,
+              "Buffers place their bytes through the standard allocator by default");
 
 /**
  *  @brief Similar to @c std::priority_queue, but allows raw access to underlying
@@ -157,8 +158,10 @@ class max_heap {
 
     using value_type = element_t;
 
-    static_assert(std::is_trivially_destructible<element_t>(), "This heap is designed for trivial structs");
-    static_assert(std::is_trivially_copy_constructible<element_t>(), "This heap is designed for trivial structs");
+    static_assert(std::is_trivially_destructible<element_t>(),
+                  "Clearing and freeing drop elements without destroying them, so they need no destructor");
+    static_assert(std::is_trivially_copy_constructible<element_t>(),
+                  "Growth moves elements with memcpy, so they must copy trivially");
 
   private:
     element_t* elements_;
@@ -394,7 +397,7 @@ template <std::size_t arity_,                          //
           typename comparator_type_ = std::less<void>, //
           typename allocator_type_ = std::allocator<element_type_>>
 class max_heap_dary {
-    static_assert(arity_ >= 2, "Heap arity must be at least 2");
+    static_assert(arity_ >= 2, "Parents are found by dividing by the arity, and one child per node is no heap");
 
   public:
     using element_t = element_type_;
@@ -403,8 +406,10 @@ class max_heap_dary {
     using value_type = element_t;
     static constexpr std::size_t arity = arity_;
 
-    static_assert(std::is_trivially_destructible<element_t>(), "This heap is designed for trivial structs");
-    static_assert(std::is_trivially_copy_constructible<element_t>(), "This heap is designed for trivial structs");
+    static_assert(std::is_trivially_destructible<element_t>(),
+                  "Clearing and freeing drop elements without destroying them, so they need no destructor");
+    static_assert(std::is_trivially_copy_constructible<element_t>(),
+                  "Growth moves elements with memcpy, so they must copy trivially");
 
   private:
     element_t* elements_;
@@ -622,8 +627,10 @@ class sorted_buffer {
     using comparator_t = comparator_type_;
     using allocator_t = allocator_type_;
 
-    static_assert(std::is_trivially_destructible<element_t>(), "This heap is designed for trivial structs");
-    static_assert(std::is_trivially_copy_constructible<element_t>(), "This heap is designed for trivial structs");
+    static_assert(std::is_trivially_destructible<element_t>(),
+                  "Clearing and freeing drop elements without destroying them, so they need no destructor");
+    static_assert(std::is_trivially_copy_constructible<element_t>(),
+                  "Growth moves elements with memcpy, so they must copy trivially");
 
     using value_type = element_t;
 
@@ -1030,7 +1037,8 @@ class growing_buffer {
  */
 template <std::size_t first_nodes_log2_, std::size_t slab_nodes_log2_>
 struct chunk_schedule {
-    static_assert(first_nodes_log2_ <= slab_nodes_log2_ && slab_nodes_log2_ < address_bits_k);
+    static_assert(first_nodes_log2_ <= slab_nodes_log2_ && slab_nodes_log2_ < address_bits_k,
+                  "Chunks double from the first up to a slab, and a slab's offsets must stay addressable");
 
     /** Nodes in every mature slab-sized chunk, as a power-of-two exponent. */
     inline static constexpr std::size_t slab_nodes_log2_k = slab_nodes_log2_;
@@ -1566,10 +1574,11 @@ struct caller_span_allocator {
     }
 };
 
-static_assert(a_buffer_allocator<caller_span_allocator<std::byte>>);
+static_assert(a_buffer_allocator<caller_span_allocator<std::byte>>, "Buffers can place their bytes in a caller's span");
 static_assert(std::allocator_traits<caller_span_allocator<std::byte>>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<caller_span_allocator<std::byte>>::propagate_on_container_swap::value &&
-              !std::allocator_traits<caller_span_allocator<std::byte>>::is_always_equal::value);
+                  std::allocator_traits<caller_span_allocator<std::byte>>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<caller_span_allocator<std::byte>>::is_always_equal::value,
+              "A span moves with the storage carved from it, and two spans never free each other's bytes");
 
 /** Hands out slices of one @ref growing_arena it points at but does not own. Copies share
  *  the arena by pointer, so containers built from one reserve disjoint slices; releasing a
@@ -1627,12 +1636,14 @@ struct arena_allocator {
     }
 };
 
-static_assert(a_buffer_allocator<arena_allocator<std::byte>>);
+static_assert(a_buffer_allocator<arena_allocator<std::byte>>, "Buffers can place their bytes in a shared arena");
 static_assert(std::same_as<std::allocator_traits<arena_allocator<std::byte>>::rebind_alloc<int>, //
-                           arena_allocator<int>>);
+                           arena_allocator<int>>,
+              "Containers rebind the allocator to their element, which must stay on the same arena");
 static_assert(std::allocator_traits<arena_allocator<std::byte>>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<arena_allocator<std::byte>>::propagate_on_container_swap::value &&
-              !std::allocator_traits<arena_allocator<std::byte>>::is_always_equal::value);
+                  std::allocator_traits<arena_allocator<std::byte>>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<arena_allocator<std::byte>>::is_always_equal::value,
+              "An arena moves with the storage carved from it, and two arenas never free each other's bytes");
 
 /** Whether bit @p index of the run @p bits is set; a plain read, for a run no writer shares, and
  *  clear past the run's end. */

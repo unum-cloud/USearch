@@ -2974,6 +2974,151 @@ struct e4m3_neon_rmscast_kit_t {
 };
 #endif // NUMKONG_TARGET_NEON
 
+/** Narrows f32 rows into the integer @p scalar_type_ with each row's largest magnitude at the
+ *  type's top, as an angular index is blind to magnitude and integers hold no fraction; unsigned
+ *  types scale by the largest positive value, so negatives saturate at zero. A row of zeros stays
+ *  zeros. NumKong RMS-casts into integers only from integer dots, so each rung composes its own
+ *  reduction, scale and cast through a stack block, whose even length keeps 4-bit offsets whole. */
+template <typename scalar_type_, auto minmax_, auto scale_, auto cast_>
+nk_status_t rmscast_f32_to_integer(nk_f32_t const* x, nk_f32_t const*, typename scalar_type_::raw_t* y, nk_size_t rows,
+                                   nk_size_t, nk_size_t columns, nk_size_t x_stride, nk_size_t y_stride, nk_f32_t,
+                                   nk_stream_t) noexcept {
+    constexpr nk_f32_t top_k = [] {
+        if constexpr (scalar_type_::bits_per_dimension() == 8) return nk_f32_t(scalar_type_::finite_max().raw_);
+        else return nk_f32_t(scalar_type_::component_max().raw_);
+    }();
+    constexpr nk_size_t block_k = 256;
+    nk_f32_t scaled[block_k];
+    for (nk_size_t row = 0; row != rows; ++row) {
+        nk_f32_t const* const from = reinterpret_cast<nk_f32_t const*>(reinterpret_cast<byte_t const*>(x) +
+                                                                       row * x_stride);
+        byte_t* const to = reinterpret_cast<byte_t*>(y) + row * y_stride;
+        nk_f32_t min_value = 0, max_value = 0;
+        nk_size_t min_index = 0, max_index = 0;
+        nk_status_t status = minmax_(from, columns, sizeof(nk_f32_t), &min_value, &min_index, &max_value, &max_index,
+                                     nullptr);
+        if (status != nk_success_k) return status;
+        // An all-NaN or infinite row has no finite magnitude to spread, so it narrows to zeros
+        nk_f32_t const infinity = std::numeric_limits<nk_f32_t>::infinity();
+        nk_f32_t const largest = scalar_type_::is_signed() && -min_value > max_value ? -min_value : max_value;
+        bool const spread = largest > 0 && largest < infinity;
+        // Under about 3.7e-37 the reciprocal overflows, so such rows first rise by 2^64
+        nk_f32_t const lift = spread && !(top_k / largest < infinity) ? 0x1p64f : 1.0f;
+        nk_f32_t const alpha = spread ? top_k / (largest * lift) : 0.0f;
+        nk_f32_t const beta = 0;
+        for (nk_size_t first = 0; first < columns; first += block_k) {
+            nk_size_t const count = columns - first < block_k ? columns - first : block_k;
+            nk_f32_t const* source = from + first;
+            if (lift != 1.0f) {
+                if ((status = scale_(source, count, &lift, &beta, scaled, nullptr)) != nk_success_k) return status;
+                source = scaled;
+            }
+            if ((status = scale_(source, count, &alpha, &beta, scaled, nullptr)) != nk_success_k ||
+                (status = cast_(scaled, nk_f32_k, to + first * scalar_type_::bits_per_dimension() / 8,
+                                scalar_type_::dtype(), count, nullptr)) != nk_success_k)
+                return status;
+        }
+    }
+    return nk_success_k;
+}
+
+template <typename scalar_type_>
+struct integer_serial_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_serial_k;
+    static constexpr auto rmscast =
+        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_serial, nk_each_scale_f32_serial, nk_cast_serial>;
+};
+
+#if NUMKONG_TARGET_HASWELL
+template <typename scalar_type_>
+struct integer_haswell_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
+    static constexpr auto rmscast =
+        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_haswell, nk_each_scale_f32_haswell, nk_cast_haswell>;
+};
+#else
+
+/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
+ *  preprocessor branches. */
+template <typename scalar_type_>
+struct integer_haswell_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
+    static constexpr bool compiled_k = false;
+};
+#endif // NUMKONG_TARGET_HASWELL
+
+#if NUMKONG_TARGET_SKYLAKE
+template <typename scalar_type_>
+struct integer_skylake_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
+    static constexpr auto rmscast =
+        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_skylake, nk_each_scale_f32_skylake, nk_cast_skylake>;
+};
+#else
+
+/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
+ *  preprocessor branches. */
+template <typename scalar_type_>
+struct integer_skylake_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
+    static constexpr bool compiled_k = false;
+};
+#endif // NUMKONG_TARGET_SKYLAKE
+
+#if NUMKONG_TARGET_NEON
+template <typename scalar_type_>
+struct integer_neon_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
+    static constexpr auto rmscast =
+        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_neon, nk_each_scale_f32_neon, nk_cast_neon>;
+};
+#else
+
+/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
+ *  preprocessor branches. */
+template <typename scalar_type_>
+struct integer_neon_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
+    static constexpr bool compiled_k = false;
+};
+#endif // NUMKONG_TARGET_NEON
+
+#if NUMKONG_TARGET_RVV
+template <typename scalar_type_>
+struct integer_rvv_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
+    static constexpr auto rmscast =
+        rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_rvv, nk_each_scale_f32_rvv, nk_cast_rvv>;
+};
+#else
+
+/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
+ *  preprocessor branches. */
+template <typename scalar_type_>
+struct integer_rvv_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
+    static constexpr bool compiled_k = false;
+};
+#endif // NUMKONG_TARGET_RVV
+
+#if NUMKONG_TARGET_V128RELAXED
+template <typename scalar_type_>
+struct integer_v128relaxed_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
+    static constexpr auto rmscast = rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_v128relaxed,
+                                                           nk_each_scale_f32_v128relaxed, nk_cast_v128relaxed>;
+};
+#else
+
+/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
+ *  preprocessor branches. */
+template <typename scalar_type_>
+struct integer_v128relaxed_rmscast_kit {
+    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
+    static constexpr bool compiled_k = false;
+};
+#endif // NUMKONG_TARGET_V128RELAXED
+
 template <nk_capability_t caps_>
 struct rmscast_ladder<nk::f16_t, caps_> {
     using kit_t = typename highest_kit< //
@@ -2992,6 +3137,38 @@ struct rmscast_ladder<nk::e4m3_t, caps_> {
         e4m3_haswell_rmscast_kit_t,     //
         e4m3_neon_rmscast_kit_t         //
         >::type;
+};
+
+/** The rungs an angular index climbs to narrow into an integer scalar, from the serial one. */
+template <typename scalar_type_, nk_capability_t caps_>
+using integer_rmscast_kit_t = typename highest_kit< //
+    caps_,                                          //
+    integer_serial_rmscast_kit<scalar_type_>,       //
+    integer_skylake_rmscast_kit<scalar_type_>,      //
+    integer_haswell_rmscast_kit<scalar_type_>,      //
+    integer_neon_rmscast_kit<scalar_type_>,         //
+    integer_rvv_rmscast_kit<scalar_type_>,          //
+    integer_v128relaxed_rmscast_kit<scalar_type_>   //
+    >::type;
+
+template <nk_capability_t caps_>
+struct rmscast_ladder<nk::i8_t, caps_> {
+    using kit_t = integer_rmscast_kit_t<nk::i8_t, caps_>;
+};
+
+template <nk_capability_t caps_>
+struct rmscast_ladder<nk::u8_t, caps_> {
+    using kit_t = integer_rmscast_kit_t<nk::u8_t, caps_>;
+};
+
+template <nk_capability_t caps_>
+struct rmscast_ladder<nk::i4x2_t, caps_> {
+    using kit_t = integer_rmscast_kit_t<nk::i4x2_t, caps_>;
+};
+
+template <nk_capability_t caps_>
+struct rmscast_ladder<nk::u4x2_t, caps_> {
+    using kit_t = integer_rmscast_kit_t<nk::u4x2_t, caps_>;
 };
 
 template <nk_capability_t caps_>
@@ -3614,7 +3791,8 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     [[maybe_unused]] std::array<nk::vector_view<typename kit_::scalar_t>, fan_out_> next_candidates,         //
     [[maybe_unused]] prefetcher_type_ const& prefetcher) noexcept {
 
-    static_assert(fan_out_ == 1 || fan_out_ == quad_lanes_k, "Only 1-to-1 and 1-to-4 fan-outs are supported");
+    static_assert(fan_out_ == 1 || fan_out_ == quad_lanes_k,
+                  "The finalizer scores one candidate or a full quad of lanes, nothing in between");
     using scalar_t = typename kit_::scalar_t;
     using accumulator_t = typename kit_::accumulator_t;
     using step_vec_t = typename kit_::step_vec_t;

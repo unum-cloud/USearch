@@ -501,7 +501,8 @@ struct sample_plan {
         u64_t rank;
         shard_node_t node;
     };
-    static_assert(sizeof(candidate_t) == 16);
+    static_assert(sizeof(candidate_t) == 16,
+                  "A candidate is a 16-byte hot entry the sampler ranks, a power of two that never straddles a line");
 
     /** No draw, no root, no tree parent. */
     inline static constexpr u32_t none_k = (std::numeric_limits<u32_t>::max)();

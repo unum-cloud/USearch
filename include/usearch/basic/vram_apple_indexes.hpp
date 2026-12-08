@@ -701,9 +701,11 @@ struct vram_apple_indexes {
             }
             // Every shard's pass commits before any waits, so the devices check at once.
             for (bool running = true; running;) {
-                for (std::size_t shard = 0; shard != checks.size(); ++shard)
+                for (std::size_t shard = 0; shard != checks.size(); ++shard) {
                     if (status_t const queued = checks[shard].queue(traversals[shard]); failed(queued))
                         return {{}, queued};
+                    traversals[shard].record();
+                }
                 running = false;
                 for (std::size_t shard = 0; shard != checks.size(); ++shard) {
                     if (!checks[shard].running()) continue;
@@ -968,8 +970,7 @@ struct vram_apple_indexes {
      *  - @c config_mismatch_k A source among several targets, neither a gather into this index nor
      *    a cut of it, a source shard on a device none of this index's live shards sits on, or a
      *    cut target holding entries or unlike this index's live shards in count or device.
-     *  - @c unsupported_k A nonzero @p config.shard_capacity, as no device reshard places shards
-     *    anew.
+     *  - @c unsupported_k A nonzero @p config.shard_capacity.
      *  - @c overflow_k Nodes past a shard's reserved ceiling.
      */
     expected<reshard_plan_t> plan_reshard(std::span<vram_apple_indexes* const> sources,
@@ -1068,9 +1069,11 @@ struct vram_apple_indexes {
                                        progress_type_& on_visited) noexcept {
         status_t outcome = status_code_t::success_k;
         for (bool advancing = true; advancing;) {
-            for (std::size_t shard = 0; shard != plans.size(); ++shard)
+            for (std::size_t shard = 0; shard != plans.size(); ++shard) {
                 if (status_t const queued = plans[shard].queue(traversals[shard]); failed(queued) && succeeded(outcome))
                     outcome = queued;
+                traversals[shard].record();
+            }
             for (std::size_t shard = 0; shard != plans.size(); ++shard)
                 if (status_t const waited = plans[shard].wait(traversals[shard]); failed(waited) && succeeded(outcome))
                     outcome = waited;
@@ -1328,7 +1331,7 @@ struct vram_apple_indexes_cursor {
          *
          *  @par Statuses:
          *  - @c malformed_k The @p node is at or past the snapshot.
-         *  - @c config_mismatch_k The shard holds fewer rows than the snapshot, as a clear left it.
+         *  - @c config_mismatch_k The shard holds fewer rows than the snapshot.
          */
         status_t seek(index_t const& shard, node_id_t node) noexcept {
             if (node >= visible_count_) return status_code_t::malformed_k;

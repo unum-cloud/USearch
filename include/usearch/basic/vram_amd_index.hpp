@@ -1428,7 +1428,8 @@ struct vram_amd_ragged_graph {
         void operator()(round_counters_t* counters) const noexcept { pinned_slots->give_back(counters); }
     };
     using round_counters_ptr_t = std::unique_ptr<round_counters_t, round_counters_return_t>;
-    static_assert(sizeof(round_counters_t) <= hip_pinned_slots_t::slot_bytes_k, "A round's counters fit one slot");
+    static_assert(sizeof(round_counters_t) <= hip_pinned_slots_t::slot_bytes_k,
+                  "A round's counters borrow one pinned slot, which they must not overrun");
 
     /** Who reopens the claim word a refine plan's graph holds closed. */
     enum class claim_t : u8_t {
@@ -3633,7 +3634,8 @@ struct vram_amd_ragged_graph {
                            u32_t slots, build_shape_t const& shape, hip_stream_handle_t stream) noexcept {
         static_assert(
             hip_resident_blocks(vram_kernel_t::refine_k, 0) == hip_resident_blocks(vram_kernel_t::insert_k, 0) &&
-            hip_resident_blocks(vram_kernel_t::back_link_k, 0) == hip_resident_blocks(vram_kernel_t::insert_k, 0));
+                hip_resident_blocks(vram_kernel_t::back_link_k, 0) == hip_resident_blocks(vram_kernel_t::insert_k, 0),
+            "Launches carve warp slices from the insert's arena, so all three keep its residency");
         bool const walks = kernel != vram_kernel_t::back_link_k;
         arguments.build.selection_nodes = walks ? shape.walk_selection_nodes : shape.reselection_nodes;
         arguments.build.scratch_bytes_per_warp = walks ? shape.walk_scratch_bytes : shape.back_link_scratch_bytes;

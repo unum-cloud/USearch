@@ -52,15 +52,16 @@ Placed shards the parts leave empty stay empty, and shards past the placed ones 
 
 ## Residencies
 
-| Index           | Saves to     | Loads from   | Views on NVMe |
-| --------------- | ------------ | ------------ | ------------- |
-| Dense on RAM    | path, buffer | path, buffer | path          |
-| Dense on GPUs   | path, buffer | path, buffer | path          |
-| Basic on RAM    | path, buffer | path, buffer | path          |
-| Basic on NVIDIA | path         | path, buffer | path          |
+| Index         | Saves to     | Loads from   | Views on NVMe |
+| ------------- | ------------ | ------------ | ------------- |
+| Dense on RAM  | path, buffer | path, buffer | path          |
+| Dense on GPUs | path, buffer | path, buffer | path          |
+| Basic on RAM  | path, buffer | path, buffer | path          |
+| Basic on GPUs | path         | path, buffer | path          |
 
-Dense GPUs are NVIDIA, AMD and Apple devices; the basic modalities are sequence, shapes and geospatial.
-Any residency loads what any other saved.
+NVIDIA and AMD GPUs serve all four modalities.
+Apple GPUs serve dense and sequence indexes and shapes with `f16` coordinates.
+Every residency can load a checkpoint from another residency when it supports the checkpoint's modality and scalar type.
 
 ## Key Columns
 

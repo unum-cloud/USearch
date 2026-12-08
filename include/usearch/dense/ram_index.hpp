@@ -5212,7 +5212,9 @@ struct ram_index {
             // Norms exist only when the finalize reads them, which a dot does on compensated kits
             // alone. The all-ones neighbors fill is load-bearing: a sentinel leading slot reads as
             // unpublished, and sentinel tails terminate short rows, so no counts are stored.
-            static_assert(node_id_unknown_k == static_cast<node_id_t>(~node_id_t {0}));
+            static_assert(
+                node_id_unknown_k == static_cast<node_id_t>(~node_id_t {0}),
+                "The all-ones fill marks unpublished slots and ends short rows, so the sentinel must be all ones");
             status_t covered = vectors_.cover(covered_rows, padded_row_values(geometry_));
             if (succeeded(covered) && stores_norms()) covered = norms_.cover(covered_rows);
             if (succeeded(covered)) covered = neighbors_.cover(covered_rows, geometry_.connectivity, 0xFF);

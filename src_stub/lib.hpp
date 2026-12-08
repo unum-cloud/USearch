@@ -43,7 +43,7 @@
 #include <span>             // `std::span`
 #include <string>           // `std::string`
 #include <string_view>      // `std::string_view` - a byte run read as text
-#include <type_traits>      // `std::is_nothrow_move_constructible_v`, `std::is_pointer_v`, `std::remove_pointer_t`
+#include <type_traits>      // `std::is_pointer_v`, `std::remove_pointer_t`, `std::underlying_type_t` & kin
 #include <unordered_map>    // `std::unordered_map`, `std::unordered_multimap`
 #include <unordered_set>    // `std::unordered_set` - a sample region's visits
 #include <utility>          // `std::move`
@@ -79,12 +79,16 @@ struct usearch_arena_handle_t {
     usearch_outcome_t const* holder = nullptr;
 
     /** Exports of the arena's outputs a consumer still holds; while any is open, no call rewinds
-     *  the arena and its free frees nothing. Touched through @c serial_atomic_ref. */
+     *  the arena. Touched through @c serial_atomic_ref. */
     util::u32_t exports = 0;
 
     /** Calls that took the arena and found no export open, each advancing it once before writing.
      *  Touched through @c serial_atomic_ref . */
     util::u64_t generation = 0;
+
+    /** One once its close ran, refusing every later call naming it; touched through
+     *  @c serial_atomic_ref, as any thread may close it. */
+    util::u32_t closed = 0;
 };
 
 /** What @c src/arrow.cpp asks of an arena, as @c src/lib.hpp answers it: whether it holds an
@@ -200,14 +204,6 @@ inline bool reject_if(bool wrong, usearch_status_t status, char const* message, 
     return true;
 }
 
-/** Refuses a traversal other than a walk, a scan, or nothing, which derives the walk; this stand-in
- *  answers both exactly. */
-inline bool reject_traversal(usearch_traversal_t traversal, usearch_outcome_t* outcome) {
-    return reject_if(traversal != usearch_traversal_unknown_k && traversal != usearch_traversal_walk_k &&
-                         traversal != usearch_traversal_scan_k,
-                     usearch_status_unknown_kind_k, "Unknown traversal", outcome);
-}
-
 /** Refuses a CPU class ceiling that is a value no class takes, as the engine does; unknown sets no
  *  ceiling, and any class narrows to the serial one this stand-in runs. */
 inline bool reject_ceiling(usearch_cpu_class_t ceiling, usearch_outcome_t* outcome) {
@@ -222,6 +218,51 @@ inline bool reject_ceiling(usearch_gpu_class_t ceiling, usearch_outcome_t* outco
     return reject_if(
         ceiling != usearch_gpu_class_unknown_k && std::string_view(usearch_gpu_class_name(ceiling)) == "unrecognized",
         usearch_status_invalid_argument_k, "The GPU class ceiling is a value no class takes", outcome);
+}
+
+/** Refuses a traversal other than a walk, a scan, or nothing, which derives the walk; this stand-in
+ *  answers both exactly. */
+inline bool reject_traversal(usearch_traversal_t traversal, usearch_outcome_t* outcome) {
+    return reject_if(traversal != usearch_traversal_unknown_k && traversal != usearch_traversal_walk_k &&
+                         traversal != usearch_traversal_scan_k,
+                     usearch_status_unknown_kind_k, "Unknown traversal", outcome);
+}
+
+/** Whether @p index was closed, which refuses every later call on it and on what was made from it,
+ *  as the engine does. */
+template <typename handle_>
+bool closed(handle_ const& index) {
+    return serial_atomic_ref<util::u32_t const> {index.closed}.load(std::memory_order_seq_cst) != 0;
+}
+
+/** Releases the entries, keys and served checkpoint of the closed @p index under its writers' lock,
+ *  unless a plan still holds it, whose finish then releases it, as an engine's last child would. */
+template <typename handle_>
+void release_unless_planned(handle_& index, std::unique_lock<std::shared_mutex> const&) {
+    if (index.plan) return;
+    index.entries.clear();
+    index.entries.shrink_to_fit();
+    index.by_key.clear();
+    index.by_key.rehash(0);
+    index.served = {};
+}
+
+/** Closes @p index as the engine does: every later call on it and on what was made from it is
+ *  refused, and once no call uses it, or the plan holding it finishes, its entries, keys and served
+ *  checkpoint are released, leaving the shell its free deletes; @c NULL and repeats are no-ops. */
+template <typename handle_>
+void close_index(handle_* index) {
+    if (!index) return;
+    if (serial_atomic_ref<util::u32_t> {index->closed}.exchange(1, std::memory_order_seq_cst)) return;
+    wait_for_calls_using(index);
+    std::unique_lock writers(index->mutex);
+    release_unless_planned(*index, writers);
+}
+
+/** Refuses @p index, the index a verb reads, as null or closed, as the engine does. */
+template <typename handle_>
+bool reject_index(handle_ const* index, usearch_outcome_t* outcome) {
+    return reject_if(!index || closed(*index), usearch_status_uninitialized_k, "The index is null or closed", outcome);
 }
 
 /** Zeroes the telemetry, which every header calls a pure output fully overwritten. */
@@ -354,9 +395,9 @@ struct executor_t {
     /** Worker threads the caller asked for; honoured by remembering, never by spawning. */
     std::size_t threads = 1;
 
-    /** Arenas made with the executor and not yet freed, which refuse its free. Touched through
-     *  @c serial_atomic_ref, as any thread may make or free one. */
-    util::u32_t arenas = 0;
+    /** One once its close ran, refusing every later call on it and every arena made with it from
+     *  then on; touched through @c serial_atomic_ref, as any thread may close it. */
+    util::u32_t closed = 0;
 };
 
 /** A call running on its caller's thread. */
@@ -412,11 +453,21 @@ inline bool exported(usearch_arena_t arena) {
     return arena && serial_atomic_ref<util::u32_t>(arena->exports).load(std::memory_order_seq_cst) != 0;
 }
 
+/** Refuses a call whose completion no enumerator holds, as the engine's router does, though this
+ *  stand-in runs every call inline. */
+template <typename arguments_>
+bool reject_completion(arguments_ const& arguments) {
+    return reject_if(
+        arguments.completion != usearch_completion_blocking_k && arguments.completion != usearch_completion_deferred_k,
+        usearch_status_invalid_argument_k, "Unknown completion", arguments.outcome);
+}
+
 /** Every verb's first act. A call without an executor answers false and runs the verb's body in
- *  place. A call with one is copied without it, runs at submission whatever its completion, as the
+ *  place. A call with one is copied without it, runs inline whatever its completion, as the
  *  stand-in's executor has no threads of its own, and answers true. */
 template <auto verb_, typename arguments_>
 bool through_executor(arguments_* arguments) {
+    if (reject_completion(*arguments)) return true;
     executor_t* const executor = arguments->executor;
     if (!executor) return false;
     arguments_ copy = *arguments;
@@ -430,6 +481,7 @@ bool through_executor(arguments_* arguments) {
  *  routes again, checks it against a live plan's and records it in a plan it opens. */
 template <auto body_, typename arguments_>
 void through_plan_executor(arguments_* arguments) {
+    if (reject_completion(*arguments)) return;
     executor_t* const executor = arguments->executor;
     if (!executor) return body_(arguments);
     call_t call {executor, *arguments, [](void* erased) { body_(static_cast<arguments_*>(erased)); },
@@ -442,7 +494,9 @@ void through_plan_executor(arguments_* arguments) {
  *  created. The call's @c deferred_outcome_t lets go of it just before the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            std::initializer_list<void const*> inputs, usearch_outcome_t* outcome) {
-    if (reject_if(!arena, usearch_status_invalid_argument_k, "The arena must not be null", outcome)) return nullptr;
+    if (reject_if(!arena || serial_atomic_ref<util::u32_t const> {arena->closed}.load(std::memory_order_seq_cst),
+                  usearch_status_uninitialized_k, "The arena is null or closed", outcome))
+        return nullptr;
     if (reject_if(!hold_arena(arena, call), usearch_status_contended_k, "The arena serves another call", outcome))
         return nullptr;
     if (exported(arena)) {
@@ -841,6 +895,10 @@ struct handle {
      *  finishes, or null; read and written under @c mutex. */
     void const* plan = nullptr;
 
+    /** One once its close ran, refusing every later call on it and on what it made; touched through
+     *  @c serial_atomic_ref, as any thread may close it. */
+    util::u32_t closed = 0;
+
     /** Entries one shard holds before the next opens; zero means the engine's 2^32 - 2. */
     std::size_t shard_capacity = 0;
 
@@ -884,6 +942,17 @@ struct handle {
         return true;
     }
 };
+
+/** Closes @p handle unless it was, then deletes the shell once no call uses it, as the engine does;
+ *  @c NULL is safe, and every cursor, stream and plan made from it must be freed first. */
+template <typename handle_>
+void free_index(handle_* handle) {
+    if (!handle) return;
+    // The calls already submitted finish first, as the close would refuse those still to start
+    wait_for_calls_using(handle);
+    close_index(handle);
+    delete handle;
+}
 
 /**
  *  @brief Refuses a batch that would hold any key past @p values_per_key entries, as the tape
@@ -1066,8 +1135,9 @@ std::vector<std::size_t> links_of(handle_ const& index, std::size_t from, std::s
 template <typename handle_>
 struct graph_cursor {
 
-    /** The handle the cursor was opened on, only ever compared with the one each pull passes. */
-    handle_ const* opened_on = nullptr;
+    /** The handle the cursor was opened on, which counts it as a child, compared with the one each
+     *  pull passes. */
+    handle_* opened_on = nullptr;
 
     /** The creation watermark, which later insertions cannot raise. */
     std::size_t limit = 0;
@@ -1095,7 +1165,7 @@ struct graph_cursor {
 /** Opens @p cursor on @p index: a scan without @p starts, else a walk beginning with the start
  *  keys' own nodes, in the order given, each once. */
 template <typename handle_>
-void open_walk(graph_cursor<handle_>& cursor, std::type_identity_t<handle_> const& index, usearch_key_t const* starts,
+void open_walk(graph_cursor<handle_>& cursor, std::type_identity_t<handle_>& index, usearch_key_t const* starts,
                std::size_t starts_count) {
     cursor.opened_on = &index;
     cursor.limit = index.entries.size();
@@ -1834,10 +1904,14 @@ long_verb_plan<handle_>* plan_of_call(plan_handle_** plan, long_verb_plan<handle
 }
 
 /** Refuses a @c plan that the executor of @p arguments cannot drive: any plan without an
- *  executor, or a live one opened with another. */
+ *  executor, a live one opened with another, or one made from a closed index. */
 template <typename arguments_>
 bool reject_plan_executor(arguments_ const& arguments, usearch_outcome_t* outcome) {
     if (!arguments.plan) return false;
+    if (*arguments.plan)
+        for (auto const* const parent : (*arguments.plan)->closed)
+            if (reject_if(closed(*parent), usearch_status_uninitialized_k, "The index is null or closed", outcome))
+                return true;
     return reject_if(!arguments.executor, usearch_status_invalid_argument_k,
                      "A plan needs an executor that outlives it", outcome) ||
            reject_if(*arguments.plan && (*arguments.plan)->opened_with != arguments.executor,
@@ -1887,13 +1961,14 @@ void refine_and_report(arguments_ const& arguments, handle_& index, usearch_outc
     sweep_round(arguments, *refining, outcome);
 }
 
-/** Whether every one of @p handles is a distinct, non-null handle; false once @p outcome records
- *  the refusal of a null one or of one named twice. */
+/** Whether every one of @p handles is a distinct, open handle; false once @p outcome records the
+ *  refusal of a null or closed one, or of one named twice. */
 template <typename handle_>
 bool names_each_once(std::span<handle_* const> handles, char const* null_refusal, char const* twice_refusal,
                      usearch_outcome_t* outcome) {
     for (std::size_t position = 0; position != handles.size(); ++position)
-        if (reject_if(!handles[position], usearch_status_invalid_argument_k, null_refusal, outcome) ||
+        if (reject_if(!handles[position] || closed(*handles[position]), usearch_status_uninitialized_k, null_refusal,
+                      outcome) ||
             reject_if(std::find(handles.begin(), handles.begin() + static_cast<std::ptrdiff_t>(position),
                                 handles[position]) != handles.begin() + static_cast<std::ptrdiff_t>(position),
                       usearch_status_invalid_argument_k, twice_refusal, outcome))
@@ -1999,8 +2074,8 @@ void reshard_and_report(arguments_ const& arguments, score_ const& score, same_k
     std::span<handle_t* const> const targets {arguments.targets, arguments.targets ? arguments.targets_count : 0};
     if (reject_if(sources.empty() || targets.empty(), usearch_status_invalid_argument_k,
                   "A reshard needs sources and targets", outcome) ||
-        !names_each_once(sources, "A source must not be null", "A source is named twice", outcome) ||
-        !names_each_once(targets, "A target must not be null", "A target is named twice", outcome))
+        !names_each_once(sources, "A source is null or closed", "A source is named twice", outcome) ||
+        !names_each_once(targets, "A target is null or closed", "A target is named twice", outcome))
         return;
     std::vector<handle_t*> named {sources.begin(), sources.end()};
     for (handle_t* target : targets)
@@ -2071,11 +2146,15 @@ void finish_plan(arguments_* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     if (arguments->report) *arguments->report = {};
     std::unique_ptr<plan_handle_> const plan {arguments->plan};
-    if (reject_if(!plan, usearch_status_invalid_argument_k, "The plan must not be null", outcome)) return;
-    for (typename plan_handle_::handle_t* closed : plan->closed) {
-        std::unique_lock writers(closed->mutex);
-        if (closed->plan == plan.get()) closed->plan = nullptr;
+    if (reject_if(!plan, usearch_status_uninitialized_k, "The plan must not be null", outcome)) return;
+    for (typename plan_handle_::handle_t* held : plan->closed) {
+        std::unique_lock writers(held->mutex);
+        if (held->plan != plan.get()) continue;
+        held->plan = nullptr;
+        if (closed(*held)) release_unless_planned(*held, writers);
     }
+    for (typename plan_handle_::handle_t const* const parent : plan->closed)
+        if (reject_if(closed(*parent), usearch_status_uninitialized_k, "The index is null or closed", outcome)) return;
     if (reject_if(arguments->executor != plan->opened_with, usearch_status_invalid_argument_k,
                   "The plan was opened with another executor", outcome))
         return;
@@ -2299,6 +2378,7 @@ void save_buffer(arguments_* arguments, serialize_ const& serialize) {
     if (through_executor<verb_>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     *arguments->monolith = {};
+    if (reject_index(arguments->index, outcome)) return;
     auto& index = *arguments->index;
     if (reject_if(index.residency == usearch_residency_nvme_k, usearch_status_unsupported_k,
                   "An NVMe view already is its checkpoint", outcome))
@@ -2324,7 +2404,7 @@ void load_ram_buffer(arguments_* arguments, open_ const& open) {
     if (through_executor<verb_>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     if (reject_if(!arguments->buffer.length, usearch_status_invalid_argument_k, "The checkpoint must not be empty",
                   outcome))
         return;

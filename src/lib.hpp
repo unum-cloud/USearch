@@ -24,13 +24,13 @@
 #include <span>             // `std::span` - key batches crossing the ABI
 #include <string_view>      // `std::string_view` - checkpoint paths
 #include <thread>           // `std::this_thread::get_id` - the thread running the holding call's body
-#include <type_traits>      // `std::is_same_v` - the residency discrimination
+#include <type_traits>      // `std::is_same_v`, `std::underlying_type_t` - residencies, C enums read as stored
 #include <utility>          // `std::to_underlying` - the C enums checked against the engine's
 #include <variant>          // `std::variant`, `std::visit`
 
 #include <forkunion/atomics.hpp>      // `fu::standard_atomic_ref` & kin - the classes' atomic references
 #include <forkunion/capabilities.hpp> // `fu::x86_pause_t`, `fu::arm64_wfe_t` & waiter kin
-#include <forkunion/locks.hpp>        // `fu::spin_mutex_t` - the ticks' lock
+#include <forkunion/locks.hpp>        // `fu::spin_mutex_t` - the ticks' lock, `fu::lifetime_t` - every handle's
 #include <numkong/capabilities.h>     // `nk_capability_t`, `nk_configure_thread_cpu` - compute masks, AMX grant
 #include <stringzilla/capabilities.h> // `sz_capability_t` - the basic modalities' kit masks
 
@@ -38,6 +38,7 @@
 #include "usearch/dense/types.hpp"                 // `dense::search_config_t` & kin - the configs every verb lowers
 #include "usearch/utilities/nvme_device.hpp"       // `nvme_executor`, `default_io_queue`, `io_queue_config_t`
 #include "usearch/utilities/ram_device.hpp"        // `ram_executor`, `forkunion_allocator_t`, `no_memory_domain_k`
+#include "usearch/utilities/ram_shards.hpp"        // `epoch_watch_t` - the epoch a read its stream finishes began under
 #include "usearch/utilities/sample.hpp"            // `sample_inputs`, `sample_outputs` - what SAMPLE reads and writes
 #include "usearch/utilities/safegraphs_format.hpp" // `checkpoint_source_t` - a checkpoint on a device
 #include "usearch/utilities/vram_device.hpp"       // `gpu_executor_t`, `gpu_arena_t`
@@ -93,21 +94,26 @@ struct outcome_verbs_t {
     /** Loops on the class waiter while the claim reads held. */
     void (*wait_claim)(call_claim_t const*) noexcept;
 
-    /** Counts one more call naming a handle; the claim's acquire orders it. */
-    void (*raise_named)(util::u32_t*) noexcept;
+    /** The @c fu::lifetime_t operations of every handle, on the class waiter and reference. */
+    bool (*enter)(fu::lifetime_t*) noexcept;
+    void (*leave)(fu::lifetime_t*) noexcept;
+    bool (*enter_child)(fu::lifetime_t*) noexcept;
+    bool (*leave_child)(fu::lifetime_t*) noexcept;
+    bool (*close)(fu::lifetime_t*) noexcept;
+    void (*settle)(fu::lifetime_t*) noexcept;
+    bool (*closed)(fu::lifetime_t*) noexcept;
 
-    /** Counts one call naming a handle off, with a release. */
-    void (*lower_named)(util::u32_t*) noexcept;
-
-    /** Loops on the class waiter until the count reads zero. */
-    void (*wait_named)(util::u32_t const*) noexcept;
+    /** Loops on the class waiter until at most @p allowed calls are inside the handle, releasing
+     *  nothing: a reshard waits out the other calls on the handles it lists. */
+    void (*wait_calls)(fu::lifetime_t*, util::u32_t allowed) noexcept;
 };
 
 /** The row of the newest class this machine admits, picked once by the CPU ladder walk. */
 inline outcome_verbs_t const& host_outcome_verbs() noexcept;
 
-/** Marks @p outcome as running; no waiter watches for this store, so it is relaxed. */
-inline void propagate_pending(usearch_outcome_t* outcome) noexcept {
+/** Marks @p outcome deferred until the call is final; no waiter watches for this store, so it is
+ *  relaxed. */
+inline void publish_deferred(usearch_outcome_t* outcome) noexcept {
     outcome->message = nullptr;
     host_outcome_verbs().publish(outcome, usearch_status_deferred_k, std::memory_order_relaxed);
 }
@@ -487,13 +493,18 @@ inline usearch_reachability_t reachability_of(audit_type_ const& audit) noexcept
 template <typename refined_type_>
 inline void write_refine_report(usearch_refine_report_t* report, refined_type_ const& refined) noexcept {
     // Every engine verdict is valued as its C spelling, as the phases are.
-    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::none_k) == usearch_refine_none_k);
-    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::improved_k) ==
-                  usearch_refine_improved_k);
-    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::converged_k) ==
-                  usearch_refine_converged_k);
-    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::stalled_k) == usearch_refine_stalled_k);
-    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::stopped_k) == usearch_refine_stopped_k);
+    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::none_k) == usearch_refine_none_k,
+                  "The verdict crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(
+        static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::improved_k) == usearch_refine_improved_k,
+        "The verdict crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(
+        static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::converged_k) == usearch_refine_converged_k,
+        "The verdict crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::stalled_k) == usearch_refine_stalled_k,
+                  "The verdict crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_refine_verdict_t>(util::refine_verdict_t::stopped_k) == usearch_refine_stopped_k,
+                  "The verdict crosses the C interface by cast, so its C value must match the engine's");
     if (!report) return;
     report->reselected = refined.reselected_nodes;
     report->changed = refined.changed_nodes;
@@ -899,6 +910,12 @@ inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(usearch_cpu_class_t ceilin
     return {ceiling, util::status_code_t::success_k};
 }
 
+/** The calls inside a handle, the low half of its lifetime word, which a reshard reads to wait out
+ *  the other calls on the handles it lists. */
+inline constexpr util::u32_t lifetime_calls_mask_k = 0xFFFF;
+static_assert(sizeof(fu::lifetime_t) == sizeof(util::u32_t) && std::is_standard_layout_v<fu::lifetime_t>,
+              "A reshard reads the calls of a lifetime through its one word, which must start the object");
+
 /** One class's outcome row: its reference over the status, the claim and the named-call counts,
  *  its waiter between their loads. */
 template <cpu_class_t cpu_class_>
@@ -907,7 +924,6 @@ outcome_verbs_t outcome_verbs_of() noexcept {
     using status_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<usearch_status_t const>;
     using claim_ref_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<call_claim_t>;
     using claim_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<call_claim_t const>;
-    using count_ref_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<util::u32_t>;
     using count_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<util::u32_t const>;
     using wait_t = waiter_of<cpu_class_>;
     return {
@@ -935,12 +951,33 @@ outcome_verbs_t outcome_verbs_of() noexcept {
             for (call_claim_t observed; (observed = held.load(std::memory_order_acquire)) == call_claim_t::held_k;)
                 wait_t {}(claim, observed, 0u, fu::wait_capped_t {});
         },
-        [](util::u32_t* count) noexcept { count_ref_t(*count).store_add(1, std::memory_order_relaxed); },
-        [](util::u32_t* count) noexcept { count_ref_t(*count).store_sub(1, std::memory_order_release); },
-        [](util::u32_t const* count) noexcept {
-            count_reader_t const named {*count};
-            for (util::u32_t observed; (observed = named.load(std::memory_order_acquire)) != 0;)
-                wait_t {}(count, observed, 0u, fu::wait_capped_t {});
+        [](fu::lifetime_t* lifetime) noexcept {
+            return lifetime->enter<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            lifetime->leave<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            return lifetime->enter_child<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            return lifetime->leave_child<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            return lifetime->close<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            lifetime->settle<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime) noexcept {
+            return lifetime->closed<atomic_ref_for_cpu_class<cpu_class_>::template type>();
+        },
+        [](fu::lifetime_t* lifetime, util::u32_t allowed) noexcept {
+            // The word starts the object, as the assertion above the row checks
+            count_reader_t const word {*reinterpret_cast<util::u32_t const*>(lifetime)};
+            for (util::u32_t observed;
+                 ((observed = word.load(std::memory_order_acquire)) & lifetime_calls_mask_k) > allowed;)
+                wait_t {}(lifetime, observed, 0u, fu::wait_capped_t {});
         },
     };
 }
@@ -1230,8 +1267,10 @@ inline util::status_t every_known_gpu(usearch_gpu_class_t ceiling, util::growing
 }
 
 // The device listing crosses the ABI by casts, so the C vendors and classes mirror the engine's.
-static_assert(std::to_underlying(util::gpu_vendor_t::apple_k) == usearch_gpu_vendor_apple_k);
-static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == usearch_gpu_class_apple_metal10_k);
+static_assert(std::to_underlying(util::gpu_vendor_t::apple_k) == usearch_gpu_vendor_apple_k,
+              "The listing crosses the C interface by cast, so the C vendor must match the engine's");
+static_assert(std::to_underlying(gpu_class_t::apple_metal10_k) == usearch_gpu_class_apple_metal10_k,
+              "The listing crosses the C interface by cast, so the C class must match the engine's");
 
 #pragma endregion Residencies
 
@@ -1296,36 +1335,158 @@ using deferred_arguments_t = std::variant< //
     /* Products */
     usearch_dense_multiply_t, usearch_dense_attend_t, usearch_dense_maxsim_t>;
 
-/** The counts of the handles a call names - its index or target, cursor, plan, and arena - each
- *  raised at its entry and lowered at its end; null where it names none. */
-using named_calls_t = std::array<util::u32_t*, 5>;
+/** A reshard's lists, every handle of which its call entered: the caller's own arrays, unchanged
+ *  until the call is final, and the reader of their handles' lifetimes. */
+struct named_lists_t {
+    void const* sources = nullptr;
+    void const* targets = nullptr;
+    std::size_t sources_count = 0, targets_count = 0;
+    fu::lifetime_t* (*lifetime_at)(void const*, std::size_t) noexcept = nullptr;
+};
 
-/** Raises the count of every handle @p arguments name and answers where they are, so @c end_call
- *  lowers the same ones; an output slot for a handle the call creates names nothing yet. */
+/** The lifetimes a call entered - its index or target, cursor, plan and arena, and a reshard's
+ *  lists - which it leaves at its end; null where it names none or the handle was closed. */
+struct named_calls_t {
+    std::array<fu::lifetime_t*, 5> handles {};
+    named_lists_t lists;
+};
+
+/** Calls naming an index, a target, a cursor or an arena by a handle with a lifetime. */
 template <typename arguments_type_>
-inline named_calls_t raise_named_calls(arguments_type_ const& arguments) noexcept {
-    named_calls_t named {};
-    util::u32_t** next = named.data();
-    auto const name = [&](auto* handle) noexcept {
-        if (!handle) return;
-        host_outcome_verbs().raise_named(&handle->named_calls);
-        *next++ = &handle->named_calls;
+concept a_call_naming_index = requires(arguments_type_ const& arguments) { arguments.index->lifetime; };
+template <typename arguments_type_>
+concept a_call_naming_target = requires(arguments_type_ const& arguments) { arguments.target->lifetime; };
+template <typename arguments_type_>
+concept a_call_naming_cursor = requires(arguments_type_ const& arguments) { arguments.cursor->lifetime; };
+template <typename arguments_type_>
+concept a_call_naming_arena = requires(arguments_type_ const& arguments) { arguments.arena->lifetime; };
+
+/** Calls naming a plan slot, which a live plan continues, and calls finishing a plan, which they
+ *  free past the call, refusing a closed parent themselves. */
+template <typename arguments_type_>
+concept a_call_continuing_plans = requires(arguments_type_ const& arguments) { (*arguments.plan)->held.lifetime; };
+template <typename arguments_type_>
+concept a_call_finishing_a_plan = requires(arguments_type_ const& arguments) { arguments.plan->held.lifetime; };
+
+/** Calls listing reshard sources and targets. */
+template <typename arguments_type_>
+concept a_call_listing_indexes = requires(arguments_type_ const& arguments) {
+    arguments.sources[0]->lifetime;
+    arguments.targets[0]->lifetime;
+};
+
+/** Leaves every lifetime in @p lists, the first @p sources and @p targets of each. */
+inline void leave_lists(named_lists_t const& lists, std::size_t sources, std::size_t targets) noexcept {
+    for (std::size_t position = 0; position != sources; ++position)
+        if (fu::lifetime_t* const lifetime = lists.lifetime_at(lists.sources, position))
+            host_outcome_verbs().leave(lifetime);
+    for (std::size_t position = 0; position != targets; ++position)
+        if (fu::lifetime_t* const lifetime = lists.lifetime_at(lists.targets, position))
+            host_outcome_verbs().leave(lifetime);
+}
+
+/** The lifetime of the handle at @p position of the list @p list of @p handle_type_ pointers, or
+ *  null for a null handle. */
+template <typename handle_type_>
+fu::lifetime_t* lifetime_at(void const* list, std::size_t position) noexcept {
+    handle_type_* const* const handles = static_cast<handle_type_* const*>(list);
+    handle_type_* const handle = handles[position];
+    return handle ? &handle->lifetime : nullptr;
+}
+
+/** Enters every handle of a reshard's @p sources and @p targets into @p named, or none once one is
+ *  closed, leaving the refusal to the reshard's own check of its lists. */
+template <typename handle_type_>
+inline void enter_lists(handle_type_* const* sources, std::size_t sources_count, handle_type_* const* targets,
+                        std::size_t targets_count, named_calls_t& named) noexcept {
+    named_lists_t lists {sources, targets, sources ? sources_count : 0, targets ? targets_count : 0,
+                         &lifetime_at<handle_type_>};
+    for (std::size_t position = 0; position != lists.sources_count; ++position)
+        if (fu::lifetime_t* const lifetime = lists.lifetime_at(lists.sources, position);
+            lifetime && !host_outcome_verbs().enter(lifetime))
+            return leave_lists(lists, position, 0);
+    for (std::size_t position = 0; position != lists.targets_count; ++position)
+        if (fu::lifetime_t* const lifetime = lists.lifetime_at(lists.targets, position);
+            lifetime && !host_outcome_verbs().enter(lifetime))
+            return leave_lists(lists, lists.sources_count, position);
+    named.lists = lists;
+}
+
+/** Enters the lifetime of every handle @p arguments name and answers which, so @c end_call leaves
+ *  the same ones; an output slot for a handle the call creates names nothing yet. A closed index or
+ *  target is not entered but nulled in the call's own copy @p arguments, which its body then
+ *  refuses as null or closed without reading the handle. */
+template <typename arguments_type_>
+inline named_calls_t raise_named_calls(arguments_type_& arguments) noexcept {
+    named_calls_t named;
+    fu::lifetime_t** next = named.handles.data();
+    auto const enter = [&](auto* handle) noexcept {
+        bool const entered = handle && host_outcome_verbs().enter(&handle->lifetime);
+        if (entered) *next++ = &handle->lifetime;
+        return entered;
     };
-    if constexpr (requires { arguments.index->named_calls; }) name(arguments.index);
-    if constexpr (requires { arguments.target->named_calls; }) name(arguments.target);
-    if constexpr (requires { arguments.cursor->named_calls; }) name(arguments.cursor);
-    // A finish frees its plan mid-call, so only a verb continuing a live one names it.
-    if constexpr (requires { (*arguments.plan)->held.named_calls; })
-        if (arguments.plan && *arguments.plan) name(&(*arguments.plan)->held);
-    if constexpr (requires { arguments.arena->named_calls; }) name(arguments.arena);
+    // A finish frees its plan past the call, and the plan keeps its index until then
+    if constexpr (a_call_naming_index<arguments_type_> && !a_call_finishing_a_plan<arguments_type_>)
+        if (!enter(arguments.index)) arguments.index = nullptr;
+    if constexpr (a_call_naming_target<arguments_type_>)
+        if (!enter(arguments.target)) arguments.target = nullptr;
+    if constexpr (a_call_naming_cursor<arguments_type_>) enter(arguments.cursor);
+    bool continues_plan = false;
+    if constexpr (a_call_continuing_plans<arguments_type_>) continues_plan = arguments.plan && *arguments.plan;
+    if constexpr (a_call_continuing_plans<arguments_type_>)
+        if (continues_plan) enter(&(*arguments.plan)->held);
+    if constexpr (a_call_naming_arena<arguments_type_>)
+        if (!enter(arguments.arena)) arguments.arena = nullptr;
+    // A live plan is a child of every handle its lists named, so a call continuing it reads none.
+    if constexpr (a_call_listing_indexes<arguments_type_>)
+        if (!continues_plan)
+            enter_lists(arguments.sources, arguments.sources_count, arguments.targets, arguments.targets_count, named);
     return named;
 }
 
-/** Lowers the counts @ref raise_named_calls raised. */
+/** Leaves the lifetimes @ref raise_named_calls entered. */
 inline void lower_named_calls(named_calls_t const& named_calls) noexcept {
-    for (util::u32_t* const named : named_calls)
-        if (named) host_outcome_verbs().lower_named(named);
+    for (fu::lifetime_t* const lifetime : named_calls.handles)
+        if (lifetime) host_outcome_verbs().leave(lifetime);
+    if (named_calls.lists.lifetime_at)
+        leave_lists(named_calls.lists, named_calls.lists.sources_count, named_calls.lists.targets_count);
 }
+
+/** What a body answers before it reports anything, so a path that forgot to report finishes as a
+ *  defect rather than hanging its waiters. */
+inline constexpr usearch_outcome_t unreported_k {usearch_status_internal_k,
+                                                 "The call finished without reporting a status"};
+
+/** What @c hand_to_stream answers once the stream it armed finishes the call. */
+inline constexpr usearch_outcome_t handed_to_stream_k {usearch_status_deferred_k, "The stream finishes the call"};
+
+/** The stream a body leaves its call to, whose callback finishes it once the device ran everything
+ *  the body submitted; none for a call the body finished. */
+using lead_stream_t = std::variant<std::monostate, util::cuda_executor_t::stream_t*, util::hip_executor_t::stream_t*>;
+
+/** The GPU executor's own claim a call its stream finishes keeps until that finish. */
+using device_claim_t = std::variant<std::monostate, util::cuda_executor_t::claim_t, util::hip_executor_t::claim_t>;
+
+/** A plan a body let go of, freed once its call left the handles the plan is a child of, as the
+ *  last child of a closed parent releases it only outside the calls on it. */
+struct orphaned_plan_t {
+    void* plan = nullptr;
+    void (*free)(void*) noexcept = nullptr;
+
+    /** Frees the plan, if any, once. */
+    void operator()() noexcept {
+        if (plan) std::exchange(free, nullptr)(std::exchange(plan, nullptr));
+    }
+};
+
+/** What a body answers: the outcome it recorded, the stream that finishes the call, which the
+ *  router arms once the body unwound, or none for a call whose outcome the router publishes, and
+ *  the plan it let go of. */
+struct prepared_call_t {
+    usearch_outcome_t outcome = unreported_k;
+    lead_stream_t lead;
+    orphaned_plan_t orphan;
+};
 
 /** The one call that holds a USearch executor, from its claim to its end. */
 struct holding_call_t {
@@ -1333,23 +1494,33 @@ struct holding_call_t {
     /** Free, or held by the call from its claim to its end. */
     call_claim_t claim = call_claim_t::free_k;
 
-    /** The holding call's arguments; the entry runs the body when it meets this address again. */
-    void const* arguments = nullptr;
-
-    /** A delegated call's copy, which pool thread 0 runs, since the caller's structure may go out
-     *  of scope. */
+    /** The call's copy of its arguments, which the pool's first worker serves when the call is
+     *  handed to the pool, and whose outputs a failing stream clears, since the caller's structure
+     *  may go out of scope. */
     deferred_arguments_t delegated_arguments;
 
     /** The caller's outcome, published last. */
     usearch_outcome_t* outcome = nullptr;
 
-    /** The status the body recorded, which @c end_call publishes. */
-    usearch_outcome_t recorded {usearch_status_internal_k, "The call finished without reporting a status"};
+    /** The status the body answered, which @c end_call publishes. */
+    usearch_outcome_t recorded = unreported_k;
 
-    /** The counts the entry raised, which @c end_call lowers. */
+    /** The arena the call holds, which @c end_call lets go of before publishing. */
+    usearch_arena_t arena = nullptr;
+
+    /** The lifetimes the router entered, which @c end_call leaves. */
     named_calls_t named_calls {};
 
-    /** The thread running the body: an eager call's caller, or a delegated one's pool thread 0. */
+    /** A plan the body let go of, which @c end_call frees once the call left its parents. */
+    orphaned_plan_t orphan;
+
+    /** The GPU executor's claim a call its stream finishes keeps, which @c end_call releases. */
+    device_claim_t device_claim;
+
+    /** The epoch the read of a call its stream finishes began under, which the finish compares. */
+    util::epoch_watch_t watch;
+
+    /** The thread serving the body: the submitting thread, or the pool's first worker. */
     std::thread::id body_thread;
 };
 
@@ -1360,17 +1531,17 @@ struct usearch_executor_handle_t {
     /** The one call that holds the executor, from its claim to its end. */
     holding_call_t holding_call;
 
-    /** Arenas made with the executor and not yet freed, which refuse its free; set through the
-     *  standard reference, as any thread may make or free one. */
-    util::u32_t arenas = 0;
+    /** The calls on the executor, the arenas made with it as children, and its close. */
+    fu::lifetime_t lifetime;
 
-    std::variant<util::ram_executor<fu::pool_t>, nvme_executor_t, util::gpu_executor_t> residency;
+    /** The residency's executor, none once released. */
+    std::variant<std::monostate, util::ram_executor<fu::pool_t>, nvme_executor_t, util::gpu_executor_t> residency;
 };
 
 /** Discovers the topology and spawns @p threads over it into @p handle under @p ceiling, near the
  *  one memory domain @p ram names on a machine of several, each thread's scratch holding at most
- *  @p scratch_limit bytes, answering @p handle, or null once the outcome records why not; one
- *  thread is the caller. */
+ *  @p scratch_limit bytes, answering @p handle, or null once the outcome records why not; zero
+ *  threads takes @ref default_threads over the cores it spawns on. */
 inline usearch_executor_t spawn_ram_executor(usearch_executor_handle_t& handle, std::size_t threads,
                                              cpu_ceiling_t ceiling, usearch_ram_options_t const& ram,
                                              std::size_t scratch_limit, usearch_outcome_t* outcome) noexcept {
@@ -1379,10 +1550,12 @@ inline usearch_executor_t spawn_ram_executor(usearch_executor_handle_t& handle, 
         return propagate_error(usearch_status_device_k, outcome, "Topology discovery failed"), nullptr;
     // A pool spawns near one memory domain or across all of them, so several named ones take all.
     bool const near_one = ram.memory_domains && ram.memory_domains_count == 1 && topology.memory_domains_count() > 1;
-    auto [spawned, status] = near_one
-                                 ? spawn_near(topology.get(), static_cast<fu_memory_domain_id_t>(ram.memory_domains[0]),
-                                              threads, forkunion_allowed_of(ceiling), scratch_limit)
-                                 : spawn(topology.get(), threads, forkunion_allowed_of(ceiling), scratch_limit);
+    fu_memory_domain_id_t const near_domain = near_one ? static_cast<fu_memory_domain_id_t>(ram.memory_domains[0])
+                                                       : util::no_memory_domain_k;
+    if (!threads) threads = default_threads(topology, near_domain);
+    auto [spawned, status] = near_one ? spawn_near(topology.get(), near_domain, threads, forkunion_allowed_of(ceiling),
+                                                   scratch_limit)
+                                      : spawn(topology.get(), threads, forkunion_allowed_of(ceiling), scratch_limit);
     if (util::failed(status)) return propagate_error(status, outcome), nullptr;
     handle.residency.emplace<util::ram_executor<fu::pool_t>>(std::move(spawned));
     return &handle;
@@ -1428,12 +1601,12 @@ inline nvme_media_shape_t nvme_media_shape(std::span<usearch_bytes_view_t const>
     return shape;
 }
 
-/** The threads an NVMe executor spawns when its caller names none: ForkUnion's default for a
- *  caller-exclusive pool, capped by @p queues, the fewest hardware queues of its media, so no two
- *  threads share a queue; zero, ForkUnion's own default, when the cores are unknown. */
-inline std::size_t nvme_default_threads(fu_topology_t topology, std::size_t queues) noexcept {
-    auto const [cores, cores_status] = default_threads(topology);
-    if (util::failed(cores_status)) return 0;
+/** The threads an NVMe executor spawns when its caller names none: @ref default_threads over the
+ *  cores near @p memory_domain, capped by @p queues, the fewest hardware queues of its media, so no
+ *  two threads share a queue. */
+inline std::size_t nvme_default_threads(fu::topology_t const& topology, fu_memory_domain_id_t memory_domain,
+                                        std::size_t queues) noexcept {
+    std::size_t const cores = default_threads(topology, memory_domain);
     return queues ? util::min_of(cores, queues) : cores;
 }
 
@@ -1457,11 +1630,11 @@ inline usearch_executor_t spawn_nvme_executor(usearch_executor_handle_t& handle,
     fu::topology_t topology;
     if (fu::failed(topology.harvest()))
         return propagate_error(usearch_status_device_k, outcome, "Topology discovery failed"), nullptr;
-    if (!threads) threads = nvme_default_threads(topology.get(), queues);
     // A named domain wins; else drives on one allowed domain keep their issuers there.
     fu_memory_domain_id_t const near_domain = ram.memory_domains && ram.memory_domains_count
                                                   ? static_cast<fu_memory_domain_id_t>(ram.memory_domains[0])
                                                   : util::memory_domain_near_drives(topology, shape.memory_domain);
+    if (!threads) threads = nvme_default_threads(topology, near_domain, queues);
     std::span<util::io_device_queues_t const> const media_queues = util::to_span(shape.queues);
     config.polling = util::nvme_polling(media_queues);
     std::size_t const opening_depth = threads ? util::nvme_queue_depth(media_queues, threads) : 0;
@@ -1509,8 +1682,8 @@ inline bool make_call_executor(multi_type_& variant, typename multi_type_::execu
     return true;
 }
 
-/** Applies @p visitor to whichever executor @p executor holds, a GPU one included; an empty GPU
- *  alternative answers @c device_k. */
+/** Applies @p visitor to whichever executor @p executor holds, a GPU one included; a released one
+ *  answers @c uninitialized_k and an empty GPU alternative @c device_k. */
 template <typename visitor_type_>
 inline util::status_t visit_executor(usearch_executor_handle_t& executor, visitor_type_&& visitor) noexcept {
     auto const visit_gpu = [&]<typename gpu_type_>(gpu_type_& gpu) noexcept {
@@ -1519,7 +1692,10 @@ inline util::status_t visit_executor(usearch_executor_handle_t& executor, visito
     };
     return std::visit(
         [&]<typename executor_type_>(executor_type_& typed) noexcept {
-            if constexpr (std::is_same_v<executor_type_, util::gpu_executor_t>) return std::visit(visit_gpu, typed);
+            if constexpr (std::is_same_v<executor_type_, std::monostate>)
+                return util::status_t {util::status_code_t::uninitialized_k, "The executor is closed"};
+            else if constexpr (std::is_same_v<executor_type_, util::gpu_executor_t>)
+                return std::visit(visit_gpu, typed);
             else return util::status_t {visitor(typed)};
         },
         executor.residency);
@@ -1530,6 +1706,8 @@ inline util::status_t visit_executor(usearch_executor_handle_t& executor, visito
 template <typename visitor_type_>
 inline util::status_t visit_executor_stream(usearch_executor_handle_t& executor, std::size_t position,
                                             visitor_type_&& visitor) noexcept {
+    if (host_outcome_verbs().closed(&executor.lifetime))
+        return {util::status_code_t::uninitialized_k, "The executor is closed"};
     util::gpu_executor_t* const gpus = std::get_if<util::gpu_executor_t>(&executor.residency);
     if (!gpus) return {util::status_code_t::unsupported_k, "A host executor drives no stream"};
     return std::visit(
@@ -1602,11 +1780,11 @@ struct usearch_arena_handle_t {
      *  touched through a reference, since a delegated call finishes on a pool thread. */
     usearch_outcome_t const* holder = nullptr;
 
-    /** Executor calls naming the arena that have not ended, which its free waits out. */
-    util::u32_t named_calls = 0;
+    /** The executor calls naming the arena, and its close, which waits them out. */
+    fu::lifetime_t lifetime;
 
     /** Exports of the arena's outputs a consumer still holds, opened and closed by the bindings;
-     *  while any is open, no call rewinds the arena and its free frees nothing. */
+     *  while any is open, no call rewinds the arena. */
     util::u32_t exports = 0;
 
     /** Calls that took the arena and found no export open, each advancing it once before it
@@ -1709,16 +1887,15 @@ inline arena_residency_t staging_residency(usearch_arena_t arena, arena_residenc
     return arena && arena->residency() == ram_residency_k ? ram_residency_k : residency;
 }
 
-/** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous call's
- *  outputs, so an input of @p inputs still inside it is refused, as is an arena elsewhere than
- *  @p residency or device memory another @p executor made. The call's @c call_outcome_t lets go of
- *  it before the final store. */
+/** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous
+ *  call's outputs, so an input of @p inputs still inside it is refused, as is an arena elsewhere
+ *  than @p residency or device memory another @p executor made. The router lets go of it before
+ *  the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            usearch_executor_t executor, arena_residency_t residency,
                                            std::initializer_list<void const*> inputs,
                                            usearch_outcome_t* outcome) noexcept {
-    if (!arena)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The arena must not be null"), nullptr;
+    if (!arena) return propagate_error(usearch_status_uninitialized_k, outcome, "The arena must not be null"), nullptr;
     if (arena->residency() != residency)
         return propagate_error(usearch_status_device_k, outcome, "The arena lives where the call does not compute"),
                nullptr;
@@ -1797,61 +1974,12 @@ inline usearch_arena_t arena_of(arguments_type_ const& arguments) noexcept {
     else return nullptr;
 }
 
-/** The executor whose holding call @p arguments are, so the body records for @c end_call; null
- *  for a call without an executor or one that never claimed it. */
-template <typename arguments_type_>
-inline usearch_executor_t holding_executor_of(arguments_type_ const& arguments) noexcept {
-    if constexpr (requires(usearch_executor_t named) { named = arguments.executor; }) {
-        usearch_executor_t const executor = arguments.executor;
-        if (!executor) return nullptr;
-        void const* const holding =
-            fu::standard_atomic_ref<void const*>(executor->holding_call.arguments).load(std::memory_order_relaxed);
-        return holding == &arguments ? executor : nullptr;
-    }
-    else return nullptr;
+/** Whether @p index, the index a verb reads, is null, once @p outcome records why; the router
+ *  nulled a closed one in the call's copy, as a call admitted before a close runs to its end. */
+template <typename index_handle_type_>
+inline bool rejects_index(index_handle_type_ const* index, usearch_outcome_t* outcome) noexcept {
+    return !index && !propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed");
 }
-
-/**
- *  @brief A verb's outcome while it runs: every step records into a private one, and the end lets
- *      go of the arena, then publishes the record itself, or leaves it to @c end_call.
- *
- *  Declared first in a verb, it unwinds last, so a waiter that sees the final status may reuse the
- *  arena at once. A path that forgot to report finishes @c usearch_status_internal_k rather than
- *  hanging its waiters.
- */
-class call_outcome_t {
-  public:
-    template <typename arguments_type_>
-    explicit call_outcome_t(arguments_type_ const& arguments) noexcept
-        : published_(arguments.outcome), holding_(holding_executor_of(arguments)), arena_(arena_of(arguments)) {
-        if (holding_) return;
-        named_calls_ = raise_named_calls(arguments);
-        propagate_pending(published_);
-    }
-    ~call_outcome_t() noexcept {
-        release_arena(arena_, published_);
-        if (holding_) {
-            holding_->holding_call.recorded = recorded_;
-            return;
-        }
-        lower_named_calls(named_calls_);
-        propagate_error(recorded_.status, published_, recorded_.message);
-    }
-    call_outcome_t(call_outcome_t const&) = delete;
-    call_outcome_t& operator=(call_outcome_t const&) = delete;
-
-    /** The private record every step reports into. */
-    operator usearch_outcome_t*() noexcept { return &recorded_; }
-
-  private:
-    usearch_outcome_t* published_;
-
-    /** The executor the call holds, whose @c end_call publishes the record, or null. */
-    usearch_executor_t holding_;
-    usearch_arena_t arena_;
-    named_calls_t named_calls_ {};
-    usearch_outcome_t recorded_ {usearch_status_internal_k, "The call finished without reporting a status"};
-};
 
 /** Whether the C hints @p given of @p count queries refuse to parse, once @p outcome records why;
  *  @c NULL hints parse as none. */
@@ -2104,17 +2232,27 @@ inline util::bytes_view_t as_bytes(usearch_bytes_view_t bytes) noexcept {
     return util::bytes_of(bytes.data, bytes.length);
 }
 
+/** The checkpoint a load or metadata read names in memory. */
+template <typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.buffer; }
+inline util::bytes_view_t checkpoint_of(arguments_type_ const& arguments) noexcept {
+    return as_bytes(arguments.buffer);
+}
+
+/** The checkpoint a load or metadata read names by path. */
+template <typename arguments_type_>
+    requires requires(arguments_type_ const& arguments) { arguments.path; }
+inline std::string_view checkpoint_of(arguments_type_ const& arguments) noexcept {
+    return as_text(arguments.path);
+}
+
 #pragma endregion Calls
 
 #pragma region Holding Calls
 
-/** The host threads behind @p executor, or null for a VRAM one, which has none. */
+/** The host threads behind @p executor, an NVMe executor's included, or null for a VRAM one. */
 inline util::ram_executor<fu::pool_t>* threads_of(usearch_executor_handle_t& executor) noexcept {
-    if (util::ram_executor<fu::pool_t>* const threads = std::get_if<util::ram_executor<fu::pool_t>>(
-            &executor.residency))
-        return threads;
-    if (nvme_executor_t* const nvme = std::get_if<nvme_executor_t>(&executor.residency)) return &nvme->threads();
-    return nullptr;
+    return residency_executor<util::ram_executor<fu::pool_t>>(executor);
 }
 
 /** The memory domain the first of @p threads sits on; none without threads. */
@@ -2129,8 +2267,8 @@ inline fu_memory_domain_id_t memory_domain_of(usearch_executor_t executor) noexc
     return threads ? memory_domain_of(*threads) : util::no_memory_domain_k;
 }
 
-/** Whether @p executor hands deferred calls to its thread 0: a caller-exclusive pool does, while an
- *  inclusive one, a single thread, WebAssembly and a VRAM executor run them at submission. */
+/** Whether @p executor hands deferred calls to the pool: a caller-exclusive pool, a RAM or an NVMe
+ *  executor's, does, while a build without OS threads and a VRAM executor run them inline. */
 inline bool delegates(usearch_executor_handle_t& executor) noexcept {
     util::ram_executor<fu::pool_t> const* const threads = threads_of(executor);
     return threads && threads->exclusivity() == fu::caller_exclusive_k;
@@ -2144,106 +2282,272 @@ inline bool runs_holding_call(usearch_executor_handle_t& executor) noexcept {
     return body_thread == std::this_thread::get_id();
 }
 
-/** Waits out the tail of the last delegated call's slice on thread 0, after its status went out;
- *  only the claim holder may, as exactly one thread joins each split dispatch. */
+/** Waits out the tail of the slice in which the pool's first worker finished the last call handed
+ *  to @p executor 's pool; only the claim holder may, as one thread joins each split dispatch. */
 inline void await_delegated_call(usearch_executor_handle_t& executor) noexcept {
     if (delegates(executor)) threads_of(executor)->unsafe_await();
 }
 
-/** Returns once no call naming the handle that owns @p named_calls is left: what every free and
- *  every reshard accepting the handle waits for. */
-inline void wait_named_calls(util::u32_t const& named_calls) noexcept { host_outcome_verbs().wait_named(&named_calls); }
+/** Releases what the closed @p index holds, once its lifetime gave this caller the release: on its
+ *  close, its free, or the free of its last child. */
+template <typename index_handle_type_>
+inline void release_index(index_handle_type_& index) noexcept {
+    index.release();
+    host_outcome_verbs().settle(&index.lifetime);
+}
 
-/** Ends the call holding @p executor: its handle counts, the executor claim, then its status. A
- *  delegated call ends inside thread 0's slice, so the next call awaits that dispatch first. */
+/** Closes @p index: refuses every later call on it and on what was made from it, waits out the
+ *  calls inside, and releases everything it holds, or, while a plan opened on it is open, leaves
+ *  the release to that plan's finish; @c NULL and repeats do nothing. */
+template <typename index_handle_type_>
+inline void close_index(index_handle_type_* index) noexcept {
+    if (index && host_outcome_verbs().close(&index->lifetime)) release_index(*index);
+}
+
+/** Closes @p index unless a close did, which released what it holds, and deletes the shell;
+ *  @c NULL is safe, and every cursor, stream and plan made from it is freed first. */
+template <typename index_handle_type_>
+inline void free_index(index_handle_type_* index) noexcept {
+    if (!index) return;
+    if (host_outcome_verbs().close(&index->lifetime)) release_index(*index);
+    delete index;
+}
+
+/** Frees @p handle, one no close reaches - a cursor, an arena or a plan - once the calls naming it
+ *  ran out, refusing any later one; @c NULL is safe. */
+template <typename handle_type_>
+inline void free_after_calls(handle_type_* handle) noexcept {
+    if (!handle) return;
+    if (host_outcome_verbs().close(&handle->lifetime)) host_outcome_verbs().settle(&handle->lifetime);
+    delete handle;
+}
+
+/** Finishes the call holding @p executor: lets go of its arena and the lifetimes it entered, frees
+ *  the plan it let go of, then the executor claims, and publishes its status. A call handed to the
+ *  pool finishes inside its first worker's slice, so the next call awaits that dispatch first. */
 inline void end_call(usearch_executor_handle_t& executor) noexcept {
     holding_call_t& call = executor.holding_call;
     usearch_outcome_t* const outcome = call.outcome;
     usearch_outcome_t const recorded = call.recorded;
-    lower_named_calls(call.named_calls);
-    fu::standard_atomic_ref<void const*>(call.arguments).store(nullptr, std::memory_order_relaxed);
+    call.device_claim = std::monostate {};
+    call.watch = {};
+    release_arena(call.arena, outcome);
+    lower_named_calls(std::exchange(call.named_calls, {}));
+    call.orphan();
     fu::standard_atomic_ref<std::thread::id>(call.body_thread).store(std::thread::id {}, std::memory_order_relaxed);
     call.delegated_arguments.template emplace<std::monostate>();
     host_outcome_verbs().release_claim(&call.claim);
+    // The last touch of the executor, which a close may release once every call left
+    host_outcome_verbs().leave(&executor.lifetime);
     propagate_error(recorded.status, outcome, recorded.message);
 }
 
-/** Marks @p arguments as @p call 's body, run on the calling thread. */
-inline void hold_body(holding_call_t& call, void const* arguments) noexcept {
-    fu::standard_atomic_ref<void const*>(call.arguments).store(arguments, std::memory_order_relaxed);
-    fu::standard_atomic_ref<std::thread::id>(call.body_thread)
+/** Records the calling thread as the one serving the body of the call holding @p executor, so a
+ *  callback draining or freeing it refuses. */
+inline void mark_body_thread(usearch_executor_handle_t& executor) noexcept {
+    fu::standard_atomic_ref<std::thread::id>(executor.holding_call.body_thread)
         .store(std::this_thread::get_id(), std::memory_order_relaxed);
 }
 
+/** Whether a destructive window began since @p watch was taken, so the read it brackets may have
+ *  seen entries the window moved; never for a call watching nothing. */
+inline bool overlapped(util::epoch_watch_t const& watch) noexcept {
+    return watch.epoch &&
+           fu::standard_atomic_ref<util::u64_t const>(*watch.epoch).load(std::memory_order_acquire) != watch.observed;
+}
+
+/** Empties the outputs the held copy of a call its stream finishes names, as a failing body leaves
+ *  them. */
+inline void clear_held_outputs(holding_call_t& call) noexcept {
+    if (usearch_dense_search_t const* const search = std::get_if<usearch_dense_search_t>(&call.delegated_arguments))
+        *search->matches = {};
+}
+
+/** The outcome of a call its stream ran, once the @p device answered: a failure of the submitted
+ *  work, a destructive window overlapping the read, or what the body recorded. */
+inline usearch_outcome_t verdict_of(holding_call_t const& call, util::status_t device) noexcept {
+    if (util::failed(device)) return {usearch_status_device_k, "The submitted device work failed"};
+    if (overlapped(call.watch)) return {usearch_status_contended_k, "Writes overlapped the read"};
+    return call.recorded;
+}
+
+/** Finishes the call holding @p executor once its stream ran everything submitted: a failed
+ *  @p device, or a write window overlapping the read, clears the outputs before the status is
+ *  published; atomic stores alone, as a stream callback may make no driver call. */
+inline void finish_from_stream(usearch_executor_handle_t& executor, util::status_t device) noexcept {
+    holding_call_t& call = executor.holding_call;
+    call.recorded = verdict_of(call, device);
+    if (call.recorded.status != usearch_status_success_k) clear_held_outputs(call);
+    end_call(executor);
+}
+
+/** The driver's callback on a lead stream, finishing the call holding the executor it names. */
+template <typename handle_type_, typename result_type_, result_type_ success_>
+void stream_callback(handle_type_, result_type_ result, void* executor) noexcept {
+    finish_from_stream(*static_cast<usearch_executor_handle_t*>(executor),
+                       result == success_ ? util::status_t {} : util::status_t {util::status_code_t::device_k});
+}
+
+/** Attaches the callback finishing the call holding @p executor to @p stream, answering whether the
+ *  driver took it; once it did, the call may already be final. */
+inline bool arm(util::cuda_executor_t::stream_t& stream, usearch_executor_handle_t& executor) noexcept {
+    return stream.handle.api().stream_add_callback(
+               stream.handle, &stream_callback<util::cuda_stream_handle_t, util::cuda_result_t, util::cuda_success_k>,
+               &executor, 0) == util::cuda_success_k;
+}
+
+/** @copydoc arm(util::cuda_executor_t::stream_t&, usearch_executor_handle_t&) */
+inline bool arm(util::hip_executor_t::stream_t& stream, usearch_executor_handle_t& executor) noexcept {
+    return stream.handle.api().stream_add_callback(
+               stream.handle, &stream_callback<util::hip_stream_handle_t, util::hip_result_t, util::hip_success_k>,
+               &executor, 0) == util::hip_success_k;
+}
+
 /**
- *  @brief Every verb's entry. A call on an executor claims it and runs its body now, or dispatches
- *      a copy to thread 0 when it is deferred on a caller-exclusive pool; either way it answers
- *      true, and @c end_call publishes the status.
+ *  @brief Hands the call holding @p executor to the stream @p prepared leads with, answering
+ *      @ref handed_to_stream_k once armed, or answers the outcome the router publishes.
  *
- *  The body itself, met again under its own arguments, answers false, so the verb runs it in place.
- *  So does a call with no executor, which is final when it returns, whatever its completion says.
- *  A second call on a held executor finishes @c usearch_status_contended_k, and nothing queues.
+ *  Nothing may touch the call or @p executor once armed, as the callback may already have finished
+ *  the call and another may hold the executor. A stream refusing the callback is waited on here,
+ *  with the verdict and clearing the callback applies.
  */
-template <auto verb_, typename arguments_type_>
-inline bool submitted(arguments_type_* arguments) noexcept {
-    usearch_executor_t const executor = arguments->executor;
-    if (!executor || holding_executor_of(*arguments)) return false;
-    if (exported(arena_of(*arguments)))
-        return propagate_error(usearch_status_contended_k, arguments->outcome,
-                               "An export of the arena's outputs is open"),
-               true;
-    holding_call_t& call = executor->holding_call;
-    if (host_outcome_verbs().take_claim(&call.claim) == call_claim_t::held_k)
-        return propagate_error(usearch_status_contended_k, arguments->outcome, "Another call holds the executor"), true;
-    usearch_arena_t const arena = arena_of(*arguments);
-    arena_hold_t const hold = hold_arena(arena, arguments->outcome);
+inline usearch_outcome_t hand_to_stream(prepared_call_t const& prepared, usearch_executor_handle_t& executor) noexcept {
+    return std::visit(
+        [&]<typename lead_type_>(lead_type_ lead) noexcept -> usearch_outcome_t {
+            if constexpr (std::is_same_v<lead_type_, std::monostate>) return prepared.outcome;
+            else {
+                holding_call_t& call = executor.holding_call;
+                call.recorded = prepared.outcome;
+                fu::standard_atomic_ref<std::thread::id>(call.body_thread)
+                    .store(std::thread::id {}, std::memory_order_relaxed);
+                if (arm(*lead, executor)) return handed_to_stream_k;
+                usearch_outcome_t const verdict = verdict_of(call, lead->wait());
+                if (verdict.status != usearch_status_success_k) clear_held_outputs(call);
+                return verdict;
+            }
+        },
+        prepared.lead);
+}
+
+/** Serves a call without an executor on the submitting thread: raises the counts of the handles it
+ *  names, serves it, lets go of the arena the body took, lowers the counts, then publishes. */
+template <auto serve_, typename call_type_>
+void run_alone(call_type_* call) noexcept {
+    usearch_outcome_t* const outcome = call->outcome;
+    // Served from a copy, which a closed handle is nulled in
+    call_type_ admitted = *call;
+    named_calls_t const named = raise_named_calls(admitted);
+    if (arena_of(*call) && !arena_of(admitted))
+        return lower_named_calls(named),
+               propagate_error(usearch_status_uninitialized_k, outcome, "The arena is closed"), void();
+    publish_deferred(outcome);
+    prepared_call_t prepared = serve_(admitted);
+    usearch_outcome_t const served = prepared.outcome;
+    release_arena(arena_of(*call), outcome);
+    lower_named_calls(named);
+    prepared.orphan();
+    propagate_error(served.status, outcome, served.message);
+}
+
+/** The pool's first worker serves the copy of the call handed to the pool, then finishes it; every
+ *  other worker returns at once, joining only the forks the body makes. */
+template <auto serve_, typename call_type_>
+void serve_delegated(fu_lambda_context_t context, std::size_t thread, std::size_t) noexcept {
+    if (thread) return;
+    usearch_executor_handle_t& held = *static_cast<usearch_executor_t>(context);
+    call_type_& delegated = *std::get_if<call_type_>(&held.holding_call.delegated_arguments);
+    mark_body_thread(held);
+    prepared_call_t const prepared = serve_(delegated);
+    held.holding_call.recorded = prepared.outcome;
+    if (prepared.orphan.plan) held.holding_call.orphan = prepared.orphan;
+    end_call(held);
+}
+
+/**
+ *  @brief Every verb's entry: refuses a call its own fields refuse, runs a call without an executor
+ *      inline, and otherwise claims the executor and the arena, then serves the call on the
+ *      submitting thread or hands it to the pool.
+ *
+ *  A deferred call on a RAM or NVMe executor is handed to the pool, whose first worker serves a
+ *  copy of the arguments; every other call is served on the submitting thread, and one whose body
+ *  names a lead stream is finished by that stream. Either way @c end_call releases what the router
+ *  took before it publishes the body's answer. A second call on a held executor finishes
+ *  @c usearch_status_contended_k, and nothing queues.
+ */
+template <auto serve_, typename call_type_>
+void route(call_type_* call) noexcept {
+    // The router reads the completion itself, and nothing below it would refuse one it cannot name
+    if (call->completion != usearch_completion_blocking_k && call->completion != usearch_completion_deferred_k)
+        return propagate_error(usearch_status_invalid_argument_k, call->outcome, "Unknown completion"), void();
+    usearch_executor_t const executor = call->executor;
+    if (!executor) return run_alone<serve_>(call);
+    if (exported(arena_of(*call)))
+        return propagate_error(usearch_status_contended_k, call->outcome, "An export of the arena's outputs is open"),
+               void();
+    if (!host_outcome_verbs().enter(&executor->lifetime))
+        return propagate_error(usearch_status_uninitialized_k, call->outcome, "The executor is closed"), void();
+    holding_call_t& holding = executor->holding_call;
+    if (host_outcome_verbs().take_claim(&holding.claim) == call_claim_t::held_k)
+        return host_outcome_verbs().leave(&executor->lifetime),
+               propagate_error(usearch_status_contended_k, call->outcome, "Another call holds the executor"), void();
+    usearch_arena_t const arena = arena_of(*call);
+    arena_hold_t const hold = hold_arena(arena, call->outcome);
     // An export opened since the check above sees the hold and backs out, or this load sees it
     bool const export_open = hold == arena_hold_t::taken_k && exported(arena);
     if (hold == arena_hold_t::refused_k || export_open) {
-        if (export_open) release_arena(arena, arguments->outcome);
-        host_outcome_verbs().release_claim(&call.claim);
+        if (export_open) release_arena(arena, call->outcome);
+        host_outcome_verbs().release_claim(&holding.claim);
+        host_outcome_verbs().leave(&executor->lifetime);
         return propagate_error(
-                   usearch_status_contended_k, arguments->outcome,
+                   usearch_status_contended_k, call->outcome,
                    export_open ? "An export of the arena's outputs is open" : "The arena serves another call"),
-               true;
+               void();
     }
     // Relaxed, as the arena hold's release and the export handshake order it for readers
     if (hold == arena_hold_t::taken_k)
         fu::standard_atomic_ref<util::u64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
     await_delegated_call(*executor);
-    call.outcome = arguments->outcome;
-    call.named_calls = raise_named_calls(*arguments);
-    // Before the body or the dispatch, never after, so it never overwrites a final status.
-    propagate_pending(arguments->outcome);
-    if (arguments->completion != usearch_completion_deferred_k || !delegates(*executor)) {
-        hold_body(call, arguments);
-        verb_(arguments);
-        return end_call(*executor), true;
+    holding.outcome = call->outcome;
+    holding.arena = arena;
+    // Served from the held copy, which a closed handle is nulled in
+    call_type_& admitted = holding.delegated_arguments.template emplace<call_type_>(*call);
+    holding.named_calls = raise_named_calls(admitted);
+    if (arena && !arena_of(admitted))
+        return holding.recorded = {usearch_status_uninitialized_k, "The arena is closed"}, end_call(*executor);
+    // Before the body or the dispatch, never after, so it never overwrites a final status
+    publish_deferred(call->outcome);
+    // A call its stream finishes may be final, and its structure gone, once handed over
+    usearch_outcome_t* const outcome = call->outcome;
+    bool const blocking = call->completion != usearch_completion_deferred_k;
+    if (!delegates(*executor) || blocking) {
+        mark_body_thread(*executor);
+        prepared_call_t const prepared = serve_(admitted);
+        if (prepared.orphan.plan) holding.orphan = prepared.orphan;
+        // Armed once every local of the body unwound; the arming is the last touch of the executor
+        usearch_outcome_t const served = hand_to_stream(prepared, *executor);
+        if (served.status != usearch_status_deferred_k) return holding.recorded = served, end_call(*executor);
+        if (blocking) host_outcome_verbs().wait(outcome);
+        return;
     }
-    arguments_type_& copy = call.delegated_arguments.template emplace<arguments_type_>(*arguments);
-    fu::standard_atomic_ref<void const*>(call.arguments).store(&copy, std::memory_order_relaxed);
-    fu_for_threads_t const delegated_body = [](fu_lambda_context_t context, std::size_t thread, std::size_t) noexcept {
-        if (thread) return;
-        usearch_executor_handle_t& held = *static_cast<usearch_executor_t>(context);
-        arguments_type_* const delegated = std::get_if<arguments_type_>(&held.holding_call.delegated_arguments);
-        hold_body(held.holding_call, delegated);
-        verb_(delegated);
-        end_call(held);
-    };
-    if (util::failed(threads_of(*executor)->unsafe_for_threads(delegated_body, executor))) {
-        // No body runs to let go of the arena the entry took
-        release_arena(arena, arguments->outcome);
-        call.recorded = {usearch_status_contended_k, "The pool runs another dispatch"}, end_call(*executor);
-    }
-    return true;
+    if (util::failed(threads_of(*executor)->unsafe_for_threads(&serve_delegated<serve_, call_type_>, executor)))
+        return holding.recorded = {usearch_status_contended_k, "The pool runs another dispatch"}, end_call(*executor);
 }
 
-/** Takes the claim of @p executor once no call holds it, then joins the slice thread 0 may still be
- *  leaving, so the caller alone joins, parks or frees its pool. */
+/** Takes the claim of @p executor once no call holds it, then joins the slice the pool's first
+ *  worker may still be leaving, so the caller alone joins, parks or frees its pool. */
 inline void take_idle_claim(usearch_executor_handle_t& executor) noexcept {
     call_claim_t& claim = executor.holding_call.claim;
     while (host_outcome_verbs().take_claim(&claim) == call_claim_t::held_k) host_outcome_verbs().wait_claim(&claim);
     await_delegated_call(executor);
+}
+
+/** Releases what the closed @p executor holds - its threads, devices, streams and NVMe queues -
+ *  once its lifetime gave this caller the release: on its close, or the free of its last arena. */
+inline void release_executor(usearch_executor_handle_t& executor) noexcept {
+    take_idle_claim(executor);
+    executor.residency.emplace<std::monostate>();
+    host_outcome_verbs().release_claim(&executor.holding_call.claim);
+    host_outcome_verbs().settle(&executor.lifetime);
 }
 
 #pragma endregion Holding Calls
@@ -2254,19 +2558,32 @@ inline void take_idle_claim(usearch_executor_handle_t& executor) noexcept {
 template <typename plan_type_>
 usearch_phase_progress_t phase_of(plan_type_ const& plan) noexcept {
     // Every engine phase is valued as its C spelling, so a reorder on either side fails to compile.
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::none_k) == usearch_phase_none_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::copy_k) == usearch_phase_copy_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::build_k) == usearch_phase_build_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::partition_k) == usearch_phase_partition_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::scatter_k) == usearch_phase_scatter_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::health_k) == usearch_phase_health_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::heal_k) == usearch_phase_heal_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::hubs_k) == usearch_phase_hubs_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::gather_k) == usearch_phase_gather_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::restitch_k) == usearch_phase_restitch_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::reach_k) == usearch_phase_reach_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::write_k) == usearch_phase_write_k);
-    static_assert(static_cast<usearch_phase_t>(util::phase_t::done_k) == usearch_phase_done_k);
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::none_k) == usearch_phase_none_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::copy_k) == usearch_phase_copy_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::build_k) == usearch_phase_build_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::partition_k) == usearch_phase_partition_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::scatter_k) == usearch_phase_scatter_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::health_k) == usearch_phase_health_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::heal_k) == usearch_phase_heal_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::hubs_k) == usearch_phase_hubs_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::gather_k) == usearch_phase_gather_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::restitch_k) == usearch_phase_restitch_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::reach_k) == usearch_phase_reach_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::write_k) == usearch_phase_write_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
+    static_assert(static_cast<usearch_phase_t>(util::phase_t::done_k) == usearch_phase_done_k,
+                  "The phase crosses the C interface by cast, so its C value must match the engine's");
     return {static_cast<usearch_phase_t>(plan.phase()), plan.ordinal(), plan.completed(), plan.total()};
 }
 
@@ -2357,19 +2674,76 @@ struct held_plan {
     index_handle_type_ const* opened_on = nullptr;
     usearch_executor_t opened_with = nullptr;
 
-    /** Executor calls naming the plan that have not ended. */
-    util::u32_t named_calls = 0;
+    /** The handles the plan was made from, a refine's index or a reshard's sources and targets,
+     *  each counting the plan as its child: a closed one refuses the plan's later calls, and keeps
+     *  its contents until the plan is freed. */
+    util::growing_buffer<index_handle_type_*> parents {util::global_allocator};
+
+    /** The executor calls naming the plan, which its free waits out. */
+    fu::lifetime_t lifetime;
 
     held_plan() noexcept = default;
     held_plan(held_plan const&) = delete;
     held_plan& operator=(held_plan const&) = delete;
+
+    /** Freed outside every call on its parents, as @c end_call frees an orphaned plan, so the last
+     *  child of a closed parent may release it here. */
     ~held_plan() noexcept {
-        wait_named_calls(named_calls);
+        if (host_outcome_verbs().close(&lifetime)) host_outcome_verbs().settle(&lifetime);
         if (engine_plan)
             std::visit([&](auto const* verbs) noexcept { plan_verbs_of<operation_>(*verbs).free(engine_plan); },
                        tables);
+        for (index_handle_type_* const parent : parents)
+            if (host_outcome_verbs().leave_child(&parent->lifetime)) release_index(*parent);
+    }
+
+    /** Counts the plan as a child of @p parent; @c uninitialized_k once it was closed,
+     *  @c overflow_k past its children, @c out_of_memory_k when the list cannot grow. */
+    util::status_t adopt_parent(index_handle_type_& parent) noexcept {
+        if (util::status_t const reserved = parents.reserve_exactly(parents.size() + 1); util::failed(reserved))
+            return reserved;
+        if (!host_outcome_verbs().enter_child(&parent.lifetime))
+            return host_outcome_verbs().closed(&parent.lifetime)
+                       ? util::status_t {util::status_code_t::uninitialized_k, "The index is null or closed"}
+                       : util::status_t {util::status_code_t::overflow_k, "The index has too many open plans"};
+        parents.push_back_reserved(&parent);
+        return {};
     }
 };
+
+/** Whether any handle @p held was made from was closed. */
+template <plan_operation_t operation_, typename index_handle_type_, typename tables_type_>
+bool closed(held_plan<operation_, index_handle_type_, tables_type_> const& held) noexcept {
+    for (index_handle_type_* const parent : held.parents)
+        if (host_outcome_verbs().closed(&parent->lifetime)) return true;
+    return false;
+}
+
+/** @p plan as one its call lets go of, freed once the call left the handles it is a child of. */
+template <typename plan_handle_type_>
+inline orphaned_plan_t orphan_of(plan_handle_type_* plan) noexcept {
+    return {plan, [](void* orphan) noexcept { delete static_cast<plan_handle_type_*>(orphan); }};
+}
+
+/** Records in @p held every handle @p arguments made it from: a refine's index, also as the one it
+ *  was opened on, or a reshard's sources and targets. */
+template <plan_operation_t operation_, typename index_handle_type_, typename tables_type_, typename arguments_type_>
+util::status_t adopt_parents(held_plan<operation_, index_handle_type_, tables_type_>& held,
+                             arguments_type_ const& arguments) noexcept {
+    if constexpr (operation_ == plan_operation_t::refine_k) {
+        held.opened_on = arguments.index;
+        return held.adopt_parent(*arguments.index);
+    }
+    else {
+        for (std::size_t position = 0; position != arguments.sources_count; ++position)
+            if (util::status_t const adopted = held.adopt_parent(*arguments.sources[position]); util::failed(adopted))
+                return adopted;
+        for (std::size_t position = 0; position != arguments.targets_count; ++position)
+            if (util::status_t const adopted = held.adopt_parent(*arguments.targets[position]); util::failed(adopted))
+                return adopted;
+        return {};
+    }
+}
 
 /** Whether the call @p arguments describe may take the plan it names: none, a null one with an
  *  executor to outlive it, or a live one opened with the same executor and, for a refine, on the
@@ -2380,6 +2754,8 @@ bool accepts_plan(arguments_type_ const& arguments, usearch_outcome_t* outcome) 
     if (!arguments.executor)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "A plan needs an executor that outlives it");
     if (!*arguments.plan) return true;
+    if (closed((*arguments.plan)->held))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed");
     if (arguments.executor != (*arguments.plan)->held.opened_with)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened with another executor");
     if constexpr (requires { arguments.index; })
@@ -2389,21 +2765,21 @@ bool accepts_plan(arguments_type_ const& arguments, usearch_outcome_t* outcome) 
 }
 
 /**
- *  @brief Runs one call of a long verb through the plan slot @p planned, and answers the report
- *      beside how the call ended.
+ *  @brief Runs one call of a long verb @p arguments describe through their plan slot @p planned,
+ *      and answers the report beside how the call ended.
  *
  *  A live plan in the slot continues; otherwise @p open_plan opens one, which a null slot adopts
  *  and a call naming no slot drives as a one-shot plan. A failed @p open_plan answers its status,
  *  leaving the slot null. A plan in a slot stays live whatever the call answers, until its
  *  operation's finish frees it.
  */
-template <typename handle_type_, typename executor_type_, typename tables_type_, typename index_handle_type_,
+template <typename arguments_type_, typename handle_type_, typename executor_type_, typename tables_type_,
           typename open_plan_type_>
-util::expected<util::refine_report_t> drive_planned(handle_type_** planned, plan_verbs<executor_type_> const& verbs,
-                                                    tables_type_ tables, index_handle_type_ const* index,
-                                                    usearch_executor_t executor_handle, executor_type_& executor,
-                                                    progress_ticks_t& ticks, usearch_phase_progress_t* phase,
+util::expected<util::refine_report_t> drive_planned(arguments_type_ const& arguments, handle_type_** planned,
+                                                    plan_verbs<executor_type_> const& verbs, tables_type_ tables,
+                                                    executor_type_& executor, progress_ticks_t& ticks,
                                                     open_plan_type_ const& open_plan) noexcept {
+    usearch_phase_progress_t* const phase = arguments.phase;
     if (planned && *planned) return drive_plan(verbs, (*planned)->held.engine_plan, executor, ticks, phase);
     auto const [opened, open_status] = open_plan();
     if (util::failed(open_status)) return {{}, open_status};
@@ -2413,8 +2789,11 @@ util::expected<util::refine_report_t> drive_planned(handle_type_** planned, plan
         return verbs.free(opened), util::expected<util::refine_report_t> {{}, util::status_code_t::out_of_memory_k};
     adopted->held.tables = tables;
     adopted->held.engine_plan = opened;
-    adopted->held.opened_on = index;
-    adopted->held.opened_with = executor_handle;
+    adopted->held.opened_with = arguments.executor;
+    if (util::status_t const adopted_parents = adopt_parents(adopted->held, arguments); util::failed(adopted_parents))
+        // A plan runs on an executor, whose holding call frees the half-made one past its parents
+        return arguments.executor->holding_call.orphan = orphan_of(adopted),
+               util::expected<util::refine_report_t> {{}, adopted_parents};
     *planned = adopted;
     return drive_plan(verbs, opened, executor, ticks, phase);
 }
@@ -2440,6 +2819,18 @@ inline void reset_refined(arguments_type_ const& arguments) noexcept {
     if (arguments.phase) *arguments.phase = {};
 }
 
+/** Waits out every call on @p handle but those of the reshard @p arguments describe, which entered
+ *  it once per listing; the reshard writes it next, which no other call may overlap. */
+template <typename arguments_type_, typename handle_type_>
+inline void wait_other_calls(arguments_type_ const& arguments, handle_type_* handle) noexcept {
+    util::u32_t listed = 0;
+    for (std::size_t position = 0; position != arguments.sources_count; ++position)
+        listed += arguments.sources[position] == handle;
+    for (std::size_t position = 0; position != arguments.targets_count; ++position)
+        listed += arguments.targets[position] == handle;
+    host_outcome_verbs().wait_calls(&handle->lifetime, listed);
+}
+
 /** Whether the @p count handles of @p handles name each one once; false once @p outcome records
  *  which list named one twice. */
 template <typename handle_type_>
@@ -2453,19 +2844,19 @@ bool names_each_once(handle_type_ const* handles, std::size_t count, char const*
 }
 
 /** Whether a reshard's @p arguments name its lists well enough to open a plan: some sources and
- *  some targets, none null, and none named twice in one list; false once @p outcome records why
- *  not. A call continuing a live plan passes unread, since the plan holds its own handles. */
+ *  some targets, none named twice in one list; false once @p outcome records why not. A call
+ *  continuing a live plan passes unread, since the plan holds its own handles. */
 template <typename arguments_type_>
 bool accepts_reshard_lists(arguments_type_ const& arguments, usearch_outcome_t* outcome) noexcept {
     if (arguments.plan && *arguments.plan) return true;
     if (!arguments.sources_count || !arguments.sources || !arguments.targets_count || !arguments.targets)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "A reshard needs sources and targets");
     for (std::size_t position = 0; position != arguments.sources_count; ++position)
-        if (!arguments.sources[position])
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "A source must not be null");
+        if (!arguments.sources[position] || host_outcome_verbs().closed(&arguments.sources[position]->lifetime))
+            return propagate_error(usearch_status_uninitialized_k, outcome, "A source is null or closed");
     for (std::size_t position = 0; position != arguments.targets_count; ++position)
-        if (!arguments.targets[position])
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "A target must not be null");
+        if (!arguments.targets[position] || host_outcome_verbs().closed(&arguments.targets[position]->lifetime))
+            return propagate_error(usearch_status_uninitialized_k, outcome, "A target is null or closed");
     if (!names_each_once(arguments.sources, arguments.sources_count, "A source is named twice", outcome) ||
         !names_each_once(arguments.targets, arguments.targets_count, "A target is named twice", outcome))
         return false;
@@ -2474,35 +2865,40 @@ bool accepts_reshard_lists(arguments_type_ const& arguments, usearch_outcome_t* 
 
 /** Closes the plan @p arguments name and frees it, whatever the call answers, reporting what the
  *  whole plan did; one finish per long verb, each over its own plan handle. */
-template <auto verb_, plan_operation_t operation_, typename plan_handle_type_, typename arguments_type_>
-void finish_planned(arguments_type_* arguments) noexcept {
-    if (submitted<verb_>(arguments)) return;
-    call_outcome_t outcome(*arguments);
-    if (arguments->report) *arguments->report = {};
-    // A plan dying unfinished reopens its handles.
-    std::unique_ptr<plan_handle_type_> const plan {arguments->plan};
-    if (!plan) return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan must not be null"), void();
-    if (arguments->executor != plan->held.opened_with)
+template <plan_operation_t operation_, typename plan_handle_type_, typename arguments_type_>
+prepared_call_t serve_finish_planned(arguments_type_& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (arguments.report) *arguments.report = {};
+    plan_handle_type_* const plan = arguments.plan;
+    if (!plan) return propagate_error(usearch_status_uninitialized_k, outcome, "The plan must not be null"), prepared;
+    // Freed after the call left its parents, whatever the call answers, reopening its handles
+    prepared.orphan = orphan_of(plan);
+    // A plan made from a closed index is still freed, though the call refuses
+    if (closed(plan->held))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed"), prepared;
+    if (arguments.executor != plan->held.opened_with)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened with another executor"),
-               void();
-    if constexpr (requires { arguments->index; })
-        if (arguments->index != plan->held.opened_on)
+               prepared;
+    if constexpr (operation_ == plan_operation_t::refine_k)
+        if (arguments.index != plan->held.opened_on)
             return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened on another index"),
-                   void();
+                   prepared;
     std::visit(
         [&]<typename verbs_type_>(verbs_type_ const* verbs) noexcept {
             using executor_t = typename verbs_type_::executor_t;
-            executor_t* const executor = residency_executor<executor_t>(*arguments->executor);
+            executor_t* const executor = residency_executor<executor_t>(*arguments.executor);
             if (!executor)
                 return propagate_error(usearch_status_device_k, outcome,
                                        "The executor's kind must match the handle's residency"),
                        void();
             auto const [refined, status] = plan_verbs_of<operation_>(*verbs).finish(plan->held.engine_plan, *executor);
             if (util::failed(status)) return propagate_error(status, outcome), void();
-            write_refine_report(arguments->report, refined);
+            write_refine_report(arguments.report, refined);
             propagate_error(usearch_status_success_k, outcome, nullptr);
         },
         plan->held.tables);
+    return prepared;
 }
 
 #pragma endregion Plans

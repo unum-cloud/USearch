@@ -4617,8 +4617,9 @@ void test_basic_nvme_search(fixture_type_ const& fixture, u64_t seed) {
     // admitting everything hears each entry at most once whatever the queries, changing nothing.
     using metric_t = typename fixture_type_::scratch_metric_t;
     using query_t = typename fixture_type_::query_t;
-    static_assert(a_batched_metric<metric_t, query_t> &&
-                  !a_batched_metric<per_query_metric<metric_t, query_t>, query_t>);
+    static_assert(
+        a_batched_metric<metric_t, query_t> && !a_batched_metric<per_query_metric<metric_t, query_t>, query_t>,
+        "The per-query wrapper must hide batching, or both runs would score the same way");
     auto make_per_query_metric = [&](basic_nvme_scratch_t const& allocator, std::size_t staging) noexcept {
         auto [metric, metric_status] = make_metric(allocator, staging);
         return expected<per_query_metric<metric_t, query_t>> {{std::move(metric)}, metric_status};
@@ -5046,7 +5047,8 @@ void test_basic_nvme_widened_keys(fixture_type_ const& fixture, u64_t seed) {
     using mismatched_t = typename fixture_type_::template nvme_t<queue_type_, u32_t>;
     using distance_t = typename nvme_t::distance_t;
     using executor_t = typename nvme_t::executor_t;
-    static_assert(!std::is_same_v<node_id_t, u32_t>);
+    static_assert(!std::is_same_v<node_id_t, u32_t>,
+                  "The mismatched index must differ in its node IDs, or the refusal it checks never fires");
     std::size_t const count = fixture.size();
     allocation_ledger_t ledger;
     scratch_directory_t const scratch;

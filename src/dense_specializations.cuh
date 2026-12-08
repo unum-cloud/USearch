@@ -640,6 +640,22 @@ struct specialized_index {
         });
     }
 
+    /** Submits a search on an NVIDIA or AMD index and leaves it to its lead stream, where the tower
+     *  can; @c unsupported_k, submitting nothing, elsewhere. */
+    static util::expected<submitted_search_t> submit_search(void* index, rows_view_t queries,
+                                                            ranked_matches_span_t matches, ::search_config_t search,
+                                                            executor_t& executor) noexcept {
+        constexpr vendored_residency_t residency_k = vendored_residency_of<executor_t>;
+        if constexpr (residency_k != vendored_residency_t::vram_nvidia_k &&
+                      residency_k != vendored_residency_t::vram_amd_k)
+            return {{}, util::status_code_t::unsupported_k};
+        else {
+            auto [submitted, status] = of(index).submit_search(queries, matches, search_config_of(search), executor);
+            if (failed(status)) return {{}, status};
+            return {{submitted.lead, std::move(submitted.claim), submitted.watch}, status};
+        }
+    }
+
     /** Keeps the largest products of each left row on the tape; any predicate is asked a quad at a
      *  time, and a GPU index answers @c unsupported_k for a scan. */
     static util::expected<util::traversal_stats_t> multiply(void* index, rows_view_t left, products_tape_t products,
@@ -859,6 +875,7 @@ struct specialized_index {
             .get = &get,
             // Walks
             .search = &search,
+            .submit_search = &submit_search,
             .multiply = &multiply,
             .maxsim = &maxsim,
             .attend = &attend,

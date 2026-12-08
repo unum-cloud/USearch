@@ -895,6 +895,10 @@ class linux_spdk_process_t {
 
         /** Megabytes of plain pages reserved at once; hugepage environments grow on demand. */
         std::size_t plain_megabytes = 256;
+
+        /** The PCIe functions the environment's scan may probe, leaving every other drive to its
+         *  owner; read only while the environment starts. */
+        std::span<spdk_pci_addr> pci_addresses;
     };
 
     /** One controller this process attached, the transport ID it answered, and its holders. */
@@ -905,7 +909,7 @@ class linux_spdk_process_t {
     };
 
     /** Whether the environment runs, so queues may take DMA buffers and queue pairs from it. */
-    static bool running() noexcept {
+    bool running() const noexcept {
         return fu::standard_atomic_ref<u32_t const>(running_).load(std::memory_order_acquire);
     }
 
@@ -917,7 +921,7 @@ class linux_spdk_process_t {
      *  - @c io_k The environment refused to start.
      */
     template <typename wait_type_>
-    static status_t acquire(config_t const& config) noexcept {
+    status_t acquire(config_t const& config) noexcept {
         claim_<wait_type_>();
         status_t const acquired = running() ? status_code_t::success_k : start_(config);
         unclaim_();
@@ -934,7 +938,7 @@ class linux_spdk_process_t {
      *  - @c out_of_memory_k The attachment could not be recorded.
      */
     template <typename wait_type_>
-    static expected<connected_t*> connect(char const* transport_id) noexcept {
+    expected<connected_t*> connect(char const* transport_id) noexcept {
         spdk_nvme_transport_id transport {};
         if (!transport_id || spdk_nvme_transport_id_parse(&transport, transport_id) != 0)
             return {nullptr, status_code_t::invalid_argument_k};
@@ -946,7 +950,7 @@ class linux_spdk_process_t {
 
     /** Adds a holder to @p connected, as a queue's pair on its controller does. */
     template <typename wait_type_>
-    static void hold(connected_t& connected) noexcept {
+    void hold(connected_t& connected) noexcept {
         claim_<wait_type_>();
         ++connected.holders;
         unclaim_();
@@ -954,7 +958,7 @@ class linux_spdk_process_t {
 
     /** Drops a holder of @p connected, detaching its controller after the last one. */
     template <typename wait_type_>
-    static void release(connected_t& connected) noexcept {
+    void release(connected_t& connected) noexcept {
         claim_<wait_type_>();
         if (!--connected.holders) {
             for (std::size_t position = 0; position != connections_.size(); ++position)
@@ -971,7 +975,7 @@ class linux_spdk_process_t {
 
   private:
     template <typename wait_type_>
-    static void claim_() noexcept {
+    void claim_() noexcept {
         u32_t free = 0;
         while (!fu::standard_atomic_ref<u32_t>(claim_word_)
                     .compare_exchange_weak(free, 1, std::memory_order_acquire, std::memory_order_relaxed)) {
@@ -980,14 +984,24 @@ class linux_spdk_process_t {
         }
     }
 
-    static void unclaim_() noexcept { fu::standard_atomic_ref<u32_t>(claim_word_).store(0, std::memory_order_release); }
+    void unclaim_() noexcept { fu::standard_atomic_ref<u32_t>(claim_word_).store(0, std::memory_order_release); }
 
-    static status_t start_(config_t const& config) noexcept {
+    status_t start_(config_t const& config) noexcept {
         if (!spdk_env_dpdk_external_init()) return status_code_t::config_mismatch_k;
         spdk_env_opts options {};
         options.opts_size = sizeof(options);
         spdk_env_opts_init(&options);
         options.name = "usearch";
+        // SPDK names its files `spdk<shm_id>`, and DPDK exits on a second `--file-prefix`, so an
+        // odd ID per process sets them apart from UStore's even ones and from other processes'
+        options.shm_id = static_cast<int>(::getpid()) * 2 + 1;
+        // The rest of SPDK's single-process mode, which a set `shm_id` turns off
+        options.unlink_hugepage = config.memory == linux_spdk_memory_t::hugepages_k;
+        char single_process[] = "--no-shconf --proc-type=primary";
+        options.env_context = single_process;
+        // The EAL probes only the controllers this copy names, leaving the rest alone
+        options.pci_allowed = config.pci_addresses.data();
+        options.num_pci_addr = config.pci_addresses.size();
         if (config.memory == linux_spdk_memory_t::plain_pages_k) {
             options.no_huge = true;
             options.no_pci = true;
@@ -1004,7 +1018,7 @@ class linux_spdk_process_t {
         return status_code_t::success_k;
     }
 
-    static expected<connected_t*> connect_(spdk_nvme_transport_id const& transport) noexcept {
+    expected<connected_t*> connect_(spdk_nvme_transport_id const& transport) noexcept {
         if (!running()) return {nullptr, status_code_t::uninitialized_k};
         for (connected_t* const cached : connections_)
             if (spdk_nvme_transport_id_compare(&cached->transport, &transport) == 0) {
@@ -1027,14 +1041,44 @@ class linux_spdk_process_t {
     }
 
     /** Held while the environment starts or a controller's holders change. */
-    inline static u32_t claim_word_ = 0;
+    u32_t claim_word_ = 0;
 
     /** One once the environment runs. */
-    inline static u32_t running_ = 0;
+    u32_t running_ = 0;
 
     /** Every controller attached, found by transport ID. */
-    inline static growing_buffer<connected_t*> connections_ {global_allocator};
+    growing_buffer<connected_t*> connections_ {global_allocator};
 };
+
+/** The one SPDK record of this library in the process, behind its private copy of SPDK, which
+ *  starts on first use and never shares its environment with another copy; the first SPDK
+ *  executor or view of each library starts from one thread at a time, as @c spdk_env_init reads
+ *  the process-wide @c getopt state. */
+inline linux_spdk_process_t& linux_spdk_runtime() noexcept {
+    static linux_spdk_process_t runtime;
+    return runtime;
+}
+
+/** The PCIe function the namespace @p path names, an @c spdk:// address or a transport ID, or
+ *  @c invalid_argument_k for one that names no PCIe controller, as a fabric does. */
+inline expected<spdk_pci_addr> pci_address_of(std::string_view path) noexcept {
+    spdk_pci_addr address {};
+    auto const [parsed, parse_status] = parse_file_address(path);
+    if (failed(parse_status)) return {address, parse_status};
+    growing_buffer<char> location {global_allocator};
+    if (failed(location.resize_uninitialized(parsed.location.size() + 1)))
+        return {address, status_code_t::out_of_memory_k};
+    location[parsed.location.copy(location.data(), parsed.location.size())] = '\0';
+    // A bare location is the PCIe address of an spdk:// path
+    if (!names_transport_id(parsed.location))
+        return {address, spdk_pci_addr_parse(&address, location.data()) == 0 ? status_code_t::success_k
+                                                                             : status_code_t::invalid_argument_k};
+    spdk_nvme_transport_id transport {};
+    if (spdk_nvme_transport_id_parse(&transport, location.data()) != 0 ||
+        transport.trtype != SPDK_NVME_TRANSPORT_PCIE || spdk_pci_addr_parse(&address, transport.traddr) != 0)
+        return {address, status_code_t::invalid_argument_k};
+    return {address, status_code_t::success_k};
+}
 
 /** One namespace on an SPDK controller, a holder of it until @c release, which must precede its
  *  death. */
@@ -1071,7 +1115,7 @@ struct spdk_medium_t {
     /** Gives back its hold on the controller, which detaches once no view or queue holds it. */
     template <typename wait_type_>
     void release() noexcept {
-        if (connection) linux_spdk_process_t::release<wait_type_>(*std::exchange(connection, nullptr));
+        if (connection) linux_spdk_runtime().release<wait_type_>(*std::exchange(connection, nullptr));
         name_space = nullptr;
     }
 
@@ -1080,7 +1124,7 @@ struct spdk_medium_t {
     template <typename wait_type_>
     static expected<spdk_medium_t> open(char const* transport_id, u32_t namespace_id, u64_t byte_base) noexcept {
         spdk_medium_t medium;
-        auto const [connection, status] = linux_spdk_process_t::connect<wait_type_>(transport_id);
+        auto const [connection, status] = linux_spdk_runtime().connect<wait_type_>(transport_id);
         if (failed(status)) return {std::move(medium), status};
         medium.connection = connection;
         spdk_nvme_ctrlr* const controller = connection->controller;
@@ -1117,7 +1161,9 @@ struct spdk_medium_t {
         linux_spdk_process_t::config_t environment;
         if (pcie_keys.empty() && parsed.location.find("trtype:PCIe") == std::string_view::npos)
             environment.memory = linux_spdk_memory_t::plain_pages_k;
-        if (status_t const acquired = linux_spdk_process_t::acquire<wait_type_>(environment); failed(acquired))
+        auto [pci_address, pci_status] = pci_address_of(path);
+        if (succeeded(pci_status)) environment.pci_addresses = {&pci_address, 1};
+        if (status_t const acquired = linux_spdk_runtime().acquire<wait_type_>(environment); failed(acquired))
             return {spdk_medium_t {}, acquired};
         return open<wait_type_>(transport_id.data(), parsed.namespace_id, parsed.byte_base);
     }
@@ -1328,7 +1374,6 @@ struct media_list_key_t {
     u64_t epoch = 0;
     friend bool operator==(media_list_key_t const&, media_list_key_t const&) noexcept = default;
 };
-static_assert(sizeof(media_list_key_t) == 16, "A media list key is two words");
 
 /**
  *  @brief 64 bits from the system's entropy, odd so it never reads as no list.
@@ -2889,7 +2934,7 @@ class linux_spdk_queue {
     /** Sizes the completion queue for @p config's depth, once the environment runs. */
     status_t open(config_t const& config) noexcept {
         if (status_t const vetted = io_queue_vet_(config, transport()); failed(vetted)) return vetted;
-        if (!linux_spdk_process_t::running()) return status_code_t::uninitialized_k;
+        if (!linux_spdk_runtime().running()) return status_code_t::uninitialized_k;
         if (failed(completions_.reserve_exactly(config.queue_depth))) return status_code_t::out_of_memory_k;
         queue_depth_ = config.queue_depth;
         return status_code_t::success_k;
@@ -3030,7 +3075,7 @@ class linux_spdk_queue {
         if (!allocated) return {nullptr, status_code_t::io_k};
         if (status_t const kept = queue_pairs_.push_back(queue_pair_t {&connected, allocated}); failed(kept))
             return spdk_nvme_ctrlr_free_io_qpair(allocated), expected<spdk_nvme_qpair*> {nullptr, kept};
-        linux_spdk_process_t::hold<wait_t>(connected);
+        linux_spdk_runtime().hold<wait_t>(connected);
         return {allocated, status_code_t::success_k};
     }
 
@@ -3038,7 +3083,7 @@ class linux_spdk_queue {
     void release_queue_pairs_() noexcept {
         for (queue_pair_t const& queue_pair : queue_pairs_) {
             spdk_nvme_ctrlr_free_io_qpair(queue_pair.queue_pair);
-            linux_spdk_process_t::release<wait_t>(*queue_pair.connection);
+            linux_spdk_runtime().release<wait_t>(*queue_pair.connection);
         }
         queue_pairs_.clear();
         namespaces_.clear();

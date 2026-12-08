@@ -12,7 +12,7 @@
  *  completion, and one that meets a running call on its executor finishes contended. Only the RAM
  *  constructors succeed.
  */
-#include <algorithm> // `std::find`, `std::any_of`, `std::ranges::count`
+#include <algorithm> // `std::find`, `std::any_of`
 #include <mutex>     // `std::mutex`, `std::lock_guard`, `std::unique_lock`
 #include <variant>   // `std::visit`
 #include <vector>    // `std::vector`
@@ -89,6 +89,9 @@ static void run_listed(call_t& call) {
 void run_holding(call_t call, usearch_outcome_t* outcome) {
     {
         std::lock_guard<std::mutex> lock(calls.guard);
+        if (reject_if(serial_atomic_ref<util::u32_t const> {call.held_executor->closed}.load(std::memory_order_seq_cst),
+                      usearch_status_uninitialized_k, "The executor is closed", outcome))
+            return;
         if (reject_if(std::any_of(calls.running.begin(), calls.running.end(),
                                   [&](call_t const* running) { return running->held_executor == call.held_executor; }),
                       usearch_status_contended_k, "Another call holds the executor", outcome))
@@ -167,28 +170,30 @@ void usearch_arena_init(usearch_arena_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->arena = nullptr;
     // Every stand-in executor computes on the host, so every arena is host pages whoever made it.
+    if (reject_if(arguments->executor && serial_atomic_ref<util::u32_t const> {arguments->executor->closed}.load(
+                                             std::memory_order_seq_cst),
+                  usearch_status_uninitialized_k, "The executor is closed", outcome))
+        return;
     usearch_arena_handle_t* const arena = new (std::nothrow) usearch_arena_handle_t {};
     if (reject_if(!arena, usearch_status_out_of_memory_k, "The arena could not be allocated", outcome)) return;
-    usearch_executor_t const executor = arguments->executor;
-    util::u32_t constexpr most_k = (std::numeric_limits<util::u32_t>::max)();
-    if (executor && fu::atomic_fetch_add_if_at_most(serial_atomic_ref<util::u32_t> {executor->arenas}, 1u, most_k,
-                                                    std::memory_order_acq_rel) == most_k)
-        return delete arena, propagate_error(usearch_status_overflow_k, outcome, "The executor counts too many arenas");
-    arena->executor = executor;
+    arena->executor = arguments->executor;
     *arguments->arena = arena;
 }
 
-usearch_status_t usearch_arena_free(usearch_arena_t arena) {
+void usearch_arena_close(usearch_arena_t arena) {
+    if (!arena || serial_atomic_ref<util::u32_t> {arena->closed}.exchange(1, std::memory_order_seq_cst)) return;
     wait_for_calls_using(arena);
-    if (exported(arena)) return usearch_status_contended_k;
-    usearch_executor_t const executor = arena ? arena->executor : nullptr;
+    arena->memory = util::growing_arena<> {util::global_allocator};
+}
+
+void usearch_arena_free(usearch_arena_t arena) {
+    if (!arena) return;
+    usearch_arena_close(arena);
     delete arena;
-    if (executor) serial_atomic_ref<util::u32_t> {executor->arenas}.fetch_sub(1, std::memory_order_release);
-    return usearch_status_success_k;
 }
 
 usearch_status_t usearch_arena_export_open(usearch_arena_t arena) {
-    if (!arena) return usearch_status_invalid_argument_k;
+    if (!arena) return usearch_status_uninitialized_k;
     serial_atomic_ref<util::u32_t> exports {arena->exports};
     util::u32_t counted = exports.load(std::memory_order_relaxed);
     do
@@ -216,8 +221,9 @@ uint64_t usearch_arena_generation(usearch_arena_t arena) {
 
 void usearch_arena_describe(usearch_arena_describe_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    if (reject_if(!arguments->arena || !arguments->description, usearch_status_invalid_argument_k,
-                  "The arena and description must not be NULL", outcome))
+    if (reject_if(!arguments->arena, usearch_status_uninitialized_k, "The arena must not be null", outcome)) return;
+    if (reject_if(!arguments->description, usearch_status_invalid_argument_k, "The description must not be NULL",
+                  outcome))
         return;
     *arguments->description = {usearch_residency_ram_k, -1, usearch_gpu_vendor_unknown_k, -1,
                                usearch_host_access_readable_k};
@@ -226,7 +232,7 @@ void usearch_arena_describe(usearch_arena_describe_t* arguments) {
 void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->executor = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     usearch_executor_handle_t* const executor = new (std::nothrow) usearch_executor_handle_t {};
     if (reject_if(!executor, usearch_status_out_of_memory_k, "The executor could not be allocated", outcome)) return;
     if (arguments->threads) executor->threads = arguments->threads;
@@ -238,7 +244,7 @@ void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments) {
     *arguments->executor = nullptr;
     if (reject_if(arguments->nvme.paths_count && !arguments->nvme.paths, usearch_status_invalid_argument_k,
                   "The paths must name storage", outcome) ||
-        reject_ceiling(arguments->nvme.cpu_class_ceiling, outcome))
+        reject_ceiling(arguments->cpu_class_ceiling, outcome))
         return;
     if (reject_if(arguments->nvme_class != usearch_nvme_class_unknown_k &&
                       std::ranges::count(nvme_classes_k, arguments->nvme_class) == 0,
@@ -257,7 +263,7 @@ void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments) {
 void usearch_executor_for_vram(usearch_executor_for_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->executor = nullptr;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
     usearch_vram_options_t const& vram = arguments->vram;
     bool const named = vram.devices && vram.devices_count;
     if (reject_if(arguments->streams && !named, usearch_status_invalid_argument_k,
@@ -280,6 +286,8 @@ void usearch_gpu_devices(usearch_gpu_devices_t* arguments) {
 void usearch_executor_drain(usearch_executor_drain_t* arguments) {
     // Every call is final when it returns, so nothing waits behind a drain.
     deferred_outcome_t outcome(arguments->outcome);
+    reject_if(arguments->mood != usearch_mood_parked_k && arguments->mood != usearch_mood_spinning_k,
+              usearch_status_invalid_argument_k, "Unknown mood", outcome);
 }
 
 /* Every executor of the stub computes on host threads, as it opens no device, so none drives a
@@ -288,34 +296,38 @@ void usearch_executor_drain(usearch_executor_drain_t* arguments) {
 void usearch_executor_stream(usearch_executor_stream_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     if (arguments->stream) *arguments->stream = nullptr;
-    if (reject_if(!arguments->executor || !arguments->stream, usearch_status_invalid_argument_k,
-                  "The call needs an executor and an output for the stream", outcome))
+    if (reject_if(!arguments->executor, usearch_status_uninitialized_k, "The executor must not be null", outcome) ||
+        reject_if(!arguments->stream, usearch_status_invalid_argument_k, "The call needs an output for the stream",
+                  outcome))
         return;
     propagate_error(usearch_status_unsupported_k, outcome, "A host executor drives no stream");
 }
 
 void usearch_executor_follow(usearch_executor_follow_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    if (reject_if(!arguments->executor || !arguments->event == !arguments->stream, usearch_status_invalid_argument_k,
-                  "The call needs an executor and either an event or a stream to follow", outcome))
+    if (reject_if(!arguments->executor, usearch_status_uninitialized_k, "The executor must not be null", outcome) ||
+        reject_if(!arguments->event == !arguments->stream, usearch_status_invalid_argument_k,
+                  "The call needs either an event or a stream to follow", outcome))
         return;
     propagate_error(usearch_status_unsupported_k, outcome, "A host executor drives no stream");
 }
 
 void usearch_executor_accepts(usearch_executor_accepts_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    if (reject_if(!arguments->executor, usearch_status_invalid_argument_k, "The call needs an executor", outcome))
+    if (reject_if(!arguments->executor, usearch_status_uninitialized_k, "The executor must not be null", outcome))
         return;
     propagate_error(usearch_status_unsupported_k, outcome, "A host executor drives no stream");
 }
 
-usearch_status_t usearch_executor_free(usearch_executor_t executor) {
-    if (!executor) return usearch_status_success_k;
-    if (serial_atomic_ref<util::u32_t const> {executor->arenas}.load(std::memory_order_acquire) != 0)
-        return usearch_status_contended_k;
+void usearch_executor_close(usearch_executor_t executor) {
+    if (!executor || serial_atomic_ref<util::u32_t> {executor->closed}.exchange(1, std::memory_order_seq_cst)) return;
     wait_for_calls_using(executor);
+}
+
+void usearch_executor_free(usearch_executor_t executor) {
+    if (!executor) return;
+    usearch_executor_close(executor);
     delete executor;
-    return usearch_status_success_k;
 }
 
 #pragma region Vocabulary

@@ -1416,20 +1416,25 @@ status_t hip_launch(hip_api_t const& api, hip_function_handle_t function, u32_t 
                : status_code_t::device_k;
 }
 
-static_assert(a_hip_reservable_allocator<hip_virtual_memory_allocator<byte_t>>);
-static_assert(a_hip_reservable_allocator<hip_managed_allocator<byte_t>>);
-static_assert(a_hip_allocator<hip_device_allocator_t>);
-static_assert(a_hip_allocator<hip_arena_allocator_t>);
-static_assert(a_hip_allocator<hip_pinned_allocator_t>);
+static_assert(a_hip_reservable_allocator<hip_virtual_memory_allocator<byte_t>>,
+              "Flat matrices reserve their VRAM through this allocator");
+static_assert(a_hip_reservable_allocator<hip_managed_allocator<byte_t>>,
+              "Managed memory backs flat matrices where VRAM cannot be reserved");
+static_assert(a_hip_allocator<hip_device_allocator_t>, "Device buffers place their bytes through this allocator");
+static_assert(a_hip_allocator<hip_arena_allocator_t>, "Stream scratch carves its bytes through this allocator");
+static_assert(a_hip_allocator<hip_pinned_allocator_t>, "Pinned host mirrors place their bytes through this allocator");
 static_assert(std::allocator_traits<hip_device_allocator_t>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<hip_device_allocator_t>::propagate_on_container_swap::value &&
-              !std::allocator_traits<hip_device_allocator_t>::is_always_equal::value);
+                  std::allocator_traits<hip_device_allocator_t>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<hip_device_allocator_t>::is_always_equal::value,
+              "A device placement moves with its storage, and two devices never free each other's bytes");
 static_assert(std::allocator_traits<hip_pinned_allocator_t>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<hip_pinned_allocator_t>::propagate_on_container_swap::value &&
-              !std::allocator_traits<hip_pinned_allocator_t>::is_always_equal::value);
+                  std::allocator_traits<hip_pinned_allocator_t>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<hip_pinned_allocator_t>::is_always_equal::value,
+              "A pinned placement moves with its storage, and two placements never free each other's bytes");
 static_assert(!std::allocator_traits<hip_arena_allocator_t>::propagate_on_container_move_assignment::value &&
-              !std::allocator_traits<hip_arena_allocator_t>::propagate_on_container_swap::value &&
-              !std::is_move_assignable_v<hip_arena_allocator_t>);
+                  !std::allocator_traits<hip_arena_allocator_t>::propagate_on_container_swap::value &&
+                  !std::is_move_assignable_v<hip_arena_allocator_t>,
+              "An arena stays with the stream that owns it, so containers never move or swap it");
 
 /** One stream's device-side scratch for driving an AMD index: the traversal arena, the batch
  *  staging, the output staging, the telemetry counters and the attend miss word, riding the stream

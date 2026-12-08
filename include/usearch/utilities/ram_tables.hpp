@@ -95,7 +95,8 @@ class growing_hash_set {
 
     using allocator_t = allocator_type_;
     using byte_t = typename allocator_t::value_type;
-    static_assert(sizeof(byte_t) == 1, "Allocator must allocate separate addressable bytes");
+    static_assert(sizeof(byte_t) == 1,
+                  "The table counts its allocation in bytes, so the allocator must hand out single bytes");
 
     element_t* slots_ {};
 

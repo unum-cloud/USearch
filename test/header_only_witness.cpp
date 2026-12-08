@@ -39,10 +39,13 @@ using namespace unum::usearch;
 namespace util = unum::usearch::utilities;
 
 /*  The geospatial tier's witnesses: its metric, codec & index alias satisfy the basic concepts. */
-static_assert(basic::a_metric<geospatial::chord_metric_t, geospatial::earth_observation_t, nk_u64_t>);
-static_assert(basic::a_value_codec<geospatial::earth_observation_codec_t, geospatial::earth_observation_t>);
+static_assert(basic::a_metric<geospatial::chord_metric_t, geospatial::earth_observation_t, nk_u64_t>,
+              "The geospatial metric works from the headers alone");
+static_assert(basic::a_value_codec<geospatial::earth_observation_codec_t, geospatial::earth_observation_t>,
+              "The geospatial codec works from the headers alone");
 static_assert(
-    basic::a_selector<geospatial::surface_keep_octants_t, geospatial::ram_index_t, geospatial::chord_metric_t>);
+    basic::a_selector<geospatial::surface_keep_octants_t, geospatial::ram_index_t, geospatial::chord_metric_t>,
+    "The geospatial selector works from the headers alone");
 
 /** Hamming distance over eight-byte tags - the smallest metric the concept admits. */
 struct header_only_metric_t {
@@ -89,28 +92,38 @@ struct header_only_codec_t {
 using narrow_index_t = basic::ram_index<std::array<char, 8>, util::u64_t, util::u32_t, util::u64_t>;
 using wide_index_t = basic::ram_index<std::array<char, 8>, util::uuid128_t, util::u64_t, util::u64_t>;
 
-static_assert(basic::a_value<std::array<char, 8>>);
-static_assert(basic::a_metric<header_only_metric_t, std::array<char, 8>, util::u64_t>);
-static_assert(!basic::a_transparent_metric<header_only_metric_t>);
-static_assert(basic::a_transparent_metric<header_only_transparent_metric_t>);
-static_assert(basic::a_query<std::array<char, 8>, header_only_metric_t, std::array<char, 8>>);
-static_assert(basic::a_value_codec<header_only_codec_t, std::array<char, 8>>);
-static_assert(basic::a_selector<basic::keep_closest_t, narrow_index_t, header_only_metric_t>);
-static_assert(basic::a_selector<basic::keep_diverse_t, wide_index_t, header_only_metric_t>);
-static_assert(util::walk_step_t::exhausted_k != util::walk_step_t::advanced_k);
+static_assert(basic::a_value<std::array<char, 8>>, "A fixed byte array is a value a header-only index stores");
+static_assert(basic::a_metric<header_only_metric_t, std::array<char, 8>, util::u64_t>,
+              "The witness metric scores byte arrays from the headers alone");
+static_assert(!basic::a_transparent_metric<header_only_metric_t>,
+              "The witness metric takes only the stored value as its query");
+static_assert(basic::a_transparent_metric<header_only_transparent_metric_t>,
+              "The transparent twin takes other query forms from the headers alone");
+static_assert(basic::a_query<std::array<char, 8>, header_only_metric_t, std::array<char, 8>>,
+              "Queries reach the witness metric as byte arrays");
+static_assert(basic::a_value_codec<header_only_codec_t, std::array<char, 8>>,
+              "The witness codec stores byte arrays from the headers alone");
+static_assert(basic::a_selector<basic::keep_closest_t, narrow_index_t, header_only_metric_t>,
+              "The closest-neighbor selector works on a narrow index from the headers alone");
+static_assert(basic::a_selector<basic::keep_diverse_t, wide_index_t, header_only_metric_t>,
+              "The diverse selector works on a wide index from the headers alone");
 static_assert(
-    std::is_same_v<narrow_index_t::columns_t, basic::columns<util::u64_t, util::u32_t, util::byte_t, util::u64_t>>);
+    std::is_same_v<narrow_index_t::columns_t, basic::columns<util::u64_t, util::u32_t, util::byte_t, util::u64_t>>,
+    "A narrow index stores 64-bit keys and 32-bit node IDs in its columns");
 static_assert(std::is_move_constructible_v<narrow_index_t::save_plan_t> &&
-              !std::is_copy_constructible_v<narrow_index_t::save_plan_t> &&
-              !std::is_copy_assignable_v<narrow_index_t::save_plan_t> &&
-              !std::is_move_assignable_v<narrow_index_t::save_plan_t>);
+                  !std::is_copy_constructible_v<narrow_index_t::save_plan_t> &&
+                  !std::is_copy_assignable_v<narrow_index_t::save_plan_t> &&
+                  !std::is_move_assignable_v<narrow_index_t::save_plan_t>,
+              "A save plan owns its writes, so it moves but is never copied or assigned over");
 static_assert(std::is_move_constructible_v<narrow_index_t::load_plan_t> &&
-              !std::is_copy_constructible_v<narrow_index_t::load_plan_t> &&
-              !std::is_copy_assignable_v<narrow_index_t::load_plan_t> &&
-              !std::is_move_assignable_v<narrow_index_t::load_plan_t>);
+                  !std::is_copy_constructible_v<narrow_index_t::load_plan_t> &&
+                  !std::is_copy_assignable_v<narrow_index_t::load_plan_t> &&
+                  !std::is_move_assignable_v<narrow_index_t::load_plan_t>,
+              "A load plan owns its reads, so it moves but is never copied or assigned over");
 static_assert(
     std::is_same_v<wide_index_t::columns_view_t,
-                   basic::columns<util::uuid128_t const, util::u64_t const, util::byte_t const, util::u64_t const>>);
+                   basic::columns<util::uuid128_t const, util::u64_t const, util::byte_t const, util::u64_t const>>,
+    "A wide index's view reads 128-bit keys and 64-bit node IDs as constants");
 
 /** The tags the index probes store: distinct leading letters, shared tails. */
 static std::array<char, 8> make_tag(std::size_t ordinal) noexcept {

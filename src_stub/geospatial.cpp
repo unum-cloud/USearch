@@ -470,14 +470,14 @@ void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     terrain_grid_t terrain;
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
     usearch_geospatial_index_handle_t* const index = new (std::nothrow) usearch_geospatial_index_handle_t();
     if (reject_if(!index, usearch_status_out_of_memory_k, "The handle could not be allocated", outcome)) return;
     index->options = {arguments->connectivity ? arguments->connectivity : geospatial_connectivity_k,
                       arguments->values_per_key};
-    index->shard_capacity = arguments->ram.shard_capacity;
+    index->shard_capacity = arguments->shard_capacity;
     index->options.terrain = std::move(terrain);
     *arguments->index = index;
 }
@@ -486,15 +486,15 @@ void usearch_geospatial_init_vram(usearch_geospatial_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_geospatial_load_ram(usearch_geospatial_load_ram_t* arguments) {
     if (through_executor<usearch_geospatial_load_ram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     terrain_grid_t terrain;
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
     std::vector<std::byte> blob;
@@ -530,8 +530,8 @@ void usearch_geospatial_load_vram(usearch_geospatial_load_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_geospatial_load_vram_buffer(usearch_geospatial_load_vram_buffer_t* arguments) {
@@ -539,14 +539,14 @@ void usearch_geospatial_load_vram_buffer(usearch_geospatial_load_vram_buffer_t* 
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_empty_relations(outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_geospatial_view_ram(usearch_geospatial_view_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     terrain_grid_t terrain;
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
@@ -567,7 +567,7 @@ void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments) {
     if (through_executor<usearch_geospatial_view_nvme>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->nvme.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     terrain_grid_t terrain;
     if (!adopt_terrain(terrain, arguments->terrain, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
@@ -584,14 +584,14 @@ void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_geospatial_free(usearch_geospatial_index_t handle) {
-    wait_for_calls_using(handle);
-    delete handle;
-}
+void usearch_geospatial_close(usearch_geospatial_index_t handle) { close_index(handle); }
+
+void usearch_geospatial_free(usearch_geospatial_index_t handle) { free_index(handle); }
 
 void usearch_geospatial_reserve(usearch_geospatial_reserve_t* arguments) {
     if (through_executor<usearch_geospatial_reserve>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -602,6 +602,7 @@ void usearch_geospatial_reserve(usearch_geospatial_reserve_t* arguments) {
 void usearch_geospatial_clear(usearch_geospatial_clear_t* arguments) {
     if (through_executor<usearch_geospatial_clear>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -613,6 +614,7 @@ void usearch_geospatial_describe(usearch_geospatial_describe_t* arguments) {
     if (through_executor<usearch_geospatial_describe>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->description = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     // Held shared like every other reader, so a size taken beside an insertion is not a data race.
     std::shared_lock readers(index.mutex);
@@ -633,6 +635,7 @@ void usearch_geospatial_insert(usearch_geospatial_insert_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     usearch_traversal_stats_t* const stats = arguments->stats;
     reset(stats);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     if (reject_read_only(index, outcome)) return;
@@ -662,6 +665,7 @@ static void refine_body(usearch_geospatial_refine_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     reset(arguments->stats);
     if (arguments->report) *arguments->report = {};
+    if (reject_index(arguments->index, outcome)) return;
     refine_and_report<usearch_geospatial_refine_plan_handle_t>(*arguments, *arguments->index, outcome);
 }
 
@@ -678,6 +682,7 @@ void usearch_geospatial_health(usearch_geospatial_health_t* arguments) {
     if (through_executor<usearch_geospatial_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->reachability = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     // An exact scan reaches every entry it holds in one level.
@@ -691,6 +696,7 @@ void usearch_geospatial_search(usearch_geospatial_search_t* arguments) {
     usearch_traversal_stats_t* const stats = arguments->stats;
     reset(stats);
     *arguments->matches = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     if (reject_relation(*arguments->index, arguments->relation, outcome)) return;
@@ -728,6 +734,7 @@ void usearch_geospatial_within(usearch_geospatial_within_t* arguments) {
     reset(stats);
     *arguments->matches = {};
     if (arguments->written) *arguments->written = 0;
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     usearch_geospatial_tolerance_t const& tolerance = arguments->tolerance;
@@ -774,6 +781,7 @@ void usearch_geospatial_within(usearch_geospatial_within_t* arguments) {
 void usearch_geospatial_count(usearch_geospatial_count_t* arguments) {
     if (through_executor<usearch_geospatial_count>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     *arguments->key_stats = {index.by_key.count(uuid_of(arguments->key))};
@@ -784,6 +792,7 @@ void usearch_geospatial_get(usearch_geospatial_get_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     *arguments->observations = nullptr;
     if (arguments->written) *arguments->written = 0;
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;
@@ -822,6 +831,7 @@ void usearch_geospatial_reshard_plan_finish(usearch_geospatial_reshard_plan_fini
 void usearch_geospatial_cursor_init(usearch_geospatial_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
+    if (reject_index(arguments->index, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -839,8 +849,8 @@ void usearch_geospatial_cursor_next(usearch_geospatial_cursor_next_t* arguments)
     *arguments->written = 0;
     *arguments->keys = {};
     if (arguments->links) *arguments->links = {};
-    if (reject_if(!arguments->cursor, usearch_status_invalid_argument_k, "The cursor must not be null", outcome))
-        return;
+    if (reject_index(arguments->index, outcome)) return;
+    if (reject_if(!arguments->cursor, usearch_status_uninitialized_k, "The cursor must not be null", outcome)) return;
     usearch_geospatial_cursor_handle_t& cursor = *arguments->cursor;
     if (reject_if(arguments->index != cursor.opened_on, usearch_status_invalid_argument_k,
                   "The cursor was opened on another index", outcome))
@@ -876,12 +886,14 @@ struct earth_fixed_coordinates_t {
 void usearch_geospatial_sample(usearch_geospatial_sample_t* arguments) {
     if (through_executor<usearch_geospatial_sample>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
+    if (reject_index(arguments->index, outcome)) return;
     draw_sample(*arguments, *arguments->index, chord_between, earth_fixed_coordinates_t {}, outcome);
 }
 
 void usearch_geospatial_save(usearch_geospatial_save_t* arguments) {
     if (through_executor<usearch_geospatial_save>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
     if (reject_if(index.residency == usearch_residency_nvme_k, usearch_status_unsupported_k,
                   "An NVMe view already is its checkpoint", outcome))

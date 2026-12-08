@@ -36,22 +36,31 @@
  *  An executor runs one call at a time. A call that finds another one holding its executor, from
  *  any thread, finishes @c usearch_status_contended_k without running.
  *
- *  A deferred call on a caller-exclusive executor returns once handed to the executor's thread 0,
- *  which runs it there, forks included, and finishes it, so polling alone sees it final. A deferred
- *  call on a caller-inclusive executor, whose threads need their caller, or on a VRAM executor,
- *  whose caller stages and feeds its devices, runs at submission and is final on return. Submission
- *  copies the structure; everything it points to must stay allocated and unchanged until the call
- *  is final, and @c outcome->status reads @c usearch_status_deferred_k until then.
+ *  A call that runs inline runs its sequential host steps on the submitting thread, joins its
+ *  parallel host steps, waits for any device work, and returns with the call final; the submitting
+ *  thread contributes its own slice when the pool is caller-inclusive.
+ *  A deferred call on a RAM or NVMe executor is handed to the pool, whose first worker runs the
+ *  sequential steps and forks and joins each parallel step.
+ *  A deferred call may return before its outcome is final.
+ *  A call without an executor, or any call in a build without OS threads, runs inline: the
+ *  submitting thread runs every step and returns with the call final.
+ *  On a VRAM executor the submitting thread runs the sequential host steps and submits the device
+ *  work; for a verb whose documentation says its stream finishes it, a completion callback
+ *  publishes the final outcome, and every other VRAM verb waits for its device and returns with the
+ *  call final.
+ *  Read the outcome through @ref usearch_outcome_status or @ref usearch_outcome_wait before using
+ *  any output.
+ *  Input bytes the structure points to stay allocated and unchanged, and output storage stays
+ *  allocated and is read only after the final outcome is acquired, until the call is final.
  *
  *  A call lets go of its arena and of the handles it names, then of its executor, and only then
  *  stores the message and the final status with release ordering. A caller that reads the status
  *  final with acquire ordering may reuse the arena, submit the next call or free any handle at
- *  once. Waits, drains and frees only wait: the executor's own threads finish every call. A free
- *  waits for the calls naming its handle, so one issued from a callback of such a call waits on
- *  itself. A call stops early only when its progress handler returns @c usearch_cancel_k.
+ *  once. Waits, drains and frees only wait: the pool or a stream's callback finishes every call.
+ *  A free waits for the calls naming its handle, so one issued from a callback of such a call waits
+ *  on itself. A call stops early only when its progress handler returns @c usearch_cancel_k.
  *
- *  One thread keeps several executors busy by giving each a deferred call and polling the statuses.
- *  A VRAM call is final when it returns, so a manager submits it last:
+ *  One thread keeps several executors busy by giving each a deferred call and polling the statuses:
  *
  *  @code{.c}
  *  usearch_outcome_t ram_outcome = {0}, nvme_outcome = {0};
@@ -338,8 +347,9 @@ typedef struct usearch_keys_view_t {
  *  configurations, read-only handles, exhausted ID spaces, held executors and arenas, and
  *  unsupported verbs; interruptions, for cancellation and deferral; and defects. Any verb that
  *  allocates, binds a device or touches a file may also return a resources status, and any verb
- *  taking a progress callback may be cancelled. Each verb's own block lists only the statuses its
- *  contract adds.
+ *  taking a progress callback may be cancelled. A verb reading an index, cursor, stream, plan or
+ *  arena answers @c usearch_status_uninitialized_k when it is @c NULL or its index was closed.
+ *  Each verb's own block lists only the statuses its contract adds.
  */
 typedef enum usearch_status_t {
 
@@ -358,7 +368,8 @@ typedef enum usearch_status_t {
     /** A stride or packing the engine cannot traverse. */
     usearch_status_unsupported_layout_k = 4,
 
-    /** A scalar, metric, residency, traversal or relation tag this build does not know. */
+    /** A declared scalar, metric, residency, traversal or relation tag, or a pairing of them,
+     *  this build does not serve; a value no enumerator names is an invalid argument. */
     usearch_status_unknown_kind_k = 5,
 
     /** A mutating verb on a handle that serves its checkpoint in place. */
@@ -382,7 +393,8 @@ typedef enum usearch_status_t {
      *  cannot help where a smaller allocation would. */
     usearch_status_overflow_k = 11,
 
-    /** The verb needs a prior successful reservation that never happened. */
+    /** The verb needs a prior successful reservation that never happened, or a handle it reads is
+     *  @c NULL or made from a closed index. */
     usearch_status_uninitialized_k = 12,
 
     /** The request contradicts an already-frozen configuration, like re-reserving with
@@ -402,9 +414,10 @@ typedef enum usearch_status_t {
      *  smaller request can help, so a caller picks another residency, traversal or build. */
     usearch_status_unsupported_k = 16,
 
-    /** An argument breaks the verb's contract - a required pointer left @c NULL, inputs inside the
-     *  arena the call rewinds, a name no table spells. The outcome itself is never @c NULL: it is
-     *  where this status lands. */
+    /** An argument breaks the verb's contract - a required pointer that is not a handle left
+     *  @c NULL, a completion, mood, NVMe class or init metric no enumerator names, inputs inside
+     *  the arena the call rewinds, a name no table spells. The outcome itself is never @c NULL:
+     *  it is where this status lands. */
     usearch_status_invalid_argument_k = 17,
 } usearch_status_t;
 
@@ -1269,10 +1282,9 @@ typedef enum usearch_completion_t {
  *  One call holds an executor at a time, blocking or deferred, and handles stay freely concurrent -
  *  it is the executor that serializes, never the index. A call submitted while another holds the
  *  executor finishes @c usearch_status_contended_k at once, and nothing queues, so submitting never
- *  allocates. A caller-exclusive pool runs a deferred call on its own thread 0, which forks the
- *  other threads as the caller would, so the call finishes without its caller. An executor without
- *  threads of its own - caller-inclusive, single-thread, or WebAssembly - runs a deferred call at
- *  submission, final when it returns, and so does every VRAM verb.
+ *  allocates. A deferred call on a RAM or NVMe executor is handed to the pool, whose first worker
+ *  runs the sequential steps and forks and joins each parallel step, so the call finishes without
+ *  its submitting thread; in a build without OS threads every call runs inline.
  *
  *  Progress handlers and predicates of a deferred call run on the pool's threads. A blocking verb
  *  called from inside one of them on the same executor reports @c usearch_status_contended_k, and
@@ -1388,9 +1400,8 @@ typedef struct usearch_executor_for_vram_t {
  *  context of the last device it drove current on the calling thread, as @c cuCtxSetCurrent does.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes, a null or
- *    default stream, which no executor can destroy, a device named twice beside @c streams, or
- *    @c streams beside no named device at all.
+ *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes, a null or default
+ *    stream, a device named twice beside @c streams, or @c streams beside no named device at all.
  *  - @c usearch_status_device_k An ordinal past the listing, no device listed, or a device refused
  *    its stream.
  *  - @c usearch_status_config_mismatch_k Devices of more than one vendor, or a stream on another
@@ -1447,7 +1458,9 @@ typedef enum usearch_nvme_class_t {
      *  128-byte entries Linux 5.19 introduced. */
     usearch_nvme_class_linux_uring_passthrough_k = 4,
 
-    /** The SPDK user-space driver, over namespaces named by transport identifiers. */
+    /** The SPDK user-space driver, over namespaces named by transport identifiers; the library
+     *  keeps a private copy of SPDK, started on first use and probing only the controllers named,
+     *  so its first SPDK executor or view is made from one thread at a time. */
     usearch_nvme_class_linux_spdk_k = 5,
 
     /** I/O Rings, on Windows 11 22H2 and newer. */
@@ -1477,7 +1490,8 @@ typedef struct usearch_executor_for_nvme_t {
      *  @c usearch_cpu_class_unknown_k sets none. */
     usearch_cpu_class_t cpu_class_ceiling;
 
-    /** Threads to spawn, one submission ring apiece; zero derives from the devices' queue capabilities. */
+    /** Threads to spawn, one submission ring apiece; zero derives from the devices' queue
+     *  capabilities. */
     size_t threads;
 
     /** The I/O engine every ring submits through, opened exactly or refused with the reason its
@@ -1506,8 +1520,8 @@ typedef struct usearch_executor_for_nvme_t {
  *  executors narrows its affinity mask before each, giving every executor its own core set.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k @c NULL paths for a nonzero count, an unknown
- *    @c nvme_class, or a @c cpu_class_ceiling no class takes.
+ *  - @c usearch_status_invalid_argument_k @c NULL paths for a nonzero count, or a
+ *    @c cpu_class_ceiling no class takes.
  *  - @c usearch_status_config_mismatch_k Kernel paths mixed with transport identifiers, SPDK
  *    pinned over kernel paths or a kernel engine over transport identifiers, or more threads than
  *    an SPDK controller granted I/O queue pairs.
@@ -1581,9 +1595,10 @@ typedef struct usearch_executor_stream_t {
  *      work against the calls the executor runs there.
  *
  *  @par Statuses:
- *  - @c usearch_status_unsupported_k A RAM or NVMe executor, which drives no stream.
- *  - @c usearch_status_invalid_argument_k A @c NULL executor or output, or a position past
- *    every stream the executor drives.
+ *  - @c usearch_status_unsupported_k A RAM or NVMe executor.
+ *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_invalid_argument_k A @c NULL output, or a position past every stream
+ *    the executor drives.
  */
 USEARCH_EXPORT void usearch_executor_stream(usearch_executor_stream_t* arguments);
 
@@ -1620,8 +1635,9 @@ typedef struct usearch_executor_follow_t {
  *  - @c usearch_status_contended_k A call holds the executor.
  *  - @c usearch_status_config_mismatch_k A foreign stream on another device.
  *  - @c usearch_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c usearch_status_invalid_argument_k Neither or both of @c event and @c stream, a @c NULL
- *    executor, or a position past the executor's streams.
+ *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_invalid_argument_k Neither or both of @c event and @c stream, or a position
+ *    past the executor's streams.
  *  - @c usearch_status_device_k The driver refused the wait.
  */
 USEARCH_EXPORT void usearch_executor_follow(usearch_executor_follow_t* arguments);
@@ -1652,17 +1668,30 @@ typedef struct usearch_executor_accepts_t {
  *  @par Statuses:
  *  - @c usearch_status_config_mismatch_k The foreign stream sits on another device.
  *  - @c usearch_status_unsupported_k A RAM, NVMe or Metal executor.
- *  - @c usearch_status_invalid_argument_k A @c NULL executor, or a position past the executor's
- *    streams.
+ *  - @c usearch_status_uninitialized_k A @c NULL executor.
+ *  - @c usearch_status_invalid_argument_k A position past the executor's streams.
  *  - @c usearch_status_device_k The driver could not name the foreign stream's device.
  */
 USEARCH_EXPORT void usearch_executor_accepts(usearch_executor_accepts_t* arguments);
 
-/** Waits until no call holds the executor and its devices finished their work, releases its
- *  scratch, and frees the executor; @c NULL is safe. Answers @c usearch_status_contended_k and
- *  frees nothing while an arena made with it lives, as @c usearch_arena_free does while an export
- *  is open. A thread must not free an executor another thread still submits to. */
-USEARCH_EXPORT usearch_status_t usearch_executor_free(usearch_executor_t executor);
+/**
+ *  @brief Closes @p executor: every later call on it, and every arena made with it from then on,
+ *      answers @c usearch_status_uninitialized_k, and everything it holds is released, leaving a
+ *      small shell; @c NULL and a second close do nothing.
+ *
+ *  Waits until no call holds the executor and its devices finished their work, then joins its
+ *  threads and releases its devices, streams, NVMe queues and scratch at once, or, while an arena
+ *  made with it is alive, once the last such arena is freed. Never call it from a callback of a
+ *  call it holds. Close exists for languages that share references, where the last owner is
+ *  unknown; C, C++ and Rust may call @ref usearch_executor_free alone.
+ */
+USEARCH_EXPORT void usearch_executor_close(usearch_executor_t executor);
+
+/** Does the work of @ref usearch_executor_close first unless a close ran, then deletes the shell;
+ *  @c NULL is safe, and it cannot fail, so takes no outcome. Free every arena made with it first,
+ *  and never call it from a callback of a call it holds. A thread must not free an executor
+ *  another thread still submits to. */
+USEARCH_EXPORT void usearch_executor_free(usearch_executor_t executor);
 
 /**
  *  @brief Memory the library writes every output whose length scales with a call into, reused
@@ -1675,7 +1704,7 @@ USEARCH_EXPORT usearch_status_t usearch_executor_free(usearch_executor_t executo
  *  everything it held, so a steady loop allocates once. To keep one call's outputs alive past the
  *  next call, pass the next call another arena.
  *
- *  - A @c NULL arena is refused with @c usearch_status_invalid_argument_k.
+ *  - A @c NULL arena is refused with @c usearch_status_uninitialized_k.
  *  - A call whose inputs point into the arena it is about to rewind reports
  *    @c usearch_status_invalid_argument_k.
  *  - An arena serves one call at a time; a second call naming it finishes
@@ -1716,31 +1745,40 @@ typedef struct usearch_arena_init_t {
 USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments);
 
 /**
- *  @brief Frees the arena and every output in it, unless a consumer still holds an export of them;
- *      @c NULL is safe.
- *  @param[in,out] arena The arena to be freed; invalid afterwards, unless the free was refused.
+ *  @brief Frees the arena and every output in it; @c NULL is safe, and it cannot fail, so it
+ *      takes no outcome.
+ *  @param[in,out] arena The arena to be freed; invalid afterwards.
  *
- *  Waits out every executor call naming the handle; never call it from their callbacks.
- *  Free a GPU arena once the caller's own device work on its outputs has finished, keeping the
- *  rule @ref usearch_arena_t notes.
- *
- *  @par Statuses:
- *  - @c usearch_status_contended_k An export of the arena's outputs is open, so nothing was freed;
- *    free it again once @ref usearch_arena_export_close closed the last one.
+ *  Does the work of @ref usearch_arena_close first unless a close ran, then deletes the shell; it
+ *  waits out every executor call naming the handle, so never call it from their callbacks.
+ *  Close every export of its outputs with @ref usearch_arena_export_close first, and free a GPU
+ *  arena once the caller's own device work on its outputs has finished, keeping the rule
+ *  @ref usearch_arena_t notes.
  */
-USEARCH_EXPORT usearch_status_t usearch_arena_free(usearch_arena_t arena);
+USEARCH_EXPORT void usearch_arena_free(usearch_arena_t arena);
+
+/**
+ *  @brief Closes @p arena: every later call naming it answers @c usearch_status_uninitialized_k,
+ *      and its host and device memory is released, leaving a small shell its free deletes; @c NULL
+ *      and a second close do nothing.
+ *
+ *  Waits out every executor call naming the handle; never call it from a callback of a call naming
+ *  it. Close every export of its outputs first, as for @ref usearch_arena_free, which an arena
+ *  still needs after its close, and which may follow its executor's close.
+ */
+USEARCH_EXPORT void usearch_arena_close(usearch_arena_t arena);
 
 /**
  *  @brief Counts one more live export of the outputs @p arena holds now, which a binding opens when
- *      it hands a view of them to a consumer, so no call rewinds them and no free frees them.
+ *      it hands a view of them to a consumer, so no call rewinds them.
  *
  *  While any export is open, every call naming the arena answers @c usearch_status_contended_k
- *  before it claims its executor, and @ref usearch_arena_free frees nothing; a describe still
- *  answers. Close each export once, from the view's deleter or release callback.
+ *  before it claims its executor; a describe still answers. Close each export once, from the
+ *  view's deleter or release callback, and before @ref usearch_arena_free.
  *
  *  @par Statuses:
- *  - @c usearch_status_contended_k A call holds the arena, so its outputs are not final yet.
- *  - @c usearch_status_invalid_argument_k A @c NULL arena.
+ *  - @c usearch_status_contended_k A call holds the arena.
+ *  - @c usearch_status_uninitialized_k A @c NULL arena.
  *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
  */
 USEARCH_EXPORT usearch_status_t usearch_arena_export_open(usearch_arena_t arena);
@@ -1816,7 +1854,7 @@ typedef struct usearch_arena_describe_t {
  *      reads them as host memory or hands them to device code without remembering that executor.
  *
  *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL arena or description.
+ *  - @c usearch_status_invalid_argument_k A @c NULL description.
  */
 USEARCH_EXPORT void usearch_arena_describe(usearch_arena_describe_t* arguments);
 

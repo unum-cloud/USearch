@@ -269,13 +269,13 @@ struct metal_load_step {
     }
 
     /**
-     *  @brief Commits the kits' load @p kernel over the staged run, on the context's stream.
+     *  @brief Encodes the kits' load @p kernel over the staged run, on the context's stream.
      *
      *  @par Statuses:
      *  - @c device_k The launch could not be encoded.
      */
     status_t launch_kits(vram_kernel_t kernel) const noexcept {
-        metal_launch_t launch {context_->api(), context_->stream(),
+        metal_launch_t launch {context_->api(), context_->commands(),
                                pipelines_[metal_basic_load_position(kernel)].pipeline};
         if (!launch) return status_code_t::device_k;
         launch.bind_bytes(&arguments, sizeof(arguments), metal_basic_arguments_buffer_k);
@@ -293,7 +293,7 @@ struct metal_load_step {
         launch.bind(context_->staging_, metal_basic_saved_offsets_buffer_k, saved_offsets_at_);
         launch.bind(*offsets_, metal_basic_stored_offsets_buffer_k, stored_offsets_at_);
         std::size_t const groups = divide_round_up<std::size_t>(arguments.count, metal_threadgroup_threads_k);
-        return context_->submit_(launch, max_of<std::size_t>(groups, 1), metal_threadgroup_threads_k);
+        return launch.submit(max_of<std::size_t>(groups, 1), metal_threadgroup_threads_k);
     }
 
   private:
@@ -344,13 +344,13 @@ struct metal_sketch_step {
     u32_t warp_scratch_bytes = 0;
 
     /**
-     *  @brief Commits the kits' @p kernel over the batch's values on the context's stream.
+     *  @brief Encodes the kits' @p kernel over the batch's values on the context's stream.
      *
      *  @par Statuses:
      *  - @c device_k The launch could not be encoded.
      */
     status_t launch_kits(vram_kernel_t kernel) const noexcept {
-        metal_launch_t launch {context_->api(), context_->stream(),
+        metal_launch_t launch {context_->api(), context_->commands(),
                                pipelines_[metal_basic_load_position(kernel)].pipeline};
         if (!launch) return status_code_t::device_k;
         launch.bind_bytes(&arguments, sizeof(arguments), metal_basic_arguments_buffer_k);
@@ -364,7 +364,7 @@ struct metal_sketch_step {
                          round_up_to_multiple<std::size_t>(max_of<std::size_t>(scratch_bytes, 16), 16),
                          std::size_t {0});
         std::size_t const groups = divide_round_up<std::size_t>(arguments.count, metal_threadgroup_threads_k);
-        return context_->submit_(launch, max_of<std::size_t>(groups, 1), metal_threadgroup_threads_k);
+        return launch.submit(max_of<std::size_t>(groups, 1), metal_threadgroup_threads_k);
     }
 
   private:
@@ -408,9 +408,9 @@ concept a_kit_set_with_block_warps = requires { kits_type_::block_warps_k; };
  *  Every wave publishes forward nodes alone, threading each pick onto its target's chain, and a
  *  back-link launch then merges every chain into the node it names; its nodes then walk again,
  *  re-select their own rows and back-link those picks too. Each launch counts into its own words,
- *  since nothing on a stream zeroes one between two command buffers. One batch holds the claim word
- *  from its claim until its drain, and another answers @c contended_k meanwhile, while searches on
- *  other streams keep running throughout.
+ *  since nothing on a stream zeroes one between two launches. One batch holds the claim word from
+ *  its claim until its drain, and another answers @c contended_k meanwhile, while searches on other
+ *  streams keep running throughout.
  *
  *  A refine runs the dense Apple round, every barrier on the host over unified memory. A reshard
  *  moves entries on the host - a gather appends other graphs' nodes, a cut partitions on the device
@@ -882,7 +882,7 @@ struct vram_apple_graph {
     }
 
     /** Launches the nodes claimed from @p first_id under @p keys, as @ref insert describes, without
-     *  publishing them; every refusal before the first commit gives the claim back. */
+     *  publishing them; every refusal before the first launch gives the claim back. */
     expected<insert_result_t> launch_claimed_(node_id_t first_id, std::span<key_t const> keys,
                                               tape_view<byte_t const> tape, traversal_context_t& context,
                                               insert_config_t config) noexcept {
@@ -907,7 +907,7 @@ struct vram_apple_graph {
         std::size_t const batch_bytes = tape.offsets[entries] - tape.offsets[0];
         std::size_t const total_nodes = first_id + entries;
 
-        // Every carve and growth precedes the first commit, so a refusal publishes nothing.
+        // Every carve and growth precedes the first launch, so a refusal publishes nothing.
         build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes),
                                                  canonical_scratch_bytes, rung, entries);
         std::size_t const waves = insert_waves_(first_id, total_nodes);
@@ -958,7 +958,7 @@ struct vram_apple_graph {
         arguments.expansion = shape.expansion;
         status_t const launched = launch_insert_(arguments, shape, first_id, total_nodes, blocks, touched_at,
                                                  counters_at, context);
-        // A failure after a commit is kept, as the committed nodes stay claimed.
+        // A failure after a launch is kept, as the launched nodes stay claimed.
         if (failed(launched)) return failed(status()) ? expected<insert_result_t> {{}, launched} : refuse(launched);
 
         tape_bytes_ += batch_bytes;
@@ -1139,7 +1139,7 @@ struct vram_apple_graph {
         node_id_t* const ids = reinterpret_cast<node_id_t*>(staging + ids_at);
         distance_t* const distances = reinterpret_cast<distance_t*>(staging + distances_at);
         // Each walk counts into its own words, as nothing on a stream zeroes one between two
-        // command buffers: the search into the context's counters, its seeding walk into a staged
+        // launches: the search into the context's counters, its seeding walk into a staged
         // block of counters.
         auto const launch_walk = [&](metal_basic_arguments_t launched, walk_launch_t const& walk, std::size_t walk_rung,
                                      u32_t walk_span_bytes, vram_kernel_t kernel, metal_buffer_t const& counters,
@@ -1156,7 +1156,7 @@ struct vram_apple_graph {
             launched.count = config.count;
             launched.seeds_count = static_cast<u32_t>(seeds_count);
             launched.ranges = static_cast<u32_t>(ranges);
-            metal_launch_t launch {context.api(), context.stream(),
+            metal_launch_t launch {context.api(), context.commands(),
                                    kits_pipeline_(walk_rung, kernel, walk.slots).pipeline};
             if (!launch) return status_code_t::device_k;
             bind_kit_storage_(launch, launched, context);
@@ -1174,7 +1174,7 @@ struct vram_apple_graph {
                 launch.bind(context.staging_, metal_basic_range_matches_buffer_k, range_matches_at);
                 launch.bind(context.staging_, metal_basic_finished_ranges_buffer_k, finished_ranges_at);
             }
-            return context.submit_(launch, walk.blocks, walk.fit.warps * metal_simdgroup_width_k);
+            return launch.submit(walk.blocks, walk.fit.warps * metal_simdgroup_width_k);
         };
         if constexpr (sketching_k)
             if (visible && !scanning) {
@@ -1358,7 +1358,7 @@ struct vram_apple_graph {
      *      entries and parents.
      *
      *  Its columns live in a context's round buffer, which its planner sized, so no pass
-     *  allocates. @ref queue commits the current pass, the caller waits on the context, and
+     *  allocates. @ref queue encodes the current pass, the caller waits on the context, and
      *  @ref advance reads the counters over unified memory and picks the next pass. It only ever
      *  reads the graph.
      */
@@ -1374,7 +1374,7 @@ struct vram_apple_graph {
         bool running() const noexcept { return index_ && step_ != step_t::done_k; }
 
         /**
-         *  @brief Commits the current pass on @p context 's stream, none once the check converged.
+         *  @brief Encodes the current pass on @p context 's stream, none once the check converged.
          *
          *  @par Statuses:
          *  - @c device_k The pass could not be encoded.
@@ -1413,7 +1413,7 @@ struct vram_apple_graph {
             }
         }
 
-        /** Sleeps until the committed pass finished on @p context, then advances and commits the
+        /** Sleeps until the encoded pass finished on @p context, then advances and encodes the
          *  next pass until the barrier's batch ran: one pass at the check's start, and twice the
          *  last barrier's after, as the NVIDIA graph's batches double; none unless running. */
         status_t wait(traversal_context_t& context) noexcept {
@@ -1720,11 +1720,11 @@ struct vram_apple_graph {
         }
 
         /**
-         *  @brief Commits the current phase on @p context 's stream; a hubs draw commits nothing,
+         *  @brief Encodes the current phase on @p context 's stream; a hubs draw encodes nothing,
          *      as the barrier closing it draws them on the host. Never waits, never allocates.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c config_mismatch_k The @p context rides another device.
          *  - @c device_k A phase could not be encoded, or the plan keeps it.
          */
@@ -1743,7 +1743,7 @@ struct vram_apple_graph {
             return status_;
         }
 
-        /** Sleeps until the committed phase finished on @p context; after the reach, folds its
+        /** Sleeps until the encoded phase finished on @p context; after the reach, folds its
          *  launches' counters into the context's and takes the rows it changed. */
         status_t wait(traversal_context_t& context) noexcept {
             if (index_ && succeeded(status_) && phase_ != phase_t::done_k)
@@ -2094,11 +2094,11 @@ struct vram_apple_graph {
         }
 
         /**
-         *  @brief Commits the current phase on @p context 's stream: a growth batch of the
+         *  @brief Encodes the current phase on @p context 's stream: a growth batch of the
          *      partition, then the bound target's round.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - Those of @ref refine_plan_t::queue.
          */
         status_t queue(traversal_context_t& context) noexcept {
@@ -2109,7 +2109,7 @@ struct vram_apple_graph {
             return rounds_.status_ = split_.source->queue_rounds_(split_, targets_.size(), context);
         }
 
-        /** Sleeps until the committed phase finished on @p context. */
+        /** Sleeps until the encoded phase finished on @p context. */
         status_t wait(traversal_context_t& context) noexcept {
             if (!moving()) return rounds_.index_ ? rounds_.wait(context) : rounds_.status_;
             if (succeeded(rounds_.status_)) rounds_.status_ = context.wait();
@@ -2362,7 +2362,7 @@ struct vram_apple_graph {
      *  @par Statuses:
      *  - @c invalid_argument_k An empty list, a null or a repeated graph within one.
      *  - @c unsupported_k Several sources and several targets, or a nonzero
-     *    @c reshard_config_t::shard_capacity, as a graph holds no shards.
+     *    @c reshard_config_t::shard_capacity.
      *  - @c config_mismatch_k Neither a gather into this graph nor a cut of it, a cut target that
      *    is this graph or not empty, or a graph of another device, connectivity or metric.
      *  - @c contended_k A batch, a load or a plan in flight on a listed graph.
@@ -3264,15 +3264,15 @@ struct vram_apple_graph {
     }
 
     /**
-     *  @brief Commits the batch @p arguments names from @p first_id to @p end_id in waves, each the
+     *  @brief Encodes the batch @p arguments names from @p first_id to @p end_id in waves, each the
      *      share @c vram_basic_admission_share_log2_k of the IDs below it, every launch sized by
      *      @p shape on the kit rung @p rung over @p blocks threadgroups.
      *
-     *  Each wave commits behind the last on the context's stream: its insert, the back-link over
+     *  Each wave encodes behind the last on the context's stream: its insert, the back-link over
      *  every node the insert's picks touched, its re-selection and that one's back-link. The chains
      *  sit at the staging's start; each walk threads them under its own touched word from
      *  @p touched_at, and each launch counts into its own block from @p counters_at. A failure
-     *  after any commit is kept, as the committed nodes stay claimed.
+     *  after any launch is kept, as the launched nodes stay claimed.
      */
     status_t launch_insert_(metal_basic_arguments_t const& arguments, build_shape_t const& shape, std::size_t first_id,
                             std::size_t end_id, u32_t blocks, std::size_t touched_at, std::size_t counters_at,
@@ -3280,9 +3280,9 @@ struct vram_apple_graph {
         std::size_t const entries = end_id - first_id, row_ids = connectivity();
         std::size_t const next_at = end_id * sizeof(node_id_t);
         std::size_t const touched_ids_at = next_at + entries * row_ids * sizeof(node_id_t);
-        bool committed = false;
+        bool encoded = false;
         std::size_t launch_index = 0;
-        // Every wave commits its insert, the back-link over its picks, its re-selection, and that
+        // Every wave encodes its insert, the back-link over its picks, its re-selection, and that
         // one's back-link, each walk under its own touched word.
         struct step_t {
             vram_kernel_t kernel, walk;
@@ -3291,9 +3291,9 @@ struct vram_apple_graph {
                                              {vram_kernel_t::back_link_k, vram_kernel_t::insert_k},
                                              {vram_kernel_t::refine_k, vram_kernel_t::refine_k},
                                              {vram_kernel_t::back_link_k, vram_kernel_t::refine_k}};
-        auto const commit = [&](vram_kernel_t kernel, metal_basic_arguments_t const& wave,
+        auto const encode = [&](vram_kernel_t kernel, metal_basic_arguments_t const& wave,
                                 std::size_t walk) noexcept -> status_t {
-            return commit_build_(kernel, wave, shape, blocks, context.staging_,
+            return launch_build_(kernel, wave, shape, blocks, context.staging_,
                                  {0, next_at, touched_ids_at, touched_at + walk * sizeof(u32_t),
                                   counters_at + launch_index++ * metal_counters_bytes_k, 0},
                                  context);
@@ -3310,9 +3310,9 @@ struct vram_apple_graph {
                 bool const reselects = step.walk == vram_kernel_t::refine_k;
                 launched.epoch_base = arguments.epoch_base + static_cast<u32_t>(wave_first - first_id) +
                                       (reselects ? static_cast<u32_t>(entries) : 0u);
-                status_t const submitted = commit(step.kernel, launched, 2 * wave + reselects);
-                if (failed(submitted)) return committed ? fail_(submitted) : submitted;
-                committed = true;
+                status_t const submitted = encode(step.kernel, launched, 2 * wave + reselects);
+                if (failed(submitted)) return encoded ? fail_(submitted) : submitted;
+                encoded = true;
             }
             wave_first = wave_end;
         }
@@ -3326,9 +3326,9 @@ struct vram_apple_graph {
         std::size_t heads_at = 0, next_at = 0, touched_ids_at = 0, touched_word_at = 0, counters_at = 0, listed_at = 0;
     };
 
-    /** Commits one launch of the kit's build @p kernel over @p wave under @p shape across
+    /** Encodes one launch of the kit's build @p kernel over @p wave under @p shape across
      *  @p blocks threadgroups, its chains at @p offsets in @p chains. */
-    status_t commit_build_(vram_kernel_t kernel, metal_basic_arguments_t const& wave, build_shape_t const& shape,
+    status_t launch_build_(vram_kernel_t kernel, metal_basic_arguments_t const& wave, build_shape_t const& shape,
                            u32_t blocks, metal_buffer_t const& chains, build_offsets_t offsets,
                            traversal_context_t& context) noexcept {
         bool const walks = kernel != vram_kernel_t::back_link_k;
@@ -3338,7 +3338,7 @@ struct vram_apple_graph {
         // The fit read the insert's pipeline without a ladder, and this one may hold fewer threads.
         launched.simdgroups = min_of(shape.fit.warps, std::bit_floor(state.max_threads / metal_simdgroup_width_k));
         launched.canonical_scratch_bytes = shape.canonical_scratch_bytes;
-        metal_launch_t launch {context.api(), context.stream(), state.pipeline};
+        metal_launch_t launch {context.api(), context.commands(), state.pipeline};
         if (!launch) return status_code_t::device_k;
         bind_kit_storage_(launch, launched, context);
         launch.bind(chains, metal_basic_counters_buffer_k, offsets.counters_at);
@@ -3348,7 +3348,7 @@ struct vram_apple_graph {
         launch.bind(chains, metal_basic_touched_ids_buffer_k, offsets.touched_ids_at);
         launch.bind(chains, metal_basic_touched_count_buffer_k, offsets.touched_word_at);
         launch.bind(chains, metal_basic_listed_buffer_k, offsets.listed_at);
-        return context.submit_(launch, blocks, launched.simdgroups * metal_simdgroup_width_k);
+        return launch.submit(blocks, launched.simdgroups * metal_simdgroup_width_k);
     }
 
     /** Folds the telemetry of @p launches counter blocks at @p blocks into @p context 's counters,
@@ -3757,11 +3757,11 @@ struct vram_apple_graph {
                                 1));
     }
 
-    /** Commits one pass of a health check's or the heal's @p kernel over @p items on @p context 's
+    /** Encodes one pass of a health check's or the heal's @p kernel over @p items on @p context 's
      *  stream, the check's columns and the islands' bound, as dense Apple's @c launch_round_. */
     status_t launch_check_(vram_kernel_t kernel, metal_graph_arguments_t const& arguments, round_layout_t const& layout,
                            std::size_t items, traversal_context_t& context) noexcept {
-        metal_launch_t launch {context.api(), context.stream(), graph_pipeline_(kernel).pipeline};
+        metal_launch_t launch {context.api(), context.commands(), graph_pipeline_(kernel).pipeline};
         if (!launch) return status_code_t::device_k;
         launch.bind_bytes(&arguments, sizeof(arguments), metal_graph_arguments_buffer_k);
         launch.bind(neighbors_matrix_, metal_graph_neighbors_buffer_k);
@@ -3777,10 +3777,10 @@ struct vram_apple_graph {
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
         // The islands' order is one threadgroup's walk over the words, and the heal one lane's.
         bool const alone = kernel == vram_kernel_t::order_islands_k || kernel == vram_kernel_t::heal_islands_k;
-        return context.submit_(launch, alone ? 1u : spread_(kernel, items), metal_threadgroup_threads_k);
+        return launch.submit(alone ? 1u : spread_(kernel, items), metal_threadgroup_threads_k);
     }
 
-    /** Commits the heal of the islands @p health named, none when it named none. */
+    /** Encodes the heal of the islands @p health named, none when it named none. */
     status_t queue_heal_(health_plan_t& health, traversal_context_t& context) noexcept {
         if (!health.islands()) return status_code_t::success_k;
         metal_graph_arguments_t arguments = graph_arguments_();
@@ -3789,7 +3789,7 @@ struct vram_apple_graph {
         return launch_check_(vram_kernel_t::heal_islands_k, arguments, health.layout, 1, context);
     }
 
-    /** Commits a gather's or a restitch's kits @p kernel of @p plan on @p context 's stream, over
+    /** Encodes a gather's or a restitch's kits @p kernel of @p plan on @p context 's stream, over
      *  the round's threadgroups on the kit rung its longest value needs: the check's columns and
      *  the round's bound, the scratch slices in the round buffer's stitch region, and the claim
      *  word zeroed first. */
@@ -3802,7 +3802,7 @@ struct vram_apple_graph {
         metal_basic_arguments_t launched = arguments;
         // The fit read the restitch's pipeline, and a gather's may hold fewer threads.
         launched.simdgroups = min_of(arguments.simdgroups, std::bit_floor(state.max_threads / metal_simdgroup_width_k));
-        metal_launch_t launch {context.api(), context.stream(), state.pipeline};
+        metal_launch_t launch {context.api(), context.commands(), state.pipeline};
         if (!launch) return status_code_t::device_k;
         bind_kit_storage_(launch, launched, context);
         bind_health_(launch, layout, context);
@@ -3816,8 +3816,7 @@ struct vram_apple_graph {
             {metal_basic_arena_buffer_k, layout.stitch},
         };
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
-        return context.submit_(launch, max_of<std::size_t>(plan.shape_.groups, 1),
-                               launched.simdgroups * metal_simdgroup_width_k);
+        return launch.submit(max_of<std::size_t>(plan.shape_.groups, 1), launched.simdgroups * metal_simdgroup_width_k);
     }
 
     /** The scalars a gather or a restitch of @p plan reads. */
@@ -3834,7 +3833,7 @@ struct vram_apple_graph {
         return arguments;
     }
 
-    /** Commits one gather of @p plan over the runs in hand, a first one's over IDs. */
+    /** Encodes one gather of @p plan over the runs in hand, a first one's over IDs. */
     status_t queue_gather_(refine_plan_t const& plan, traversal_context_t& context) noexcept {
         metal_basic_arguments_t arguments = round_arguments_(plan);
         arguments.runs_count = static_cast<u32_t>(plan.runs_);
@@ -3842,7 +3841,7 @@ struct vram_apple_graph {
         return launch_neighborhoods_(vram_kernel_t::gather_neighborhoods_k, arguments, plan, context);
     }
 
-    /** Commits the restitch of every neighborhood @p plan 's order holds, its link tallies
+    /** Encodes the restitch of every neighborhood @p plan 's order holds, its link tallies
      *  zeroed. */
     status_t queue_restitch_(refine_plan_t const& plan, traversal_context_t& context) noexcept {
         metal_basic_arguments_t arguments = round_arguments_(plan);
@@ -3853,7 +3852,7 @@ struct vram_apple_graph {
     }
 
     /**
-     *  @brief Commits the round's reach on @p context 's stream: refine-only waves of the insert's
+     *  @brief Encodes the round's reach on @p context 's stream: refine-only waves of the insert's
      *      admission rule, each re-selection followed by a back-link over every node it picked.
      *
      *  The waves walk @p plan 's island nodes, straight from the closing check's columns, valid
@@ -3895,10 +3894,10 @@ struct vram_apple_graph {
                                                layout.reach + chains.touched_words + wave * sizeof(u32_t),
                                                layout.reach + chains.counters + launch * metal_counters_bytes_k,
                                                layout.island_nodes + wave_first * sizeof(node_id_t)};
-                if (status_t const committed = commit_build_(kernel, launched, shape, blocks, context.round_, offsets,
+                if (status_t const submitted = launch_build_(kernel, launched, shape, blocks, context.round_, offsets,
                                                              context);
-                    failed(committed))
-                    return committed;
+                    failed(submitted))
+                    return submitted;
             }
             wave_first = wave_end;
         }
@@ -4140,7 +4139,7 @@ struct vram_apple_graph {
         split.next_round = 1;
     }
 
-    /** Commits @p split 's growth rounds into @p parts parts from its next one up to twice it on
+    /** Encodes @p split 's growth rounds into @p parts parts from its next one up to twice it on
      *  @p context 's stream, four passes each, so the batches double until one ends past
      *  convergence, as dense Apple's; a round queued past it leaves at entry. */
     status_t queue_rounds_(split_t& split, std::size_t parts, traversal_context_t& context) noexcept {
@@ -4154,7 +4153,7 @@ struct vram_apple_graph {
             bool const odd = round & 1u;
             for (vram_kernel_t const pass : {vram_kernel_t::partition_propose_k, vram_kernel_t::partition_count_k,
                                              vram_kernel_t::partition_accept_k, vram_kernel_t::partition_fill_k}) {
-                metal_launch_t launch {context.api(), context.stream(), graph_pipeline_(pass).pipeline};
+                metal_launch_t launch {context.api(), context.commands(), graph_pipeline_(pass).pipeline};
                 if (!launch) return status_code_t::device_k;
                 launch.bind_bytes(&arguments, sizeof(arguments), metal_graph_arguments_buffer_k);
                 launch.bind(neighbors_matrix_, metal_graph_neighbors_buffer_k);
@@ -4171,8 +4170,7 @@ struct vram_apple_graph {
                         ? parts
                         : std::size_t {device_.multiprocessor_count} *
                               max_of<u32_t>(graph_pipeline_(pass).max_threads / metal_threadgroup_threads_k, 1u);
-                if (status_t const submitted = context.submit_(launch, groups, metal_threadgroup_threads_k);
-                    failed(submitted))
+                if (status_t const submitted = launch.submit(groups, metal_threadgroup_threads_k); failed(submitted))
                     return submitted;
             }
         }

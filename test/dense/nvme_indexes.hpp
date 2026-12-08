@@ -2457,7 +2457,7 @@ struct us::test::dense_indexes_executor<indexes_type_> {
             util::linux_spdk_process_t::config_t environment;
             environment.memory = util::linux_spdk_memory_t::plain_pages_k;
             // A refused start leaves the queues to answer why at spawn.
-            [[maybe_unused]] util::status_t const acquired = util::linux_spdk_process_t::acquire<fu::standard_yield_t>(
+            [[maybe_unused]] util::status_t const acquired = util::linux_spdk_runtime().acquire<fu::standard_yield_t>(
                 environment);
         }
 #endif

@@ -54,7 +54,8 @@
 
 namespace unum::usearch::dense {
 
-static_assert(metal_max_gathers_in_flight_k == vram_max_gathers_in_flight_k, "The Metal round window is the CUDA one");
+static_assert(metal_max_gathers_in_flight_k == vram_max_gathers_in_flight_k,
+              "MSL cannot see the C++ constant, so its mirror must equal the round window the host sizes");
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -690,7 +691,7 @@ struct vram_apple_index {
      *  - @c config_mismatch_k The outputs hold other than one row per query or fewer than
      *    @c count columns, the queries are not as wide as the index, or @p context rides another
      *    device or cannot walk.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
@@ -709,7 +710,7 @@ struct vram_apple_index {
      *    than one row per query or fewer than @c count columns, the heads or weights disagree with
      *    the queries, the queries are not as wide as the index, or @p context rides another device
      *    or cannot walk.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
      *  - @c uninitialized_k The index never grew.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
@@ -730,7 +731,7 @@ struct vram_apple_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
      *    device or cannot walk.
-     *  - @c unsupported_k A scan is asked, which this vendor has none of.
+     *  - @c unsupported_k A scan is asked.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
@@ -1172,7 +1173,7 @@ struct vram_apple_index {
          *      as the barrier closing it draws them on the host.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c device_k A phase could not be encoded.
          */
         status_t queue(traversal_context_t& context, refine_config_t) noexcept {
@@ -1304,7 +1305,7 @@ struct vram_apple_index {
          *      @c cancelled_k; a failure a phase kept answers instead.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c cancelled_k A phase still follows, or the round was stopped.
          *  - @c device_k The device failed a phase.
          */
@@ -1420,7 +1421,7 @@ struct vram_apple_index {
             return true;
         }
 
-        /** Commits the gather over the runs in hand, a first one's over IDs. */
+        /** Encodes the gather over the runs in hand, a first one's over IDs. */
         status_t queue_gather_(traversal_context_t& context) noexcept {
             metal_arguments_t arguments = index_->arguments_();
             arguments.end_id = health.visible;
@@ -1432,7 +1433,7 @@ struct vram_apple_index {
                                                  sizing_.groups, context);
         }
 
-        /** Commits the restitch of every neighborhood the order holds. */
+        /** Encodes the restitch of every neighborhood the order holds. */
         status_t queue_restitch_(traversal_context_t& context) noexcept {
             metal_arguments_t arguments = index_->arguments_();
             arguments.end_id = health.visible;
@@ -1486,7 +1487,7 @@ struct vram_apple_index {
          *      bound target's round's phase, after a @ref next_round binding the first target.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c device_k A phase could not be encoded.
          *  - Those of @ref plan_refine, binding a target.
          */
@@ -1567,7 +1568,7 @@ struct vram_apple_index {
          *      false, otherwise @c cancelled_k; a failure a phase kept answers instead.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is unbound, as a refused one answers.
+         *  - @c uninitialized_k The plan is unbound.
          *  - @c cancelled_k A phase still follows, or a round was stopped.
          *  - @c device_k The device failed a phase.
          *  - Those of @ref plan_refine, binding a target.
@@ -1989,11 +1990,11 @@ struct vram_apple_index {
     };
 
     /**
-     *  Opens a save into @p columns.
+     *  @brief Opens a save into @p columns.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, since the storage cannot
-     *    be probed for settlement, or @p columns are too short for the rows.
+     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
+     *    short for the rows.
      *  - @c uninitialized_k The index never grew.
      */
     expected<save_plan_t> plan_save(columns_t columns, synchronization_t synchronization) noexcept {
@@ -2613,13 +2614,13 @@ struct vram_apple_index {
         return waves;
     }
 
-    /** Submits the rows @p arguments names in waves, each committed behind the last on the
-     *  context's stream, so every ID a wave admits walks rows already published. Each wave's insert
-     *  threads its picks onto the chains at @p links_offset in the staging, and a back-link launch
-     *  behind it merges them, one simdgroup per touched node, so no row is locked; the back-link
-     *  rides the insert's @p blocks threadgroups and arena, caching a re-selection's rows. Each
-     *  launch counts into its own words past the staged rows, since nothing on the stream zeroes
-     *  one between waves. */
+    /** Submits the rows @p arguments names in waves, each encoded behind the last on the
+     *  context's stream, so every ID a wave admits walks rows already published. Each wave's
+     *  insert threads its picks onto the chains at @p links_offset in the staging, and a
+     *  back-link launch behind it merges them, one simdgroup per touched node, so no row is
+     *  locked; the back-link rides the insert's @p blocks threadgroups and arena, caching a
+     *  re-selection's rows. Each launch counts into its own words past the staged rows, since
+     *  nothing on the stream zeroes one between waves. */
     status_t launch_insert_(metal_arguments_t const& arguments, u32_t candidate_slots, u32_t blocks,
                             std::size_t links_offset, traversal_context_t& context) noexcept {
         std::size_t const rows = arguments.end_id - arguments.first_id;
@@ -2641,7 +2642,7 @@ struct vram_apple_index {
             wave_arguments.first_id = wave_first;
             wave_arguments.end_id = wave_end;
             wave_arguments.epoch_base = arguments.epoch_base + offset;
-            metal_launch_t launch {context.api(), context.stream(),
+            metal_launch_t launch {context.api(), context.commands(),
                                    pipeline_(vram_kernel_t::insert_k, candidate_slots).pipeline};
             if (!launch) return status_code_t::device_k;
             bind_storage_(launch, wave_arguments);
@@ -2649,9 +2650,9 @@ struct vram_apple_index {
             launch.bind(context.arena_, metal_arena_buffer_k);
             launch.bind(context.staging_, metal_counters_buffer_k, rows_bytes + 2 * wave * counters_bytes_k);
             bind_links(launch, wave);
-            if (status_t const submitted = context.submit_(launch, blocks, threadgroup_threads_()); failed(submitted))
+            if (status_t const submitted = launch.submit(blocks, threadgroup_threads_()); failed(submitted))
                 return submitted;
-            metal_launch_t back_link {context.api(), context.stream(),
+            metal_launch_t back_link {context.api(), context.commands(),
                                       pipeline_(vram_kernel_t::back_link_k, 0).pipeline};
             if (!back_link) return status_code_t::device_k;
             wave_arguments.selection_nodes = reselection_nodes_();
@@ -2659,8 +2660,7 @@ struct vram_apple_index {
             back_link.bind(context.arena_, metal_arena_buffer_k);
             back_link.bind(context.staging_, metal_counters_buffer_k, rows_bytes + (2 * wave + 1) * counters_bytes_k);
             bind_links(back_link, wave);
-            if (status_t const submitted = context.submit_(back_link, blocks, threadgroup_threads_());
-                failed(submitted))
+            if (status_t const submitted = back_link.submit(blocks, threadgroup_threads_()); failed(submitted))
                 return submitted;
             wave_first = wave_end;
         }
@@ -2675,7 +2675,8 @@ struct vram_apple_index {
         metal_context_t* const context = vectors_allocator_.context();
         if (!context) return status_code_t::device_k;
         shared_lock_t storage {storage_};
-        metal_launch_t launch {*context->api, context->queue,
+        metal_event_t event {*context->api, context->queue};
+        metal_launch_t launch {*context->api, event.commands(),
                                pipeline_(vram_dense_kernel_t::derive_norms_k, 0).pipeline};
         if (!launch) return status_code_t::device_k;
         launch.bind_bytes(&arguments, sizeof(arguments), metal_arguments_buffer_k);
@@ -2685,7 +2686,7 @@ struct vram_apple_index {
                 walk_blocks_(rows, resident_blocks_(vram_dense_kernel_t::derive_norms_k, 0)), threadgroup_threads_());
             failed(submitted))
             return submitted;
-        return launch.wait();
+        return event.wait();
     }
 
 #pragma endregion Launches
@@ -2926,7 +2927,7 @@ struct vram_apple_index {
         }
         u32_t const keeps_word = keeps ? 1 : 0;
         shared_lock_t storage {storage_};
-        metal_launch_t launch {context.api(), context.stream(),
+        metal_launch_t launch {context.api(), context.commands(),
                                pipeline_(vram_kernel_t::search_k, candidate_slots).pipeline};
         if (!launch) return status_code_t::device_k;
         bind_storage_(launch, arguments);
@@ -2940,8 +2941,8 @@ struct vram_apple_index {
         launch.bind(context.staging_, metal_heads_buffer_k, heads_offset);
         launch.bind(context.staging_, metal_weights_buffer_k, weights_offset);
         launch.bind_bytes(&keeps_word, sizeof(keeps_word), metal_keeps_buffer_k);
-        return context.submit_(
-            launch, walk_blocks_(arguments.queries_count, resident_blocks_(vram_kernel_t::search_k, candidate_slots)),
+        return launch.submit(
+            walk_blocks_(arguments.queries_count, resident_blocks_(vram_kernel_t::search_k, candidate_slots)),
             threadgroup_threads_());
     }
 
@@ -3074,12 +3075,12 @@ struct vram_apple_index {
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
     }
 
-    /** Commits one pass of a health check's or the heal's @p kernel over @p items on @p context 's
+    /** Encodes one pass of a health check's or the heal's @p kernel over @p items on @p context 's
      *  stream, the check's columns and the islands' bound. */
     status_t launch_round_(vram_kernel_t kernel, metal_arguments_t const& arguments, round_layout_t const& layout,
                            std::size_t items, traversal_context_t& context) noexcept {
         shared_lock_t storage {storage_};
-        metal_launch_t launch {context.api(), context.stream(), pipeline_(kernel, 0).pipeline};
+        metal_launch_t launch {context.api(), context.commands(), pipeline_(kernel, 0).pipeline};
         if (!launch) return status_code_t::device_k;
         bind_health_(launch, arguments, layout, context);
         round_column_t const columns[] = {
@@ -3093,16 +3094,16 @@ struct vram_apple_index {
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
         // The islands' order is one threadgroup's walk over the words, and the heal one lane's.
         bool const alone = kernel == vram_kernel_t::order_islands_k || kernel == vram_kernel_t::heal_islands_k;
-        return context.submit_(launch, alone ? 1u : spread_(kernel, items), threadgroup_threads_());
+        return launch.submit(alone ? 1u : spread_(kernel, items), threadgroup_threads_());
     }
 
-    /** Commits a gather's or a restitch's @p kernel over @p groups threadgroups on @p context 's
+    /** Encodes a gather's or a restitch's @p kernel over @p groups threadgroups on @p context 's
      *  stream, the check's columns and the round's bound. */
     status_t launch_neighborhoods_(vram_kernel_t kernel, metal_arguments_t const& arguments,
                                    round_layout_t const& layout, std::size_t groups,
                                    traversal_context_t& context) noexcept {
         shared_lock_t storage {storage_};
-        metal_launch_t launch {context.api(), context.stream(), pipeline_(kernel, 0).pipeline};
+        metal_launch_t launch {context.api(), context.commands(), pipeline_(kernel, 0).pipeline};
         if (!launch) return status_code_t::device_k;
         bind_health_(launch, arguments, layout, context);
         round_column_t const columns[] = {
@@ -3115,10 +3116,10 @@ struct vram_apple_index {
             {metal_stitch_buffer_k, layout.stitch},
         };
         for (auto const& [slot, offset] : columns) launch.bind(context.round_, slot, offset);
-        return context.submit_(launch, groups, threadgroup_threads_());
+        return launch.submit(groups, threadgroup_threads_());
     }
 
-    /** Commits the heal of the islands @p health named, none when it named none. */
+    /** Encodes the heal of the islands @p health named, none when it named none. */
     status_t queue_heal_(health_plan_t& health, traversal_context_t& context) noexcept {
         if (!health.islands()) return status_code_t::success_k;
         metal_arguments_t arguments = arguments_();
@@ -3186,7 +3187,7 @@ struct vram_apple_index {
         launch.bind(split.device_bytes, metal_placed_buffer_k, layout.placed);
     }
 
-    /** Commits @p split 's growth rounds from its next one up to twice it on @p context 's stream,
+    /** Encodes @p split 's growth rounds from its next one up to twice it on @p context 's stream,
      *  four passes each, so the batches double until one ends past convergence; a round queued past
      *  it leaves at entry. Every node is placed once at most, so the nodes bound the rounds. */
     status_t queue_rounds_(split_t& split, traversal_context_t& context) noexcept {
@@ -3199,14 +3200,13 @@ struct vram_apple_index {
             arguments.round = round;
             for (vram_kernel_t const pass : {vram_kernel_t::partition_propose_k, vram_kernel_t::partition_count_k,
                                              vram_kernel_t::partition_accept_k, vram_kernel_t::partition_fill_k}) {
-                metal_launch_t launch {context.api(), context.stream(), pipeline_(pass, 0).pipeline};
+                metal_launch_t launch {context.api(), context.commands(), pipeline_(pass, 0).pipeline};
                 if (!launch) return status_code_t::device_k;
                 bind_partition_(launch, arguments, split);
                 u32_t const groups = pass == vram_kernel_t::partition_fill_k
                                          ? parts
                                          : device_.multiprocessor_count * max_of(resident_blocks_(pass, 0), 1u);
-                if (status_t const submitted = context.submit_(launch, groups, threadgroup_threads_());
-                    failed(submitted))
+                if (status_t const submitted = launch.submit(groups, threadgroup_threads_()); failed(submitted))
                     return submitted;
             }
         }
@@ -3300,14 +3300,15 @@ struct vram_apple_index {
         arguments.queries_count = static_cast<u32_t>(rows.size());
         arguments.packed_bytes = static_cast<u32_t>(packed_row_bytes());
         shared_lock_t storage {storage_};
-        metal_launch_t launch {context.api(), context.stream(), pipeline_(vram_kernel_t::gather_vectors_k, 0).pipeline};
+        metal_launch_t launch {context.api(), context.commands(),
+                               pipeline_(vram_kernel_t::gather_vectors_k, 0).pipeline};
         if (!launch) return {nullptr, status_code_t::device_k};
         launch.bind_bytes(&arguments, sizeof(arguments), metal_arguments_buffer_k);
         launch.bind(vectors_matrix_, metal_vectors_buffer_k);
         launch.bind(context.staging_, metal_gathered_rows_buffer_k);
         launch.bind(context.staging_, metal_gathered_outputs_buffer_k, outputs_offset);
-        status_t const submitted = context.submit_(
-            launch, walk_blocks_(rows.size(), max_of(resident_blocks_(vram_kernel_t::gather_vectors_k, 0), 1u)),
+        status_t const submitted = launch.submit(
+            walk_blocks_(rows.size(), max_of(resident_blocks_(vram_kernel_t::gather_vectors_k, 0), 1u)),
             threadgroup_threads_());
         return {failed(submitted) ? nullptr : context.staging_.host + outputs_offset, submitted};
     }
@@ -3328,12 +3329,12 @@ struct vram_apple_index {
             return status_code_t::config_mismatch_k;
         metal_arguments_t arguments = arguments_();
         arguments.queries_count = queries_count;
-        metal_launch_t launch {context.api(), context.stream(), pipeline_(vram_kernel_t::sum_counts_k, 0).pipeline};
+        metal_launch_t launch {context.api(), context.commands(), pipeline_(vram_kernel_t::sum_counts_k, 0).pipeline};
         if (!launch) return status_code_t::device_k;
         launch.bind_bytes(&arguments, sizeof(arguments), metal_arguments_buffer_k);
         launch.bind(context.staging_, metal_counts_buffer_k, counts_offset);
         launch.bind(context.counters_, metal_counters_buffer_k);
-        return context.submit_(launch, 1, threadgroup_threads_());
+        return launch.submit(1, threadgroup_threads_());
     }
 
 #pragma endregion Round Launches

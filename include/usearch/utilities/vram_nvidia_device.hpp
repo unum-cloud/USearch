@@ -1781,7 +1781,8 @@ status_t cuda_launch(cuda_api_t const& api, cuda_function_handle_t function, u32
                                                                                       : status_code_t::device_k;
 }
 
-static_assert(a_cuda_reservable_allocator<cuda_virtual_memory_allocator<byte_t>>);
+static_assert(a_cuda_reservable_allocator<cuda_virtual_memory_allocator<byte_t>>,
+              "Flat matrices reserve their VRAM through this allocator");
 
 /** Claim counters a traversal context keeps: three for each of the insert waves one fill zeroes
  *  ahead, so overlapping launches chain wave after wave with no fill between them. Waves double
@@ -2038,19 +2039,24 @@ struct cuda_traversal_context {
     }
 };
 
-static_assert(a_cuda_reservable_allocator<cuda_managed_allocator<byte_t>>);
-static_assert(a_cuda_allocator<cuda_device_allocator_t>);
-static_assert(a_cuda_allocator<cuda_arena_allocator_t>);
-static_assert(a_cuda_allocator<cuda_pinned_allocator_t>);
+static_assert(a_cuda_reservable_allocator<cuda_managed_allocator<byte_t>>,
+              "Managed memory backs flat matrices where VRAM cannot be reserved");
+static_assert(a_cuda_allocator<cuda_device_allocator_t>, "Device buffers place their bytes through this allocator");
+static_assert(a_cuda_allocator<cuda_arena_allocator_t>, "Stream scratch carves its bytes through this allocator");
+static_assert(a_cuda_allocator<cuda_pinned_allocator_t>,
+              "Pinned host mirrors place their bytes through this allocator");
 static_assert(std::allocator_traits<cuda_device_allocator_t>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<cuda_device_allocator_t>::propagate_on_container_swap::value &&
-              !std::allocator_traits<cuda_device_allocator_t>::is_always_equal::value);
+                  std::allocator_traits<cuda_device_allocator_t>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<cuda_device_allocator_t>::is_always_equal::value,
+              "A device placement moves with its storage, and two devices never free each other's bytes");
 static_assert(std::allocator_traits<cuda_pinned_allocator_t>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<cuda_pinned_allocator_t>::propagate_on_container_swap::value &&
-              !std::allocator_traits<cuda_pinned_allocator_t>::is_always_equal::value);
+                  std::allocator_traits<cuda_pinned_allocator_t>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<cuda_pinned_allocator_t>::is_always_equal::value,
+              "A pinned placement moves with its storage, and two placements never free each other's bytes");
 static_assert(!std::allocator_traits<cuda_arena_allocator_t>::propagate_on_container_move_assignment::value &&
-              !std::allocator_traits<cuda_arena_allocator_t>::propagate_on_container_swap::value &&
-              !std::is_move_assignable_v<cuda_arena_allocator_t>);
+                  !std::allocator_traits<cuda_arena_allocator_t>::propagate_on_container_swap::value &&
+                  !std::is_move_assignable_v<cuda_arena_allocator_t>,
+              "An arena stays with the stream that owns it, so containers never move or swap it");
 
 /** The kernels a stream launches: the process's tables, which the GPU runtime owns. */
 using cuda_kernels_t = kernel_tables<cuda_module_t>*;

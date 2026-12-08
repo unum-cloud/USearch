@@ -166,7 +166,8 @@ struct cdna3_scan_t {
     /** The sum of @p value over its lane and every lane below it. */
     template <typename value_type_>
     static __device__ __forceinline__ value_type_ warp_inclusive_sum(value_type_ value, u32_t) noexcept {
-        static_assert(std::is_unsigned_v<value_type_> && (sizeof(value_type_) == 4 || sizeof(value_type_) == 8));
+        static_assert(std::is_unsigned_v<value_type_> && (sizeof(value_type_) == 4 || sizeof(value_type_) == 8),
+                      "StringZilla's wavefront scans exist for 32- and 64-bit unsigned words only");
         if constexpr (sizeof(value_type_) == 4) return sz_u32_wavefront_prefix_sum_cdna3(value);
         else return sz_u64_wavefront_prefix_sum_cdna3(value);
     }
@@ -178,7 +179,8 @@ struct cdna5_scan_t {
     /** The sum of @p value over its lane and every lane below it. */
     template <typename value_type_>
     static __device__ __forceinline__ value_type_ warp_inclusive_sum(value_type_ value, u32_t) noexcept {
-        static_assert(std::is_unsigned_v<value_type_> && (sizeof(value_type_) == 4 || sizeof(value_type_) == 8));
+        static_assert(std::is_unsigned_v<value_type_> && (sizeof(value_type_) == 4 || sizeof(value_type_) == 8),
+                      "StringZilla's wavefront scans exist for 32- and 64-bit unsigned words only");
         if constexpr (sizeof(value_type_) == 4) return sz_u32_lanes_prefix_sum_cdna5(value);
         else return sz_u64_lanes_prefix_sum_cdna5(value);
     }

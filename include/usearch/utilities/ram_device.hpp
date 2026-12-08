@@ -33,7 +33,7 @@ namespace unum::usearch::utilities {
  *  cannot see each other - `utilities/types.hpp` forward-declares the sister namespaces rather
  *  than including them. This is the first point both are visible, so it is where drift surfaces. */
 static_assert(default_alignment_k == fu::default_alignment_k,
-              "USEARCH_DEFAULT_ALIGNMENT and FORKUNION_DEFAULT_ALIGNMENT disagree");
+              "Both libraries pad shared per-thread words to one line width, so they must agree on it");
 
 /** ForkUnion's hints take ForkUnion's line tags; its standard hints alone emit nothing. */
 template <typename cache_hints_type_>
@@ -175,10 +175,12 @@ struct forkunion_allocator {
 /** The byte specialization every container and index places its storage through. */
 using forkunion_allocator_t = forkunion_allocator<byte_t>;
 
-static_assert(a_buffer_allocator<forkunion_allocator_t>);
+static_assert(a_buffer_allocator<forkunion_allocator_t>,
+              "Every container and index places its storage through this allocator");
 static_assert(std::allocator_traits<forkunion_allocator_t>::propagate_on_container_move_assignment::value &&
-              std::allocator_traits<forkunion_allocator_t>::propagate_on_container_swap::value &&
-              !std::allocator_traits<forkunion_allocator_t>::is_always_equal::value);
+                  std::allocator_traits<forkunion_allocator_t>::propagate_on_container_swap::value &&
+                  !std::allocator_traits<forkunion_allocator_t>::is_always_equal::value,
+              "A NUMA placement moves with its storage, and two placements never free each other's bytes");
 
 #pragma endregion Placement
 

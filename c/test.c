@@ -219,6 +219,7 @@ static void read_test_settings(int argc, char** argv) {
 
 /** Why a case skips, for the reasons several cases share. */
 static char const no_gpu_device_k[] = "no GPU device";
+static char const no_gpu_class_k[] = "no GPU class this build carries";
 static char const needs_nvme_k[] = "needs usearch_dense_view_nvme";
 static char const needs_arrow_k[] = "needs usearch_rows_view_to_arrow";
 
@@ -460,7 +461,7 @@ void test_init_ram_starts_empty(size_t const collection_size, size_t const dimen
         expect_at(malformed == NULL, __FILE__, __LINE__, "A refused initialization returns no handle");
     }
 
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -524,7 +525,7 @@ void test_empty_reads(size_t const dimensions) {
     usearch_dense_index_t const index = create_index(dimensions);
     usearch_executor_t const executor = create_executor(0);
     expect_empty_reads(index, executor, dimensions, true);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 
     usearch_outcome_t outcome = {0};
@@ -544,8 +545,11 @@ void test_empty_reads(size_t const dimensions) {
                                                               .quantization = usearch_scalar_bf16_k,
                                                               .dimensions = dimensions,
                                                               .vram = vram});
-    expect_at(device_index || !devices_count || outcome.status == usearch_status_device_k, __FILE__, __LINE__,
-              outcome.message ? outcome.message : "A listed GPU opens an index or answers no device");
+    bool const carried = first_device.gpu_class != usearch_gpu_class_unknown_k;
+    expect_at(device_index || !devices_count || outcome.status == usearch_status_device_k ||
+                  (!carried && outcome.status == usearch_status_unsupported_k),
+              __FILE__, __LINE__,
+              outcome.message ? outcome.message : "A listed GPU opens an index, or answers no device or no class");
     // A null stream is no stream to adopt; without a listed GPU, or one of a class the build left
     // out, the call never reaches the streams.
     void* const streams[1] = {NULL};
@@ -560,7 +564,7 @@ void test_empty_reads(size_t const dimensions) {
                                          : usearch_status_invalid_argument_k;
     expect_at(!streamed_executor && outcome.status == refused, __FILE__, __LINE__,
               "A null stream is refused, as is every stream without a GPU");
-    expect_(usearch_executor_free(streamed_executor) == usearch_status_success_k);
+    usearch_executor_free(streamed_executor);
     // Malformed stream lists are refused before any stream is read, so these stand-in addresses,
     // which no driver could synchronize or destroy, stay the caller's untouched.
     void* const stand_ins[2] = {(void*)(uintptr_t)0x1000, (void*)(uintptr_t)0x2000};
@@ -581,7 +585,7 @@ void test_empty_reads(size_t const dimensions) {
             &(usearch_executor_for_vram_t) {.executor = &device_executor, .outcome = &outcome, .vram = vram});
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         expect_empty_reads(device_index, device_executor, dimensions, false);
-        expect_(usearch_executor_free(device_executor) == usearch_status_success_k);
+        usearch_executor_free(device_executor);
         usearch_dense_free(device_index);
     }
 }
@@ -696,7 +700,7 @@ void test_add_and_search(size_t const collection_size, size_t const dimensions) 
     usearch_arena_free(arena);
     free(keys);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -812,7 +816,7 @@ void test_add_progress(void) {
 
     free(keys);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -968,7 +972,7 @@ void test_reshard(size_t const dimensions) {
 
     free(keys);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -1117,7 +1121,7 @@ void test_reshard_gather(size_t const dimensions) {
 
     free(keys);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     for (size_t which = 0; which != indexes_count; ++which) usearch_dense_free(indexes[which]);
 }
 
@@ -1345,7 +1349,7 @@ void test_refine_plan(size_t const dimensions, size_t const rows_count) {
     usearch_arena_free(arena);
     usearch_dense_free(loaded);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** An index reshards as the one source into two empty targets through a plan whose every call is
@@ -1434,7 +1438,7 @@ void test_reshard_cut_plan(size_t const dimensions) {
 
     for (size_t part = 0; part != 3; ++part) usearch_dense_free(parts[part]);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** Draws @p count random reads of 100 to 199 nucleotides, end to end around @p count + 1
@@ -1586,7 +1590,7 @@ void test_sequence_reshard(void) {
 
     free(bytes);
     for (size_t which = 0; which != indexes_count; ++which) usearch_sequence_free(indexes[which]);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** Reads entries back by key. @c usearch_dense_get sizes its own output, writing every row under
@@ -1784,7 +1788,7 @@ void test_count_and_get(size_t const dimensions) {
 
     usearch_arena_free(arena);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -1833,9 +1837,9 @@ void test_arena_generation(size_t const dimensions) {
     expect_(outcome.status == usearch_status_contended_k && usearch_arena_generation(arena) == 3);
     usearch_arena_export_close(arena);
 
-    expect_(usearch_arena_free(arena) == usearch_status_success_k);
+    usearch_arena_free(arena);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -1861,8 +1865,8 @@ void test_executor_streams(void) {
         &(usearch_executor_accepts_t) {.executor = executor, .stream = &named, .outcome = &outcome});
     expect_(outcome.status == usearch_status_unsupported_k);
     usearch_executor_accepts(&(usearch_executor_accepts_t) {.executor = NULL, .outcome = &outcome});
-    expect_(outcome.status == usearch_status_invalid_argument_k);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    expect_(outcome.status == usearch_status_uninitialized_k);
+    usearch_executor_free(executor);
 
     int32_t const devices[1] = {0};
     usearch_executor_t gpu = NULL;
@@ -1894,18 +1898,7 @@ void test_executor_streams(void) {
             &(usearch_executor_follow_t) {.executor = gpu, .event = &no_event, .outcome = &outcome});
         expect_(outcome.status == usearch_status_success_k);
     }
-    expect_(usearch_executor_free(gpu) == usearch_status_success_k);
-}
-
-/** An executor refuses to be freed while an arena made with it lives, a RAM one included, and
- *  frees once that arena is gone. */
-void test_executor_free_with_live_arena(void) {
-    usearch_executor_t const executor = create_executor(ram_test_threads_k);
-    usearch_arena_t const arena = create_arena(executor);
-    expect_(usearch_executor_free(executor) == usearch_status_contended_k);
-    expect_(usearch_arena_free(arena) == usearch_status_success_k);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
-    expect_(usearch_executor_free(NULL) == usearch_status_success_k);
+    usearch_executor_free(gpu);
 }
 
 /** Arenas come from an executor or from none, and every verb lands its outputs in whichever one it
@@ -1941,8 +1934,9 @@ void test_arenas(size_t const dimensions) {
                                      .queries = {data, row_bytes, dimensions, usearch_scalar_f32_k},
                                      .matches = &matches,
                                      .wanted = 2};
+    matches = (usearch_matches_view_t) {keys, NULL, NULL, 1};
     usearch_dense_search(&search);
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A NULL arena is refused, never created");
     expect_at(matches.keys == NULL && matches.counts == NULL, __FILE__, __LINE__,
               "A refused call leaves its outputs NULL");
@@ -1991,19 +1985,17 @@ void test_arenas(size_t const dimensions) {
               __FILE__, __LINE__, "An arena made without an executor is readable host pages on no device");
     usearch_arena_describe(
         &(usearch_arena_describe_t) {.arena = NULL, .outcome = &outcome, .description = &description});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "Describing a NULL arena is refused");
 
     // An open export keeps the arena's outputs: no call rewinds it and no free frees it.
-    expect_at(usearch_arena_export_open(NULL) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(usearch_arena_export_open(NULL) == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "Exporting from a NULL arena is refused");
     expect_at(usearch_arena_export_open(local) == usearch_status_success_k, __FILE__, __LINE__,
               "A free arena's outputs export");
     usearch_dense_search(&search);
     expect_at(outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
               "A call naming an exported arena is refused");
-    expect_at(usearch_arena_free(local) == usearch_status_contended_k, __FILE__, __LINE__,
-              "Freeing an exported arena is refused");
     usearch_arena_export_close(local);
     usearch_arena_export_close(local);
     usearch_arena_export_close(NULL);
@@ -2039,14 +2031,14 @@ void test_arenas(size_t const dimensions) {
                       description.host_access == expected_access,
                   __FILE__, __LINE__, "An arena made by a device executor lives on its first device");
         usearch_arena_free(device_arena);
-        expect_(usearch_executor_free(device_executor) == usearch_status_success_k);
+        usearch_executor_free(device_executor);
     }
 
     usearch_arena_free(local);
     usearch_arena_free(placed);
     usearch_arena_free(NULL);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -2143,12 +2135,12 @@ void test_walks_name_their_index(size_t const dimensions) {
                                                                             .matches = &closed,
                                                                             .arena = arena,
                                                                             .wanted = 2});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A pull from a NULL stream is refused");
 
     usearch_arena_free(arena);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(other);
     usearch_dense_free(index);
 }
@@ -2370,7 +2362,7 @@ char const* test_sample(void) {
         usearch_dense_free(index);
         free(rows);
         usearch_arena_free(arena);
-        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        usearch_executor_free(executor);
         return "needs usearch_dense_sample";
     }
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
@@ -2417,7 +2409,7 @@ char const* test_sample(void) {
     usearch_dense_free(index);
     free(rows);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     return NULL;
 }
 
@@ -2508,13 +2500,13 @@ void test_cursor_steps(void) {
                                                               .written = &written,
                                                               .arena = arena,
                                                               .wanted = 1});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A pull from no cursor must be refused");
 
     usearch_dense_free(index);
     free(rows);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** Sequences round-trip through a checkpoint: a stored query finds itself, then its one-edit
@@ -2783,7 +2775,7 @@ void test_sequence_saves_and_loads_a_file(void) {
         if (!expect_at(outcome.message != NULL, __FILE__, __LINE__, "A view's refusal to save says why")) return;
         usearch_sequence_free(viewed);
     }
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(path);
 
     usearch_sequence_insert(&(usearch_sequence_insert_t) {.index = index,
@@ -2810,12 +2802,12 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                                     .written = &uncursored,
                                                                     .arena = arena,
                                                                     .wanted = 1});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A pull without a cursor is refused");
 
     usearch_sequence_free(index);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** A DNA overlap scores a query as its reverse complement too: the other strand of a stored read
@@ -2998,7 +2990,7 @@ void test_sequence_shards(void) {
     if (USEARCH_OS_WASI_) {
         free(bytes);
         usearch_arena_free(arena);
-        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        usearch_executor_free(executor);
         return;
     }
 
@@ -3036,7 +3028,7 @@ void test_sequence_shards(void) {
     }
     free(bytes);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** A GPU sequence index takes unit-cost alignment, inserts and describes its entries, and lands a
@@ -3057,6 +3049,7 @@ char const* test_sequence_vram(void) {
                                                                 .metric = usearch_sequence_metric_utf8_containment_k,
                                                                 .vram = vram});
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
 
     usearch_sequence_index_t refused = NULL;
@@ -3214,7 +3207,7 @@ char const* test_sequence_vram(void) {
 
     usearch_arena_free(arena);
     usearch_sequence_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     return NULL;
 }
 
@@ -3407,7 +3400,7 @@ void test_shapes_saves_and_loads_a_file(void) {
                   "A view from storage already is its checkpoint");
         usearch_shapes_free(viewed);
     }
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(path);
     usearch_keys_view_t uncursored_keys = {0};
     size_t uncursored = 0;
@@ -3418,12 +3411,12 @@ void test_shapes_saves_and_loads_a_file(void) {
                                                                 .written = &uncursored,
                                                                 .arena = arena,
                                                                 .wanted = 1});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A pull without a cursor is refused");
 
     usearch_shapes_free(index);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** A GPU shapes index inserts and describes its clouds, and lands a search's matches in its
@@ -3448,6 +3441,7 @@ char const* test_shapes_vram(void) {
                                                             .quantization = usearch_scalar_f16_k,
                                                             .vram = vram});
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
 
     usearch_shapes_index_t transport = NULL;
@@ -3531,7 +3525,7 @@ char const* test_shapes_vram(void) {
 
     usearch_arena_free(arena);
     usearch_shapes_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     return NULL;
 }
 
@@ -3785,7 +3779,7 @@ void test_geospatial_saves_and_loads_a_file(void) {
                   "A view from storage already is its checkpoint");
         usearch_geospatial_free(viewed);
     }
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(path);
     usearch_keys_view_t uncursored_keys = {0};
     size_t uncursored = 0;
@@ -3796,12 +3790,12 @@ void test_geospatial_saves_and_loads_a_file(void) {
                                                                         .written = &uncursored,
                                                                         .arena = arena,
                                                                         .wanted = 1});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A pull without a cursor is refused");
 
     usearch_geospatial_free(index);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** Shapes and geospatial reshard and refine alike: one index gathers another of its geometry, which
@@ -3914,7 +3908,7 @@ void test_shapes_and_geospatial_reshard(void) {
         __FILE__, __LINE__, "Every gathered observation must stay reachable");
     usearch_geospatial_free(places[0]);
     usearch_geospatial_free(places[1]);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /**
@@ -3961,7 +3955,7 @@ void test_shapes_and_geospatial_reshard(void) {
             {1, fulls, 0, empties, usearch_status_invalid_argument_k, "No targets must be refused"},                \
             {1, NULL, 1, empties, usearch_status_invalid_argument_k, "A NULL source list must be refused"},         \
             {1, fulls, 1, NULL, usearch_status_invalid_argument_k, "A NULL target list must be refused"},           \
-            {2, with_null, 1, empties, usearch_status_invalid_argument_k, "A NULL source must be refused"},         \
+            {2, with_null, 1, empties, usearch_status_uninitialized_k, "A NULL source must be refused"},            \
             {2, full_twice, 1, fulls, usearch_status_invalid_argument_k, "A source named twice must be refused"},   \
             {1, fulls, 2, empty_twice, usearch_status_invalid_argument_k, "A target named twice must be refused"},  \
             {1, fulls, 1, &also_full, usearch_status_config_mismatch_k,                                             \
@@ -4009,7 +4003,7 @@ void test_shapes_and_geospatial_reshard(void) {
         plan = NULL;                                                                                                \
         usearch_##family##_reshard_plan_finish(                                                                     \
             &(usearch_##family##_reshard_plan_finish_t) {.executor = executor, .outcome = &outcome, .plan = plan}); \
-        expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,                          \
+        expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,                             \
                   "A finish refuses a NULL plan");                                                                  \
         call.executor = executor;                                                                                   \
         usearch_##family##_reshard(&call);                                                                          \
@@ -4223,8 +4217,8 @@ void test_reshard_refusals(void) {
     expect_geospatial_reshard_cut(places[0], places[2], places[3], executor, entries);
     for (size_t which = 0; which != 4; ++which) usearch_geospatial_free(places[which]);
 
-    expect_(usearch_executor_free(other_executor) == usearch_status_success_k);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(other_executor);
+    usearch_executor_free(executor);
 }
 
 /** Leaves every height of a terrain window unknown. */
@@ -4253,6 +4247,7 @@ char const* test_geospatial_vram(void) {
     usearch_geospatial_init_vram(
         &(usearch_geospatial_init_vram_t) {.index = &index, .outcome = &outcome, .vram = vram});
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
 
     usearch_geospatial_terrain_t const terrain = {.rows = 1,
@@ -4337,7 +4332,7 @@ char const* test_geospatial_vram(void) {
 
     usearch_arena_free(arena);
     usearch_geospatial_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     return NULL;
 }
 
@@ -4423,7 +4418,7 @@ void test_multiply_packed(void) {
               "A refused call leaves its outputs NULL");
 
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -4563,7 +4558,7 @@ void test_attention_is_exact_over_every_key(void) {
               "A distance kind must refuse attention");
 
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(angular);
     usearch_dense_free(index);
 }
@@ -4704,7 +4699,7 @@ void test_late_interaction_scores_over_documents(void) {
               "Room for every query's wanted pairs must not wrap");
 
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -4749,10 +4744,10 @@ char const* test_nvme_view(size_t const dimensions) {
                                                               .key_table_limit = (size_t)1 << 20});
     // An implementation without an NVMe residency says so, and has no view to hold to the contract.
     if (outcome.status == usearch_status_unsupported_k) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         remove(path);
         free(data);
-        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        usearch_executor_free(executor);
         usearch_dense_free(index);
         return needs_nvme_k;
     }
@@ -4903,10 +4898,10 @@ char const* test_nvme_view(size_t const dimensions) {
     expect_at(outcome.status != usearch_status_success_k && truncated_view == NULL, __FILE__, __LINE__,
               "A view must refuse a checkpoint cut inside its header");
 
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(path);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
     return NULL;
 }
@@ -4934,12 +4929,13 @@ static size_t count_self_matches(usearch_dense_index_t const index, usearch_exec
 }
 
 /** A RAM index of two shards saved as a manifest opens writable through @c usearch_dense_load_nvme:
- *  a lone part refuses, a second load of the manifest is contended, insertions, saves and a reshard
- *  naming drives answer @c usearch_status_unsupported_k while a view of the same manifest keeps
- *  answering @c usearch_status_read_only_k, even after a RAM source. A refine plan finished after
- *  the first shard committed leaves the second part in place and the handle searchable; a whole
- *  refine keeps or improves self-recall, keeps every entry reachable, and leaves only the refined
- *  parts once the handle is freed by its owner. WASI refuses the multipart save before staging. */
+ *  a lone part refuses, a second load of the manifest is contended until the first is closed,
+ *  insertions, saves and a reshard naming drives answer @c usearch_status_unsupported_k while a
+ *  view of the same manifest keeps answering @c usearch_status_read_only_k, even after a RAM
+ *  source. A refine plan finished after the first shard committed leaves the second part in place
+ *  and the handle searchable; a whole refine keeps or improves self-recall, keeps every entry
+ *  reachable, and leaves only the refined parts once the handle is freed by its owner. WASI refuses
+ *  the multipart save before staging. */
 char const* test_nvme_load(size_t const dimensions) {
     enum { rows_count = 600 };
     usearch_outcome_t outcome = {0};
@@ -4952,7 +4948,7 @@ char const* test_nvme_load(size_t const dimensions) {
     }
     usearch_executor_t const executor = create_executor(0);
     if (!executor) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         return NULL;
     }
     usearch_dense_index_t index = NULL;
@@ -4964,13 +4960,13 @@ char const* test_nvme_load(size_t const dimensions) {
                                                         .connectivity = 16,
                                                         .shard_capacity = rows_count / 2});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         return NULL;
     }
     usearch_dense_reserve(
         &(usearch_dense_reserve_t) {.index = index, .executor = executor, .outcome = &outcome, .capacity = rows_count});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         return NULL;
     }
     float* const data = create_vectors(rows_count, dimensions);
@@ -4985,7 +4981,7 @@ char const* test_nvme_load(size_t const dimensions) {
                                    .vectors = {data, dimensions * sizeof(float), dimensions, usearch_scalar_f32_k},
                                    .expansion_factor = 4});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         return NULL;
     }
     char const manifest[] = "usearch-test-c-nvme-load.safegraphs.json";
@@ -5006,11 +5002,11 @@ char const* test_nvme_load(size_t const dimensions) {
                   __LINE__, "A refused multipart save stages no files");
         usearch_dense_free(index);
         free(data);
-        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        usearch_executor_free(executor);
         return NULL;
     }
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         return NULL;
     }
     usearch_dense_free(index);
@@ -5021,10 +5017,10 @@ char const* test_nvme_load(size_t const dimensions) {
     usearch_dense_load_nvme(&(
         usearch_dense_load_nvme_t) {.index = &loaded, .executor = storage, .outcome = &outcome, .path = manifest_view});
     if (outcome.status == usearch_status_unsupported_k) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         remove(manifest), remove(old_parts[0]), remove(old_parts[1]);
         free(data);
-        expect_(usearch_executor_free(executor) == usearch_status_success_k);
+        usearch_executor_free(executor);
         return needs_nvme_k;
     }
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
@@ -5041,6 +5037,28 @@ char const* test_nvme_load(size_t const dimensions) {
                                                           .path = manifest_view});
     expect_at(outcome.status == usearch_status_contended_k && refused == NULL, __FILE__, __LINE__,
               "A second writer of one manifest must be refused");
+
+    // A closed writer releases its manifest at once, so another writer opens it while the closed
+    // handle's shell still lives, and only answers that every later call is refused.
+    usearch_dense_close(loaded);
+    usearch_dense_index_t reloaded = NULL;
+    usearch_dense_load_nvme(&(usearch_dense_load_nvme_t) {.index = &reloaded,
+                                                          .executor = storage,
+                                                          .outcome = &outcome,
+                                                          .path = manifest_view});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, "A closed writer must release its manifest at once"))
+        return NULL;
+    size_t closed_entries = 1;
+    usearch_dense_count(&(usearch_dense_count_t) {.index = loaded,
+                                                  .executor = storage,
+                                                  .outcome = &outcome,
+                                                  .key = keys[0],
+                                                  .entries = &closed_entries});
+    expect_at(outcome.status == usearch_status_uninitialized_k && closed_entries == 0, __FILE__, __LINE__,
+              "A closed writer refuses every later call");
+    usearch_dense_close(loaded);
+    usearch_dense_free(loaded);
+    loaded = reloaded;
 
     usearch_dense_index_t view = NULL;
     usearch_dense_view_nvme(
@@ -5176,11 +5194,45 @@ char const* test_nvme_load(size_t const dimensions) {
               __FILE__, __LINE__, "A view of the replaced manifest must answer as the refined handle did");
     usearch_dense_free(reopened);
 
+    // A plan holding a writer keeps a closed index's contents, its manifest included, until the
+    // plan is gone, and they go with it.
+    usearch_dense_index_t planned = NULL;
+    usearch_dense_load_nvme(&(usearch_dense_load_nvme_t) {.index = &planned,
+                                                          .executor = storage,
+                                                          .outcome = &outcome,
+                                                          .path = manifest_view});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    usearch_dense_refine_plan_t open_plan = NULL;
+    usearch_dense_refine(&(usearch_dense_refine_t) {.index = planned,
+                                                    .executor = storage,
+                                                    .outcome = &outcome,
+                                                    .progress = {cancel_progress},
+                                                    .plan = &open_plan});
+    expect_at(outcome.status == usearch_status_cancelled_k && open_plan != NULL, __FILE__, __LINE__,
+              "A cancelled refine keeps its plan open");
+    usearch_dense_close(planned);
+    usearch_dense_index_t second = NULL;
+    usearch_dense_load_nvme(&(
+        usearch_dense_load_nvme_t) {.index = &second, .executor = storage, .outcome = &outcome, .path = manifest_view});
+    expect_at(outcome.status == usearch_status_contended_k && second == NULL, __FILE__, __LINE__,
+              "An open plan keeps a closed writer's manifest");
+    usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {.index = planned,
+                                                                            .executor = storage,
+                                                                            .outcome = &outcome,
+                                                                            .plan = open_plan});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "Finishing a plan of a closed writer refuses, freeing the plan");
+    usearch_dense_load_nvme(&(
+        usearch_dense_load_nvme_t) {.index = &second, .executor = storage, .outcome = &outcome, .path = manifest_view});
+    expect_at(!outcome.message, __FILE__, __LINE__, "The plan's end releases the closed writer's manifest");
+    usearch_dense_free(second);
+    usearch_dense_free(planned);
+
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(manifest), remove(new_parts[1]), remove(new_parts[2]);
     free(data);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     return NULL;
 }
 
@@ -5255,7 +5307,7 @@ char const* test_nvme_view_narrow_keys(void) {
                                                               .path = path_view,
                                                               .key_table_limit = SIZE_MAX});
     if (outcome.status == usearch_status_unsupported_k) {
-        expect_(usearch_executor_free(storage) == usearch_status_success_k);
+        usearch_executor_free(storage);
         remove(path);
         return needs_nvme_k;
     }
@@ -5291,14 +5343,15 @@ char const* test_nvme_view_narrow_keys(void) {
 
     usearch_arena_free(arena);
     usearch_dense_free(view);
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
     remove(path);
     return NULL;
 }
 
 /** A message is @c NULL exactly when the status is success, and the outcome a caller reuses is
- *  fully overwritten - the contract every binding branches on. Only the success half is
- *  exercised here; the failing verbs are the ones @c src/ has yet to instantiate. */
+ *  fully overwritten - the contract every binding branches on. A @c NULL handle a call reads
+ *  is uninitialized and an enum field holding no enumerator an invalid argument, whatever else
+ *  the call names. */
 void test_outcome_contract(size_t const dimensions) {
 
     // An outcome holding an earlier failure must come back clean, not merely unchanged.
@@ -5331,7 +5384,74 @@ void test_outcome_contract(size_t const dimensions) {
     expect_at(entries == 0, __FILE__, __LINE__, "An absent key counts zero");
     expect_at(outcome.status == usearch_status_success_k, __FILE__, __LINE__, "An absent key is not an error");
 
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_dense_count(&(usearch_dense_count_t) {.executor = executor, .outcome = &outcome, .entries = &entries});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__, "A NULL index is uninitialized");
+    expect_at(outcome.message != NULL, __FILE__, __LINE__, "A failed call must name what broke");
+    usearch_keys_view_t keys = {0};
+    size_t written = 0;
+    usearch_dense_cursor_next(&(usearch_dense_cursor_next_t) {.index = index,
+                                                              .outcome = &outcome,
+                                                              .keys = &keys,
+                                                              .written = &written,
+                                                              .wanted = 1});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__, "A NULL cursor is uninitialized");
+
+    usearch_dense_count(&(usearch_dense_count_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .completion = (usearch_completion_t)7,
+                                                  .key = key_of(4242),
+                                                  .entries = &entries});
+    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+              "A completion past its enumerators is an invalid argument");
+    usearch_executor_drain(
+        &(usearch_executor_drain_t) {.executor = executor, .outcome = &outcome, .mood = (usearch_mood_t)7});
+    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+              "A mood past its enumerators is an invalid argument");
+    usearch_executor_t storage = NULL;
+    usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage,
+                                                              .outcome = &outcome,
+                                                              .nvme_class = (usearch_nvme_class_t)8});
+    expect_at(outcome.status == usearch_status_invalid_argument_k && storage == NULL, __FILE__, __LINE__,
+              "An NVMe class past its enumerators is an invalid argument");
+    usearch_dense_index_t refused = NULL;
+    usearch_dense_init_ram(
+        &(usearch_dense_init_ram_t) {.index = &refused,
+                                     .outcome = &outcome,
+                                     .metric = (usearch_dense_metric_t)(usearch_dense_metric_jaccard_k + 1),
+                                     .quantization = usearch_scalar_bf16_k,
+                                     .dimensions = dimensions});
+    expect_at(outcome.status == usearch_status_invalid_argument_k && refused == NULL, __FILE__, __LINE__,
+              "A metric past its enumerators is an invalid argument");
+
+    // A closed index refuses every later call, and so does a cursor made before the close.
+    usearch_dense_cursor_t cursor = NULL;
+    usearch_dense_cursor_init(&(usearch_dense_cursor_init_t) {.index = index, .outcome = &outcome, .cursor = &cursor});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_dense_close(index);
+    usearch_dense_count(&(usearch_dense_count_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .key = key_of(4242),
+                                                  .entries = &entries});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__, "A closed index refuses a call");
+    usearch_arena_t const arena = create_arena(executor);
+    usearch_dense_cursor_next(&(usearch_dense_cursor_next_t) {.index = index,
+                                                              .executor = executor,
+                                                              .outcome = &outcome,
+                                                              .cursor = cursor,
+                                                              .keys = &keys,
+                                                              .written = &written,
+                                                              .arena = arena,
+                                                              .wanted = 1});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "A cursor made before its index closed refuses a pull");
+    usearch_dense_close(index);
+    usearch_dense_close(NULL);
+    usearch_arena_free(arena);
+    usearch_dense_cursor_free(cursor);
+
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 }
 
@@ -5913,11 +6033,11 @@ void test_ceilings_and_fill(void) {
                                                               .threads = 1,
                                                               .nvme_class = usearch_nvme_class_posix_k});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    expect_(usearch_executor_free(storage) == usearch_status_success_k);
+    usearch_executor_free(storage);
 }
 
-/** A deferred search lands what a blocking one does, though its descriptor died at submission; one
- *  thread is the caller's own, so it runs at submission, and so does a call without an executor. */
+/** A deferred search lands what a blocking one does, though its descriptor died at submission; even
+ *  a one-thread pool is handed the call, while a call without an executor runs inline. */
 void test_deferred_search(void) {
     float* const rows = create_vectors(deferred_rows, deferred_dimensions);
     // Landmarks are drawn per thread, so only one as wide as a call without an executor
@@ -5931,8 +6051,21 @@ void test_deferred_search(void) {
     if (!expect_at(!blocking.outcome.message, __FILE__, __LINE__, blocking.outcome.message)) return;
 
     search_every_row(index, executor, usearch_completion_deferred_k, rows, &deferred);
-    if (!expect_at(usearch_outcome_status(&deferred.outcome) == usearch_status_success_k, __FILE__, __LINE__,
-                   "A pool needing its caller runs a deferred call at submission"))
+    if (!expect_at(usearch_outcome_wait(&deferred.outcome) == usearch_status_success_k, __FILE__, __LINE__,
+                   "A one-thread pool finishes the deferred call it was handed"))
+        return;
+    // Held at its handler on the pool's one thread, the call stays deferred; the stand-in
+    // runs it inline.
+    gate_t gate = {0, 0};
+    search_every_row_through(index, executor, usearch_completion_deferred_k, rows, &deferred, &gate);
+    if (usearch_outcome_status(&deferred.outcome) == usearch_status_deferred_k) {
+        expect_at(entered_soon(&gate), __FILE__, __LINE__, "A one-thread pool reaches the handler of its call");
+        expect_at(usearch_outcome_status(&deferred.outcome) == usearch_status_deferred_k, __FILE__, __LINE__,
+                  "A call held at its handler stays deferred");
+        raise_test_flag(&gate.released);
+    }
+    if (!expect_at(usearch_outcome_wait(&deferred.outcome) == usearch_status_success_k, __FILE__, __LINE__,
+                   "A released call finishes"))
         return;
     expect_at(same_matches(&blocking.matches, &deferred.matches), __FILE__, __LINE__,
               "A deferred search must land the matches a blocking one does");
@@ -5946,7 +6079,7 @@ void test_deferred_search(void) {
     usearch_arena_free(deferred.arena);
     usearch_arena_free(blocking.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -5969,7 +6102,7 @@ void test_deferred_polling(void) {
 
     usearch_arena_free(outputs.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6004,7 +6137,7 @@ void test_contended_from_another_thread(void) {
     usearch_arena_free(second.arena);
     usearch_arena_free(holding.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6031,7 +6164,7 @@ void test_drain_then_mood(void) {
 
     usearch_arena_free(outputs.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6044,7 +6177,8 @@ void test_free_waits_for_named_call(void) {
 
     search_every_row(index, executor, usearch_completion_deferred_k, rows, &outputs);
     usearch_dense_free(index);
-    if (!expect_at(usearch_outcome_status(&outputs.outcome) == usearch_status_success_k, __FILE__, __LINE__,
+    // A call lets go of the handles it names before it stores its final status
+    if (!expect_at(usearch_outcome_wait(&outputs.outcome) == usearch_status_success_k, __FILE__, __LINE__,
                    "A free returns only once the calls naming the handle ended"))
         return;
     for (size_t row = 0; row != deferred_rows; ++row)
@@ -6052,7 +6186,105 @@ void test_free_waits_for_named_call(void) {
                   "A call a free waited for lands its matches");
 
     usearch_arena_free(outputs.arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
+    free(rows);
+}
+
+/** A closed executor refuses every later call and every arena made with it from then on, and an
+ *  arena made before the close is closed, then freed, after it; a closed arena refuses calls. */
+void test_executor_and_arena_close(void) {
+    float* const rows = create_vectors(deferred_rows, deferred_dimensions);
+    usearch_executor_t const executor = create_executor(2);
+    usearch_dense_index_t const index = create_filled_index(rows, executor);
+    search_outputs_t outputs = {.arena = create_arena(executor)};
+
+    usearch_arena_close(outputs.arena);
+    search_every_row(index, executor, usearch_completion_blocking_k, rows, &outputs);
+    expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "A closed arena refuses a call naming it");
+    usearch_arena_close(outputs.arena);
+
+    // The arena made before keeps the executor's release until the arena's free
+    usearch_executor_close(executor);
+    usearch_executor_close(executor);
+    search_every_row(index, executor, usearch_completion_blocking_k, rows, &outputs);
+    expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "A closed executor refuses a call");
+    usearch_outcome_t outcome = {0};
+    usearch_arena_t refused = NULL;
+    usearch_arena_init(&(usearch_arena_init_t) {.arena = &refused, .executor = executor, .outcome = &outcome});
+    expect_at(outcome.status == usearch_status_uninitialized_k && refused == NULL, __FILE__, __LINE__,
+              "A closed executor makes no arena");
+
+    usearch_dense_free(index);
+    usearch_arena_free(outputs.arena);
+    usearch_executor_free(executor);
+    usearch_executor_close(NULL);
+    usearch_arena_close(NULL);
+    free(rows);
+}
+
+/** An index closed while a refine plan or a reshard plan holds it refuses every later call, the
+ *  plan's finish included, and frees once the plan is gone; a reshard closing one of the two
+ *  indexes it holds leaves the other open. */
+void test_close_under_open_plans(void) {
+    float* const rows = create_vectors(deferred_rows, deferred_dimensions);
+    usearch_executor_t const executor = create_executor(2);
+    usearch_outcome_t outcome = {0};
+
+    usearch_dense_index_t const refined = create_filled_index(rows, executor);
+    usearch_dense_refine_plan_t refine_plan = NULL;
+    usearch_dense_refine(&(usearch_dense_refine_t) {.index = refined,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .progress = {cancel_progress},
+                                                    .plan = &refine_plan});
+    expect_at(outcome.status == usearch_status_cancelled_k && refine_plan != NULL, __FILE__, __LINE__,
+              "A cancelled refine keeps its plan open");
+    usearch_dense_close(refined);
+    search_outputs_t outputs = {.arena = create_arena(executor)};
+    search_every_row(refined, executor, usearch_completion_blocking_k, rows, &outputs);
+    expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "A closed index refuses a search while its plan lives");
+    usearch_dense_refine_plan_finish(&(usearch_dense_refine_plan_finish_t) {.index = refined,
+                                                                            .executor = executor,
+                                                                            .outcome = &outcome,
+                                                                            .plan = refine_plan});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "Finishing a plan of a closed index refuses, freeing the plan");
+    usearch_dense_free(refined);
+
+    usearch_dense_index_t const source = create_filled_index(rows, executor);
+    usearch_dense_index_t const target = create_index(deferred_dimensions);
+    usearch_dense_reshard_plan_t reshard_plan = NULL;
+    usearch_dense_reshard(&(usearch_dense_reshard_t) {.sources_count = 1,
+                                                      .sources = &source,
+                                                      .targets_count = 1,
+                                                      .targets = &target,
+                                                      .executor = executor,
+                                                      .outcome = &outcome,
+                                                      .progress = {cancel_progress},
+                                                      .plan = &reshard_plan});
+    expect_at(outcome.status == usearch_status_cancelled_k && reshard_plan != NULL, __FILE__, __LINE__,
+              "A cancelled reshard keeps its plan open");
+    usearch_dense_close(target);
+    usearch_dense_reshard_plan_finish(
+        &(usearch_dense_reshard_plan_finish_t) {.executor = executor, .outcome = &outcome, .plan = reshard_plan});
+    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "Finishing a reshard holding a closed index refuses, freeing the plan");
+    size_t entries = 0;
+    usearch_key_t const first = key_of(0);
+    usearch_dense_count(&(usearch_dense_count_t) {.index = source,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .key = first,
+                                                  .entries = &entries});
+    expect_at(!outcome.message, __FILE__, __LINE__, "The reshard's open source answers once the plan is gone");
+    usearch_dense_free(target);
+    usearch_dense_free(source);
+
+    usearch_arena_free(outputs.arena);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6124,7 +6356,7 @@ void test_free_waits_for_call_without_executor(void) {
     usearch_arena_free(held.outputs.arena);
     usearch_arena_free(outer.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6167,7 +6399,7 @@ void test_deferred_holds_arena(void) {
 
     usearch_arena_free(outputs.arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(rows);
 }
 
@@ -6191,6 +6423,7 @@ char const* test_vram_parts_share_a_device(size_t const collection_size, size_t 
                                                           .dimensions = dimensions,
                                                           .vram = thrice});
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
     usearch_executor_t executor = NULL;
     usearch_executor_for_vram(
@@ -6226,7 +6459,7 @@ char const* test_vram_parts_share_a_device(size_t const collection_size, size_t 
     usearch_dense_save(
         &(usearch_dense_save_t) {.index = index, .executor = executor, .outcome = &outcome, .path = path_view});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     usearch_dense_free(index);
 
     // An executor over the one named device drives every shard there, all on its one stream.
@@ -6275,7 +6508,7 @@ char const* test_vram_parts_share_a_device(size_t const collection_size, size_t 
 
     usearch_arena_free(arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     remove(path);
     for (int part = 1; part <= 3; ++part) {
         char part_path[64];
@@ -6309,6 +6542,7 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
                                                           .dimensions = dimensions,
                                                           .vram = vram});
     if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
     usearch_executor_t executor = NULL;
     usearch_executor_for_vram(
@@ -6363,7 +6597,7 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
 
     usearch_arena_free(arena);
     usearch_dense_free(index);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
     free(keys);
     free(data);
     return NULL;
@@ -6495,8 +6729,6 @@ void test_arrow_rows_and_keys(void) {
         return;
     expect_at(viewed_keys.data == keys.data && viewed_keys.stride == sizeof(usearch_key_t) && viewed_count == 3,
               __FILE__, __LINE__, "An import views the very keys an export named");
-    expect_at(usearch_arena_free(arena) == usearch_status_contended_k, __FILE__, __LINE__,
-              "An arena an exported array still reads is not freed");
     release_column(&schema, &array);
 
     usearch_keys_view_t const strided = {(usearch_key_t const*)bytes, 2 * sizeof(usearch_key_t)};
@@ -6508,9 +6740,8 @@ void test_arrow_rows_and_keys(void) {
               __FILE__, __LINE__, "An export takes the arena's own outputs alone");
 
     usearch_sequence_free(index);
-    expect_at(usearch_arena_free(arena) == usearch_status_success_k, __FILE__, __LINE__,
-              "Released and refused exports leave the arena free to go");
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_arena_free(arena);
+    usearch_executor_free(executor);
 }
 
 void test_arrow_refusals(void) {
@@ -6749,7 +6980,7 @@ void test_arrow_tapes(void) {
     usearch_shapes_free(shapes);
     usearch_sequence_free(index);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 void test_arrow_matches(void) {
@@ -6791,7 +7022,7 @@ void test_arrow_matches(void) {
 
     usearch_sequence_free(index);
     usearch_arena_free(arena);
-    expect_(usearch_executor_free(executor) == usearch_status_success_k);
+    usearch_executor_free(executor);
 }
 
 /** Every member this build's selections leave out is refused as unsupported at init, whole
@@ -6955,9 +7186,6 @@ int main(int argc, char* argv[]) {
     start_test_case("test_arena_generation");
     if (!needs_bf16) test_arena_generation(dimension_counts[0]);
     finish_test_case(needs_bf16);
-    start_test_case("test_executor_free_with_live_arena");
-    test_executor_free_with_live_arena();
-    finish_test_case(NULL);
     start_test_case("test_walks_name_their_index");
     if (!needs_bf16) test_walks_name_their_index(dimension_counts[0]);
     finish_test_case(needs_bf16);
@@ -7034,6 +7262,12 @@ int main(int argc, char* argv[]) {
     start_test_case("test_free_waits_for_named_call");
     if (!needs_workers) test_free_waits_for_named_call();
     finish_test_case(needs_workers);
+    start_test_case("test_executor_and_arena_close");
+    if (!needs_workers) test_executor_and_arena_close();
+    finish_test_case(needs_workers);
+    start_test_case("test_close_under_open_plans");
+    if (!needs_bf16) test_close_under_open_plans();
+    finish_test_case(needs_bf16);
     start_test_case("test_free_waits_for_call_without_executor");
     if (!needs_workers) test_free_waits_for_call_without_executor();
     finish_test_case(needs_workers);

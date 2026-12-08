@@ -706,7 +706,10 @@ usearch_status_t usearch_sequence_metric_from_name(usearch_bytes_view_t name, us
 void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_if(arguments->metric > usearch_sequence_metric_utf8_containment_k, usearch_status_invalid_argument_k,
+                  "Unknown metric", outcome))
+        return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     usearch_sequence_metric_t const metric = arguments->metric;
     usearch_sequence_costs_t const* const costs = arguments->costs;
     if (reject_sequence_metric(metric, outcome)) return;
@@ -732,16 +735,19 @@ void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
         index->options.gap = dna ? us::sequence::dna_gap_k : us::sequence::protein_gap_k;
     }
     if (!fold_costs(index->options, outcome)) return delete index;
-    index->shard_capacity = arguments->ram.shard_capacity;
+    index->shard_capacity = arguments->shard_capacity;
     *arguments->index = index;
 }
 
 void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
+    if (reject_if(arguments->metric > usearch_sequence_metric_utf8_containment_k, usearch_status_invalid_argument_k,
+                  "Unknown metric", outcome))
+        return;
     if (reject_sequence_metric(arguments->metric, outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
@@ -751,15 +757,15 @@ void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     if (reject_checkpoint_metric(blob, outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_sequence_load_ram(usearch_sequence_load_ram_t* arguments) {
     if (through_executor<usearch_sequence_load_ram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome)) return;
     usearch_sequence_index_handle_t* const index = open_parts<usearch_sequence_index_handle_t>(
@@ -787,14 +793,14 @@ void usearch_sequence_load_vram_buffer(usearch_sequence_load_vram_buffer_t* argu
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
     if (reject_checkpoint_metric(as_readable_bytes(arguments->buffer), outcome)) return;
-    if (reject_ceiling(arguments->vram.gpu_class_ceiling, outcome)) return;
-    propagate_error(usearch_status_device_k, outcome, "This build has no GPU backends");
+    if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
+    propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
 
 void usearch_sequence_view_ram(usearch_sequence_view_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->ram.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
     // Entries are still copied out of the mapping, so only the view's refusals are mirrored, not
@@ -812,7 +818,7 @@ void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments) {
     if (through_executor<usearch_sequence_view_nvme>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_ceiling(arguments->nvme.cpu_class_ceiling, outcome)) return;
+    if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
     // Serves the drives' checkpoint as the RAM view does, mirroring only the residency's refusals.
@@ -826,14 +832,14 @@ void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments) {
     *arguments->index = index;
 }
 
-void usearch_sequence_free(usearch_sequence_index_t handle) {
-    wait_for_calls_using(handle);
-    delete handle;
-}
+void usearch_sequence_close(usearch_sequence_index_t handle) { close_index(handle); }
+
+void usearch_sequence_free(usearch_sequence_index_t handle) { free_index(handle); }
 
 void usearch_sequence_reserve(usearch_sequence_reserve_t* arguments) {
     if (through_executor<usearch_sequence_reserve>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -844,6 +850,7 @@ void usearch_sequence_reserve(usearch_sequence_reserve_t* arguments) {
 void usearch_sequence_clear(usearch_sequence_clear_t* arguments) {
     if (through_executor<usearch_sequence_clear>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
     std::unique_lock writers(index.mutex);
@@ -855,6 +862,7 @@ void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
     if (through_executor<usearch_sequence_describe>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->description = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     // Held shared like every other reader, so a size taken beside an insertion is not a data race.
     std::shared_lock readers(index.mutex);
@@ -875,6 +883,7 @@ void usearch_sequence_insert(usearch_sequence_insert_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     usearch_traversal_stats_t* const stats = arguments->stats;
     reset(stats);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     if (reject_read_only(index, outcome)) return;
@@ -908,6 +917,7 @@ static void refine_body(usearch_sequence_refine_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     reset(arguments->stats);
     if (arguments->report) *arguments->report = {};
+    if (reject_index(arguments->index, outcome)) return;
     refine_and_report<usearch_sequence_refine_plan_handle_t>(*arguments, *arguments->index, outcome);
 }
 
@@ -922,6 +932,7 @@ void usearch_sequence_health(usearch_sequence_health_t* arguments) {
     if (through_executor<usearch_sequence_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->reachability = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     // An exact scan reaches every entry it holds in one level.
@@ -934,6 +945,7 @@ void usearch_sequence_search(usearch_sequence_search_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     reset(arguments->stats);
     *arguments->matches = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
     usearch_tape_view_t const& queries = arguments->queries;
@@ -960,6 +972,7 @@ void usearch_sequence_count(usearch_sequence_count_t* arguments) {
     if (through_executor<usearch_sequence_count>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->key_stats = {};
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
     auto const range = index.by_key.equal_range(uuid_of(arguments->key));
@@ -977,6 +990,7 @@ void usearch_sequence_get(usearch_sequence_get_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     *arguments->sequences = {};
     if (arguments->written) *arguments->written = 0;
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;
@@ -1012,6 +1026,7 @@ void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t
 void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->cursor = nullptr;
+    if (reject_index(arguments->index, outcome)) return;
     if (reject_if(arguments->starts_count && !arguments->starts, usearch_status_invalid_argument_k,
                   "The starts must name keys", outcome))
         return;
@@ -1029,8 +1044,8 @@ void usearch_sequence_cursor_next(usearch_sequence_cursor_next_t* arguments) {
     *arguments->written = 0;
     *arguments->keys = {};
     if (arguments->links) *arguments->links = {};
-    if (reject_if(!arguments->cursor, usearch_status_invalid_argument_k, "The cursor must not be null", outcome))
-        return;
+    if (reject_index(arguments->index, outcome)) return;
+    if (reject_if(!arguments->cursor, usearch_status_uninitialized_k, "The cursor must not be null", outcome)) return;
     usearch_sequence_cursor_handle_t& cursor = *arguments->cursor;
     if (reject_if(arguments->index != cursor.opened_on, usearch_status_invalid_argument_k,
                   "The cursor was opened on another index", outcome))
@@ -1058,6 +1073,7 @@ void usearch_sequence_cursor_free(usearch_sequence_cursor_t handle) {
 void usearch_sequence_sample(usearch_sequence_sample_t* arguments) {
     if (through_executor<usearch_sequence_sample>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     sequence_search_scratch_t scratch;
     auto const score = [&](util::bytes_view_t first, util::bytes_view_t second) {
@@ -1069,6 +1085,7 @@ void usearch_sequence_sample(usearch_sequence_sample_t* arguments) {
 void usearch_sequence_save(usearch_sequence_save_t* arguments) {
     if (through_executor<usearch_sequence_save>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_index(arguments->index, outcome)) return;
     usearch_sequence_index_handle_t& index = *arguments->index;
     if (reject_if(index.residency == usearch_residency_nvme_k, usearch_status_unsupported_k,
                   "An NVMe view already is its checkpoint", outcome))

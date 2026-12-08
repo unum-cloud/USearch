@@ -12,17 +12,21 @@
 
 struct usearch_sequence_index_handle_t {
     using traits_t = sequence_traits_t;
+    using cursor_handle_t = struct usearch_sequence_cursor_handle_t;
     basic_handle<traits_t> basic;
 
-    /** Executor calls naming the handle that have not ended, which its free waits out. */
-    util::u32_t named_calls = 0;
+    /** The calls naming the handle, its plans as children, and its close. */
+    fu::lifetime_t lifetime;
+
+    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
+    void release() noexcept { basic.release(); }
 };
 
 struct usearch_sequence_cursor_handle_t {
     basic_cursor<usearch_sequence_index_handle_t> basic;
 
-    /** Executor calls naming the cursor that have not ended, which its free waits out. */
-    util::u32_t named_calls = 0;
+    /** The executor calls naming the cursor, which its free waits out. */
+    fu::lifetime_t lifetime;
 };
 
 struct usearch_sequence_refine_plan_handle_t {
@@ -61,85 +65,92 @@ USEARCH_EXPORT usearch_status_t usearch_sequence_metric_from_name(usearch_bytes_
     if (parsed == usearch_sequence_metric_unknown_k) return usearch_status_invalid_argument_k;
     return *metric = parsed, usearch_status_success_k;
 }
-USEARCH_EXPORT void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) { basic_init_ram(arguments); }
-USEARCH_EXPORT void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) { basic_init_vram(arguments); }
+USEARCH_EXPORT void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
+    run_alone<&serve_basic_init_ram<usearch_sequence_init_ram_t>>(arguments);
+}
+USEARCH_EXPORT void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) {
+    run_alone<&serve_basic_init_vram<usearch_sequence_init_vram_t>>(arguments);
+}
 USEARCH_EXPORT void usearch_sequence_load_ram(usearch_sequence_load_ram_t* arguments) {
-    basic_load_ram<usearch_sequence_load_ram>(arguments, as_text(arguments->path));
+    route<&serve_basic_load_ram<usearch_sequence_load_ram_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_load_ram_buffer(usearch_sequence_load_ram_buffer_t* arguments) {
-    basic_load_ram<usearch_sequence_load_ram_buffer>(arguments, as_bytes(arguments->buffer));
+    route<&serve_basic_load_ram<usearch_sequence_load_ram_buffer_t, util::bytes_view_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_load_vram(usearch_sequence_load_vram_t* arguments) {
-    basic_load_vram<usearch_sequence_load_vram>(arguments, as_text(arguments->path));
+    route<&serve_basic_load_vram<usearch_sequence_load_vram_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_load_vram_buffer(usearch_sequence_load_vram_buffer_t* arguments) {
-    basic_load_vram<usearch_sequence_load_vram_buffer>(arguments, as_bytes(arguments->buffer));
+    route<&serve_basic_load_vram<usearch_sequence_load_vram_buffer_t, util::bytes_view_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_view_ram(usearch_sequence_view_ram_t* arguments) { basic_view_ram(arguments); }
+USEARCH_EXPORT void usearch_sequence_view_ram(usearch_sequence_view_ram_t* arguments) {
+    run_alone<&serve_basic_view_ram<usearch_sequence_view_ram_t>>(arguments);
+}
 USEARCH_EXPORT void usearch_sequence_view_nvme(usearch_sequence_view_nvme_t* arguments) {
-    basic_view_nvme<usearch_sequence_view_nvme>(arguments);
+    route<&serve_basic_view_nvme<usearch_sequence_view_nvme_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_free(usearch_sequence_index_t index) { basic_free(index); }
+USEARCH_EXPORT void usearch_sequence_close(usearch_sequence_index_t index) { close_index(index); }
+USEARCH_EXPORT void usearch_sequence_free(usearch_sequence_index_t index) { free_index(index); }
 USEARCH_EXPORT void usearch_sequence_reserve(usearch_sequence_reserve_t* arguments) {
-    basic_reserve<usearch_sequence_reserve>(arguments);
+    route<&serve_basic_reserve<usearch_sequence_reserve_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_clear(usearch_sequence_clear_t* arguments) {
-    basic_clear<usearch_sequence_clear>(arguments);
+    route<&serve_basic_clear<usearch_sequence_clear_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_describe(usearch_sequence_describe_t* arguments) {
-    basic_describe<usearch_sequence_describe>(arguments);
+    route<&serve_basic_describe<usearch_sequence_describe_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_count(usearch_sequence_count_t* arguments) {
-    basic_count<usearch_sequence_count>(arguments);
+    route<&serve_basic_count<usearch_sequence_count_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_insert(usearch_sequence_insert_t* arguments) {
-    basic_insert<usearch_sequence_insert>(arguments);
+    route<&serve_basic_insert<usearch_sequence_insert_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_refine(usearch_sequence_refine_t* arguments) {
-    basic_refine<usearch_sequence_refine>(arguments);
+    route<&serve_basic_refine<usearch_sequence_refine_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_health(usearch_sequence_health_t* arguments) {
-    basic_health<usearch_sequence_health>(arguments);
+    route<&serve_basic_health<usearch_sequence_health_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_search(usearch_sequence_search_t* arguments) {
-    basic_search<usearch_sequence_search>(arguments);
+    route<&serve_basic_search<usearch_sequence_search_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_get(usearch_sequence_get_t* arguments) {
-    basic_get<usearch_sequence_get>(arguments);
+    route<&serve_basic_get<usearch_sequence_get_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_cursor_init(usearch_sequence_cursor_init_t* arguments) {
-    basic_cursor_init(arguments);
+    run_alone<&serve_basic_cursor_init<usearch_sequence_cursor_init_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_cursor_next(usearch_sequence_cursor_next_t* arguments) {
-    basic_cursor_next<usearch_sequence_cursor_next>(arguments);
+    route<&serve_basic_cursor_next<usearch_sequence_cursor_next_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_sequence_cursor_free(usearch_sequence_cursor_t cursor) { basic_free(cursor); }
+USEARCH_EXPORT void usearch_sequence_cursor_free(usearch_sequence_cursor_t cursor) { free_after_calls(cursor); }
 USEARCH_EXPORT void usearch_sequence_sample(usearch_sequence_sample_t* arguments) {
-    basic_sample<usearch_sequence_sample>(arguments);
+    route<&serve_basic_sample<usearch_sequence_sample_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_reshard(usearch_sequence_reshard_t* arguments) {
-    basic_reshard<usearch_sequence_reshard, usearch_sequence_index_handle_t>(arguments);
+    route<&serve_basic_reshard<usearch_sequence_index_handle_t, usearch_sequence_reshard_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_refine_plan_finish(usearch_sequence_refine_plan_finish_t* arguments) {
-    finish_planned<usearch_sequence_refine_plan_finish, plan_operation_t::refine_k,
-                   usearch_sequence_refine_plan_handle_t>(arguments);
+    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_sequence_refine_plan_handle_t,
+                                usearch_sequence_refine_plan_finish_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_reshard_plan_finish(usearch_sequence_reshard_plan_finish_t* arguments) {
-    finish_planned<usearch_sequence_reshard_plan_finish, plan_operation_t::reshard_k,
-                   usearch_sequence_reshard_plan_handle_t>(arguments);
+    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_sequence_reshard_plan_handle_t,
+                                usearch_sequence_reshard_plan_finish_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_save(usearch_sequence_save_t* arguments) {
-    basic_save<usearch_sequence_save>(arguments);
+    route<&serve_basic_save<usearch_sequence_save_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_save_buffer(usearch_sequence_save_buffer_t* arguments) {
-    basic_save_buffer<usearch_sequence_save_buffer>(arguments);
+    route<&serve_basic_save_buffer<usearch_sequence_save_buffer_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_metadata_read(usearch_sequence_metadata_read_t* arguments) {
-    basic_metadata_read<usearch_sequence_metadata_read, sequence_traits_t>(arguments, as_text(arguments->path));
+    route<&serve_basic_metadata_read<sequence_traits_t, usearch_sequence_metadata_read_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_sequence_metadata_read_buffer(usearch_sequence_metadata_read_buffer_t* arguments) {
-    basic_metadata_read<usearch_sequence_metadata_read_buffer, sequence_traits_t>(arguments,
-                                                                                  as_bytes(arguments->buffer));
+    route<&serve_basic_metadata_read<sequence_traits_t, usearch_sequence_metadata_read_buffer_t, util::bytes_view_t>>(
+        arguments);
 }
 
 } // extern "C"

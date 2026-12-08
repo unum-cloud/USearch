@@ -12,17 +12,21 @@
 
 struct usearch_shapes_index_handle_t {
     using traits_t = shapes_traits_t;
+    using cursor_handle_t = struct usearch_shapes_cursor_handle_t;
     basic_handle<traits_t> basic;
 
-    /** Executor calls naming the handle that have not ended, which its free waits out. */
-    util::u32_t named_calls = 0;
+    /** The calls naming the handle, its plans as children, and its close. */
+    fu::lifetime_t lifetime;
+
+    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
+    void release() noexcept { basic.release(); }
 };
 
 struct usearch_shapes_cursor_handle_t {
     basic_cursor<usearch_shapes_index_handle_t> basic;
 
-    /** Executor calls naming the cursor that have not ended, which its free waits out. */
-    util::u32_t named_calls = 0;
+    /** The executor calls naming the cursor, which its free waits out. */
+    fu::lifetime_t lifetime;
 };
 
 struct usearch_shapes_refine_plan_handle_t {
@@ -48,82 +52,92 @@ USEARCH_EXPORT usearch_status_t usearch_shapes_metric_from_name(usearch_bytes_vi
     if (parsed == usearch_shapes_metric_unknown_k) return usearch_status_invalid_argument_k;
     return *metric = parsed, usearch_status_success_k;
 }
-USEARCH_EXPORT void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) { basic_init_ram(arguments); }
-USEARCH_EXPORT void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) { basic_init_vram(arguments); }
+USEARCH_EXPORT void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
+    run_alone<&serve_basic_init_ram<usearch_shapes_init_ram_t>>(arguments);
+}
+USEARCH_EXPORT void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) {
+    run_alone<&serve_basic_init_vram<usearch_shapes_init_vram_t>>(arguments);
+}
 USEARCH_EXPORT void usearch_shapes_load_ram(usearch_shapes_load_ram_t* arguments) {
-    basic_load_ram<usearch_shapes_load_ram>(arguments, as_text(arguments->path));
+    route<&serve_basic_load_ram<usearch_shapes_load_ram_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_load_ram_buffer(usearch_shapes_load_ram_buffer_t* arguments) {
-    basic_load_ram<usearch_shapes_load_ram_buffer>(arguments, as_bytes(arguments->buffer));
+    route<&serve_basic_load_ram<usearch_shapes_load_ram_buffer_t, util::bytes_view_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_load_vram(usearch_shapes_load_vram_t* arguments) {
-    basic_load_vram<usearch_shapes_load_vram>(arguments, as_text(arguments->path));
+    route<&serve_basic_load_vram<usearch_shapes_load_vram_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_load_vram_buffer(usearch_shapes_load_vram_buffer_t* arguments) {
-    basic_load_vram<usearch_shapes_load_vram_buffer>(arguments, as_bytes(arguments->buffer));
+    route<&serve_basic_load_vram<usearch_shapes_load_vram_buffer_t, util::bytes_view_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_view_ram(usearch_shapes_view_ram_t* arguments) { basic_view_ram(arguments); }
+USEARCH_EXPORT void usearch_shapes_view_ram(usearch_shapes_view_ram_t* arguments) {
+    run_alone<&serve_basic_view_ram<usearch_shapes_view_ram_t>>(arguments);
+}
 USEARCH_EXPORT void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
-    basic_view_nvme<usearch_shapes_view_nvme>(arguments);
+    route<&serve_basic_view_nvme<usearch_shapes_view_nvme_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_free(usearch_shapes_index_t index) { basic_free(index); }
+USEARCH_EXPORT void usearch_shapes_close(usearch_shapes_index_t index) { close_index(index); }
+USEARCH_EXPORT void usearch_shapes_free(usearch_shapes_index_t index) { free_index(index); }
 USEARCH_EXPORT void usearch_shapes_reserve(usearch_shapes_reserve_t* arguments) {
-    basic_reserve<usearch_shapes_reserve>(arguments);
+    route<&serve_basic_reserve<usearch_shapes_reserve_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_clear(usearch_shapes_clear_t* arguments) {
-    basic_clear<usearch_shapes_clear>(arguments);
+    route<&serve_basic_clear<usearch_shapes_clear_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_describe(usearch_shapes_describe_t* arguments) {
-    basic_describe<usearch_shapes_describe>(arguments);
+    route<&serve_basic_describe<usearch_shapes_describe_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_count(usearch_shapes_count_t* arguments) {
-    basic_count<usearch_shapes_count>(arguments);
+    route<&serve_basic_count<usearch_shapes_count_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_insert(usearch_shapes_insert_t* arguments) {
-    basic_insert<usearch_shapes_insert>(arguments);
+    route<&serve_basic_insert<usearch_shapes_insert_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_refine(usearch_shapes_refine_t* arguments) {
-    basic_refine<usearch_shapes_refine>(arguments);
+    route<&serve_basic_refine<usearch_shapes_refine_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_health(usearch_shapes_health_t* arguments) {
-    basic_health<usearch_shapes_health>(arguments);
+    route<&serve_basic_health<usearch_shapes_health_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_search(usearch_shapes_search_t* arguments) {
-    basic_search<usearch_shapes_search>(arguments);
+    route<&serve_basic_search<usearch_shapes_search_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_get(usearch_shapes_get_t* arguments) { basic_get<usearch_shapes_get>(arguments); }
+USEARCH_EXPORT void usearch_shapes_get(usearch_shapes_get_t* arguments) {
+    route<&serve_basic_get<usearch_shapes_get_t>>(arguments);
+}
 USEARCH_EXPORT void usearch_shapes_cursor_init(usearch_shapes_cursor_init_t* arguments) {
-    basic_cursor_init(arguments);
+    run_alone<&serve_basic_cursor_init<usearch_shapes_cursor_init_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_cursor_next(usearch_shapes_cursor_next_t* arguments) {
-    basic_cursor_next<usearch_shapes_cursor_next>(arguments);
+    route<&serve_basic_cursor_next<usearch_shapes_cursor_next_t>>(arguments);
 }
-USEARCH_EXPORT void usearch_shapes_cursor_free(usearch_shapes_cursor_t cursor) { basic_free(cursor); }
+USEARCH_EXPORT void usearch_shapes_cursor_free(usearch_shapes_cursor_t cursor) { free_after_calls(cursor); }
 USEARCH_EXPORT void usearch_shapes_sample(usearch_shapes_sample_t* arguments) {
-    basic_sample<usearch_shapes_sample>(arguments);
+    route<&serve_basic_sample<usearch_shapes_sample_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_reshard(usearch_shapes_reshard_t* arguments) {
-    basic_reshard<usearch_shapes_reshard, usearch_shapes_index_handle_t>(arguments);
+    route<&serve_basic_reshard<usearch_shapes_index_handle_t, usearch_shapes_reshard_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_refine_plan_finish(usearch_shapes_refine_plan_finish_t* arguments) {
-    finish_planned<usearch_shapes_refine_plan_finish, plan_operation_t::refine_k, usearch_shapes_refine_plan_handle_t>(
-        arguments);
+    route<&serve_finish_planned<plan_operation_t::refine_k, usearch_shapes_refine_plan_handle_t,
+                                usearch_shapes_refine_plan_finish_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_reshard_plan_finish(usearch_shapes_reshard_plan_finish_t* arguments) {
-    finish_planned<usearch_shapes_reshard_plan_finish, plan_operation_t::reshard_k,
-                   usearch_shapes_reshard_plan_handle_t>(arguments);
+    route<&serve_finish_planned<plan_operation_t::reshard_k, usearch_shapes_reshard_plan_handle_t,
+                                usearch_shapes_reshard_plan_finish_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_save(usearch_shapes_save_t* arguments) {
-    basic_save<usearch_shapes_save>(arguments);
+    route<&serve_basic_save<usearch_shapes_save_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_save_buffer(usearch_shapes_save_buffer_t* arguments) {
-    basic_save_buffer<usearch_shapes_save_buffer>(arguments);
+    route<&serve_basic_save_buffer<usearch_shapes_save_buffer_t>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_metadata_read(usearch_shapes_metadata_read_t* arguments) {
-    basic_metadata_read<usearch_shapes_metadata_read, shapes_traits_t>(arguments, as_text(arguments->path));
+    route<&serve_basic_metadata_read<shapes_traits_t, usearch_shapes_metadata_read_t, std::string_view>>(arguments);
 }
 USEARCH_EXPORT void usearch_shapes_metadata_read_buffer(usearch_shapes_metadata_read_buffer_t* arguments) {
-    basic_metadata_read<usearch_shapes_metadata_read_buffer, shapes_traits_t>(arguments, as_bytes(arguments->buffer));
+    route<&serve_basic_metadata_read<shapes_traits_t, usearch_shapes_metadata_read_buffer_t, util::bytes_view_t>>(
+        arguments);
 }
 
 } // extern "C"

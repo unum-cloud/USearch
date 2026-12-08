@@ -106,11 +106,15 @@ struct positions_fixture_t {
     }
 };
 
-static_assert(us::basic::a_value<earth_observation_t>);
-static_assert(us::basic::a_metric<chord_metric_t, earth_observation_t, nk_u64_t>);
-static_assert(us::basic::a_transparent_metric<chord_metric_t>);
-static_assert(us::basic::a_query<geodetic_t, chord_metric_t, earth_observation_t>);
-static_assert(us::basic::a_value_codec<earth_observation_codec_t, earth_observation_t>);
+static_assert(us::basic::a_value<earth_observation_t>, "An observation is a value the index stores");
+static_assert(us::basic::a_metric<chord_metric_t, earth_observation_t, nk_u64_t>,
+              "The chord metric scores observations as the index walks");
+static_assert(us::basic::a_transparent_metric<chord_metric_t>,
+              "The chord metric also takes geodetic points, not only stored observations");
+static_assert(us::basic::a_query<geodetic_t, chord_metric_t, earth_observation_t>,
+              "Geodetic points query an index of observations");
+static_assert(us::basic::a_value_codec<earth_observation_codec_t, earth_observation_t>,
+              "The codec stores observations the index saves and loads");
 
 /** The datum: known Earth-fixed images of the equator and the pole, and a round trip
  *  through both conversions within a centimetre and a ten-millionth of a degree. */
