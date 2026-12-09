@@ -1186,7 +1186,7 @@ using hip_pinned_allocator_t = hip_pinned_allocator<byte_t>;
  *  owner queued, but every owner rides this one stream, so those finish before the next owner's. */
 struct hip_pinned_slots_t {
 
-    /** Bytes one slot holds: a context's telemetry snapshot and its missed word, with room to
+    /** Bytes one slot holds: a context's telemetry snapshot and its matched count, with room to
      *  spare. */
     inline static constexpr std::size_t slot_bytes_k = 128;
 
@@ -1437,12 +1437,12 @@ static_assert(!std::allocator_traits<hip_arena_allocator_t>::propagate_on_contai
               "An arena stays with the stream that owns it, so containers never move or swap it");
 
 /** One stream's device-side scratch for driving an AMD index: the traversal arena, the batch
- *  staging, the output staging, the telemetry counters and the attend miss word, riding the stream
- *  its allocator names and never opening one. Those buffers come from that stream's pool and only
- *  grow, so a context kept across calls allocates nothing once warm; the allocator carves only a
- *  call's own scratch, from a run its owner rewinds. Two contexts on one index share only the
- *  storage and the published counter, never scratch. Callers observe it through @c results,
- *  @ref spent, @ref missed and @ref matched, its scratch being the index's verbs' alone. */
+ *  staging, the output staging and the telemetry counters, riding the stream its allocator names
+ *  and never opening one. Those buffers come from that stream's pool and only grow, so a context
+ *  kept across calls allocates nothing once warm; the allocator carves only a call's own scratch,
+ *  from a run its owner rewinds. Two contexts on one index share only the storage and the published
+ *  counter, never scratch. Callers observe it through @c results, @ref spent and @ref matched, its
+ *  scratch being the index's verbs' alone. */
 template <a_hip_allocator allocator_type_ = hip_device_allocator_t>
 struct hip_traversal_context {
     using allocator_t = allocator_type_;
@@ -1473,13 +1473,11 @@ struct hip_traversal_context {
           allocator_ {(hip_set_device(allocator.api(), allocator.device()), allocator)}, //
           telemetry_ {hip_make_unique(telemetry_allocator_t {device_allocator_t {allocator_}}, 1)},
           assigned_nodes_ {hip_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, 2)},
-          missed_ {hip_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, 1)},
           host_counters_ {take_counters_(allocator_.pinned_slots())},
           arena_ {nullptr, hip_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           staging_ {nullptr, hip_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           event_ {allocator_.api()} {
         if (telemetry_) api().fill_async(telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream());
-        if (missed_) api().fill_async(missed_.get(), 0, sizeof(u32_t), stream());
     }
 
     hip_traversal_context(hip_traversal_context const&) = delete;
@@ -1516,9 +1514,7 @@ struct hip_traversal_context {
 
     /** Whether this context can walk at all: every device-side word and its host twin claimed, and
      *  its event born. */
-    explicit operator bool() const noexcept {
-        return telemetry_ && assigned_nodes_ && missed_ && host_counters_ && event_;
-    }
+    explicit operator bool() const noexcept { return telemetry_ && assigned_nodes_ && host_counters_ && event_; }
 
     /** Waits for every transfer and launch queued on this context's stream - one stream's
      *  completion, the executor's @c drain being the fleet's - sleeping on the context's event
@@ -1532,8 +1528,8 @@ struct hip_traversal_context {
 
     /**
      *  @brief Marks everything queued on this context's stream so far as the submission
-     *      @ref finished polls, behind the copies of the counters @ref spent and @ref missed
-     *      read; the context's device must be current.
+     *      @ref finished polls, behind the copy of the telemetry @ref spent reads; the context's
+     *      device must be current.
      *
      *  @par Statuses:
      *  - @c device_k The context has no counters.
@@ -1542,9 +1538,7 @@ struct hip_traversal_context {
         hip_api_t const& runtime = api();
         if (!host_counters_ ||
             runtime.copy_async(&host_counters_->telemetry, telemetry_.get(), sizeof(vram_telemetry_block_t),
-                               hip_copy_device_to_host_k, stream()) != hip_success_k ||
-            runtime.copy_async(&host_counters_->missed, missed_.get(), sizeof(u32_t), hip_copy_device_to_host_k,
-                               stream()) != hip_success_k)
+                               hip_copy_device_to_host_k, stream()) != hip_success_k)
             return status_code_t::device_k;
         return event_.record(stream());
     }
@@ -1562,10 +1556,6 @@ struct hip_traversal_context {
     vram_telemetry_block_t spent() const noexcept {
         return host_counters_ ? host_counters_->telemetry : vram_telemetry_block_t {};
     }
-
-    /** Whether the last attend visited a node its value lookup had no row for, which refuses it;
-     *  read once it finished. */
-    bool missed() const noexcept { return host_counters_ && host_counters_->missed != 0; }
 
     /**
      *  @brief Queues on this context's stream the copy of the device word @p total into the host
@@ -1597,7 +1587,6 @@ struct hip_traversal_context {
      *  @ref copy_matched copies. */
     struct host_counters_t {
         vram_telemetry_block_t telemetry;
-        u32_t missed;
         std::size_t matched;
     };
     static_assert(sizeof(host_counters_t) <= hip_pinned_slots_t::slot_bytes_k &&
@@ -1629,10 +1618,6 @@ struct hip_traversal_context {
     /** Entries the current launch's batch warps have assigned themselves so far: a builder's nodes,
      *  or a walk's queries; a walk's second word counts the walks running. */
     hip_unique_ptr<u32_t, counter_allocator_t> assigned_nodes_;
-
-    /** The value-lookup miss word: raised by the last walk at a node its value lookup had no row
-     *  for, zeroed when it was queued. */
-    hip_unique_ptr<u32_t, counter_allocator_t> missed_;
 
     /** Taken from the stream's page-locked slots, so the copies @ref record queues into it
      *  never wait on the device, and no context pins memory of its own. */

@@ -61,17 +61,6 @@ struct maxsim_queries_view_t {
     ranked_hints_view_t hints;
 };
 
-/** What an attention reads besides its queries and where it writes: the heads each token's rows
- *  hold, the values a kept key weighs, the logits' scale, the outputs, and the carried softmax
- *  states, empty for none. */
-struct attention_arguments_t {
-    std::size_t heads = 1;
-    value_lookup_t value_lookup;
-    util::f32_t score_scale = 1;
-    dense::rows_span_t outputs;
-    std::span<dense::softmax_state_t> carry;
-};
-
 /** A search submitted to its device and left to the stream that runs it last: that stream,
  *  the GPU executor's claim the call keeps until the stream finished, and the epoch the
  *  read began under. */
@@ -210,9 +199,6 @@ struct dense_verbs {
     util::expected<util::traversal_stats_t> (*maxsim)(void* index, maxsim_queries_view_t queries,
                                                       products_tape_t matches, std::span<std::size_t> scored,
                                                       std::size_t wanted, search_config_t config, predicate_t predicate,
-                                                      executor_t& executor) noexcept;
-    util::expected<util::traversal_stats_t> (*attend)(void* index, rows_view_t queries, attention_arguments_t attention,
-                                                      search_config_t config, predicate_t predicate,
                                                       executor_t& executor) noexcept;
 
     // Exploration

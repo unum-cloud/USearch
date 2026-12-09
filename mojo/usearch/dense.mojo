@@ -16,17 +16,16 @@ becomes the verb's `count`, and the column count crosses with the rows, so the e
 against the geometry the index froze.
 
 Every output whose length scales with the call - the matches of `search` and `maxsim`, the rows of
-`get` and `attend`, the pairs of `multiply`, the monolith of `save_buffer`, and every cursor and
+`get`, the pairs of `multiply`, the monolith of `save_buffer`, and every cursor and
 stream pull - lands in an `Arena` the verb requires, and is read in place. Every receiver takes the arena
 as the verb's last required argument, deferred ones too, and the result views it in turn, named by
 the arena's origin.
 
 A closure capturing anything cannot be handed to C at all, so a callback's state crosses beside it
 as an `Address`, and a Mojo handler is a comptime parameter of a capture-free `abi("C")`
-trampoline that types the state again. The value lookup of `attend` is such a function, a
-`ValueLookup`; the predicate of `search` and every `progress` slot are installed the same way by
-`PredicateArguments.each`, `PredicateArguments.batch` and `ProgressArguments.of`, or take a handler
-compiled in C.
+trampoline that types the state again. The predicate of `search` and every `progress` slot are
+installed by `PredicateArguments.each`, `PredicateArguments.batch` and `ProgressArguments.of`, or take
+a handler compiled in C.
 
 Telemetry is a passed output. Every config of a verb that reports traversal statistics takes an
 optional `stats` pointer, which the engine overwrites whole on every call it is passed to.
@@ -94,8 +93,8 @@ struct DenseMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """The built-in dense metrics - `usearch_dense_metric_t`, each with its own SIMD kernel chain.
 
     The last two read their rows as `ScalarKind.U1X8` bit sets and refuse any other quantization; the
-    first four refuse that one. The three linear-algebra verbs run on `INNER` alone, since a
-    product and a softmax both need logits rather than distances. `Library.dense_metric_name` spells
+    first four refuse that one. The two linear-algebra verbs run on `INNER` alone, since a
+    product needs logits rather than distances. `Library.dense_metric_name` spells
     each one as the engine does.
     """
 
@@ -113,43 +112,6 @@ struct DenseMetric(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """Count of differing bits, so its range is the dimensionality."""
     comptime JACCARD = Self(5)
     """Differing bits over union bits in [0, 1], ignoring the zeros both vectors share."""
-
-
-@fieldwise_init
-struct DenseSoftmaxState(ImplicitlyCopyable, TrivialRegisterPassable):
-    """The online-softmax carry of one query row - `usearch_dense_softmax_state_t`.
-
-    Flash Attention's running maximum and partition. The two are one concept: a maximum without
-    its partition is a number nothing can rescale, so they share an element rather than travelling
-    as two runs a caller could supply half of. Holding them folds one attention call into another
-    over the same queries.
-    """
-
-    var maximum_score: Float32
-    """The largest logit seen so far - the recurrence's `m`."""
-    var partition: Float32
-    """The sum of exponentials taken against that maximum - the recurrence's `l`."""
-
-    def __init__(out self):
-        """Zeroes both, which is what an unfolded first branch starts from."""
-        self.maximum_score = Float32(0)
-        self.partition = Float32(0)
-
-
-comptime ValueLookup = def(
-    Address, Pointer[Key, ImmUntrackedOrigin], c_size_t, ScalarKind, c_size_t, Pointer[Address, MutAnyOrigin]
-) thin abi("C") -> None
-"""`usearch_value_lookup_t`: resolves `count` keys to one value-row address each, `columns` values of
-`scalar` apiece - the index's own width and kind - alive until the call returns; a `NULL_ADDRESS` row
-refuses the call.
-
-Called with the `value_lookup_state` the verb was handed, once per scored batch and concurrently from
-the executor's threads. A lookup whose rows hold another kind or width answers `NULL_ADDRESS` for
-every key rather than handing the engine rows it would misread.
-
-A VRAM index calls it inside the device walk instead, so there it must be the address of a
-`__device__` function, as `cudaMemcpyFromSymbol` reads it, with its state and rows in memory that
-device reads. Nothing tells the two kinds apart, so a host function there is undefined, never refused."""
 
 
 @fieldwise_init
@@ -502,7 +464,7 @@ struct DenseIndexDescription(Defaultable, ImplicitlyCopyable):
 @fieldwise_init
 struct DenseVectors[dtype: DType, origin: MutOrigin](Movable, Sized):
     """Rows a call wrote into its arena - `usearch_rows_view_t` - read in place: the entries `get`
-    exports, or the rows `attend` attends.
+    exports.
 
     Rows are `stride` bytes apart and `columns` values wide, both as the engine reported them, so a
     padded row never reads as extra values.
@@ -1085,59 +1047,6 @@ struct DenseMultiplyConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Implici
         self.stats = stats
 
 
-struct DenseAttendConfig[carry_origin: MutOrigin = MutUntrackedOrigin, stats_origin: MutOrigin = MutUntrackedOrigin](
-    ImplicitlyCopyable
-):
-    """The knobs of `usearch_dense_attend_t`; zeroed or absent ones derive what the C interface derives.
-
-    Parameters:
-        carry_origin: The passed softmax states' origin, inferred where any are passed.
-        stats_origin: The passed telemetry slot's origin, inferred where one is passed.
-    """
-
-    var head_count: Int
-    """The query heads sharing the index's key-value head; it must divide the rows, and zero means one."""
-    var carry: Span[DenseSoftmaxState, Self.carry_origin]
-    """The softmax states, one per query row; empty skips them."""
-    var expansion_factor: Int
-    """The breadth of the candidates; zero derives. Wider candidates walk further, folding more of the tail."""
-    var score_scale: Float32
-    """The logit scale, conventionally the inverse square root of the head width; zero derives it."""
-    var progress: ProgressArguments
-    """Hears the queries resolved so far, and may cancel the call."""
-    var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
-    """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
-
-    def __init__(
-        out self,
-        *,
-        head_count: Int = 0,
-        carry: Span[DenseSoftmaxState, Self.carry_origin] = Span[DenseSoftmaxState, Self.carry_origin](),
-        expansion_factor: Int = 0,
-        score_scale: Float32 = 0,
-        progress: ProgressArguments = ProgressArguments(),
-        stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
-            Pointer[DenseTraversalStats, Self.stats_origin]
-        ](),
-    ):
-        """Names only the knobs that differ from the derived ones.
-
-        Args:
-            head_count: The query heads sharing the index's key-value head; zero means one.
-            carry: The softmax states, one per query row; empty skips them.
-            expansion_factor: The breadth of the candidates; zero derives.
-            score_scale: The logit scale; zero derives it from the index's frozen geometry.
-            progress: Hears the queries resolved so far, and may cancel the call.
-            stats: Receives this call's traversal telemetry; absent skips reporting.
-        """
-        self.head_count = head_count
-        self.carry = carry
-        self.expansion_factor = expansion_factor
-        self.score_scale = score_scale
-        self.progress = progress
-        self.stats = stats
-
-
 struct DenseSampleConfig[
     shown_origin: ImmOrigin = ImmUntrackedOrigin,
     coordinates_origin: ImmOrigin = ImmUntrackedOrigin,
@@ -1632,31 +1541,6 @@ struct DenseMultiplyArguments(ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct DenseAttendArguments(ImplicitlyCopyable):
-    """`usearch_dense_attend_t`."""
-
-    var index: Address
-    var executor: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var completion: Completion
-    var count: c_size_t
-    var queries: RowsViewArguments
-    var head_count: c_size_t
-    var value_lookup: ValueLookup
-    var value_lookup_state: Address
-    var carry: Optional[Pointer[DenseSoftmaxState, MutUntrackedOrigin]]
-    var outputs: Pointer[RowsViewArguments, MutUntrackedOrigin]
-    var arena: Address
-    var outputs_scalar: ScalarKind
-    var expansion_factor: c_size_t
-    var score_scale: Float32
-    var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
-    var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-
-
-@fieldwise_init
 struct DenseMaxsimArguments(ImplicitlyCopyable):
     """`usearch_dense_maxsim_t`."""
 
@@ -1712,7 +1596,6 @@ comptime DenseSaveBuffer = Verb[DenseSaveBufferArguments]
 comptime DenseMetadataRead = Verb[DenseMetadataReadArguments]
 comptime DenseMetadataReadBuffer = Verb[DenseMetadataReadArguments]
 comptime DenseMultiply = Verb[DenseMultiplyArguments]
-comptime DenseAttend = Verb[DenseAttendArguments]
 comptime DenseMaxsim = Verb[DenseMaxsimArguments]
 
 
@@ -1801,17 +1684,6 @@ struct DenseMultiplyOutputs(Defaultable, ImplicitlyCopyable):
         self.products = MatchesTapeViewArguments()
         self.written = c_size_t(0)
         self.required = c_size_t(0)
-
-
-@fieldwise_init
-struct DenseAttendOutputs(Defaultable, ImplicitlyCopyable):
-    """What `usearch_dense_attend` writes through its pointer."""
-
-    var outputs: RowsViewArguments
-
-    def __init__(out self):
-        """No rows attended."""
-        self.outputs = _no_rows()
 
 
 @fieldwise_init
@@ -2397,66 +2269,6 @@ struct _DenseMultiplyCall[origin: MutOrigin](Call):
 
     def conclude(deinit self, outputs: DenseMultiplyOutputs, viewing: ArenaRead) -> Self.Result:
         return {outputs.products, self.count, Int(outputs.written), Int(outputs.required), viewing}
-
-
-@fieldwise_init
-struct _DenseAttendCall[dtype: DType, kind: ScalarKind, origin: MutOrigin](Call):
-    """The crossing of `usearch_dense_attend`, which uses the arena its attended rows land in."""
-
-    comptime Arguments = DenseAttendArguments
-    comptime Outputs = DenseAttendOutputs
-    comptime Result = DenseVectors[Self.dtype, Self.origin]
-    comptime symbol: StaticString = "usearch_dense_attend"
-    var queries: RowsViewArguments
-    var count: Int
-    var head_count: Int
-    var value_lookup: ValueLookup
-    var value_lookup_state: Address
-    var carry: Optional[Pointer[DenseSoftmaxState, MutUntrackedOrigin]]
-    var carry_count: Int
-    var arena: Address
-    var expansion_factor: Int
-    var score_scale: Float32
-    var progress: ProgressArguments
-    var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
-
-    @staticmethod
-    def verb(library: Library) -> Verb[Self.Arguments]:
-        return library.symbols().dense_attend
-
-    def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
-        return {
-            head.index,
-            head.executor,
-            head.outcome,
-            head.completion,
-            c_size_t(self.count),
-            self.queries,
-            c_size_t(self.head_count),
-            self.value_lookup,
-            self.value_lookup_state,
-            self.carry,
-            Pointer(to=outputs[].outputs),
-            self.arena,
-            Self.kind,
-            c_size_t(self.expansion_factor),
-            self.score_scale,
-            Traversal.WALK,
-            PredicateArguments(),
-            self.progress,
-            self.stats,
-        }
-
-    def lengths_agree(self) -> Bool:
-        # The carry crosses as a bare pointer, so only this side can see it fall short of the rows.
-        return not self.carry or self.carry_count >= self.count
-
-    def arena_handle(self) -> Address:
-        return self.arena
-
-    def conclude(deinit self, outputs: DenseAttendOutputs, viewing: ArenaRead) -> Self.Result:
-        var written = outputs
-        return {written.outputs, self.count, viewing}
 
 
 @fieldwise_init
@@ -3536,71 +3348,6 @@ trait DenseVerbs:
         """
         return self._route(_multiply_call[origin_of(arena)](left, arena._address, config))
 
-    def attend[
-        queries_origin: ImmOrigin,
-        carry_origin: MutOrigin,
-        stats_origin: MutOrigin,
-        //,
-        dtype: DType,
-        kind: ScalarKind = ScalarKind.of[dtype](),
-    ](
-        self,
-        queries: RowsView[queries_origin],
-        value_lookup: ValueLookup,
-        value_lookup_state: Address,
-        mut arena: Arena,
-        config: DenseAttendConfig[carry_origin, stats_origin] = DenseAttendConfig(),
-    ) raises Error -> DenseVectors[dtype, origin_of(arena)]:
-        """Softmax attention of a run of query heads over every indexed key their graph walks score,
-        written in a passed arena. Calls `usearch_dense_attend`.
-
-        Every key a walk scores folds into each head's running maximum, partition, and weighted
-        value sum, as Flash Attention folds key tiles, with no top-k cut: the long tail the walk
-        scores is what brings the result toward exact dense attention. The outputs come back
-        already divided by the partition.
-
-        Row `t · head_count + h` of `queries`, the outputs, and `carry` is head `h` of token `t`. One
-        index holds one layer's one key-value head, so the `head_count` query heads of grouped-query
-        attention share its keys and one walk per token.
-
-        The index stores no values: `value_lookup` resolves the keys of every scored batch to their
-        value rows, so only keys a walk scores are ever resolved. `carry` is the softmax's `m` and
-        `l`, one `DenseSoftmaxState` per query row, passed by the caller: supplying it folds this branch
-        into another over the same queries, such as the recent window kept out of the index, by
-        partial-softmax rescaling.
-
-        Parameters:
-            queries_origin: The query rows' origin, inferred from the argument.
-            carry_origin: The softmax states' origin, inferred with it where any are supplied.
-            stats_origin: The passed telemetry slot's origin, inferred with it.
-            dtype: The element type the attended rows are read as.
-            kind: The scalar kind they land as, which `dtype` must store whole; the kind `dtype` stores
-                by default.
-
-        Args:
-            queries: The query rows, `head_count` per token.
-            value_lookup: Resolves every scored batch of keys to their value rows - a host function on
-                RAM, and a device one on VRAM.
-            value_lookup_state: The opaque state forwarded into every `value_lookup` call.
-            arena: The arena to rewind and refill, which the result views; a failed call leaves it valid.
-            config: The heads per token, the carry, the breadth of the candidates, the logit scale,
-                and the telemetry slot.
-
-        Returns:
-            One attended row per query row, as wide as the keys, read in place from the arena.
-
-        Raises:
-            `Error` with `SHAPE_MISMATCH` if `head_count` does not divide the rows, the carry holds
-            fewer states than there are rows, or a lookup yields a null row; with `CONFIG_MISMATCH` if
-            the graph was frozen under a distance kind.
-        """
-        comptime assert kind.stores[dtype](), "the element type must store the kind whole"
-        return self._route(
-            _attend_call[dtype, kind, origin_of(arena)](
-                queries, value_lookup, value_lookup_state, arena._address, config
-            )
-        )
-
     def maxsim[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
     ](
@@ -3805,37 +3552,6 @@ def _multiply_call[
     )
 
 
-def _attend_call[
-    dtype: DType,
-    kind: ScalarKind,
-    origin: MutOrigin,
-    queries_origin: ImmOrigin,
-    carry_origin: MutOrigin,
-    stats_origin: MutOrigin,
-](
-    queries: RowsView[queries_origin],
-    value_lookup: ValueLookup,
-    value_lookup_state: Address,
-    arena: Address,
-    config: DenseAttendConfig[carry_origin, stats_origin],
-) -> _DenseAttendCall[dtype, kind, origin]:
-    """Lowers an attention call's viewed inputs into its crossing."""
-    return _DenseAttendCall[dtype, kind, origin](
-        queries.arguments(),
-        Int(queries.rows),
-        config.head_count,
-        value_lookup,
-        value_lookup_state,
-        Optional(config.carry.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()) if len(config.carry) else None,
-        len(config.carry),
-        arena,
-        config.expansion_factor,
-        config.score_scale,
-        config.progress,
-        _slot(config.stats),
-    )
-
-
 struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
     """An index bound to the executor its verbs are submitted to, as `index.deferred(executor)` answers
     it: every verb answers a `Deferred` at once. Binding-only.
@@ -4020,40 +3736,6 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {
             self.index[].library,
             _multiply_call[origin_of(arena)](left, arena._address, config),
-            self.index[].address,
-            self.executor,
-        }
-
-    def attend[
-        queries_origin: ImmOrigin,
-        carry_origin: MutOrigin,
-        stats_origin: MutOrigin,
-        //,
-        dtype: DType,
-        kind: ScalarKind = ScalarKind.of[dtype](),
-    ](
-        self,
-        queries: RowsView[queries_origin],
-        value_lookup: ValueLookup,
-        value_lookup_state: Address,
-        mut arena: Arena,
-        config: DenseAttendConfig[carry_origin, stats_origin] = DenseAttendConfig(),
-    ) -> Deferred[
-        _DenseAttendCall[dtype, kind, origin_of(arena)],
-        ImmOrigin(
-            origin_of(
-                _anchor[Self.origin](), _anchor[queries_origin](), _anchor[carry_origin](), _anchor[stats_origin]()
-            )
-        ),
-    ]:
-        """Submits `DenseVerbs.attend`; the queries, carry, telemetry slot and arena must stay allocated and unchanged until
-        final, and the lookup state must outlive the call too. Calls `usearch_dense_attend`."""
-        comptime assert kind.stores[dtype](), "the element type must store the kind whole"
-        return {
-            self.index[].library,
-            _attend_call[dtype, kind, origin_of(arena)](
-                queries, value_lookup, value_lookup_state, arena._address, config
-            ),
             self.index[].address,
             self.executor,
         }

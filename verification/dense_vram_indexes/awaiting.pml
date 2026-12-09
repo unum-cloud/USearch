@@ -3,7 +3,8 @@
  *  @author Ash Vardanian
  *  @date October 30, 2026
  *  @brief Two searches over two shards, each merged on the first shard's stream and awaited by the
- *      host once: `vram_shard_fanout::await_every_shard` in `include/usearch/utilities/vram_shards.hpp`.
+ *      host once: @c submit_every_shard and @c await_submitted of @c vram_shard_fanout in
+ *      @c include/usearch/utilities/vram_shards.hpp, as @c submit_on_device_ drives them.
  *
  *  The host queues each shard's work in shard order, each context recording its event behind its
  *  submission; a later shard's stream first waits on the first shard's record, then writes its

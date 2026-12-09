@@ -79,7 +79,7 @@ One call holds an executor at a time, so a second call finding it held finishes 
 A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
 A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
 Calls depending on each other are ordered by waiting on the first before submitting the second.
-Rows built over a `Tensor` stay alive with the call, while the memory a `MatrixView` points into, or a softmax carry, must outlive it.
+Rows built over a `Tensor` stay alive with the call, while the memory a `MatrixView` points into must outlive it.
 The constructors that the C interface lets fan out take an `executor` in their config and run on the calling thread without one.
 
 ## Executors
@@ -256,7 +256,7 @@ print(stats.visitedMembers, stats.computedDistances, stats.restarts)
 ```
 
 `expansionFactor` is the breadth of the candidates the walk explores, and zero derives it from the geometry.
-The `insert`, `refine`, `search`, `maxsim`, `multiply` and `attend` configs take a `DenseTraversalStats`, and every call overwrites the stats it is handed rather than accumulating, so a sweep sums them itself.
+The `insert`, `refine`, `search`, `maxsim` and `multiply` configs take a `DenseTraversalStats`, and every call overwrites the stats it is handed rather than accumulating, so a sweep sums them itself.
 Insertions and searches overlap freely on one handle: searches read only entries published behind the visibility watermark, while insertions publish in order.
 
 ### Filtered Search
@@ -275,7 +275,7 @@ let even = try index.on(executor).search(queries, wanted: 10, arena: arena, conf
 
 Every long verb's config, and every lifecycle config that reports, takes a `progress` handler, called with the units finished so far and the units the call finishes if it runs to the end; returning `.cancel` stops it with `cancelled` wherever the verb can stop, which an `insert` cannot.
 A handler never runs on two threads at once, so it may hold a counter or a deadline without a lock, but it may run on whichever thread advanced the work, hence `@Sendable`.
-A predicate, handler or value lookup never throws, as its type says, so nothing unwinds into C; a handler stops a call by returning `.cancel`.
+A predicate or handler never throws, as its type says, so nothing unwinds into C; a handler stops a call by returning `.cancel`.
 
 ```swift
 let deadline = ContinuousClock.now + .seconds(30)
@@ -391,8 +391,8 @@ for draw in 0 ..< draws.count {
 
 ### Sparse Multiplication
 
-Three verbs, `multiply`, `maxsim` and `attend`, treat the index as a sparse operand rather than as a kNN store, each folding its arithmetic into the graph walk instead of materializing a match list.
-All three read logits rather than distances, so they run on an inner-product index alone.
+Two verbs, `multiply` and `maxsim`, treat the index as a sparse operand rather than as a kNN store, each folding its arithmetic into the graph walk instead of materializing a match list.
+Both read logits rather than distances, so they run on an inner-product index alone.
 
 `multiply` is a sparse matrix product, reporting every pair the traversal scored rather than only the nearest.
 How many pairs a walk scores is known only once it ends, so the call returns them as `DenseProducts` read in place from an arena: one run of pairs per left row, in traversal order, and `required` counting every pair scored before a non-zero `wanted` cut any.
@@ -411,25 +411,6 @@ The call returns the same `DenseProducts` as `multiply`, one ragged run per whol
 ```swift
 let documents = try index.on(executor).maxsim(tokens, rowsPerQuery: tokensPerQuery, wanted: 10, arena: arena)
 for document in documents[0] { print(document.key, document.distance) }
-```
-
-### Attention
-
-`attend` is softmax attention over every key the graph walk scores, folded as Flash Attention folds key tiles, with outputs already divided by the partition.
-Row `t · headCount + h` of the queries, outputs and carry is head `h` of token `t`, so the query heads of grouped-query attention share the index's one key-value head and one walk per token.
-The index stores no values: a `ValueLookup` names, for every scored key, its row of a values `RowsView` as wide as the keys and stored in the index's own quantization.
-A key without a row, or values of another width or scalar kind than the library reads, refuses the call with `shapeMismatch`, since a missing row is a wrong softmax rather than a smaller one.
-A VRAM index walks on the device and resolves values through a device function, which a Swift closure cannot be, so `attend` on it reports `unsupported`.
-The lookup runs on the executor's threads together, so it must be `@Sendable` and safe for concurrent use.
-The outputs land in the arena as rows of the scalar kind `as:` names, and a `carry` of one `DenseSoftmaxState` per query row folds this branch into another over the same queries.
-
-```swift
-let lookup = ValueLookup(values: RowsView(valueCache)) { key in rowOf[key] }
-let context = try carry.withUnsafeMutableBufferPointer { carry in
-    try index.on(executor).attend(
-        queries, lookup: lookup, as: Float.self, arena: arena,
-        config: DenseAttendConfig(headCount: 8, carry: carry))
-}
 ```
 
 ### Introspection
@@ -522,7 +503,7 @@ The terrain is a grid of `f32` heights in a `RowsView`, which the index reads in
 - `cursor` and `searchStream` pull blocking, so a `DenseIndexDeferredOn` lacks them; `contains` is a test over `count`, so the deferred receiver offers `count` alone.
 - The constructors address no index yet, so no receiver offers them.
 - A geospatial terrain filled on demand by a callback: the library calls it from the executor's threads for every sight line, so the binding passes only a grid of heights or a dataset path.
-- `searchStream`, `maxsim`, `multiply` and `attend` exist for dense indexes alone, as in the C library.
+- `searchStream`, `maxsim` and `multiply` exist for dense indexes alone, as in the C library.
 - The Arrow converters of `c/usearch/arrow.h`, which view an Arrow column as an input and export an arena's output as one.
 
 ## Design

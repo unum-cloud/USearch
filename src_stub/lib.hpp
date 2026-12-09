@@ -386,7 +386,7 @@ using call_arguments_t = std::variant< //
     usearch_geospatial_metadata_read_buffer_t,                                                       //
 
     /* Products */
-    usearch_dense_multiply_t, usearch_dense_attend_t, usearch_dense_maxsim_t>;
+    usearch_dense_multiply_t, usearch_dense_maxsim_t>;
 
 /** A stand-in's executor: no threads, so every call it is given runs on the thread of a caller -
  *  the one that submits it blocking, drains the executor, waits on the call, or frees a handle it uses. */

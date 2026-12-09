@@ -228,7 +228,6 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
     using vram_shard_t = typename vram_indexes_t::shard_t;
     using fanout_t = typename vram_indexes_t::fanout_t;
     using walk_context_t = typename vram_indexes_t::traversal_context_t;
-    using search_config_t = typename vram_index_t::search_config_t;
     using ram_index_t = typename ram_indexes_t::index_t;
     using ram_shard_t = typename ram_indexes_t::shard_t;
     using ram_load_plan_t = typename ram_index_t::load_plan_t;
@@ -330,8 +329,8 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
                 source->connectivity() != target.connectivity())
                 return {{}, status_code_t::config_mismatch_k};
             if (status_t const kept = source->status(); failed(kept)) return {{}, kept};
-            if (status_t const paired = fanout_t::pairs_with(source->shards_, device_executor); failed(paired))
-                return {{}, paired};
+            if (source->shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(source->shards_, device_executor)) return {{}, status_code_t::config_mismatch_k};
             if (!shaped->capacity()) shaped = source;
         }
         // Zero, or anything past the target's own bound, means that bound.
@@ -449,7 +448,7 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
             }
             std::size_t const rows = bin_rows_(bin);
             std::size_t const table_bytes = bin.count * (sizeof(vram_bin_shard_t) + sizeof(vram_fold_shard_t));
-            search_config_t search;
+            vram_search_config_t search;
             search.expansion_factor = refining_.config_.expansion_factor;
             search.count = cross_count_(bin.count, connectivity);
             std::size_t first = 0;
@@ -463,19 +462,19 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
                 // The member's searches by the bin's other rows, then the fold's slices, if shared
                 // memory cannot hold them.
                 // A search or a fold slice past 32 bits is refused before any arena is reserved.
-                std::size_t const search_bytes =
-                    index.traversal_memory_usage(min_of(vram_indexes_t::window_rows_k, rows), search);
+                std::size_t const search_bytes = index.traversal_memory_usage(
+                    min_of(vram_indexes_t::window_rows_k, rows), search);
                 u32_t const fold_slice_bytes =
                     gpu_arena_shape(0, 0, index.build_scratch_bytes_per_warp(index.core().reselection_nodes_()))
                         .template slice_bytes<node_id_t>();
                 if (!search_bytes || fold_slice_bytes == (std::numeric_limits<u32_t>::max)())
                     return status_code_t::overflow_k;
-                std::size_t const walk_bytes =
-                    search_bytes +
-                    std::size_t {index.device_specs().multiprocessor_count} *
-                        vram_index_t::kernels_t::resident_blocks_(vram_dense_kernel_t::fold_k, 0) *
-                        vram_warps_per_block_k * fold_slice_bytes +
-                    default_alignment_k;
+                std::size_t const walk_bytes = search_bytes +
+                                               std::size_t {index.device_specs().multiprocessor_count} *
+                                                   vram_index_t::kernels_t::resident_blocks_(
+                                                       vram_dense_kernel_t::fold_k, 0) *
+                                                   vram_warps_per_block_k * fold_slice_bytes +
+                                               default_alignment_k;
                 typename device_executor_t::stream_t& stream = stream_at_(device_executor, members_[member]);
                 arenas_.push_back_reserved(
                     typename device_executor_t::scratch_t::arena_t {stream.memory.arena.upstream()});
@@ -525,7 +524,7 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
 
     /** Queues the cross step of member @p place of @p bin: its tables, its empty heads, and its
      *  searches of every other member on its device, writing the matches into its picks. */
-    status_t queue_cross_(bin_t const& bin, std::size_t place, search_config_t const& search) noexcept {
+    status_t queue_cross_(bin_t const& bin, std::size_t place, vram_search_config_t const& search) noexcept {
         vram_index_t& index = *shard_at_(members_[bin.first + place]).index;
         std::size_t const connectivity = index.connectivity();
         walk_context_t& walk = walks_[bin.state + place];
@@ -555,8 +554,11 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
                 nk::matrix_span<node_id_t> const found {
                     reinterpret_cast<char*>(own.picks + first * connectivity + block * search.count),
                     rows_shape_of<node_id_t>(window, connectivity * sizeof(node_id_t), search.count)};
-                if (status_t const searched_status =
-                        searched.search(queries, found, {}, search, searching, completion_t::deferred_k).status;
+                if (status_t const searched_status = searched
+                                                         .search(queries, found, {}, {},
+                                                                 {.expansion_factor = search.expansion_factor},
+                                                                 searching, completion_t::deferred_k)
+                                                         .status;
                     failed(searched_status))
                     return searched_status;
             }
@@ -570,7 +572,7 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
     status_t queue_step_() noexcept {
         for (bin_t const& bin : bins_) {
             if (bin.count == 1) continue;
-            search_config_t search;
+            vram_search_config_t search;
             search.expansion_factor = refining_.config_.expansion_factor;
             search.count = cross_count_(bin.count, shard_at_(members_[bin.first]).index->connectivity());
             for (std::size_t place = 0; place != bin.count; ++place) {

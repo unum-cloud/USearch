@@ -11,7 +11,7 @@
  *  verb uses an executor and attaches the parts' media to its queues for the call alone, so any
  *  executor reaching the same devices serves any view. Walks rank rows by shard and node, and only
  *  the rows a verb writes resolve into keys, one key read each, once the row's walks finished; a
- *  filtered search and attention read every scored row's key beside its value as well. Key lookups
+ *  filtered search or product reads every scored row's key beside its value as well. Key lookups
  *  probe that table and confirm each candidate with one key read, and refuse without one; the
  *  cursor scans the key and value columns, and the health audit the neighbors columns. A shard is
  *  the position a verb scatters over, and a part the SafeGraphs file behind it.
@@ -23,7 +23,7 @@
 
 #include <array>       // `std::array`
 #include <bit>         // `std::bit_ceil`
-#include <chrono>      // `std::chrono::steady_clock`, for a scan's latencies
+#include <chrono>      // `std::chrono::steady_clock`, for a scan's latency
 #include <limits>      // `std::numeric_limits`
 #include <memory>      // `std::uninitialized_value_construct_n`, `std::unique_ptr` - the writer a load owns
 #include <mutex>       // `std::unique_lock`
@@ -49,6 +49,21 @@
 #include "usearch/dense/nvme_index.hpp"
 
 namespace unum::usearch::dense {
+
+template <typename indexes_type_>
+struct nvme_reshard_plan;
+
+template <typename indexes_type_>
+struct nvme_refine_plan;
+
+template <typename indexes_type_>
+expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refine_config_t config,
+                                                      typename indexes_type_::executor_t& executor) noexcept;
+
+template <typename indexes_type_, typename progress_type_ = dummy_progress_t>
+expected<refine_report_t> refine(indexes_type_& index, refine_config_t config,
+                                 typename indexes_type_::executor_t& executor,
+                                 progress_type_&& on_visited = {}) noexcept;
 
 /**
  *  @brief The sharded index over SafeGraphs parts on block storage, read-only: the read verbs of
@@ -84,8 +99,8 @@ struct nvme_indexes {
     using key_t = key_type_;
 
     /** The one-part index, whose walks every verb drives over all parts at once. */
-    using index_t =
-        nvme_index<quads_kit_type_, visits_kit_type_, queue_type_, threads_type_, atomic_ref_template_, wait_type_>;
+    using index_t = nvme_index<quads_kit_type_, elementwise_kit_type_, rmscast_kit_type_, visits_kit_type_, queue_type_,
+                               threads_type_, atomic_ref_template_, wait_type_>;
 
     /** The CPU class's reference over the words one call's threads share, and its waiter. */
     template <typename word_type_>
@@ -93,8 +108,13 @@ struct nvme_indexes {
     using wait_t = wait_type_;
 
     /** The threads, their queues and their scratch every verb runs on; it names no view, so one
-     *  executor serves every view reaching the same devices. */
+     *  executor serves every view reaching the same devices. A one-query verb runs on it too. */
     using executor_t = typename index_t::executor_t;
+    using row_executor_t = executor_t;
+
+    /** Nothing: every walk's state lives in the executor's arenas, where RAM takes the caller's
+     *  contexts. */
+    using traversals_t = no_traversals_t;
     using queue_t = typename index_t::queue_t;
     using medium_t = typename index_t::medium_t;
     using distance_t = typename index_t::distance_t;
@@ -107,12 +127,6 @@ struct nvme_indexes {
     using search_config_t = typename index_t::search_config_t;
     using search_result_t = typename index_t::search_result_t;
 
-    /** A MaxSim's knobs: its walks', and the keys each query keeps, zero keeping every key it
-     *  scored. */
-    struct maxsim_config_t {
-        search_config_t search {};
-        std::size_t wanted = 0;
-    };
     using reachability_t = dense::reachability_t;
 
     /** What a walk hands an aggregating predicate beside each key it gathers. */
@@ -216,6 +230,23 @@ struct nvme_indexes {
     /** What a refine of a loaded index may spend, as every refine takes it. */
     using refine_config_t = dense::refine_config_t;
     using paths_t = growing_buffer<char, forkunion_allocator_t>;
+
+    /** The plans rewriting a loaded index's parts, which @c nvme_reshard.hpp defines. */
+    using refine_plan_t = nvme_refine_plan<nvme_indexes>;
+    using reshard_plan_t = nvme_reshard_plan<nvme_indexes>;
+
+    /** Opens a refine of this loaded index, as @ref unum::usearch::dense::plan_refine opens it. */
+    expected<refine_plan_t> plan_refine(refine_config_t config, executor_t& executor) noexcept {
+        return dense::plan_refine(*this, config, executor);
+    }
+
+    /** Refines every part of this loaded index, as @ref unum::usearch::dense::refine does;
+     *  @p on_visited hears the phase's tasks run and in all at every barrier. */
+    template <typename progress_type_ = dummy_progress_t>
+    expected<refine_report_t> refine(refine_config_t config, executor_t& executor,
+                                     progress_type_&& on_visited = {}) noexcept {
+        return dense::refine(*this, config, executor, on_visited);
+    }
 
     /**
      *  @brief Opens a manifest as @ref view does, then owns it: an advisory lock on the manifest,
@@ -579,9 +610,36 @@ struct nvme_indexes {
 #pragma region Search
 
     /**
-     *  @brief Scatters a whole matrix of queries over every shard, the walks of many queries in
-     *      flight on every thread of @p executor, and gathers each query's rankings into one by
-     *      key.
+     *  @brief Finds the nearest keys of one @p query across every shard, as the batch @ref search
+     *      over a batch of one; the latency form, holding @p executor for the call.
+     *
+     *  @param[in] query The query, in the stored scalar.
+     *  @param[out] keys The merged matches' keys, nearest first, as many as fit.
+     *  @param[out] distances Their distances, parallel to @p keys.
+     *  @param[in] config The per-shard walk configuration.
+     *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
+     *  @return The matches written in @c count.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The outputs differ in length.
+     *  - @c unsupported_layout_k @p query is not contiguous.
+     *  - Those of the batch @ref search.
+     */
+    expected<search_result_t> search(vector_view_t query, std::span<key_t> keys, std::span<distance_t> distances,
+                                     search_config_t config, row_executor_t& executor) noexcept {
+        if (distances.size() != keys.size()) return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        std::size_t count = 0;
+        ranked_matches_span<key_t, distance_t> const matches {{keys.data(), 1u, keys.size()},
+                                                              {distances.data(), 1u, distances.size()},
+                                                              {&count, 1u}};
+        return search(vectors_view_t {query.data(), 1u, query.size()}, matches, config, executor, {});
+    }
+
+    /**
+     *  @brief Finds the nearest keys of every query across every shard, gathering each query's
+     *      rankings into one by key; the batch form, fanning the rows over @p executor, the walks
+     *      of many queries in flight on every thread.
      *
      *  @param[in] queries The batch, one query per row, in any scalar NumKong casts into the stored
      *      one; every row slot imports its own.
@@ -589,87 +647,87 @@ struct nvme_indexes {
      *      keys, their distances as @p score_type_, and per-query merged hit counts.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
-     *  @param[out] latencies Steady-clock nanoseconds per query row, from its first primed walk to
-     *      its final write; empty collects none.
+     *  @param[in] traversals Empty: every walk's state lives in @p executor 's arenas.
      *  @param[in] hints Optional keys per query whose rows every shard's walk takes as landmarks
      *      ahead of its draws, in hint order; a scan ignores them.
      *
      *  A query takes as many hint keys as a walk draws landmarks, the connectivity rounded up to
      *  whole quads. Each walk probes the key table @ref hold_keys built and confirms its
-     *  candidates with one key read each, and a key no shard holds counts as a missing hint.
+     *  candidates with one key read each, and a key no shard holds counts as a missing hint. The
+     *  result keeps the slowest query's latency and their sum.
      *
      *  A failed read stops the call: the queues drain, every buffer returns, and the call answers
      *  @c io_k.
      *
      *  @par Statuses:
-     *  - @c unsupported_k A walk handed @p hints while no key table is held.
      *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
-     *  - @c config_mismatch_k @p matches, @p latencies or non-empty @p hints disagree with the
-     *    batch or each other, the queries are not as wide as the rows, or a medium the queues
-     *    cannot read.
+     *  - @c config_mismatch_k @p matches or non-empty @p hints disagree with the batch or each
+     *    other, the queries are not as wide as the rows, or a medium the queues cannot read.
      *  - @c unsupported_layout_k @p matches are not packed along their rows.
+     *  - @c unsupported_k A walk handed @p hints while no key table is held.
      *  - @c shape_mismatch_k A query counts more @p hints than they are wide.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
      */
     template <typename score_type_>
     expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
-                                     search_config_t config, executor_t& executor, std::span<u64_t> latencies = {},
+                                     search_config_t config, executor_t& executor, traversals_t traversals,
                                      ranked_hints_view<key_t> hints = {}) noexcept {
-        return search_if(queries, matches, config, dummy_predicate_t {}, executor, latencies, hints);
+        return search_if(queries, matches, config, dummy_predicate_t {}, executor, traversals, hints);
     }
 
     /**
-     *  @brief The batched @ref search under a lightning indexer, sharing its whole contract: every
-     *      distance is 1 − its key's indexer score against the heads of its query row.
+     *  @brief Finds the nearest keys of every query by a lightning indexer, each distance 1 − the
+     *      key's indexer score against the heads of its query row; the batch form, fanning the
+     *      rows over @p executor.
      *
-     *  @param[in] queries The batch, as the batched @ref search takes it.
-     *  @param[in] heads The indexer heads of every query row.
-     *  @param[out] matches Rankings by key, with their distances and counts, as the batched @ref
+     *  @param[in] queries The batch, as the batch @ref search takes it.
+     *  @param[in] indexer The indexer heads and their weights of every query row.
+     *  @param[out] matches Rankings by key, with their distances and counts, as the batch @ref
      *      search writes them.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
-     *  @param[in,out] executor The threads, as the batched @ref search takes them.
-     *  @param[out] latencies Steady-clock nanoseconds per query row, as the batched @ref search
-     *      collects them.
+     *  @param[in,out] executor The threads, as the batch @ref search takes them.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k Nothing is viewed.
      *  - @c config_mismatch_k The parts do not rank by dot.
+     *  - Any the batch @ref search answers.
      */
-    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,
-                                     executor_t& executor, std::span<u64_t> latencies = {}) noexcept
+                                     executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept
         requires a_floating_scalar<scalar_t>
     {
         if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
         if (kernel_ != nk_kernel_dot_k) return {{}, {status_code_t::config_mismatch_k, "Dot kernel required"}};
         dummy_predicate_t predicate;
-        return search_rows_(queries, heads, executor, config, matches.keys, matches.scores, matches.counts, predicate,
-                            latencies, {});
+        return search_rows_(queries, indexer, executor, config, matches.keys, matches.scores, matches.counts, predicate,
+                            {});
     }
 
     /**
-     *  @brief The filtered sibling of the batched @ref search, sharing its whole contract; a
-     *      @c traversal_t::scan_k scan ranks every row exactly instead, as @c scan_rows_ reads
-     *      them.
+     *  @brief Finds the nearest keys of every query that @p predicate admits, as the batch
+     *      @ref search finds them, a @c traversal_t::scan_k scan ranking every row exactly instead;
+     *      the batch form, fanning the rows over @p executor.
      *
-     *  @param[in] queries The batch, as the batched @ref search takes it.
-     *  @param[out] matches Rankings by key, with their distances and counts, as the batched @ref
+     *  @param[in] queries The batch, as the batch @ref search takes it.
+     *  @param[out] matches Rankings by key, with their distances and counts, as the batch @ref
      *      search writes them.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in] predicate The per-key admission filter; every scored row's key is read beside its
      *      value, so the predicate sees keys, never node IDs. A scan asks it only about rows closer
      *      than the worst match some query already holds.
-     *  @param[in,out] executor The threads, as the batched @ref search takes them.
-     *  @param[out] latencies Steady-clock nanoseconds per query row, as the batched @ref search
-     *      collects them.
-     *  @param[in] hints Optional keys per query seeding every walk, as in the batched @ref search.
+     *  @param[in,out] executor The threads, as the batch @ref search takes them.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
+     *  @param[in] hints Optional keys per query seeding every walk, as in the batch @ref search.
      *
      *  @par Statuses:
      *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
-     *  - @c config_mismatch_k @p matches, @p latencies or non-empty @p hints disagree with the
-     *    batch or each other, the queries are not as wide as the rows, or a medium the queues
-     *    cannot read.
+     *  - @c config_mismatch_k @p matches or non-empty @p hints disagree with the batch or each
+     *    other, the queries are not as wide as the rows, or a medium the queues cannot read.
      *  - @c unsupported_layout_k @p matches are not packed along their rows.
+     *  - @c unsupported_k A walk handed @p hints while no key table is held.
      *  - @c shape_mismatch_k A query counts more @p hints than they are wide.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
@@ -677,17 +735,18 @@ struct nvme_indexes {
     template <typename score_type_, typename predicate_type_>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<u64_t> latencies = {}, ranked_hints_view<key_t> hints = {}) noexcept {
+                                        [[maybe_unused]] traversals_t traversals,
+                                        ranked_hints_view<key_t> hints = {}) noexcept {
         static_assert((!an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, walk_payload_t> &&
                        !an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, scan_payload_t>) ||
                           a_per_thread_predicate_family<std::remove_cvref_t<predicate_type_>>,
                       "A queue driving its own threads takes an aggregating predicate per thread");
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
         if (config.traversal == traversal_t::scan_k)
-            return scan_rows_(queries, executor, matches.keys, matches.scores, matches.counts, predicate, latencies,
+            return scan_rows_(queries, executor, matches.keys, matches.scores, matches.counts, predicate,
                               config.cache_bytes);
         return search_rows_(queries, dummy_heads_t {}, executor, config, matches.keys, matches.scores, matches.counts,
-                            predicate, latencies, hints);
+                            predicate, hints);
     }
 
     /**
@@ -695,10 +754,9 @@ struct nvme_indexes {
      *      walk's @c walk_payload_t, so it serves walks alone.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k @p config asks for a scan, @p matches or
-     *    @p latencies disagree with the batch or each other, the queries are not as wide as the
-     *    rows, or a medium the queues cannot read.
      *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
+     *  - @c config_mismatch_k @p config asks for a scan, @p matches disagree with the batch or each
+     *    other, the queries are not as wide as the rows, or a medium the queues cannot read.
      *  - @c unsupported_layout_k @p matches are not packed along their rows.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
@@ -708,21 +766,22 @@ struct nvme_indexes {
                                           walk_payload_t>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<u64_t> latencies = {}, ranked_hints_view<key_t> hints = {}) noexcept {
+                                        [[maybe_unused]] traversals_t traversals,
+                                        ranked_hints_view<key_t> hints = {}) noexcept {
+        if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
         if (config.traversal == traversal_t::scan_k) return {{}, status_code_t::config_mismatch_k};
         return search_rows_(queries, dummy_heads_t {}, executor, config, matches.keys, matches.scores, matches.counts,
-                            predicate, latencies, hints);
+                            predicate, hints);
     }
 
     /**
      *  @brief The filtered sibling for one aggregating predicate per thread, each gathering a
-     *      scan's @c scan_payload_t, so it serves scans alone.
+     *      scan's @c scan_payload_t, so it serves scans alone; a scan takes no hints.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k @p config asks for a walk, @p matches or
-     *    @p latencies disagree with the batch or each other, the queries are not as wide as the
-     *    rows, or a medium the queues cannot read.
      *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
+     *  - @c config_mismatch_k @p config asks for a walk, @p matches disagree with the batch or each
+     *    other, the queries are not as wide as the rows, or a medium the queues cannot read.
      *  - @c unsupported_layout_k @p matches are not packed along their rows.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
@@ -732,16 +791,18 @@ struct nvme_indexes {
                                           scan_payload_t>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<u64_t> latencies = {}, ranked_hints_view<key_t> = {}) noexcept {
+                                        [[maybe_unused]] traversals_t traversals,
+                                        [[maybe_unused]] ranked_hints_view<key_t> hints = {}) noexcept {
         if (config.traversal != traversal_t::scan_k) return {{}, status_code_t::config_mismatch_k};
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
-        return scan_rows_(queries, executor, matches.keys, matches.scores, matches.counts, predicate, latencies,
+        return scan_rows_(queries, executor, matches.keys, matches.scores, matches.counts, predicate,
                           config.cache_bytes);
     }
 
     /**
-     *  @brief Graph products of a whole matrix of left-hand rows against every shard: each row
-     *      keeps the pairs its walks scored, keys resolved and dots cast into the products' scalar.
+     *  @brief Keeps the graph products of every left-hand row against every shard: each row keeps
+     *      the pairs its walks scored, keys resolved and dots cast into the products' scalar; the
+     *      batch form, fanning the rows over @p executor.
      *
      *  @param[in] left The left-hand rows, one walk per row and shard, in any scalar NumKong casts
      *      into the stored one; every row slot imports its own.
@@ -753,23 +814,22 @@ struct nvme_indexes {
      *      truncated.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
-     *  @param[out] latencies Steady-clock nanoseconds per left-hand row, as @ref search collects
-     *      them.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The parts do not rank by dot, or @p scored or the tape disagree
-     *    with the batch.
+     *  - Any @ref multiply_if answers.
      */
     template <typename product_type_>
     expected<search_result_t> multiply(rows_view_t left, products_tape<key_t, product_type_> products,
                                        std::span<std::size_t> scored, search_config_t config, executor_t& executor,
-                                       std::span<u64_t> latencies = {}) noexcept {
-        return multiply_if(left, products, scored, config, dummy_predicate_t {}, executor, latencies);
+                                       traversals_t traversals) noexcept {
+        return multiply_if(left, products, scored, config, dummy_predicate_t {}, executor, traversals);
     }
 
     /**
-     *  @brief The filtered sibling of @ref multiply, sharing its whole contract: only pairs whose
-     *      key @p predicate admits are written and counted, while the walks route through the rest.
+     *  @brief Keeps the graph products of every left-hand row, as @ref multiply keeps them, of the
+     *      keys @p predicate admits alone, while the walks route through the rest; the batch form,
+     *      fanning the rows over @p executor.
      *
      *  @param[in] left The left-hand rows, as @ref multiply takes them.
      *  @param[out] products The tape of kept pairs, as @ref multiply writes it.
@@ -778,29 +838,33 @@ struct nvme_indexes {
      *  @param[in] predicate The per-key admission filter, asked about a scored quad of keys at a
      *      time; every scored row's key is read beside its value, and written pairs keep it.
      *  @param[in,out] executor The threads, as @ref multiply takes them.
-     *  @param[out] latencies Steady-clock nanoseconds per left-hand row, as @ref multiply collects
-     *      them.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
+     *  - @c config_mismatch_k The parts do not rank by dot, @p scored or the tape disagree with
+     *    the batch, the rows are not as wide as the stored ones, or a medium the queues cannot
+     *    read.
      *  - @c unsupported_k A @c traversal_t::scan_k scan, since no exact product scan exists.
+     *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
+     *  - @c overflow_k A staging region's byte count overflows.
      */
     template <typename product_type_, typename predicate_type_>
     expected<search_result_t> multiply_if(rows_view_t left, products_tape<key_t, product_type_> products,
                                           std::span<std::size_t> scored, search_config_t config,
                                           predicate_type_&& predicate, executor_t& executor,
-                                          std::span<u64_t> latencies = {}) noexcept {
+                                          [[maybe_unused]] traversals_t traversals) noexcept {
         std::size_t const rows_count = left.rows;
         if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
         if (kernel_ != nk_kernel_dot_k) return {{}, {status_code_t::config_mismatch_k, "Dot kernel required"}};
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (status_t const refusal = products.refusal(rows_count, scored); failed(refusal)) return {{}, refusal};
         if (rows_count && left.columns != dimensions())
             return {{}, {status_code_t::config_mismatch_k, "Query width differs from the index"}};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         using query_t = multiply_query<product_type_, std::remove_reference_t<predicate_type_>>;
         typename query_t::inputs_t const inputs {left, &predicate, products, scored};
-        auto const [multiplied, status] = walk_queries_<query_t>(rows_count, config, inputs,
-                                                                 staged_rows_bytes(vector_dtype_k, 1, left.columns),
-                                                                 scored, latencies, executor);
+        auto const [multiplied, status] = walk_queries_<query_t>(
+            rows_count, config, inputs, staged_rows_bytes(vector_dtype_k, 1, left.columns), scored, executor);
         if (succeeded(status)) products.publish_runs(scored);
         return {multiplied, status};
     }
@@ -809,114 +873,114 @@ struct nvme_indexes {
     using total_t = typename scalar_t::reduce_moments_sum_t;
 
     /**
-     *  @brief Late-interaction scores of query groups against every shard: each query row takes its
-     *      best dot within a key, and those maxima sum to that key's score, exact for every key the
-     *      call nominates.
+     *  @brief Finds the late-interaction scores of query groups against every shard: each row
+     *      takes its best dot within a key, and those maxima sum to that key's score, exact for
+     *      every key the call nominates; the batch form, fanning the rows over @p executor.
      *
      *  @param[in] queries The token rows of every query, laid end to end.
      *  @param[in] query_offsets Where every query's rows start in @p queries, then where the last
      *      ends: one more than the queries.
-     *  @param[out] scored Keys each query scored, before @c wanted cut any, one per query.
      *  @param[out] matches The tape each query's kept keys land on in rank order, largest total
      *      first, from its offset, their totals as @p score_type_; the tape's stride bounds the
      *      ranking of every query.
+     *  @param[out] scored Keys each query scored, before @c wanted cut any, one per query.
      *  @param[in] config The walk configuration, whose @c search nominates as many keys per row as
      *      its expansion factor, a @c traversal_t::scan_k scan nominating every key, and whose @c
      *      wanted keys each query keeps, the best ones, zero keeping every key it scored.
      *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
-     *  @param[out] latencies Steady-clock nanoseconds per query row of a walk, as @ref search
-     *      collects them; normalization follows the last row.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
      *  @param[in] hints Optional keys per query whose rows every row's walk takes as landmarks
      *      ahead of its draws, as @ref search takes them, a key no shard holds counted once per
      *      query; a scan ignores them.
      *
      *  The thread ranking a query stages its run at the query's stride, and the offsets publish
-     *  once every query is done.
+     *  once every query is done. A walk's result keeps the latency of the slowest query row and
+     *  the sum of them all.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The parts do not rank by dot.
+     *  - Any @ref maxsim_if answers.
      */
     template <typename score_type_>
     expected<search_result_t> maxsim(rows_view_t queries, std::span<std::size_t const> query_offsets,
-                                     std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                     maxsim_config_t config, executor_t& executor, std::span<u64_t> latencies = {},
+                                     products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                     maxsim_config_t config, executor_t& executor, traversals_t traversals,
                                      ranked_hints_view<key_t> hints = {}) noexcept {
-        return maxsim_if(queries, query_offsets, scored, matches, config, dummy_predicate_t {}, executor, latencies,
+        return maxsim_if(queries, query_offsets, matches, scored, config, dummy_predicate_t {}, executor, traversals,
                          hints);
     }
 
     /**
-     *  @brief The filtered sibling of @ref maxsim, sharing its whole contract: a key @p predicate
-     *      rejects is never nominated, so it adds to no score.
+     *  @brief Finds the late-interaction scores of every query, as @ref maxsim ranks them, where a
+     *      key @p predicate rejects is never nominated, so it adds to no score; the batch form,
+     *      fanning the rows over @p executor.
      *
      *  @param[in] queries The token rows of every query, laid end to end.
      *  @param[in] query_offsets Where every query's rows start in @p queries, then where the last
      *      one ends.
-     *  @param[out] scored Keys each query scored, before @c wanted cut any, one per query.
      *  @param[out] matches The tape of kept keys, as @ref maxsim writes it.
-     *  @param[in] maxsim_config The per-shard walk configuration, applied uniformly, and the keys
-     *      each query keeps, as @ref maxsim takes them.
+     *  @param[out] scored Keys each query scored, before @c wanted cut any, one per query.
+     *  @param[in] config The per-shard walk configuration, applied uniformly, and the keys each
+     *      query keeps, as @ref maxsim takes them.
      *  @param[in] predicate The per-key admission filter: a walk asks it as the filtered
      *      @ref search_if asks it, a scan once per distinct key.
      *  @param[in,out] executor The threads, as @ref maxsim takes them.
-     *  @param[out] latencies Steady-clock nanoseconds per query, as @ref maxsim collects them.
+     *  @param[in] traversals Empty, as the batch @ref search takes them.
      *  @param[in] hints Optional keys per query seeding every row's walk, as in @ref maxsim.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k @p query_offsets is empty, or non-empty @p hints differ in length
-     *    from the queries.
-     *  - @c shape_mismatch_k A query counts more @p hints than they are wide.
+     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
+     *  - @c config_mismatch_k @p query_offsets is empty or runs past @p queries, non-empty
+     *    @p hints differ in length from the queries, the parts do not rank by dot, the queries are
+     *    not as wide as the rows, @p scored or the tape disagree with the batch, a query keeps
+     *    more than the tape's stride, or a medium the queues cannot read.
      *  - @c unsupported_k A walk handed @p hints while no key table is held, or a second pass's key
      *    lookup that neither a table nor @ref view 's scans serve.
-     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
-     *  - @c config_mismatch_k The parts do not rank by dot.
-     *  - @c shape_mismatch_k A query with no rows.
-     *  - @c config_mismatch_k @p query_offsets run past @p queries, the queries are not as wide as
-     *    the rows, @p latencies, @p scored or the tape disagree with the batch, a query keeps more
-     *    than the tape's stride, or a medium the queues cannot read.
+     *  - @c shape_mismatch_k A query with no rows, or one counting more @p hints than they are
+     *    wide.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
      */
     template <typename score_type_, typename predicate_type_>
     expected<search_result_t> maxsim_if(rows_view_t queries, std::span<std::size_t const> query_offsets,
-                                        std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                        maxsim_config_t maxsim_config, predicate_type_&& predicate,
-                                        executor_t& executor, std::span<u64_t> latencies = {},
+                                        products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                        maxsim_config_t config, predicate_type_&& predicate, executor_t& executor,
+                                        [[maybe_unused]] traversals_t traversals,
                                         ranked_hints_view<key_t> hints = {}) noexcept {
-        search_config_t const config = maxsim_config.search;
-        std::size_t const wanted = maxsim_config.wanted;
-        static_assert(!an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, walk_payload_t> ||
+        static_assert((!an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, walk_payload_t> &&
+                       !an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, scan_payload_t>) ||
                           a_per_thread_predicate_family<std::remove_cvref_t<predicate_type_>>,
                       "A queue driving its own threads takes an aggregating predicate per thread");
         using slice_t = arena_allocator<byte_t>;
         using query_t = search_query<dummy_heads_t, std::remove_reference_t<predicate_type_>, distance_t>;
+        search_config_t const walk_config = config.search;
+        std::size_t const wanted = config.wanted;
+        bool const scanning = walk_config.traversal == traversal_t::scan_k;
+        if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
         if (query_offsets.empty()) return {{}, {status_code_t::config_mismatch_k, "Query offsets are empty"}};
         std::size_t const queries_count = query_offsets.size() - 1, threads = executor.size();
-        if (status_t const refusal = hints_refusal(hints, queries_count); failed(refusal)) return {{}, refusal};
-        if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (!hints.counts.empty() && resident_keys_.empty() && config.traversal == traversal_t::walk_k)
-            return {{}, status_code_t::unsupported_k};
+        if (!hints.counts.empty() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count))
+            return {{}, {status_code_t::config_mismatch_k, "Hints differ from the queries"}};
         if (kernel_ != nk_kernel_dot_k) return {{}, {status_code_t::config_mismatch_k, "Dot kernel required"}};
-        for (std::size_t query = 0; query != queries_count; ++query)
-            if (query_offsets[query + 1] <= query_offsets[query]) return {{}, status_code_t::shape_mismatch_k};
-        std::size_t const rows_count = query_offsets.back() - query_offsets.front();
         if (query_offsets.back() > queries.rows)
             return {{}, {status_code_t::config_mismatch_k, "Query offsets past the queries"}};
+        std::size_t const rows_count = query_offsets.back() - query_offsets.front();
         if (rows_count && queries.columns != dimensions())
             return {{}, {status_code_t::config_mismatch_k, "Query width differs from the index"}};
-        if (!latencies.empty() && latencies.size() != rows_count)
-            return {{}, {status_code_t::config_mismatch_k, "Latencies differ from the query rows"}};
         if (status_t const refusal = matches.refusal(queries_count, scored); failed(refusal)) return {{}, refusal};
+        if (!hints.counts.empty() && resident_keys_.empty() && !scanning) return {{}, status_code_t::unsupported_k};
+        for (std::size_t query = 0; query != queries_count; ++query)
+            if (query_offsets[query + 1] <= query_offsets[query]) return {{}, status_code_t::shape_mismatch_k};
+        for (std::size_t const count : hints.counts)
+            if (count > hints.keys.extent(1)) return {{}, status_code_t::shape_mismatch_k};
         if (!queries_count) return {{}, status_code_t::success_k};
         std::memset(scored.data(), 0, scored.size_bytes());
 
         // One call serves every pass: a walk's queues and arenas, then two scans, and the hints.
-        bool const scanning = config.traversal == traversal_t::scan_k;
         walk_shape_t const shape = scanning ? walk_shape_t {}
                                             : index_t::template walk_shape_<query_t>(
                                                   to_span(media_), to_span(parts_), kernel_,
                                                   nvme_call_depth(executor, to_span(media_), to_span(parts_)), threads,
-                                                  rows_count, non_zero_expansion_factor(config),
+                                                  rows_count, non_zero_expansion_factor(walk_config),
                                                   query_t::staged_bytes(queries.columns, 0));
         std::size_t const staged_bytes = staged_rows_bytes(vector_dtype_k, rows_count, queries.columns);
         std::size_t const shared_bytes = staged_bytes + slice_t::reserved_bytes(rows_count * sizeof(vector_norms_t)) +
@@ -940,93 +1004,9 @@ struct nvme_indexes {
                                                                      executor, wanted, scored, matches, predicate)
                                                       : walk_maxsim_(queries, query_offsets, query_rows,
                                                                      to_span(query_norms), shape, executor, wanted,
-                                                                     scored, matches, predicate, latencies, hints);
+                                                                     scored, matches, predicate, hints);
         if (succeeded(ranked_status)) matches.publish_runs(scored, wanted);
         return {ranked, ranked_status};
-    }
-
-    /**
-     *  @brief Softmax attention of query heads over every key their walks score across the shards:
-     *      a token's walks fold into one running state per head, since the shards are disjoint and
-     *      online softmax is order-free, and its rows normalize once after the last walk finishes.
-     *
-     *  @param[in] queries Row t · @p head_count + h is head h of token t; one walk per token and
-     *      shard. Any scalar NumKong casts into the stored one; every row slot imports its token's
-     *      heads.
-     *  @param[in] head_count Query heads sharing this key-value head; it must divide the rows.
-     *  @param[in] value_lookup Resolves a scored batch's keys to their value rows, as wide as the
-     *      keys and stored like them:
-     *      <tt>void(std::span&lt;key_t const&gt;, std::span&lt;vector_view_t&gt;)</tt>, one row per
-     *      key. Keys are read beside the scored rows; one without a value row refuses with
-     *      @c shape_mismatch_k.
-     *  @param[in] score_scale The factor turning a dot into a logit.
-     *  @param[out] outputs The attended rows, one per query row, as wide as the keys. Packed @c f32
-     *      rows accumulate in place, any others in the row slot's staging until the token exports
-     *      them.
-     *  @param[out] carry Every query row's softmax state, which merges this call with other
-     *      branches, or empty to keep none.
-     *  @param[in] config The per-shard walk configuration, applied uniformly.
-     *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
-     *  @param[out] latencies Steady-clock nanoseconds per token, its heads walked together, as
-     *      @ref search collects them.
-     *  @return The query rows attended in @c count.
-     *
-     *  @par Statuses:
-     *  - @c config_mismatch_k The parts do not rank by dot.
-     */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
-                                     search_config_t config, executor_t& executor,
-                                     std::span<u64_t> latencies = {}) noexcept {
-        return attend_if(queries, head_count, value_lookup, score_scale, outputs, carry, config, dummy_predicate_t {},
-                         executor, latencies);
-    }
-
-    /**
-     *  @brief The filtered sibling of @ref attend, sharing its whole contract: a key @p predicate
-     *      rejects still routes the walks, but folds into no head and resolves no value row.
-     *
-     *  @param[in] queries Row t · @p head_count + h is head h of token t.
-     *  @param[in] head_count Query heads sharing this key-value head; it must divide the rows.
-     *  @param[in] value_lookup Resolves a scored batch's keys to their value rows, as @ref attend
-     *      takes it.
-     *  @param[in] score_scale The factor turning a dot into a logit.
-     *  @param[out] outputs The attended rows, one per query row.
-     *  @param[out] carry Every query row's softmax state.
-     *  @param[in] config The per-shard walk configuration, applied uniformly.
-     *  @param[in] predicate The per-key admission filter, asked about a scored quad of the keys
-     *      read beside the values at a time.
-     *  @param[in,out] executor The threads, as @ref attend takes them.
-     *  @param[out] latencies Steady-clock nanoseconds per token, as @ref attend collects them.
-     *
-     *  @par Statuses:
-     *  - @c unsupported_k A @c traversal_t::scan_k scan, since no exact attention scan exists.
-     */
-    template <typename value_lookup_type_, typename predicate_type_>
-    expected<search_result_t> attend_if(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                        f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
-                                        search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<u64_t> latencies = {}) noexcept {
-        std::size_t const rows_count = queries.rows, columns = queries.columns;
-        if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (kernel_ != nk_kernel_dot_k) return {{}, {status_code_t::config_mismatch_k, "Dot kernel required"}};
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
-        if (!head_count || rows_count % head_count) return {{}, status_code_t::shape_mismatch_k};
-        if (outputs.rows != rows_count || outputs.columns != columns)
-            return {{}, {status_code_t::config_mismatch_k, "Outputs differ from the queries"}};
-        if (!carry.empty() && carry.size() != rows_count)
-            return {{}, {status_code_t::config_mismatch_k, "Carry differs from the queries"}};
-        if (!rows_count) return {{}, status_code_t::success_k};
-        if (columns != dimensions())
-            return {{}, {status_code_t::config_mismatch_k, "Query width differs from the index"}};
-        using query_t = attend_query<value_lookup_type_, std::remove_reference_t<predicate_type_>>;
-        typename query_t::inputs_t const inputs {queries,     head_count, &value_lookup, &predicate,
-                                                 score_scale, outputs,    carry};
-        auto [attended, status] = walk_queries_<query_t>(rows_count / head_count, config, inputs,
-                                                         query_t::staged_bytes(inputs), {}, latencies, executor);
-        if (succeeded(status)) attended.count = rows_count;
-        return {attended, status};
     }
 
 #pragma endregion Search
@@ -1062,7 +1042,7 @@ struct nvme_indexes {
     }
 
     /**
-     *  @brief The batched @ref count reduced to one in @p entries where a key of @p keys holds any
+     *  @brief The batch @ref count reduced to one in @p entries where a key of @p keys holds any
      *      entry, zero where it holds none.
      *
      *  @par Statuses:
@@ -1079,35 +1059,46 @@ struct nvme_indexes {
         return status_code_t::success_k;
     }
 
+    /** Exports up to @p wanted rows stored under @p key into @p vectors and reports the @b true
+     *  total under that key: the batch @ref get over a batch of one. A return above @p wanted
+     *  means the copy truncated, zero that the key is absent or the lookup refused. */
+    std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted, executor_t& executor) const noexcept {
+        std::size_t entries = 0;
+        std::size_t const kept = min_of(wanted, vectors.rows);
+        status_t const gotten = get({&key, 1u}, vectors.slice(0, kept), {&entries, 1u}, kept, executor);
+        return succeeded(gotten) ? entries : 0;
+    }
+
     /**
      *  @brief Up to @p wanted rows of every key of @p keys, and every key's true total: one lookup
      *      as @ref count takes it, then one value-row read per kept row.
      *
+     *  A key holding more rows than @p wanted keeps its earliest, and rows wider than the index
+     *  keep their tails.
+     *
      *  @param[in] keys The keys to export, repeats and absent ones included.
      *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts into, where row
-     *      q · @p wanted + i is the i-th row of key q in shard and row order, a key holding more
-     *      keeping its earliest; refused with @c config_mismatch_k when the rows are another count
-     *      or narrower than the index, while wider ones keep their tails.
+     *      q · @p wanted + i is the i-th row of key q in shard and row order.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted when
      *      its rows truncated, zero when absent.
      *  @param[in] wanted Rows kept per key.
      *  @param[in,out] executor The threads, their queues and their scratch; held for the call.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
      *  - @c config_mismatch_k @p entries and @p keys differ in length, @p vectors hold another
      *    count of rows or narrower ones, or a medium the queues cannot read.
      *  - @c unsupported_k No key table is held.
-     *  - @c uninitialized_k Nothing is viewed, or @p executor holds no threads or pool workers.
      *  - @c contended_k Another call holds @p executor, or its pool is running another dispatch.
      *  - @c overflow_k A staging region's byte count overflows.
      */
     status_t get(std::span<key_t const> keys, rows_span_t vectors, std::span<std::size_t> entries, std::size_t wanted,
                  executor_t& executor) const noexcept {
         std::size_t const rows_count = keys.size() * wanted;
+        if (parts_.empty()) return status_code_t::uninitialized_k;
         if (entries.size() != keys.size()) return {status_code_t::config_mismatch_k, "Entries differ from the keys"};
         if (vectors.rows != rows_count || (rows_count && vectors.columns < dimensions()))
             return {status_code_t::config_mismatch_k, "Vectors do not fit the keys"};
-        if (parts_.empty()) return status_code_t::uninitialized_k;
         std::memset(entries.data(), 0, entries.size_bytes());
         if (keys.empty()) return status_code_t::success_k;
         auto [call, call_status] = begin_scans_(executor, 2);
@@ -1719,139 +1710,41 @@ struct nvme_indexes {
         }
     };
 
-    /** The rows of attention, one per token: the token's heads rescore every scored batch of every
-     *  walk into their running states, value rows looked up by the keys read beside the scored
-     *  rows, only those @p predicate_type_ admits folding. Each slot imports its token's heads into
-     *  its own staging, past them the @c f32 rows and softmax states that outputs of another layout
-     *  or an empty hold cannot hold. */
-    template <typename value_lookup_type_, typename predicate_type_>
-    struct attend_query {
-        using key_t = key_type_;
-        using fold_t = dummy_fold_t;
-        using rescoring_t = attention_rescoring<quads_kit_t, elementwise_kit_t, value_lookup_type_, predicate_type_&>;
-        using slice_t = arena_allocator<byte_t>;
-        inline static constexpr nvme_key_reads_t key_reads_k = nvme_key_reads_t::scored_k;
-        inline static constexpr bool admitting_k = false;
-
-        /** The batch every row of the call reads and writes. */
-        struct inputs_t {
-            rows_view_t queries;
-            std::size_t head_count = 0;
-            std::remove_reference_t<value_lookup_type_>* value_lookup = nullptr;
-            predicate_type_* predicate = nullptr;
-            f32_t score_scale = 1;
-            rows_span_t outputs;
-            std::span<softmax_state_t> carry;
-        };
-
-        inputs_t const& inputs;
-        byte_t* staged = nullptr;
-        std::size_t token = 0;
-        status_t status = status_code_t::success_k;
-        vectors_view_t heads;
-        vector_view_t query;
-        vector_norms_t query_norms {};
-
-        attend_query(inputs_t const& inputs, scratch_allocator_t allocator) noexcept
-            : inputs(inputs), staged(allocator.allocate(staged_bytes(inputs))) {}
-
-        /** Bytes one slot stages: the token's imported heads, then their @c f32 rows and states. */
-        static std::size_t staged_bytes(inputs_t const& inputs) noexcept {
-            std::size_t const head_count = inputs.head_count, columns = inputs.queries.columns;
-            return staged_rows_bytes(vector_dtype_k, head_count, columns) +
-                   slice_t::reserved_bytes(head_count * columns * sizeof(f32_t)) + head_count * sizeof(softmax_state_t);
-        }
-
-        /** Whether the outputs are packed @c f32 rows, which the heads accumulate into in place. */
-        bool in_place() const noexcept {
-            return inputs.outputs.template holds<f32_t>() &&
-                   inputs.outputs.stride == inputs.queries.columns * sizeof(f32_t);
-        }
-
-        /** The token's heads over its rows of the outputs and the carry, or the staged stand-ins
-         *  for them, refusing into the row's status. */
-        rescoring_t rescoring() noexcept {
-            std::size_t const first = token * inputs.head_count, columns = inputs.queries.columns;
-            byte_t* const accumulators = staged + staged_rows_bytes(vector_dtype_k, inputs.head_count, columns);
-            byte_t* const states = accumulators + slice_t::reserved_bytes(inputs.head_count * columns * sizeof(f32_t));
-            return {heads,
-                    *inputs.value_lookup,
-                    inputs.score_scale,
-                    {reinterpret_cast<f32_t*>(in_place() ? inputs.outputs.row(first) : accumulators), inputs.head_count,
-                     columns},
-                    inputs.carry.empty() ? std::span {reinterpret_cast<softmax_state_t*>(states), inputs.head_count}
-                                         : inputs.carry.subspan(first, inputs.head_count),
-                    status,
-                    *inputs.predicate};
-        }
-
-        status_t reserve(std::size_t, std::size_t) noexcept {
-            return staged ? status_code_t::success_k : status_code_t::out_of_memory_k;
-        }
-        void prime_query(std::size_t new_token) noexcept {
-            token = new_token;
-            status = status_code_t::success_k;
-            // Attention walks by dot, which never narrows at unit RMS.
-            heads = import_staged_rows<elementwise_kit_t, rmscast_kit_t, scalar_t>(
-                inputs.queries, token * inputs.head_count, inputs.head_count, nk_kernel_dot_k, staged);
-            query = heads.row(0).as_vector();
-            rescoring().clear();
-        }
-        void rescore_quad(quad<node_id_t> const& ids, quad<vector_view_t> const& vectors,
-                          quad<vector_norms_t> const& norms, scores_result<dot_result_t>& scores, std::size_t count,
-                          std::span<key_t const> keys) noexcept {
-            rescoring_t const attention = rescoring();
-            attention(ids, vectors, norms, scores, count, keys);
-        }
-        fold_t fold_of_walk(walk_t const&) const noexcept { return {}; }
-        results_array_t const& stopping_candidates(walk_t const& walk) const noexcept { return walk.results; }
-        void finish_walk(walk_t const&) noexcept {}
-        std::size_t output_count() const noexcept { return 0; }
-        shard_node_t output_locator(std::size_t) const noexcept { return {}; }
-        void resolve_output_key(std::size_t, key_t const&) noexcept {}
-        status_t finish_query() noexcept {
-            if (failed(status)) return status;
-            rescoring_t const attention = rescoring();
-            attention.finish();
-            if (!in_place())
-                for (std::size_t head = 0; head != inputs.head_count; ++head)
-                    export_row<elementwise_kit_t>(attention.outputs.row(head).data(), nk_f32_k, inputs.outputs,
-                                                  token * inputs.head_count + head);
-            return status_code_t::success_k;
-        }
-    };
-
     /** Walks @p rows_count rows of @p query_type_ over every shard, each walk as wide as @p config
      *  asks and each row staging @p staged_bytes of imported queries. */
     template <typename query_type_>
     expected<search_result_t> walk_queries_(std::size_t rows_count, search_config_t config,
                                             typename query_type_::inputs_t const& inputs, std::size_t staged_bytes,
-                                            std::span<std::size_t const> counts, std::span<u64_t> latencies,
-                                            executor_t& executor) noexcept {
+                                            std::span<std::size_t const> counts, executor_t& executor) noexcept {
         media_list_key_t const media_list_key = media_list_key_();
         return index_t::template walk_queries_<query_type_>(to_span(media_), media_list_key, to_span(parts_), kernel_,
                                                             executor, rows_count, non_zero_expansion_factor(config),
-                                                            inputs, staged_bytes, counts, latencies);
+                                                            inputs, staged_bytes, counts);
     }
 
-    /** The batched @ref search_if under @p heads, which only a @c dummy_predicate_t accompanies,
+    /** The batch @ref search_if under @p heads, which only a @c dummy_predicate_t accompanies,
      *  each shard's walk seeded by the rows it holds under the query's @p hints. */
     template <typename score_type_, typename heads_type_, typename predicate_type_>
     expected<search_result_t> search_rows_(rows_view_t queries, heads_type_ const& heads, executor_t& executor,
                                            search_config_t config, nk::matrix_span<key_t> keys,
                                            nk::matrix_span<score_type_> distances, std::span<std::size_t> counts,
-                                           predicate_type_& predicate, std::span<u64_t> latencies,
-                                           ranked_hints_view<key_t> hints) noexcept {
+                                           predicate_type_& predicate, ranked_hints_view<key_t> hints) noexcept {
         std::size_t const queries_count = queries.rows;
         if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
         if (counts.size() != queries_count)
             return {{}, {status_code_t::config_mismatch_k, "Counts differ from the queries"}};
-        if (status_t const refusal = rankings_refusal(queries_count, keys, distances); failed(refusal))
-            return {{}, refusal};
+        if (keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
+            distances.extent(1) != keys.extent(1))
+            return {{}, {status_code_t::config_mismatch_k, "Rankings differ from the queries"}};
         if (queries_count && queries.columns != dimensions())
             return {{}, {status_code_t::config_mismatch_k, "Query width differs from the index"}};
-        if (status_t const refusal = hints_refusal(hints, queries_count); failed(refusal)) return {{}, refusal};
+        if (!hints.counts.empty() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count))
+            return {{}, {status_code_t::config_mismatch_k, "Hints differ from the queries"}};
+        if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
+            return {{}, status_code_t::unsupported_layout_k};
         if (!hints.counts.empty() && resident_keys_.empty()) return {{}, status_code_t::unsupported_k};
+        for (std::size_t const count : hints.counts)
+            if (count > hints.keys.extent(1)) return {{}, status_code_t::shape_mismatch_k};
         using query_t = search_query<heads_type_, predicate_type_, score_type_>;
         std::size_t missing_hints = 0;
         typename query_t::inputs_t inputs {queries, kernel_,   &heads, &predicate, non_zero_expansion_factor(config),
@@ -1859,7 +1752,7 @@ struct nvme_indexes {
         inputs.hints = hints, inputs.resident_keys = &resident_keys_, inputs.missing_hints = &missing_hints;
         auto [found, status] = walk_queries_<query_t>(queries_count, config, inputs,
                                                       query_t::staged_bytes(queries.columns, hint_slots_(hints)),
-                                                      counts, latencies, executor);
+                                                      counts, executor);
         found.missing_hints = missing_hints;
         return {found, status};
     }
@@ -2169,26 +2062,26 @@ struct nvme_indexes {
      *  multiplies the scalar; both finalize through the walk's quads kit. Every thread keeps its
      *  own ranking of every query, and they merge once the column ends. @p predicate sees a row's
      *  key only once the row beats some query's worst match. One pass answers the whole batch, so
-     *  every latency is that pass. The batch imports once into the first thread's arena, beside
-     *  its norms and packs.
+     *  every query's latency is that pass. The batch imports once into the first thread's arena,
+     *  beside its norms and packs.
      */
     template <typename score_type_, typename predicate_type_>
     expected<search_result_t> scan_rows_(rows_view_t query_rows, executor_t& executor, nk::matrix_span<key_t> keys,
                                          nk::matrix_span<score_type_> distances, std::span<std::size_t> counts,
-                                         predicate_type_& predicate, std::span<u64_t> latencies,
-                                         std::size_t cache_bytes) noexcept {
+                                         predicate_type_& predicate, std::size_t cache_bytes) noexcept {
         using slice_t = arena_allocator<byte_t>;
         constexpr bool filtered_k = !std::is_same_v<std::remove_cv_t<predicate_type_>, dummy_predicate_t>;
         std::size_t const queries_count = query_rows.rows, wanted = keys.extent(1), threads = executor.size();
         if (parts_.empty()) return {{}, status_code_t::uninitialized_k};
         if (counts.size() != queries_count)
             return {{}, {status_code_t::config_mismatch_k, "Counts differ from the queries"}};
-        if (status_t const refusal = rankings_refusal(queries_count, keys, distances); failed(refusal))
-            return {{}, refusal};
-        if (!latencies.empty() && latencies.size() != queries_count)
-            return {{}, {status_code_t::config_mismatch_k, "Latencies differ from the queries"}};
+        if (keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
+            distances.extent(1) != keys.extent(1))
+            return {{}, {status_code_t::config_mismatch_k, "Rankings differ from the queries"}};
         if (queries_count && query_rows.columns != dimensions())
             return {{}, {status_code_t::config_mismatch_k, "Query width differs from the index"}};
+        if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
+            return {{}, status_code_t::unsupported_layout_k};
         std::memset(counts.data(), 0, counts.size_bytes());
         if (!queries_count || !wanted) return {{}, status_code_t::success_k};
         auto const started = std::chrono::steady_clock::now();
@@ -2348,7 +2241,8 @@ struct nvme_indexes {
         }
         u64_t const elapsed = static_cast<u64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
-        for (u64_t& latency : latencies) latency = elapsed;
+        result.latency_ns_max = elapsed;
+        result.latency_ns_total = elapsed * queries_count;
         return {result, status_code_t::success_k};
     }
 
@@ -2382,7 +2276,7 @@ struct nvme_indexes {
                                            walk_shape_t const& shape, executor_t& executor, std::size_t wanted,
                                            std::span<std::size_t> scored,
                                            products_tape<key_t, score_type_> const& matches, predicate_type_& predicate,
-                                           std::span<u64_t> latencies, ranked_hints_view<key_t> hints) noexcept {
+                                           ranked_hints_view<key_t> hints) noexcept {
         using query_t = search_query<dummy_heads_t, predicate_type_, distance_t>;
         using matches_t = growing_buffer<maxsim_match_t, scratch_allocator_t>;
         std::size_t const queries_count = query_offsets.size() - 1, rows_count = query_rows.extent(0);
@@ -2421,7 +2315,7 @@ struct nvme_indexes {
             inputs.resolved_hints = to_span(resolved_hints), inputs.resolved_counts = to_span(resolved_counts);
         }
         auto [result, walk_status] = query_walker<index_t, query_t>::run_walks(
-            to_span(media_), to_span(parts_), executor, shape, inputs, to_span(walked), latencies);
+            to_span(media_), to_span(parts_), executor, shape, inputs, to_span(walked));
         result.count = 0;
         result.missing_hints = missing_hints;
         if (failed(walk_status)) return {result, walk_status};

@@ -59,49 +59,46 @@ enum metal_counter_t : unsigned int {
     /** The nodes the batch changed. */
     metal_changed_k = 3,
 
-    /** The value-lookup miss word a walk raises at a node with no value row. */
-    metal_missed_k = 4,
-
     /** The walks' hops, its low word then its high one. */
-    metal_hops_k = 5,
+    metal_hops_k = 4,
 
     /** The nodes the walks scored, its low word then its high one. */
-    metal_scored_k = 7,
+    metal_scored_k = 6,
 
     /** The walks' restarts, its low word then its high one. */
-    metal_restarts_k = 9,
+    metal_restarts_k = 8,
 
     /** The walks' lock attempts, its low word then its high one. */
-    metal_lock_attempts_k = 11,
+    metal_lock_attempts_k = 10,
 
     /** The walks' lock skips, its low word then its high one. */
-    metal_lock_skips_k = 13,
+    metal_lock_skips_k = 12,
 
     /** The walks' re-selections, its low word then its high one. */
-    metal_reselections_k = 15,
+    metal_reselections_k = 14,
 
     /** The candidates dropped at a locked row, its low word then its high one. */
-    metal_locked_drops_k = 17,
+    metal_locked_drops_k = 16,
 
     /** The walks' saturations, its low word then its high one. */
-    metal_saturations_k = 19,
+    metal_saturations_k = 18,
 
     /** The walks' tail compactions, its low word then its high one. */
-    metal_tail_compactions_k = 21,
+    metal_tail_compactions_k = 20,
 
     /** The candidates dropped from a tail, its low word then its high one. */
-    metal_tail_dropped_k = 23,
+    metal_tail_dropped_k = 22,
 
     /** A batch's per-query counts summed on the device, its low word then its high one. */
-    metal_matched_k = 25,
+    metal_matched_k = 24,
 
     /** The nodes a search's seeding walks scored by sketch, apart from @c metal_scored_k, its low
      *  word then its high one. */
-    metal_sketched_k = 27,
+    metal_sketched_k = 26,
 
     /** The word count, padded to an even one so whatever follows a block in staging stays 8-byte
      *  aligned. */
-    metal_counter_words_k = 30,
+    metal_counter_words_k = 28,
 };
 
 } // namespace unum::usearch::utilities

@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date October 11, 2026
  *  @brief The Apple suite's entry for the one VRAM runner: selects the device, then runs the dense
- *      rung cases over the Apple index and the basic modalities' cases.
+ *      rung cases and the attend case over the Apple index and the basic modalities' cases.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 #include <fmt/format.h>
@@ -12,8 +12,46 @@
 
 #include "vram_index.cuh"
 #include "vram_indexes.cuh"
+#include "verb_shapes.hpp"
 
 namespace unum::usearch::test::dense {
+
+using apple_bf16_cell_t = vram_cell<gpu_vendor_t::apple_k, nk_bf16_k, nk_kernel_dot_k>;
+static_assert(a_dense_shard_searcher<apple_bf16_cell_t::index_t>,
+              "Apple searches in the latency and batch shapes every residency shares");
+static_assert(a_dense_shard_multiplier<apple_bf16_cell_t::index_t>,
+              "Apple multiplies in the latency and batch shapes every residency shares");
+static_assert(a_dense_shard_attender<apple_bf16_cell_t::index_t, dense_metal_attend_sink_t>,
+              "Apple attends in the latency and batch shapes every residency shares");
+static_assert(a_dense_shard_writer<apple_bf16_cell_t::index_t>,
+              "Apple inserts one row or a batch in the shapes every writing residency shares");
+static_assert(a_writable_sharded_dense_index<apple_bf16_cell_t::indexes_t>,
+              "The Apple tower reads and writes in the order every sharded residency shares");
+
+/** @ref dense_expect_vram_attend through @ref dense_metal_attend_sink_t, whose records the host
+ *  reads in place. */
+void test_dense_vram_attend(u64_t seed, metal_executor_t& executor) {
+    using cell_t = vram_cell<gpu_vendor_t::apple_k, nk_bf16_k, nk_kernel_dot_k>;
+    using index_t = typename cell_t::index_t;
+    metal_executor_t::stream_t const& stream = executor.stream(0);
+    auto make_index = [&](allocation_ledger_t& ledger, nk_kernel_kind_t kernel, typename index_t::geometry_t geometry) {
+        counting_metal_allocator_t const allocator {
+            ledger,
+            metal_shared_allocator_t {*stream.handle.context(), static_cast<int>(stream.ordinal), *stream.kernels}};
+        return std::unique_ptr<index_t>(new (std::nothrow) index_t(kernel, geometry, allocator, allocator));
+    };
+    typename index_t::traversal_context_t context = cell_t {stream}.context();
+    metal_buffer_t const records = metal_allocate(*stream.handle.context(), dense_attend_records_bytes_k);
+    if (!expect_true(static_cast<bool>(records))) return;
+    auto sink_of = [&](u32_t sated_after) {
+        return dense_metal_attend_sink_t {&records, dense_attend_heads_k, dense_thread_nodes_k, sated_after};
+    };
+    auto copy = [](void* target, void const* source, std::size_t bytes) noexcept {
+        std::memcpy(target, source, bytes);
+        return true;
+    };
+    dense_expect_vram_attend<index_t>(make_index, context, records.host, sink_of, copy, seed);
+}
 
 void run_vram_apple_cases(gpu_device_t const& device) {
     int const ordinal = static_cast<int>(device.vendor_ordinal);
@@ -22,6 +60,7 @@ void run_vram_apple_cases(gpu_device_t const& device) {
     auto [executor, spawn_status] = spawn_harness_executor<metal_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "Metal device #{} opens no queue", ordinal)) return;
     run_vram_indexes_cases(executor);
+    run_test_case("test_dense_vram_attend(metal)", test_dense_vram_attend, test_run.settings.seed, executor);
     // Cells link against kept members' GPU kits; among shapes, only Chamfer and Hausdorff have any.
     if constexpr (sequence_metrics_compiled_k != 0) test::sequence::run_sequence_vram_cases<metal_executor_t>(device);
     if constexpr (shapes_metric_compiled(usearch_shapes_metric_chamfer_k) ||

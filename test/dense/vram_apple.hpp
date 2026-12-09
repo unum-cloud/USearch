@@ -45,6 +45,68 @@ struct counting_metal_allocator_t {
     allocation_ledger_t* ledger_ = nullptr;
 };
 
+/** Writes one token's records into the one shared buffer it names, as @ref dense_vram_attend_sink_t
+ *  does on CUDA and HIP, laid out as @ref dense_attend_records_bytes_k counts them, its fold
+ *  counting the nodes it absorbed in the sink's scratch and sated once that count reaches
+ *  @c sated_after, unless zero; past the absorbed word, every token's open and close each count
+ *  into a word of their own. */
+struct dense_metal_attend_sink_t {
+    metal_buffer_t const* records; // device-boundary
+    u32_t heads_count, nodes_count, sated_after;
+
+    std::size_t scratch_bytes(std::size_t) const noexcept { return sizeof(u32_t); }
+    metal_buffer_t const& memory() const noexcept { return *records; }
+
+    inline static constexpr char metal_source_k[] = R"(
+using namespace unum::usearch::utilities;
+
+struct metal_attend_sink_t {
+    ulong records;
+    uint heads_count, nodes_count, sated_after;
+
+    struct fold_t {
+        device float* dots;
+        device float* distances;
+        device uint* orders;
+        device uint* absorbed;
+        uint heads_count, sated_after;
+
+        walk_demand_t absorb(device ulong const* scored, uint count, device float const* head_dots, uint lane) {
+            uint const walked = *absorbed;
+            metal_warp_t::sync();
+            if (lane < count) {
+                uint const node = metal_id_of(scored[lane]);
+                for (uint head = 0; head != heads_count; ++head)
+                    dots[node * heads_count + head] = head_dots[head * metal_simdgroup_width_k + lane];
+                distances[node] = metal_distance_of(scored[lane]);
+                orders[node] = walked + lane + 1;
+            }
+            if (lane == 0) *absorbed = walked + count;
+            metal_warp_t::sync();
+            return sated_after && walked + count >= sated_after ? walk_demand_t::sated_k : walk_demand_t::continue_k;
+        }
+    };
+
+    fold_t open(uint, device uchar* memory, device uchar* scratch, uint lane) const {
+        device float* const dots = (device float*)memory;
+        device float* const distances = dots + nodes_count * heads_count;
+        device uint* const absorbed = (device uint*)scratch;
+        device uint* const orders = (device uint*)(distances + nodes_count);
+        if (lane == 0) *absorbed = 0;
+        if (lane == 0) atomic_fetch_add_explicit((device atomic_uint*)(orders + nodes_count + 1), 1u, memory_order_relaxed);
+        metal_warp_t::sync();
+        return {dots, distances, orders, absorbed, heads_count, sated_after};
+    }
+
+    void close(thread fold_t const& fold, uint, uint lane) const {
+        if (lane != 0) return;
+        fold.orders[nodes_count] = *fold.absorbed;
+        atomic_fetch_add_explicit((device atomic_uint*)(fold.orders + nodes_count + 2), 1u, memory_order_relaxed);
+    }
+};
+)";
+};
+
 /** The Apple index of one (dtype, kernel) cell over the ledgered flat matrices and its one-shard
  *  collection, built over the stream of the executor the Metal entry opened. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_>
@@ -70,6 +132,9 @@ struct vram_cell<gpu_vendor_t::apple_k, dtype_, kernel_> {
     typename index_t::traversal_context_t context() const noexcept {
         return {typename index_t::traversal_context_t::allocator_t {stream}};
     }
+
+    /** A sink naming no records, for calls refused or empty before any walk writes. */
+    dense_metal_attend_sink_t attend_sink() const noexcept { return {nullptr, 0, 0, 0}; }
 };
 
 } // namespace unum::usearch::test::dense

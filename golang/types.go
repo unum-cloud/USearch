@@ -1301,7 +1301,6 @@ func (write arenaWrite) close() { C.usearch_arena_export_close(write.arena.handl
 type slots struct {
 	outcome   C.usearch_outcome_t
 	predicate cgo.Handle
-	lookup    cgo.Handle
 	progress  cgo.Handle
 }
 
@@ -1372,7 +1371,7 @@ func (call *call) settle() error {
 	if call.status() == StatusDeferred {
 		C.usearch_outcome_wait(call.outcome())
 	}
-	for _, slot := range []*cgo.Handle{&call.slots.predicate, &call.slots.lookup, &call.slots.progress} {
+	for _, slot := range []*cgo.Handle{&call.slots.predicate, &call.slots.progress} {
 		if *slot != 0 {
 			slot.Delete()
 			*slot = 0

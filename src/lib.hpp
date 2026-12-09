@@ -44,7 +44,7 @@
 #include "usearch/utilities/vram_device.hpp"       // `gpu_executor_t`, `gpu_arena_t`
 
 #include "classes.hpp"    // `cpu_class_t`, `gpu_class_t` & the ladders - the classes every verb dispatches over
-#include "dense_kits.hpp" // `value_lookup_t`, `dense_dtypes_t`, `nk_dtype_of` - the lookup a verb lifts, its dtypes
+#include "dense_kits.hpp" // `dense_dtypes_t`, `nk_dtype_of` - the dtypes a verb dispatches over
 #include "ram_spawn.hpp"  // `spawn`, `spawn_near`, `default_threads`, `fu::topology_t` - the executor factories
 
 using namespace unum::usearch;
@@ -259,11 +259,6 @@ inline predicate_t predicate_of(usearch_predicate_t predicate) noexcept {
     if (!predicate.callback) return no_predicate_t {};
     if (predicate.cost == usearch_predicate_cost_expensive_k) return expensive_predicate_t {predicate};
     return cheap_predicate_t {predicate};
-}
-
-/** Spells @c value_lookup_t into the name of an attend kernel instantiated over it. */
-inline void append_itanium_argument(util::vram_kernel_symbol_t& symbol, util::itanium_type<value_lookup_t>) noexcept {
-    symbol.append_name("value_lookup_t");
 }
 
 /** The allocator every per-call buffer of one executor thread comes from: its arena, rewound per
@@ -1333,7 +1328,7 @@ using deferred_arguments_t = std::variant< //
     usearch_geospatial_metadata_read_buffer_t,                                                       //
 
     /* Products */
-    usearch_dense_multiply_t, usearch_dense_attend_t, usearch_dense_maxsim_t>;
+    usearch_dense_multiply_t, usearch_dense_maxsim_t>;
 
 /** A reshard's lists, every handle of which its call entered: the caller's own arrays, unchanged
  *  until the call is final, and the reader of their handles' lifetimes. */

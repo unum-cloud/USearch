@@ -63,7 +63,7 @@ void test_dense_vram_wide_build(make_index_type_ const& make_index, u64_t seed) 
         // even caching no more than a full neighbor list and the node's own.
         if constexpr (requires { index.build_scratch_fits(u32_t {}); })
             expect_true(!index.build_scratch_fits(index.build_scratch_bytes_per_warp(connectivity_16_k + 1)));
-        expect_true(index.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+        expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
         expect_equal(index.size(), dense_growth_nodes_k);
         auto const [refined, refined_status] = index.refine({}, context);
         expect_true(refined_status == status_code_t::success_k && refined.changed_nodes > 0 &&
@@ -100,11 +100,11 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
         broad_insert.expansion_factor = 1024;
         std::size_t const half = dense_growth_nodes_k / 2;
         expect_equal(
-            index.insert({keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, context, broad_insert).status,
+            index.insert({keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, broad_insert, context).status,
             status_code_t::success_k);
         auto const [inserted, inserted_status] = index.insert({keys.data() + half, keys.size() - half},
                                                               vectors[nk::range(half, keys.size()), nk::slice], {},
-                                                              context, broad_insert);
+                                                              broad_insert, context);
         expect_true(inserted_status == status_code_t::success_k && inserted.tail_compactions == 0 &&
                     inserted.tail_dropped == 0);
         expect_equal(index.size(), dense_growth_nodes_k);
@@ -123,15 +123,21 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
         vast_insert.expansion_factor = 1u << 27;
         key_t const vast_key = dense_key<key_t>(0);
         expect_equal(
-            index.insert({&vast_key, 1u}, vectors[nk::range(0, 1), nk::slice], {}, context, vast_insert).status,
+            index.insert({&vast_key, 1u}, vectors[nk::range(0, 1), nk::slice], {}, vast_insert, context).status,
             status_code_t::overflow_k);
         expect_equal(index.size(), dense_growth_nodes_k);
         expect_true(!index.contains(vast_key));
         expect_equal(index.traversal_memory_usage(1, vast_insert), std::size_t {0});
         typename index_type_::search_config_t vast_search;
         vast_search.expansion_factor = 1u << 27;
-        expect_equal(index.search(vectors.row(0).as_vector(), vast_search, context).status, status_code_t::overflow_k);
-        expect_equal(index.traversal_memory_usage(1, vast_search), std::size_t {0});
+        std::array<node_id_t, 10> vast_ids;
+        std::array<distance_t, 10> vast_distances;
+        expect_equal(index
+                         .search(vectors.row(0).as_vector(), std::span {vast_ids}, std::span {vast_distances},
+                                 vast_search, context)
+                         .status,
+                     status_code_t::overflow_k);
+        expect_equal(index.traversal_memory_usage(1, 10, vast_search), std::size_t {0});
         if constexpr (kernel_ != nk_kernel_dot_k)
             dense_expect_self_recall(index, make_index, vectors.view(), dense_growth_nodes_k);
         expect_true(index.refine({}, context).status == status_code_t::success_k);
@@ -161,7 +167,7 @@ void test_dense_vram_one_way_islands(make_index_type_ const& make_index, u64_t s
         index_type_& built = *built_ptr;
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         expect_true(built.reserve({nodes_count}).status == status_code_t::success_k);
-        expect_true(built.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+        expect_true(built.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
         std::size_t const connectivity = static_cast<std::size_t>(built.connectivity());
         nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(nodes_count, dimensions);
@@ -304,7 +310,7 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
                                            (kernel_ == nk_kernel_dot_k ? 0 : sizeof(typename index_type_::norms_t));
             narrow.cache_bytes = 2 * narrow_capacity * staged_row;
             expect_true(succeeded(index->reserve({built}).status));
-            expect_true(succeeded(index->insert(to_span(keys), vectors.view(), {}, context).status));
+            expect_true(succeeded(index->insert(to_span(keys), vectors.view(), {}, {}, context).status));
             expect_equal(
                 dense_save(*index, make_index, {dense_matrix_bytes(saved_vectors), dense_matrix_bytes(saved_neighbors)},
                            synchronization_t::exclusive_k),
@@ -388,7 +394,8 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
             }
             std::unique_ptr<index_type_> const index = make_index(ledger, {dimensions, connectivity_16_k});
             expect_true(succeeded(index->reserve({entries}).status));
-            expect_true(succeeded(index->insert(std::span(keys).first(entries), copies.view(), {}, context).status));
+            expect_true(
+                succeeded(index->insert(std::span(keys).first(entries), copies.view(), {}, {}, context).status));
             auto const [report, status] = dense_vram_round(*index, narrow, context, ignore_barriers);
             expect_true(succeeded(status));
             expect_equal(report.reselected_nodes, entries);
@@ -415,13 +422,155 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** The heads of every token a VRAM attend cell walks. */
+inline constexpr std::size_t dense_attend_heads_k = 4;
+
+/** Bytes of the records a VRAM attend cell's sink writes for one token, in 32-bit words: node n's
+ *  dot against head h at n · H + h, every node's ranking distance, the position from 1 each node
+ *  was scored at or 0 for none, the count of nodes the token's fold absorbed, written as the fold
+ *  closes, then the folds opened and the folds closed. */
+inline constexpr std::size_t dense_attend_records_bytes_k = (dense_thread_nodes_k * (dense_attend_heads_k + 2) + 3) *
+                                                            sizeof(u32_t);
+
+/** What a VRAM sink recorded for one walk, read back from its records. */
+struct dense_attend_record_t {
+    nk::vector<f32_t> dots, distances;
+    nk::vector<u32_t> orders;
+    u32_t absorbed;
+};
+
+/**
+ *  @brief One token per walk over a vendor's dot index: every scored node's dots equal each head's
+ *      exact dot and its distance equals 1 − maxₕ within one ulp, so a ranking by a sum fails.
+ *
+ *  The count the fold keeps in the sink's scratch, past the heads' dots, must match the nodes
+ *  scored. Walks four random heads, then one live head at each slot, then a deferred walk, a fold
+ *  sated at its first batch, an empty index and one that never grew, whose folds still open and
+ *  close; then a scan, no heads, rows the heads do not divide and a non-dot index refuse.
+ *  @p make_index answers the vendor's index of a kernel and geometry over a ledger, @p sink_of the
+ *  vendor's sink over its @p records, a device block of @ref dense_attend_records_bytes_k, sated
+ *  once its fold absorbed a count of nodes or never at zero, and @p copy moves bytes between the
+ *  host and those records.
+ */
+template <typename index_type_, typename make_index_type_, typename sink_of_type_, typename copy_type_>
+void dense_expect_vram_attend(make_index_type_ const& make_index, typename index_type_::traversal_context_t& context,
+                              byte_t* records, sink_of_type_ const& sink_of, copy_type_ const& copy, u64_t seed) {
+    using scalar_t = typename index_type_::scalar_t;
+    using key_t = typename index_type_::key_t;
+    constexpr std::size_t nodes_count = dense_thread_nodes_k, heads_count = dense_attend_heads_k;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    typename index_type_::geometry_t const geometry {dimensions, connectivity_16_k};
+    nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(nodes_count, dimensions,
+                                                                stream_key(seed, "vram_attend"));
+    nk::matrix<scalar_t> const random = make_vectors<scalar_t>(heads_count, dimensions,
+                                                               stream_key(seed, "vram_attend", 1));
+    std::size_t const dots_bytes = nodes_count * heads_count * sizeof(f32_t),
+                      column_bytes = nodes_count * sizeof(u32_t);
+    byte_t* const distances = records + dots_bytes;
+    byte_t* const orders = distances + column_bytes;
+    // Every order unscored and the absorbed count unwritten, so a fold never closed shows.
+    nk::vector<u32_t> unscored = make_vector<u32_t>(nodes_count + 3);
+    unscored[nodes_count] = (std::numeric_limits<u32_t>::max)();
+    dense_attend_record_t record {make_vector<f32_t>(nodes_count * heads_count), make_vector<f32_t>(nodes_count),
+                                  make_vector<u32_t>(nodes_count), 0};
+    typename index_type_::search_config_t exhaustive;
+    exhaustive.expansion_factor = static_cast<u32_t>(nodes_count);
+
+    // A deferred walk reads its telemetry once the context drains.
+    auto walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, u32_t sated_after,
+                    completion_t completion) -> std::size_t {
+        if (!expect_true(copy(orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)))) return 0;
+        auto const [attended, status] = index.attend(heads, heads.extent(0), sink_of(sated_after), exhaustive, context,
+                                                     completion);
+        if (!expect_true(status == status_code_t::success_k)) return 0;
+        if (completion == completion_t::deferred_k && !expect_true(succeeded(context.wait()))) return 0;
+        bool const copied = copy(record.dots.data(), records, dots_bytes) &&
+                            copy(record.distances.data(), distances, column_bytes) &&
+                            copy(record.orders.data(), orders, column_bytes) &&
+                            copy(&record.absorbed, orders + column_bytes, sizeof(u32_t));
+        if (!expect_true(copied)) return 0;
+        return completion == completion_t::deferred_k ? static_cast<std::size_t>(context.spent().scored)
+                                                      : attended.computed_distances;
+    };
+    auto expect_walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, u32_t sated_after,
+                           completion_t completion) -> std::size_t {
+        std::size_t const computed = walk(index, heads, sated_after, completion);
+        std::size_t scored = 0, mismatched = 0;
+        for (std::size_t node = 0; node != nodes_count; ++node) scored += record.orders[node] != 0;
+        for (std::size_t node = 0; node != nodes_count; ++node) {
+            if (!record.orders[node]) continue;
+            mismatched += record.orders[node] > scored;
+            f64_t best = std::numeric_limits<f64_t>::lowest();
+            for (std::size_t head = 0; head != heads_count; ++head) {
+                f64_t const exact = static_cast<f64_t>(
+                    dense_native_dot(heads.row(head).as_vector(), vectors.row(node).as_vector()));
+                mismatched += static_cast<f64_t>(record.dots[node * heads_count + head]) != exact;
+                best = std::fmax(best, exact);
+            }
+            mismatched += error_stats_t::ulp_distance(record.distances[node], 1 - static_cast<f32_t>(best)) > 1;
+        }
+        expect_equal(mismatched, std::size_t {0});
+        expect_equal(std::size_t {record.absorbed}, scored);
+        expect_equal(computed, scored);
+        return scored;
+    };
+
+    allocation_ledger_t ledger;
+    {
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
+        index_type_& index = *index_ptr;
+        nk::vector<key_t> keys = make_vector<key_t>(nodes_count);
+        for (std::size_t row = 0; row != nodes_count; ++row) keys[row] = dense_key<key_t>(1 + row);
+        expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
+        if (!expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status ==
+                         status_code_t::success_k))
+            return;
+
+        expect_true(expect_walk(index, random.view(), 0, completion_t::blocking_k) > 0);
+        std::size_t const row_bytes = static_cast<std::size_t>(random.view().stride_bytes(0));
+        for (std::size_t slot = 0; slot != heads_count; ++slot) {
+            nk::matrix<scalar_t> live = make_matrix<scalar_t>(heads_count, dimensions);
+            std::memcpy(reinterpret_cast<byte_t*>(live.data()) + slot * row_bytes, random.data(), row_bytes);
+            expect_true(expect_walk(index, live.view(), 0, completion_t::blocking_k) > 0);
+        }
+        expect_true(expect_walk(index, random.view(), 0, completion_t::deferred_k) > 0);
+        std::size_t const sated = expect_walk(index, random.view(), 1, completion_t::blocking_k);
+        expect_true(sated > 0 && sated < nodes_count);
+
+        typename index_type_::search_config_t scan;
+        scan.traversal = traversal_t::scan_k;
+        expect_true(index.attend(random.view(), heads_count, sink_of(0), scan, context).status ==
+                    status_code_t::unsupported_k);
+        expect_true(index.attend(random.view(), 0, sink_of(0), {}, context).status == status_code_t::shape_mismatch_k);
+        expect_true(index.attend(random.view(), heads_count - 1, sink_of(0), {}, context).status ==
+                    status_code_t::shape_mismatch_k);
+
+        std::unique_ptr<index_type_> const empty_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
+        expect_true(empty_ptr->reserve({nodes_count}).status == status_code_t::success_k);
+        expect_equal(expect_walk(*empty_ptr, random.view(), 0, completion_t::blocking_k), std::size_t {0});
+        // An index that never grew still opens and closes every token's fold.
+        std::unique_ptr<index_type_> const fresh_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
+        std::array<u32_t, 2> folds {};
+        expect_true(copy(orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
+                    fresh_ptr->attend(random[nk::range(0, 2), nk::slice], 1, sink_of(0), {}, context).status ==
+                        status_code_t::success_k &&
+                    copy(folds.data(), orders + column_bytes + sizeof(u32_t), sizeof(folds)));
+        expect_true(folds[0] == 2 && folds[1] == 2);
+        std::unique_ptr<index_type_> const angular_ptr = make_index(ledger, nk_kernel_angular_k, geometry);
+        expect_true(angular_ptr->attend(random.view(), heads_count, sink_of(0), {}, context).status ==
+                    status_code_t::config_mismatch_k);
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
 /** A vendor this build leaves out composes nothing. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_, typename executor_type_>
 void test_vram_arena_configuration(u64_t, executor_type_&) {}
 
 /** Composes the arena rung over the ledgered index of @p executor 's vendor, on its first stream:
  *  rows too wide for a builder's shared-memory cache, an expansion past the register ladder, a
- *  planted one-way node, then the round's contract. */
+ *  planted one-way node, the refusals every residency answers alike, latency searches from many
+ *  threads, then the round's contract. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_, typename executor_type_>
     requires vram_compiled<executor_type_::vendor_k>
 void test_vram_arena_configuration(u64_t seed, executor_type_& executor) {
@@ -431,6 +580,8 @@ void test_vram_arena_configuration(u64_t seed, executor_type_& executor) {
     test_dense_vram_wide_build<index_t, kernel_>(cell, seed);
     test_dense_vram_broad_build<index_t, kernel_>(cell, seed);
     test_dense_vram_one_way_islands<index_t, kernel_>(cell, seed);
+    test_dense_refusal_parity<index_t, kernel_>(cell, seed);
+    test_dense_latency_concurrency<index_t, kernel_>(cell, seed);
     // Apple's round sizes its neighborhoods by threadgroup memory, on its own tower.
     if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
         test_dense_vram_rounds<index_t, kernel_>(cell, seed);

@@ -50,49 +50,6 @@ const usearch_ram_options_t = types.abi.ram_options_t;
 const usearch_rows_view_t = types.abi.rows_view_t;
 const usearch_vram_options_t = types.abi.vram_options_t;
 
-/// Mirrors `usearch_value_lookup_t`.
-const ValueLookupFunction = *const fn (?*anyopaque, [*]const Key, usize, Scalar, usize, [*]?*const anyopaque) callconv(.c) void;
-
-/// Where `attend` reads value rows, as the C interface holds it: a `usearch_value_lookup_t` and
-/// the state forwarded into it. Build one with `ValueLookup.of`.
-pub const ValueLookup = struct {
-    callback: ?ValueLookupFunction = null,
-    state: ?*anyopaque = null,
-
-    /// Wraps `resolve` in a trampoline generated per call site, which answers one key's value row
-    /// of `Element`, or null where it has none. Pass `{}` for a lookup needing no context, and a
-    /// single-item pointer otherwise.
-    ///
-    /// A row must be as wide as the keys, stored in the index's quantization, and alive until the
-    /// call is final. The trampoline checks the scalar and columns each batch states, so a null
-    /// row, or one of another kind or width, refuses the call with `Error.ShapeMismatch`. It runs
-    /// concurrently from the executor's threads.
-    ///
-    /// The trampoline is a host function, so it serves RAM and NVMe handles only: a VRAM walk calls
-    /// `callback` on the device, so a VRAM handle needs a device-callable one set directly.
-    pub fn of(
-        comptime Element: type,
-        context: anytype,
-        comptime resolve: fn (@TypeOf(context), Key) ?[]const Element,
-    ) ValueLookup {
-        const Context = @TypeOf(context);
-        types.checkContext(Context);
-        return .{
-            .callback = struct {
-                fn lookup(state: ?*anyopaque, keys: [*]const Key, count: usize, scalar: Scalar, columns: usize, rows: [*]?*const anyopaque) callconv(.c) void {
-                    const per_value = comptime Scalar.of(Element).dimensionsPerValue();
-                    const values: ?usize = if (scalar == comptime Scalar.of(Element)) (columns + per_value - 1) / per_value else null;
-                    for (keys[0..count], rows[0..count]) |key, *row| {
-                        const found = if (Context == void) resolve({}, key) else resolve(@ptrCast(@alignCast(state.?)), key);
-                        row.* = if (found != null and values == found.?.len) found.?.ptr else null;
-                    }
-                }
-            }.lookup,
-            .state = types.contextPointer(Context, context),
-        };
-    }
-};
-
 extern fn usearch_outcome_wait(outcome: *Outcome) Status;
 extern fn usearch_outcome_status(outcome: *Outcome) Status;
 extern fn usearch_dense_metric_name(metric: DenseMetric) [*:0]const u8;
@@ -316,18 +273,6 @@ pub const DenseRefineReport = extern struct {
     reachability: DenseReachability = .{},
 };
 
-/// The online-softmax carry of one query row - Flash Attention's running maximum and partition.
-/// Mirrors `usearch_dense_softmax_state_t`.
-///
-/// The two are one concept: a maximum without its partition is a number nothing can rescale, so
-/// they share an element rather than travelling as two arrays a caller could supply half of.
-pub const DenseSoftmaxState = extern struct {
-    /// The largest logit seen so far - the recurrence's `m`.
-    maximum_score: f32 = 0,
-    /// The sum of exponentials taken against that maximum - the recurrence's `l`.
-    partition: f32 = 0,
-};
-
 /// Optional settings of `DenseIndex.loadRam`.
 pub const DenseLoadRamConfig = struct {
     /// The executor the read fans out over; null reads on the calling thread.
@@ -538,25 +483,6 @@ pub const DenseMultiplyConfig = struct {
     wanted: usize = 0,
     /// The breadth of the candidates, which widens the emitted pattern; zero derives.
     expansion_factor: usize = 0,
-    progress: ProgressCallback = .{},
-    /// Reports the call makes at most, the last at completion; zero derives to ten.
-    progress_steps: usize = 0,
-    stats: ?*DenseTraversalStats = null,
-};
-
-/// Optional settings of `DenseIndex.attend`.
-pub const DenseAttendConfig = struct {
-    /// The query heads sharing the index's key-value head, and with it one walk per token: row
-    /// `t · head_count + h` is head `h` of token `t`. It must divide the rows; zero means one.
-    head_count: usize = 0,
-    /// The softmax state, one per query row, passed rather than written in the arena; null skips
-    /// it.
-    carry: ?[]DenseSoftmaxState = null,
-    /// The breadth of the candidates; zero derives. Wider candidates walk further, folding more of the tail.
-    expansion_factor: usize = 0,
-    /// The logit scale, conventionally the inverse square root of the head dimensionality; zero
-    /// derives it from the index's frozen geometry.
-    score_scale: f32 = 0,
     progress: ProgressCallback = .{},
     /// Reports the call makes at most, the last at completion; zero derives to ten.
     progress_steps: usize = 0,
@@ -970,28 +896,6 @@ const usearch_dense_multiply_t = extern struct {
     stats: ?*DenseTraversalStats,
 };
 
-const usearch_dense_attend_t = extern struct {
-    index: ?*anyopaque,
-    executor: ?*anyopaque,
-    outcome: *Outcome,
-    completion: Completion,
-    count: usize,
-    queries: usearch_rows_view_t,
-    head_count: usize,
-    value_lookup: ?ValueLookupFunction,
-    value_lookup_state: ?*anyopaque,
-    carry: ?[*]DenseSoftmaxState,
-    outputs: *usearch_rows_view_t,
-    arena: ?*anyopaque,
-    outputs_scalar: Scalar,
-    expansion_factor: usize,
-    score_scale: f32,
-    traversal: Traversal = .walk,
-    predicate: Predicate = .{},
-    progress: usearch_progress_t,
-    stats: ?*DenseTraversalStats,
-};
-
 const usearch_dense_maxsim_t = extern struct {
     index: ?*anyopaque,
     executor: ?*anyopaque,
@@ -1048,7 +952,6 @@ extern fn usearch_dense_metadata_read(arguments: *usearch_dense_metadata_read_t)
 extern fn usearch_dense_metadata_read_buffer(arguments: *usearch_dense_metadata_read_buffer_t) void;
 extern fn usearch_dense_describe(arguments: *usearch_dense_describe_t) void;
 extern fn usearch_dense_multiply(arguments: *usearch_dense_multiply_t) void;
-extern fn usearch_dense_attend(arguments: *usearch_dense_attend_t) void;
 extern fn usearch_dense_maxsim(arguments: *usearch_dense_maxsim_t) void;
 
 /// Vector Search Index over equidimensional dense representations.
@@ -1456,20 +1359,6 @@ pub const DenseIndex = extern struct {
     /// Calls `usearch_dense_multiply`.
     pub fn multiply(self: DenseIndex, left: RowsView, arena: *Arena, config: DenseMultiplyConfig) Error!DenseProducts {
         return self.here().multiply(left, arena, config);
-    }
-
-    /// Softmax attention of a run of query heads over every indexed key their graph walks score,
-    /// folded as Flash Attention folds key tiles - no top-k cut, so the long tail the walk scores
-    /// brings the result toward exact dense attention.
-    ///
-    /// One walk per token serves its `config.head_count` heads, rows `t · head_count + h`. The
-    /// index stores no values: `value_lookup` resolves the keys of every scored batch to their
-    /// rows, a host function on RAM and NVMe and a device one on VRAM. The attended rows land in
-    /// `arena` as `Element`, as wide as the keys and divided by the partition, and `carry` is worth
-    /// asking for only to fold this branch into another over the same queries. Runs on the
-    /// inner-product kind only. Calls `usearch_dense_attend`.
-    pub fn attend(self: DenseIndex, comptime Element: type, queries: RowsView, value_lookup: ValueLookup, arena: *Arena, config: DenseAttendConfig) Error!DenseVectors(Element) {
-        return self.here().attend(Element, queries, value_lookup, arena, config);
     }
 
     /// Late-interaction scoring of multi-row queries against multi-vector documents: every query
@@ -1889,37 +1778,6 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
             return self.end(held);
         }
 
-        /// See `DenseIndex.attend`. Calls `usearch_dense_attend`.
-        pub fn attend(self: Self, comptime Element: type, queries: RowsView, value_lookup: ValueLookup, arena: *Arena, config: DenseAttendConfig) Answer(DenseVectors(Element)) {
-            // C reads one carry per query and has no length to check it against.
-            if (config.carry) |carry| if (carry.len < queries.rows)
-                return self.refused(.shape_mismatch, "The carry holds fewer states than there are query rows");
-            var local: Deferred(DenseVectors(Element)) = undefined;
-            const held = self.hold(&local, .{ .rows = queries.rows });
-            held.result.write = .stamp(arena.handle);
-            var arguments: usearch_dense_attend_t = .{
-                .index = self.index,
-                .executor = self.executor,
-                .outcome = &held.outcome,
-                .completion = completion,
-                .count = queries.rows,
-                .queries = .of(queries),
-                .head_count = config.head_count,
-                .value_lookup = value_lookup.callback,
-                .value_lookup_state = value_lookup.state,
-                .carry = if (config.carry) |carry| carry.ptr else null,
-                .outputs = &held.result.view,
-                .arena = arena.handle,
-                .outputs_scalar = comptime Scalar.of(Element),
-                .expansion_factor = config.expansion_factor,
-                .score_scale = config.score_scale,
-                .progress = .of(config.progress, config.progress_steps),
-                .stats = config.stats,
-            };
-            usearch_dense_attend(&arguments);
-            return self.end(held);
-        }
-
         /// See `DenseIndex.maxsim`. Calls `usearch_dense_maxsim`.
         pub fn maxsim(self: Self, queries: RowsView, rows_per_query: usize, wanted: usize, arena: *Arena, config: DenseMaxsimConfig) Answer(DenseProducts) {
             // C sees only the query count, never the rows left over from dividing by it.
@@ -2001,9 +1859,9 @@ pub fn Deferred(comptime Result: type) type {
     };
 }
 
-/// Rows a call wrote packed into an arena as `Element` - `get` one per entry under the key,
-/// `attend` one per query - `view.stride` bytes apiece, which sub-byte kinds round up to whole
-/// bytes, readable until the arena's next call. Mirrors `usearch_rows_view_t`.
+/// Rows `get` wrote packed into an arena as `Element`, one per entry under the key -
+/// `view.stride` bytes apiece, which sub-byte kinds round up to whole bytes, readable until the
+/// arena's next call. Mirrors `usearch_rows_view_t`.
 pub fn DenseVectors(comptime Element: type) type {
     return struct {
         const Self = @This();
@@ -2303,27 +2161,6 @@ test "callbacks wrap with and without a context" {
     }.saw);
     try std.testing.expectEqual(@as(?*anyopaque, null), stateless.state);
     try std.testing.expectEqual(types.Continuation.cancel, stateless.callback.?(0, 1, null));
-}
-
-test "a value lookup answers only rows of the kind and width each batch states" {
-    const rows = [_]f32{ 1, 2, 3, 4 };
-    const lookup = ValueLookup.of(f32, &rows, struct {
-        fn resolve(table: *const [4]f32, key: Key) ?[]const f32 {
-            const entry = key.asInteger() orelse return null;
-            return if (entry < 2) table[entry * 2 ..][0..2] else null;
-        }
-    }.resolve);
-    const keys = [_]Key{ .fromInteger(1), .fromInteger(5) };
-    var found: [2]?*const anyopaque = undefined;
-
-    lookup.callback.?(lookup.state, &keys, 2, .f32, 2, &found);
-    try std.testing.expectEqual([2]?*const anyopaque{ &rows[2], null }, found);
-
-    // Another kind or width than the lookup's rows leaves every row null, which C refuses.
-    lookup.callback.?(lookup.state, &keys, 2, .f16, 2, &found);
-    try std.testing.expectEqual([2]?*const anyopaque{ null, null }, found);
-    lookup.callback.?(lookup.state, &keys, 2, .f32, 3, &found);
-    try std.testing.expectEqual([2]?*const anyopaque{ null, null }, found);
 }
 
 test { // analyze every declaration, the methods on each handle included
@@ -2661,12 +2498,11 @@ test "a running call holds its arena, so another call naming it is contended" {
     try std.testing.expectEqualSlices(Key, keys[0..1], (try held.query(0)).keys);
 }
 
-test "a product lands ragged, and a softmax weighs every key the walk scores" {
+test "a product and a late interaction land ragged" {
     const dimensions = 2;
     var index = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .inner }, &.{});
     defer index.deinit();
     try index.reserve(3);
-    // Every value is exact in bf16, so the oracle below scores what the index stores.
     const slab = [_]f32{ 1, 0, 0, 1, 0.5, 0.75 };
     const keys = [_]Key{ .fromInteger(0), .fromInteger(1), .fromInteger(2) };
     try index.insert(&keys, try .of(f32, &slab, dimensions), .{});
@@ -2688,61 +2524,6 @@ test "a product lands ragged, and a softmax weighs every key the walk scores" {
     const cut = try index.multiply(try .of(f32, &left, dimensions), &second, .{ .wanted = 1 });
     try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, try cut.offsets());
     try std.testing.expect((try products.keys()).len >= (try cut.keys()).len);
-
-    // A graph this small walks every key, so attention is exact over all of them, whether the two
-    // query rows are two tokens of one head or one token of two; a key without a row refuses.
-    const Table = struct {
-        rows: []const Scalar.BF16,
-        resolvable: usize,
-        fn resolve(self: *const @This(), key: Key) ?[]const Scalar.BF16 {
-            const entry: usize = @intCast(key.asInteger().?);
-            return if (entry < self.resolvable) self.rows[entry * dimensions ..][0..dimensions] else null;
-        }
-    };
-    const values = [_]f32{ 10, 1, 20, 2, 30, 3 };
-    // Value rows come in the index's own quantization, and a small integer's bf16 bits are its f32's high half.
-    var stored: [values.len]Scalar.BF16 = undefined;
-    for (&stored, values) |*bits, value| bits.* = .{ .bits = @truncate(@as(u32, @bitCast(value)) >> 16) };
-    var table: Table = .{ .rows = &stored, .resolvable = keys.len };
-    var carry: [2]DenseSoftmaxState = undefined;
-    for ([_]usize{ 1, 2 }) |head_count| {
-        const outputs = try index.attend(f32, try .of(f32, &left, dimensions), .of(Scalar.BF16, &table, Table.resolve), &arena, .{
-            .head_count = head_count,
-            .carry = &carry,
-            .expansion_factor = 8,
-        });
-        for (0..2) |query| {
-            var logits: [keys.len]f64 = undefined;
-            var maximum: f64 = -std.math.inf(f64);
-            for (&logits, 0..) |*logit, key| {
-                const product = left[query * 2] * slab[key * 2] + left[query * 2 + 1] * slab[key * 2 + 1];
-                logit.* = @as(f64, product) / @sqrt(2.0);
-                maximum = @max(maximum, logit.*);
-            }
-            var partition: f64 = 0;
-            var mixed: [dimensions]f64 = @splat(0);
-            for (logits, 0..) |logit, key| {
-                const weight = @exp(logit - maximum);
-                partition += weight;
-                for (&mixed, 0..) |*column, position| column.* += weight * values[key * dimensions + position];
-            }
-            const attended = try outputs.row(query);
-            for (mixed, attended) |column, attended_column|
-                try std.testing.expectApproxEqAbs(column / partition, attended_column, 1e-3 * @max(@abs(column / partition), 1));
-            try std.testing.expectApproxEqAbs(maximum, carry[query].maximum_score, 1e-3 * @max(@abs(maximum), 1));
-            try std.testing.expectApproxEqAbs(partition, carry[query].partition, 1e-3 * @max(@abs(partition), 1));
-        }
-    }
-    table.resolvable = keys.len - 1;
-    try std.testing.expectError(Error.ShapeMismatch, index.attend(f32, try .of(f32, &left, dimensions), .of(Scalar.BF16, &table, Table.resolve), &arena, .{}));
-    // A lookup over another kind than the index stores answers no row, which the call refuses alike.
-    table.resolvable = keys.len;
-    const Halves = struct {
-        fn resolve(_: void, _: Key) ?[]const f16 {
-            return &.{ 1, 2 };
-        }
-    };
-    try std.testing.expectError(Error.ShapeMismatch, index.attend(f32, try .of(f32, &left, dimensions), .of(f16, {}, Halves.resolve), &arena, .{}));
 
     const documents = try index.maxsim(try .of(f32, &left, dimensions), 2, 4, &arena, .{});
     try std.testing.expect((try documents.query(0)).keys.len != 0);

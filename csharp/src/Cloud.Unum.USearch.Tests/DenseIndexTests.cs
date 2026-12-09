@@ -783,75 +783,6 @@ public sealed class DenseIndexTests : IDisposable
             Assert.Throws<USearchException>(() => distances.Multiply(Rows(RowOf(1f)), this._arena)).Status);
     }
 
-    [Fact]
-    public void AttentionResolvesValuesThroughTheCallersRows()
-    {
-        using DenseIndex index = DenseIndex.InitRam(SmallOptions() with { Metric = DenseMetric.Inner });
-        index.Reserve(2);
-        index.Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
-
-        // Value rows come in the index's own quantization, here the raw bits of bf16 ones and zeros.
-        const ushort One = 0x3F80;
-        RowsView values = RowsView.RowsOf<ushort>(new ushort[] { One, 0, 0, 0, 0, One, 0, 0 }, Dimensions, Scalar.BF16);
-        DenseSoftmaxState[] carry = new DenseSoftmaxState[1];
-
-        // A zero query scores every key alike, so the output is the plain mean of the value rows.
-        DenseVectors attended = index.On(this._pool).Attend<F32>(
-            Rows(new float[Dimensions]), values, key => key.TryGetUInt64(out ulong identity) ? (int)identity - 1 : -1,
-            this._arena, carry: carry);
-        Assert.Equal(new[] { 0.5f, 0.5f, 0f, 0f }, attended.Row<float>(0).ToArray());
-        Assert.Equal(2d, carry[0].Partition, 4);
-
-        // A rejected key folds into no head and resolves no value row, so its out-of-range row is never read.
-        DenseVectors filtered = index.On(this._pool).Attend<F32>(
-            Rows(new float[Dimensions]), values, key => key == Key.FromUInt64(1) ? 7 : 1, this._arena,
-            carry: carry, predicate: KeyPredicate.Each(key => key == Key.FromUInt64(2)));
-        float[] admitted = filtered.Row<float>(0).ToArray();
-        float[] expected = [0f, 1f, 0f, 0f];
-        for (int position = 0; position < Dimensions; position++)
-        {
-            Assert.Equal(expected[position], admitted[position], 1e-4f);
-        }
-
-        Assert.Equal(1d, carry[0].Partition, 4);
-
-        // A token admitting no key carries the empty state, finite, rather than a negative infinity.
-        int lookups = 0;
-        DenseVectors none = index.On(this._pool).Attend<F32>(
-            Rows(new float[Dimensions]), values, _ => lookups++, this._arena, carry: carry,
-            predicate: KeyPredicate.Each(_ => false));
-        Assert.Equal(0, lookups);
-        Assert.Equal(new float[Dimensions], none.Row<float>(0).ToArray());
-        Assert.True(float.IsFinite(carry[0].MaximumScore));
-        Assert.Equal(0d, carry[0].Partition, 4);
-
-        // The heads of a token share its walk, so an admitted key resolves once per token, not per head.
-        int resolved = 0;
-        index.On(this._pool).Attend<F32>(
-            Rows(new float[2 * Dimensions]), values,
-            _ =>
-            {
-                resolved++;
-                return 1;
-            },
-            this._arena, headCount: 2, predicate: KeyPredicate.Each(key => key == Key.FromUInt64(2)));
-        Assert.Equal(1, resolved);
-
-        DenseVectors widened = index.Attend<F64>(Rows(new float[Dimensions]), values, _ => 0, this._arena);
-        Assert.Equal(Scalar.F64, widened.Scalar);
-        Assert.Equal(1d, widened.Row<double>(0)[0], 6);
-
-        RowsView narrow = RowsView.RowsOf<ushort>(new ushort[6], 3, Scalar.BF16);
-        Assert.Equal(
-            Status.ShapeMismatch,
-            Assert.Throws<USearchException>(
-                () => index.Attend<F32>(Rows(new float[Dimensions]), narrow, _ => 0, this._arena)).Status);
-        Assert.Equal(
-            Status.ShapeMismatch,
-            Assert.Throws<USearchException>(
-                () => index.Attend<F32>(Rows(new float[Dimensions]), values, _ => 7, this._arena)).Status);
-    }
-
     #endregion Refinement & Linear Algebra
 
     #region Retrieval & Arenas
@@ -1043,12 +974,6 @@ public sealed class DenseIndexTests : IDisposable
             Status.Cancelled,
             Assert.Throws<USearchException>(
                 () => inner.On(this._pool).Multiply(Rows(RowOf(1f)), this._arena, progress: (_, _) => false)).Status);
-        RowsView values = RowsView.RowsOf<ushort>(new ushort[Dimensions], Dimensions, Scalar.BF16);
-        Assert.Equal(
-            Status.Cancelled,
-            Assert.Throws<USearchException>(
-                () => inner.On(this._pool).Attend<F32>(
-                    Rows(RowOf(1f)), values, _ => 0, this._arena, progress: (_, _) => false)).Status);
         Assert.Equal(
             Status.Cancelled,
             Assert.Throws<USearchException>(

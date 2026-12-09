@@ -10,7 +10,7 @@
 #include "lib.h"
 
 static char const doc_module[] =                                                             //
-    "One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe.\n" //
+    "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe.\n"            //
     "\n"                                                                                     //
     "One index type per modality, each sitting directly on the stable C ABI. Every verb\n"   //
     "is a batch over buffer-protocol inputs, so a memory-mapped dataset reaches the index\n" //

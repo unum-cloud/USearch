@@ -1186,10 +1186,6 @@ class nvme_parts_catalog {
 
         /** The first failure any thread hit, which stops every thread priming queries. */
         status_t* failure = nullptr;
-
-        /** Nanoseconds per query from its first primed walk to its final write; empty collects
-         *  none. */
-        std::span<u64_t> latencies;
     };
 
     /** Bytes of one staging buffer over every part in @p parts: the covering read of the widest row
@@ -1272,8 +1268,7 @@ class nvme_parts_catalog {
         if constexpr (query_type_::admitting_k)
             if (status_t const opened = open_predicate(*inputs.predicate, executor); failed(opened))
                 return {{}, opened};
-        return query_walker<nvme_parts_catalog, query_type_>::run_walks(media, parts, executor, shape, inputs, counts,
-                                                                        {});
+        return query_walker<nvme_parts_catalog, query_type_>::run_walks(media, parts, executor, shape, inputs, counts);
     }
 
     /** Opens the round of a primed @p query on its prepared query, which every walk of it then

@@ -51,7 +51,7 @@ A source build compiles more when the environment names them at its first config
 
 One source file mirrors one header.
 `Types.java` holds the shared vocabulary: `Key`, `Status`, `Scalar`, `Residency`, `Traversal`, `Executor`, `Arena`, `Mood`, `Deferred`, `USearchException`, `RowsView`, and the arena-backed `Matches` and `Monolith`.
-`DenseIndex.java` holds the dense modality: the index itself, its `On` and `DeferredOn` receivers, `DenseOptions`, `DenseMetric`, `DenseMetadata`, `DenseIndexDescription`, `DenseReachability`, `DenseTraversalStats`, the `Dense*Config` knobs, `ValueLookup`, the arena-backed `DenseVectors`, `DenseProducts` and `DenseBatch`, and the `DenseCursor` and `DenseSearchStream` scans.
+`DenseIndex.java` holds the dense modality: the index itself, its `On` and `DeferredOn` receivers, `DenseOptions`, `DenseMetric`, `DenseMetadata`, `DenseIndexDescription`, `DenseReachability`, `DenseTraversalStats`, the `Dense*Config` knobs, the arena-backed `DenseVectors`, `DenseProducts` and `DenseBatch`, and the `DenseCursor` and `DenseSearchStream` scans.
 `DenseCalls.java` writes each verb's body once, and the index, `On` and `DeferredOn` each run it blocking or deferred.
 `SequenceIndex.java`, `ShapesIndex.java` and `GeospatialIndex.java` carry the other modalities, `Tape.java` the ragged batch the first two take, and `BasicCalls.java` the verbs all three spell alike.
 `Library.java` loads the shared object and links every verb against it.
@@ -452,25 +452,6 @@ try (DenseIndex index = DenseIndex.initRam(tokens, new int[0])) {
 
 It runs on the inner-product kinds alone, since a maximum over logits is what late interaction sums; a graph frozen under a distance kind reports `Status.CONFIG_MISMATCH`.
 
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the outputs land in the arena already divided by the partition.
-The index stores no values, so a `ValueLookup` names the row of a values matrix each scored key resolves to.
-It views that matrix and builds its upcall once, so every call reuses both: a native matrix is read in place, a heap one is copied at construction.
-The library states the scalar and width it reads each row as, and a values matrix of another kind or a row outside it leaves the key without a row, which refuses the call with `Status.SHAPE_MISMATCH`.
-The lookup runs on the executor's threads together, so it must tolerate concurrent calls, and it must not throw: an exception escaping it terminates the process.
-It is a host function, so it serves RAM handles alone: a VRAM walk resolves rows through a device function, which this binding does not build.
-
-```java
-ValueLookup cache = new ValueLookup(RowsView.of(valueRows, 128, Scalar.BF16), rowOf::get);
-DenseSoftmaxState[] carry = new DenseSoftmaxState[queries.rows()];
-DenseVectors attended = index.on(pool).attend(queries, cache, new DenseAttendConfig().headCount(8).carry(carry), arena);
-```
-
-With `headCount(8)`, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-The `carry` holds one `DenseSoftmaxState` per query row, in the caller's memory rather than in the arena, which folds this branch into another over the same queries, such as a recent window kept out of the index.
-`DenseAttendConfig.outputsScalar` picks the scalar the outputs land as, the queries' own by default.
-
 ### Introspection
 
 Count and test a key, describe the index, audit how much of its graph a search reaches, and print the library's version and kernels:
@@ -599,7 +580,7 @@ index.on(pool).insert(keys, RowsView.of(Array(1.0f, 0.0f, 0.0f, 1.0f), 2))
 
 ## Callbacks
 
-A `java.util.function.Predicate<Key>` on the search, multiply, attention and MaxSim configs decides which candidate keys a walk may report, and a `Progress` on every long verb hears its advance and cancels it by answering false, which the call reports as `Status.CANCELLED`.
+A `java.util.function.Predicate<Key>` on the search, multiply and MaxSim configs decides which candidate keys a walk may report, and a `Progress` on every long verb hears its advance and cancels it by answering false, which the call reports as `Status.CANCELLED`.
 An insertion is all-or-nothing, so its progress handler cannot cancel it.
 Each runs as an upcall straight into your object, the predicate on the executor's threads together and the progress handler never concurrently.
 Neither may throw: an exception escaping a callback terminates the process.

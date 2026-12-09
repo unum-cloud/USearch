@@ -28,7 +28,6 @@
  */
 #pragma once
 
-#include <array>       // `std::array` - a fragment's weighted sums
 #include <bit>         // `std::bit_cast`, `std::popcount`, `std::countr_zero` - pairs and lane masks
 #include <type_traits> // `std::conditional_t` - a mask as wide as the wavefront
 
@@ -125,19 +124,6 @@ __device__ __forceinline__ float2 hip_moments_f16x8_rocm(uint4 a, float2 moments
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c f16 fragment's eight values. */
-__device__ __forceinline__ std::array<f32_t, 8> hip_weighted_f16x8_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        float2 const values = hip_f16x2_to_f32x2_rocm(words[word]);
-        sums[2 * word] += weight * values.x;
-        sums[2 * word + 1] += weight * values.y;
-    }
-    return sums;
-}
-
 /** The @c bf16 twin of @ref hip_dot_f16x8_rocm. */
 __device__ __forceinline__ f32_t hip_dot_bf16x8_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -163,26 +149,12 @@ __device__ __forceinline__ float2 hip_moments_bf16x8_rocm(uint4 a, float2 moment
     return moments;
 }
 
-/** The @c bf16 twin of @ref hip_weighted_f16x8_rocm. */
-__device__ __forceinline__ std::array<f32_t, 8> hip_weighted_bf16x8_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        float2 const values = hip_bf16x2_to_f32x2_rocm(words[word]);
-        sums[2 * word] += weight * values.x;
-        sums[2 * word + 1] += weight * values.y;
-    }
-    return sums;
-}
-
 /** f16 kit - every ROCm device, widening into f32 multiply-adds. */
 struct f16_rocm_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_rocm_k;
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -191,10 +163,6 @@ struct f16_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_f16x8_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_f16x8_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -215,7 +183,6 @@ struct bf16_rocm_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -224,10 +191,6 @@ struct bf16_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_bf16x8_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_bf16x8_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -258,7 +221,6 @@ struct f16_cdna3_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -267,10 +229,6 @@ struct f16_cdna3_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_f16x8_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_f16x8_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -301,7 +259,6 @@ struct bf16_cdna4_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -310,10 +267,6 @@ struct bf16_cdna4_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_bf16x8_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_bf16x8_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -355,26 +308,6 @@ __device__ __forceinline__ uint2 hip_moments_u8x16_rocm(uint4 a, uint2 moments) 
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c i8 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_i8x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 16
-    for (u32_t byte = 0; byte != 16; ++byte)
-        sums[byte] += weight * static_cast<f32_t>(static_cast<i8_t>(words[byte / 4] >> (8 * (byte % 4))));
-    return sums;
-}
-
-/** Returns @p sums plus @p weight times each of a @c u8 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_u8x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 16
-    for (u32_t byte = 0; byte != 16; ++byte)
-        sums[byte] += weight * static_cast<f32_t>(static_cast<u8_t>(words[byte / 4] >> (8 * (byte % 4))));
-    return sums;
-}
-
 /** Four signed byte products added to @p sum by NumKong's portable byte dot. */
 __device__ __forceinline__ int hip_dot_i8x4_rocm(u32_t a, u32_t b, int sum) noexcept {
     return nk_dot_i8x4_rocm_(a, b, sum);
@@ -406,7 +339,6 @@ struct i8_rocm_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -415,10 +347,6 @@ struct i8_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i8x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i8x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -464,7 +392,6 @@ struct i8_cdna3_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -473,10 +400,6 @@ struct i8_cdna3_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i8x16_cdna3(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i8x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -522,7 +445,6 @@ struct i8_cdna5_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -531,10 +453,6 @@ struct i8_cdna5_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i8x16_cdna5(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i8x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -555,7 +473,6 @@ struct u8_rocm_quads_kit_t {
     using scalar_t = nk::u8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -564,10 +481,6 @@ struct u8_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_u8x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_u8x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.y};
@@ -660,21 +573,6 @@ __device__ __forceinline__ float2 hip_moments_e5m2x16_rocm(uint4 a, float2 momen
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c e5m2 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e5m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e4m3 twin of @ref hip_dot_e5m2x16_rocm. */
 __device__ __forceinline__ f32_t hip_dot_e4m3x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -702,21 +600,6 @@ __device__ __forceinline__ float2 hip_moments_e4m3x16_rocm(uint4 a, float2 momen
             moments.y += values.x * values.x + values.y * values.y;
         }
     return moments;
-}
-
-/** The @c e4m3 twin of @ref hip_weighted_e5m2x16_rocm. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e4m3x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e4m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
 }
 
 /** The @c e3m2 twin of @ref hip_dot_e5m2x16_rocm. */
@@ -748,21 +631,6 @@ __device__ __forceinline__ float2 hip_moments_e3m2x16_rocm(uint4 a, float2 momen
     return moments;
 }
 
-/** The @c e3m2 twin of @ref hip_weighted_e5m2x16_rocm. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e3m2x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e3m2x2_to_f32x2_rocm(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e2m3 twin of @ref hip_dot_e5m2x16_rocm. */
 __device__ __forceinline__ f32_t hip_dot_e2m3x16_rocm(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -792,28 +660,12 @@ __device__ __forceinline__ float2 hip_moments_e2m3x16_rocm(uint4 a, float2 momen
     return moments;
 }
 
-/** The @c e2m3 twin of @ref hip_weighted_e5m2x16_rocm. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e2m3x16_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e2m3x2_to_f32x2_rocm(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** e5m2 kit - every ROCm device, widening in software. */
 struct e5m2_rocm_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_rocm_k;
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -822,10 +674,6 @@ struct e5m2_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e5m2x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e5m2x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -846,7 +694,6 @@ struct e4m3_rocm_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -855,10 +702,6 @@ struct e4m3_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e4m3x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e4m3x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -879,7 +722,6 @@ struct e3m2_rocm_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -888,10 +730,6 @@ struct e3m2_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e3m2x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e3m2x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -912,7 +750,6 @@ struct e2m3_rocm_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -921,10 +758,6 @@ struct e2m3_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e2m3x16_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e2m3x16_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -981,22 +814,6 @@ __device__ __forceinline__ float2 hip_moments_e5m2x16_cdna4(uint4 a, float2 mome
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c e5m2 fragment's sixteen values, widened
- *  through the conversion. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e5m2x16_cdna4( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e5m2x2_to_f32x2_cdna4(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e4m3 twin of @ref hip_dot_e5m2x16_cdna4. */
 __device__ __forceinline__ f32_t hip_dot_e4m3x16_cdna4(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -1026,28 +843,12 @@ __device__ __forceinline__ float2 hip_moments_e4m3x16_cdna4(uint4 a, float2 mome
     return moments;
 }
 
-/** The @c e4m3 twin of @ref hip_weighted_e5m2x16_cdna4. */
-__device__ __forceinline__ std::array<f32_t, 16> hip_weighted_e4m3x16_cdna4( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = hip_e4m3x2_to_f32x2_cdna4(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** e5m2 kit - CDNA4 and CDNA5, widening through the conversion. */
 struct e5m2_cdna4_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k | nk_cap_cdna5_k;
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1056,10 +857,6 @@ struct e5m2_cdna4_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e5m2x16_cdna4(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e5m2x16_cdna4(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1080,7 +877,6 @@ struct e4m3_cdna4_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1089,10 +885,6 @@ struct e4m3_cdna4_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_e4m3x16_cdna4(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_e4m3x16_cdna4(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1151,39 +943,6 @@ __device__ __forceinline__ uint2 hip_moments_u4x32_rocm(uint4 a, uint2 moments) 
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c i4 fragment's thirty-two values, through the
- *  same unpacking; the even column of a byte is its high nibble. */
-__device__ __forceinline__ std::array<f32_t, 32> hip_weighted_i4x32_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
-#pragma unroll 4
-        for (u32_t byte = 0; byte != 4; ++byte) {
-            sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.y >> (8 * byte)));
-            sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.x >> (8 * byte)));
-        }
-    }
-    return sums;
-}
-
-/** The @c u4 twin of @ref hip_weighted_i4x32_rocm. */
-__device__ __forceinline__ std::array<f32_t, 32> hip_weighted_u4x32_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        uint2 const unpacked = hip_unpack_u4x8_rocm(words[word]);
-#pragma unroll 4
-        for (u32_t byte = 0; byte != 4; ++byte) {
-            sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.y >> (8 * byte)));
-            sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.x >> (8 * byte)));
-        }
-    }
-    return sums;
-}
-
 /** Thirty-two signed @c i4 products of a fragment pair, two @ref hip_dot_i8x4_rocm per source
  *  word. */
 __device__ __forceinline__ int hip_dot_i4x32_rocm(uint4 a, uint4 b, int sum) noexcept {
@@ -1218,7 +977,6 @@ struct i4x2_rocm_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -1227,10 +985,6 @@ struct i4x2_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i4x32_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i4x32_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1278,7 +1032,6 @@ struct i4x2_cdna3_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -1287,10 +1040,6 @@ struct i4x2_cdna3_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i4x32_cdna3(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i4x32_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1338,7 +1087,6 @@ struct i4x2_cdna5_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -1347,10 +1095,6 @@ struct i4x2_cdna5_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i4x32_cdna5(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_i4x32_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1371,7 +1115,6 @@ struct u4x2_rocm_quads_kit_t {
     using scalar_t = nk::u4x2_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -1380,10 +1123,6 @@ struct u4x2_rocm_quads_kit_t {
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_u4x32_rocm(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_u4x32_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1409,17 +1148,6 @@ __device__ __forceinline__ u32_t hip_intersect_u1x128_rocm(uint4 a, uint4 b) noe
     return static_cast<u32_t>(std::popcount(low) + std::popcount(high));
 }
 
-/** Returns @p sums plus @p weight times each of a fragment's 128 bits, most significant bit of each
- *  byte first, as NumKong's casts order them. */
-__device__ __forceinline__ std::array<f32_t, 128> hip_weighted_u1x128_rocm( //
-    uint4 a, f32_t weight, std::array<f32_t, 128> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 128
-    for (u32_t bit = 0; bit != 128; ++bit)
-        sums[bit] += weight * static_cast<f32_t>((words[bit / 32] >> (8 * (bit / 8 % 4) + 7 - bit % 8)) & 1u);
-    return sums;
-}
-
 /** u1x8 kit - every ROCm device: the "dot" is the intersection popcount, and the norms store each
  *  row's set-bit count, the currency of Jaccard's union, mirrored into both fields. */
 struct u1x8_rocm_quads_kit_t {
@@ -1427,7 +1155,6 @@ struct u1x8_rocm_quads_kit_t {
     using scalar_t = nk::u1x8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 128>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -1437,10 +1164,6 @@ struct u1x8_rocm_quads_kit_t {
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         moments.x += hip_intersect_u1x128_rocm(a, a);
         return moments;
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return hip_weighted_u1x128_rocm(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.x};

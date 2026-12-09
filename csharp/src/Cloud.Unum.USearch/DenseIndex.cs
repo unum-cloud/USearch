@@ -372,21 +372,6 @@ public readonly struct RefineReport
         (NativeRefineReport*)((byte*)outputs->Report + sizeof(NativeDenseTraversalStats));
 }
 
-/// <summary>
-/// The online-softmax carry of one query row - Flash Attention's running maximum and partition,
-/// which folds one attention call into another over the same queries. Mirrors
-/// <c>usearch_dense_softmax_state_t</c>.
-/// </summary>
-[StructLayout(LayoutKind.Sequential)]
-public struct DenseSoftmaxState
-{
-    /// <summary>The largest logit seen so far - the recurrence's <c>m</c>.</summary>
-    public float MaximumScore;
-
-    /// <summary>The sum of exponentials taken against that maximum - the recurrence's <c>l</c>.</summary>
-    public float Partition;
-}
-
 #endregion Options
 
 #region Telemetry
@@ -981,15 +966,6 @@ public sealed unsafe class DenseIndex : IDisposable
         DenseTraversalStats? stats = null, Progress? progress = null) =>
         new DenseIndexOn(this, null).Multiply(left, arena, wanted, expansionFactor, predicate, stats, progress);
 
-    /// <inheritdoc cref="DenseIndexOn.Attend"/>
-    public DenseVectors Attend<TScalar>(
-        RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
-        Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
-        where TScalar : IScalar =>
-        new DenseIndexOn(this, null).Attend<TScalar>(
-            queries, values, rowOf, arena, headCount, carry, expansionFactor, scoreScale, predicate, stats, progress);
-
     /// <inheritdoc cref="DenseIndexOn.Reshard"/>
     public RefineReport Reshard(
         DenseIndex[] sources, DenseIndex[] targets, int[]? memoryDomains = null, int[]? devices = null,
@@ -1255,47 +1231,6 @@ public readonly unsafe struct DenseIndexOn
             this.Handles, left, arena, wanted, expansionFactor, predicate, stats, progress)).Result;
 
     /// <summary>
-    /// Softmax attention of a run of query heads over every indexed key their graph walks score,
-    /// folded as Flash Attention folds key tiles, with no top-k cut. Calls <c>usearch_dense_attend</c>.
-    /// </summary>
-    /// <remarks>
-    /// The index stores no values, so every scored key resolves to a row of <paramref name="values"/>
-    /// through <paramref name="rowOf"/>, which runs on the executor's threads together. A key resolving
-    /// outside it, or a values matrix of another scalar kind or width than the index's own, refuses
-    /// the call with <see cref="Status.ShapeMismatch"/>, since a missing row is a wrong softmax rather
-    /// than a smaller one. Runs on the inner-product kinds alone; a graph frozen under a distance kind
-    /// refuses with <see cref="Status.ConfigMismatch"/>. <paramref name="rowOf"/> is a host function
-    /// that must not throw, so it serves RAM handles alone: a VRAM walk resolves rows through a device
-    /// function, which this binding does not build.
-    /// </remarks>
-    /// <typeparam name="TScalar">The scalar type the attended rows land as.</typeparam>
-    /// <param name="queries">The query rows; row <c>t * headCount + h</c> is head <c>h</c> of token <c>t</c>.</param>
-    /// <param name="values">The value rows the scored keys resolve into, pinned for the call.</param>
-    /// <param name="rowOf">Resolves a key to its row of <paramref name="values"/>.</param>
-    /// <param name="arena">Where the attended rows land, already divided by the partition, rewound by
-    /// the call.</param>
-    /// <param name="headCount">The query heads sharing one walk per token; it must divide the query
-    /// count, and zero means one.</param>
-    /// <param name="carry">The online-softmax state, one per query row, which merges this branch with
-    /// another over the same queries; empty skips it.</param>
-    /// <param name="expansionFactor">The breadth of the candidates; zero derives it from the geometry.</param>
-    /// <param name="scoreScale">The logit scale; zero derives the inverse square root of the
-    /// dimensionality.</param>
-    /// <param name="predicate">The admission predicate, run as <see cref="Search"/> runs it;
-    /// null admits every key.</param>
-    /// <param name="stats">The traversal telemetry to fill, when the caller wants any.</param>
-    /// <param name="progress">Hears the call's advance and may cancel it; null runs it unwatched.</param>
-    /// <returns>The attended rows, one per query row, readable until the arena's next call.</returns>
-    public DenseVectors Attend<TScalar>(
-        RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
-        Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
-        where TScalar : IScalar =>
-        Calls.Block(new DenseAttendCall(
-            this.Handles, queries, values, rowOf, arena, headCount, carry, TScalar.Kind, expansionFactor,
-            scoreScale, predicate, stats, progress)).Result;
-
-    /// <summary>
     /// Moves the entries of the sources into the targets, keeping their links rather than
     /// re-inserting their vectors, then runs a round on every target that took entries. Calls
     /// <c>usearch_dense_reshard</c>.
@@ -1465,16 +1400,6 @@ public readonly struct DenseIndexDeferredOn
         DenseTraversalStats? stats = null, Progress? progress = null) =>
         Calls.Defer(new DenseMultiplyCall(
             this.Handles, left, arena, wanted, expansionFactor, predicate, stats, progress));
-
-    /// <inheritdoc cref="DenseIndex.Attend"/>
-    public Deferred<DenseVectors> Attend<TScalar>(
-        RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount = 0,
-        Memory<DenseSoftmaxState> carry = default, ulong expansionFactor = 0, float scoreScale = 0,
-        KeyPredicate? predicate = null, DenseTraversalStats? stats = null, Progress? progress = null)
-        where TScalar : IScalar =>
-        Calls.Defer(new DenseAttendCall(
-            this.Handles, queries, values, rowOf, arena, headCount, carry, TScalar.Kind, expansionFactor, scoreScale,
-            predicate, stats, progress));
 
     /// <inheritdoc cref="DenseIndex.Reshard"/>
     public Deferred<RefineReport> Reshard(
@@ -1938,68 +1863,6 @@ internal unsafe struct DenseMultiplyCall(
     }
 }
 
-/// <summary>A graph-walk attention; see <see cref="DenseIndex.Attend"/>.</summary>
-internal unsafe struct DenseAttendCall(
-    CallHandles handles, RowsView queries, RowsView values, Func<Key, int> rowOf, Arena arena, ulong headCount,
-    Memory<DenseSoftmaxState> carry, Scalar outputsScalar, ulong expansionFactor, float scoreScale,
-    KeyPredicate? predicate, DenseTraversalStats? stats, Progress? progress) : ICall<DenseVectors>
-{
-    private MemoryHandle _queries;
-    private MemoryHandle _values;
-    private MemoryHandle _carry;
-    private Registration _lookup;
-    private Registration _predicate;
-    private Registration _progress;
-
-    public DenseVectors Result { get; private set; }
-
-    public void Submit(CallOutputs* outputs, Completion completion)
-    {
-        // The carry pointer has no length, so only this side can see it fall short.
-        if (!carry.IsEmpty && carry.Length < queries.Rows)
-        {
-            throw new USearchException(
-                Status.ShapeMismatch, "the softmax carry holds fewer entries than there are queries");
-        }
-
-        this._queries = queries.Pin();
-        this._values = values.Pin();
-        this._carry = carry.Pin();
-        using HandleReference index = handles.ReferenceIndex();
-        using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
-        NativeDenseAttend arguments = new()
-        {
-            Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
-            Count = (nuint)queries.Rows, Queries = queries.AsView((byte*)this._queries.Pointer),
-            HeadCount = (nuint)headCount, ValueLookup = &ValueRows.Resolve,
-            ValueLookupState = this._lookup.Reference(new ValueRows(rowOf, values, (byte*)this._values.Pointer)),
-            Carry = (DenseSoftmaxState*)this._carry.Pointer, Outputs = (NativeRowsView*)outputs->View,
-            Arena = passed.Pointer, OutputsScalar = outputsScalar, ExpansionFactor = (nuint)expansionFactor,
-            ScoreScale = scoreScale, Predicate = this._predicate.Predicate(predicate),
-            Progress = this._progress.Progress(progress), Stats = (NativeDenseTraversalStats*)outputs->Report,
-        };
-        usearch_dense_attend(&arguments);
-    }
-
-    public void Release(CallOutputs* outputs)
-    {
-        this._queries.Dispose();
-        this._values.Dispose();
-        this._carry.Dispose();
-        this._lookup.Free();
-        this._predicate.Free();
-        this._progress.Free();
-    }
-
-    public void Finish(CallOutputs* outputs)
-    {
-        outputs->Outcome.ThrowIfFailed();
-        stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new DenseVectors(*(NativeRowsView*)outputs->View, queries.Rows, arena.Description);
-    }
-}
-
 /// <summary>A refine plan's close; see <see cref="DenseIndex.RefinePlanFinish"/>.</summary>
 internal unsafe struct DenseRefinePlanFinishCall(CallHandles handles, DenseRefinePlan plan) : ICall<RefineReport>
 {
@@ -2317,35 +2180,12 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
     }
 }
 
-/// <summary>
-/// The handler an attention resolves scored keys through: the caller's <c>rowOf</c> over its value
-/// rows, which yields no row where the scalar kind or width the call reads differs from theirs.
-/// </summary>
-internal sealed unsafe class ValueRows(Func<Key, int> rowOf, RowsView values, byte* first)
-{
-    /// <summary>The <c>usearch_value_lookup_t</c> the engine calls once per scored batch.</summary>
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    internal static void Resolve(IntPtr state, Key* keys, nuint count, Scalar scalar, nuint columns, void** rows) =>
-        ((ValueRows)GCHandle.FromIntPtr(state).Target!).Fill(keys, count, scalar, columns, rows);
-
-    private void Fill(Key* keys, nuint count, Scalar scalar, nuint columns, void** rows)
-    {
-        bool readable = scalar == values.Scalar && columns == (nuint)values.Dimensions;
-        for (nuint position = 0; position < count; position++)
-        {
-            int row = readable ? rowOf(keys[position]) : -1;
-            rows[position] = (uint)row < (uint)values.Rows ? first + ((long)row * values.StrideBytes) : null;
-        }
-    }
-}
-
 #endregion Calls
 
 #region Arena Views
 
 /// <summary>Rows a call wrote packed into its <see cref="Arena"/> - the entries
-/// <see cref="DenseIndex.Get"/> found under one key, or the rows <see cref="DenseIndex.Attend"/>
-/// produced. Mirrors <c>usearch_rows_view_t</c> as an output.</summary>
+/// <see cref="DenseIndex.Get"/> found under one key. Mirrors <c>usearch_rows_view_t</c> as an output.</summary>
 /// <remarks>A view by value, readable until the arena's next call or disposal, as
 /// <see cref="Matches"/> is.</remarks>
 public readonly unsafe struct DenseVectors
@@ -3376,31 +3216,6 @@ internal unsafe struct NativeDenseMultiply
     public NativeDenseTraversalStats* Stats;
 }
 
-/// <summary>The arguments of <c>usearch_dense_attend</c>.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeDenseAttend
-{
-    public IntPtr Index;
-    public IntPtr Executor;
-    public NativeOutcome* Outcome;
-    public Completion Completion;
-    public nuint Count;
-    public NativeRowsView Queries;
-    public nuint HeadCount;
-    public delegate* unmanaged[Cdecl]<IntPtr, Key*, nuint, Scalar, nuint, void**, void> ValueLookup;
-    public IntPtr ValueLookupState;
-    public DenseSoftmaxState* Carry;
-    public NativeRowsView* Outputs;
-    public IntPtr Arena;
-    public Scalar OutputsScalar;
-    public nuint ExpansionFactor;
-    public float ScoreScale;
-    public Traversal Traversal;
-    public NativePredicate Predicate;
-    public NativeProgress Progress;
-    public NativeDenseTraversalStats* Stats;
-}
-
 /// <summary>The arguments of <c>usearch_dense_maxsim</c>.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeDenseMaxsim
@@ -3539,10 +3354,6 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void usearch_dense_multiply(NativeDenseMultiply* arguments);
-
-    [LibraryImport(LibraryName)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_dense_attend(NativeDenseAttend* arguments);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

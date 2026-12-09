@@ -9,19 +9,17 @@
  *  through the driver table its storage holds, so it never sees a kit, a shared view or the CUDA
  *  runtime. Every kernel is one instantiation of @c cuda_kernel, for the walks basic graphs share,
  *  or of @c cuda_dense_kernel, for the rest, both over five arguments - the kernel, the capability
- *  ceiling, the dtype, the register rung and the attend value lookup - so @c vram_kernel_symbol
- *  spells its symbol here from those arguments alone, and one fatbin per class, which the face's
- *  kernels type names, covers every dtype.
+ *  ceiling, the dtype, the register rung and the attend sink - so @c vram_kernel_symbol spells its
+ *  symbol here from those arguments alone, and one fatbin per class, which the face's kernels type
+ *  names, covers every dtype.
  */
 #pragma once
 
 #include <cstddef> // `std::size_t`
-#include <cstring> // `std::memcpy` - an attend's value lookup travels as bytes
 
 #include <bit>         // `std::bit_ceil` - the lanes sharing a row
-#include <numbers>     // `std::numbers::log2e_v` - the base-2 softmax
 #include <type_traits> // `std::is_same_v` - which heads a walk stages
-#include <utility>     // `std::forward` - a forwarded lookup
+#include <utility>     // `std::forward` - a forwarded predicate
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` & the kernel-kind constants
 #include <numkong/cast/serial.h>  // `nk_cast_plan_serial_` - the device casts' plans
@@ -108,7 +106,7 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
     case vram_dense_kernel_t::search_indexer_k:
     case vram_dense_kernel_t::multiply_k: return slots <= 8 ? 4 : 3;
     case vram_dense_kernel_t::scan_k: return 3;
-    // The attend fold keeps per-head state, which spills at 8 slots under four blocks' budget.
+    // An attend's sink keeps per-head state, which spills at 8 slots under four blocks' budget.
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::derive_norms_k:
     case vram_dense_kernel_t::cast_k:
@@ -171,23 +169,14 @@ inline constexpr cuda_rung<vram_kernel_t> cuda_rungs[] = {
 /** Every instantiation of @c cuda_dense_kernel one dtype exports bar the attends, which the device
  *  pass instantiates and the host looks up as it loads the fatbin. */
 inline constexpr cuda_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
-    {vram_dense_kernel_t::search_indexer_k, 0},
-    {vram_dense_kernel_t::search_indexer_k, 2},
-    {vram_dense_kernel_t::search_indexer_k, 4},
-    {vram_dense_kernel_t::search_indexer_k, 8},
-    {vram_dense_kernel_t::search_indexer_k, 16},
-    {vram_dense_kernel_t::scan_k, 0},
-    {vram_dense_kernel_t::multiply_k, 0},
-    {vram_dense_kernel_t::multiply_k, 2},
-    {vram_dense_kernel_t::multiply_k, 4},
-    {vram_dense_kernel_t::multiply_k, 8},
-    {vram_dense_kernel_t::multiply_k, 16},
-    {vram_dense_kernel_t::fold_k, 0},
-    {vram_dense_kernel_t::derive_norms_k, 0},
-    {vram_dense_kernel_t::merge_attention_k, 0},
-    {vram_dense_kernel_t::resolve_matches_k, 0},
-    {vram_dense_kernel_t::merge_matches_k, 0},
-    {vram_dense_kernel_t::cast_k, 0},
+    {vram_dense_kernel_t::search_indexer_k, 0},  {vram_dense_kernel_t::search_indexer_k, 2},
+    {vram_dense_kernel_t::search_indexer_k, 4},  {vram_dense_kernel_t::search_indexer_k, 8},
+    {vram_dense_kernel_t::search_indexer_k, 16}, {vram_dense_kernel_t::scan_k, 0},
+    {vram_dense_kernel_t::multiply_k, 0},        {vram_dense_kernel_t::multiply_k, 2},
+    {vram_dense_kernel_t::multiply_k, 4},        {vram_dense_kernel_t::multiply_k, 8},
+    {vram_dense_kernel_t::multiply_k, 16},       {vram_dense_kernel_t::fold_k, 0},
+    {vram_dense_kernel_t::derive_norms_k, 0},    {vram_dense_kernel_t::resolve_matches_k, 0},
+    {vram_dense_kernel_t::merge_matches_k, 0},   {vram_dense_kernel_t::cast_k, 0},
     {vram_dense_kernel_t::rmscast_k, 0},
 };
 
@@ -300,8 +289,7 @@ struct vram_nvidia_kernels {
     using norms_t = vector_norms<dot_t>;
     using traversal_context_t = cuda_vendor_t::traversal_context<traversals_allocator_type_>;
     using frontier_kind_t = vram_frontier_kind_t;
-    using search_config_t = vram_search_config_t;
-    using search_result_t = vram_search_result_t;
+    using search_result_t = dense::search_result_t;
     using refine_config_t = dense::refine_config_t;
     using attend_heads_t = vram_attend_heads_t;
 
@@ -427,9 +415,9 @@ struct vram_nvidia_kernels {
     }
 
     /** Whether a search, multiply or attend launch fits on this device: per warp, the query span
-     *  and the @p fold_bytes an attend keeps past it, beside the static batch buffers. Defined in
-     *  @c vram_nvidia_index.cuh, where the kits are visible. */
-    bool walk_scratch_fits(core_t const& core, std::size_t fold_bytes = 0) const noexcept;
+     *  and the @p attend_scratch_bytes an attend keeps past it, beside the static batch buffers.
+     *  Defined in @c vram_nvidia_index.cuh, where the kits are visible. */
+    bool walk_scratch_fits(core_t const& core, std::size_t attend_scratch_bytes = 0) const noexcept;
 
     /** Whether a builder launch fits @p scratch_bytes_per_warp of per-warp scratch in shared
      *  memory beside the batch buffers and schedule state, on every block a multiprocessor keeps
@@ -453,7 +441,8 @@ struct vram_nvidia_kernels {
     /** The bytes an executor's run must hold before a context carved over it can search or multiply
      *  @p rows rows under @p config, writing @c config.count columns per row, one aligned term per
      *  carve the verb makes; zero for a walker's slice past 32 bits, which the walk refuses. */
-    std::size_t traversal_memory_usage(core_t const& core, std::size_t rows, search_config_t config) const noexcept {
+    std::size_t traversal_memory_usage(core_t const& core, std::size_t rows,
+                                       vram_search_config_t config) const noexcept {
         static_assert(sizeof(dot_t) == sizeof(distance_t),
                       "Multiplies write dots where searches write distances, so one column width sizes both");
         if (!core.dimensions() || !core.device_.multiprocessor_count) return 0;
@@ -548,7 +537,6 @@ struct vram_nvidia_kernels {
         constexpr bool indexer_k = std::is_same_v<heads_type_, indexer_heads<scalar_t>>;
         constexpr bool attend_k = std::is_same_v<heads_type_, attend_heads_t>;
         std::size_t const queries_count = queries.rows;
-        if (!core.vectors_matrix_.reserved_bytes()) return {{}, status_code_t::uninitialized_k};
         if (context.device() != core.device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
         // Validated with the rest: past here a refusal would already have burned epoch space.
         if (status_t const refusal = core.rows_refusal_(queries); failed(refusal)) return {{}, refusal};
@@ -650,7 +638,7 @@ struct vram_nvidia_kernels {
                 failed(imported))
                 return {{}, imported};
             walk.heads = reinterpret_cast<fragment_t const*>(staged_heads);
-            walk.heads_count = static_cast<u32_t>(heads.head_count);
+            walk.heads_count = static_cast<u32_t>(heads.heads_count);
         }
         return {walk, status_code_t::success_k};
     }
@@ -660,24 +648,30 @@ struct vram_nvidia_kernels {
      *  the context drains, the queries, the heads, both outputs and the context stay live; across
      *  contexts they must not share a buffer at all. */
     template <typename heads_type_ = dummy_heads_t>
-    expected<search_result_t> submit_search_(core_t& core, rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
-                                             nk::matrix_span<distance_t> result_distances, traversal_context_t& context,
-                                             search_config_t config, std::size_t visible,
-                                             heads_type_ const& heads = {}) noexcept {
+    expected<search_result_t> submit_search_(core_t& core, rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                             nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                             traversal_context_t& context, vram_search_config_t config,
+                                             std::size_t visible, heads_type_ const& heads = {}) noexcept {
         std::size_t const queries_count = queries.rows;
         bool const scans = config.traversal == traversal_t::scan_k;
+        bool const wants_distances = distances.extent(0) != 0;
+        if (node_ids.extent(0) != queries_count || node_ids.extent(1) < config.count ||
+            (wants_distances && (distances.extent(0) != queries_count || distances.extent(1) < config.count)) ||
+            (!counts.empty() && counts.size() != queries_count))
+            return {{}, status_code_t::config_mismatch_k};
+        if (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(node_id_t)) ||
+            (wants_distances &&
+             distances.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(distance_t))))
+            return {{}, status_code_t::unsupported_layout_k};
         // Indexer heads rescore the batches a walk gathers, and a scan gathers none.
         if (scans && !std::is_same_v<heads_type_, dummy_heads_t>) return {{}, status_code_t::unsupported_k};
         if (!queries_count) return {{}, status_code_t::success_k};
-        bool const wants_distances = result_distances.extent(0) != 0;
-        if (result_ids.extent(0) != queries_count || result_ids.extent(1) < config.count ||
-            (wants_distances &&
-             (result_distances.extent(0) != queries_count || result_distances.extent(1) < config.count)))
-            return {{}, status_code_t::config_mismatch_k};
-        if (result_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(node_id_t)) ||
-            (wants_distances &&
-             result_distances.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(distance_t))))
-            return {{}, status_code_t::unsupported_layout_k};
+        // An index that never grew holds no row, so every query finds none.
+        if (!core.vectors_matrix_.reserved_bytes()) {
+            if (!context || context.device() != core.device_.ordinal) return {{}, status_code_t::config_mismatch_k};
+            if (status_t const refusal = core.rows_refusal_(queries); failed(refusal)) return {{}, refusal};
+            return {{}, core.answer_never_grown_(node_ids, counts, config.count, context)};
+        }
 
         // The expansion covers the count, so the ladder's candidates hold every rank, and past it
         // the arena frontier ranks everything it saw.
@@ -685,12 +679,13 @@ struct vram_nvidia_kernels {
         std::size_t const results_count = queries_count * config.count;
         std::size_t const ids_bytes = results_count * sizeof(node_id_t);
         std::size_t const distances_bytes = wants_distances ? results_count * sizeof(distance_t) : 0;
+        std::size_t const counts_bytes = counts.empty() ? 0 : queries_count * sizeof(u32_t);
         // A scan's matches follow the outputs on the next fragment boundary.
-        std::size_t const scratch_offset = round_up_to_multiple<std::size_t>(ids_bytes + distances_bytes,
+        std::size_t const scratch_offset = round_up_to_multiple<std::size_t>(ids_bytes + distances_bytes + counts_bytes,
                                                                              sizeof(fragment_t));
         std::size_t const outputs_bytes = scans ? scratch_offset +
                                                       scan_scratch_bytes_(core, queries_count, config.count, visible)
-                                                : ids_bytes + distances_bytes;
+                                                : ids_bytes + distances_bytes + counts_bytes;
         auto const [kernels, kernels_status] = kernel_table_of(context);
         if (failed(kernels_status)) return {{}, kernels_status};
         auto const staged = stage_walk_(core, *kernels, queries, heads, context, config.traversal, expansion,
@@ -700,42 +695,54 @@ struct vram_nvidia_kernels {
         distance_t* const device_distances = wants_distances
                                                  ? reinterpret_cast<distance_t*>(staged.value.outputs + ids_bytes)
                                                  : nullptr;
+        u32_t* const device_counts = counts.empty()
+                                         ? nullptr
+                                         : reinterpret_cast<u32_t*>(staged.value.outputs + ids_bytes + distances_bytes);
         cuda_stream_handle_t const stream = context.stream();
-        status_t const launched =
-            scans ? launch_scan_(core, *kernels, staged.value, staged.value.outputs + scratch_offset, device_ids,
-                                 device_distances, config.count, context)
-                  : launch_search_(core, *kernels, staged.value, device_ids, device_distances, config.count, context);
+        status_t const launched = scans ? launch_scan_(core, *kernels, staged.value,
+                                                       staged.value.outputs + scratch_offset, device_ids,
+                                                       device_distances, device_counts, config.count, context)
+                                        : launch_search_(core, *kernels, staged.value, device_ids, device_distances,
+                                                         device_counts, config.count, context);
         if (failed(launched)) return {{}, launched};
         // The outputs may be wider than the count, so a sharded index can hand every shard its own
         // columns of one results matrix.
-        if (cuda_copy_2d_async(core.api(), result_ids.data(), result_ids.stride_bytes(0), device_ids,
+        if (cuda_copy_2d_async(core.api(), node_ids.data(), node_ids.stride_bytes(0), device_ids,
                                config.count * sizeof(node_id_t), config.count * sizeof(node_id_t), queries_count,
                                stream) != cuda_success_k)
             return {{}, status_code_t::device_k};
         if (wants_distances &&
-            cuda_copy_2d_async(core.api(), result_distances.data(), result_distances.stride_bytes(0), device_distances,
+            cuda_copy_2d_async(core.api(), distances.data(), distances.stride_bytes(0), device_distances,
                                config.count * sizeof(distance_t), config.count * sizeof(distance_t), queries_count,
                                stream) != cuda_success_k)
             return {{}, status_code_t::device_k};
-        return {{config.count}, status_code_t::success_k};
+        if (device_counts &&
+            cuda_copy_async(core.api(), counts.data(), device_counts, counts_bytes, stream) != cuda_success_k)
+            return {{}, status_code_t::device_k};
+        return {{}, status_code_t::success_k};
     }
 
     /** The submission half of @c multiply: stages the rows, launches walks over the @p visible
      *  rows, and queues the writeback of the kept pairs and the scored counts. */
     expected<search_result_t> submit_multiply_(core_t& core, rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                                nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
-                                               traversal_context_t& context, search_config_t config,
+                                               traversal_context_t& context, vram_search_config_t config,
                                                std::size_t visible) noexcept {
         std::size_t const rows_count = left.rows;
         std::size_t const wanted = node_ids.extent(1);
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (node_ids.extent(0) != rows_count || products.extent(0) != rows_count || products.extent(1) != wanted ||
             counts.size() != rows_count)
             return {{}, status_code_t::config_mismatch_k};
-        if (!rows_count) return {{}, status_code_t::success_k};
-        if (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(node_id_t)) ||
-            products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_result_t)))
+        if (rows_count && (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(node_id_t)) ||
+                           products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_result_t))))
             return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        if (!core.vectors_matrix_.reserved_bytes()) {
+            if (!context || context.device() != core.device_.ordinal) return {{}, status_code_t::config_mismatch_k};
+            if (status_t const refusal = core.rows_refusal_(left); failed(refusal)) return {{}, refusal};
+            return {{}, core.answer_never_grown_(node_ids, counts, wanted, context)};
+        }
         std::size_t const ids_bytes = rows_count * wanted * sizeof(node_id_t);
         std::size_t const products_bytes = rows_count * wanted * sizeof(dot_t);
         auto const [kernels, kernels_status] = kernel_table_of(context);
@@ -765,43 +772,27 @@ struct vram_nvidia_kernels {
         return {{}, status_code_t::success_k};
     }
 
-    /** The submission half of @c attend: stages each token's first head to navigate by, then every
-     *  head, and launches one walk per token over the @p visible rows, which writes the normalized
-     *  rows, then the carries, in the first of @p blocks such blocks of staging, returned
-     *  device-resident, with @p exported_bytes more past them for the rows cast on their way out;
-     *  the sharded index gathers its other shards' into the rest. */
-    template <typename value_lookup_type_>
-    expected<f32_t*> submit_attend_(core_t& core, rows_view_t queries, std::size_t head_count,
-                                    value_lookup_type_ const& value_lookup, f32_t score_scale,
-                                    traversal_context_t& context, search_config_t config, std::size_t blocks,
-                                    std::size_t exported_bytes, std::size_t visible) noexcept {
-        std::size_t const rows_count = queries.rows;
-        if (config.traversal != traversal_t::walk_k) return {nullptr, status_code_t::unsupported_k};
-        if (!head_count || rows_count % head_count) return {nullptr, status_code_t::shape_mismatch_k};
-        if (!rows_count) return {nullptr, status_code_t::success_k};
-        std::size_t const scratch_bytes = vram_attend_scratch_bytes(head_count, core.dimensions(), wave_lanes());
-        if (!walk_scratch_fits(core, scratch_bytes)) return {nullptr, status_code_t::config_mismatch_k};
-        std::size_t const outputs_bytes = rows_count * core.dimensions() * sizeof(f32_t);
-        rows_view_t const first_heads {queries.start, rows_count / head_count, queries.columns,
-                                       queries.stride * head_count, queries.dtype};
-        auto const [kernels, kernels_status] = kernel_table_of(context);
-        if (failed(kernels_status)) return {nullptr, kernels_status};
-        auto staged = stage_walk_(core, *kernels, first_heads, attend_heads_t {queries, head_count}, context,
-                                  config.traversal, core.non_zero_expansion_factor(config),
-                                  blocks * (outputs_bytes + rows_count * sizeof(softmax_state_t)) + exported_bytes,
-                                  visible);
-        if (!staged) return {nullptr, staged.status};
-        staged.value.scratch_bytes_per_warp += static_cast<u32_t>(scratch_bytes);
-        if (cuda_fill_async(core.api(), context.missed_.get(), 0, sizeof(u32_t), context.stream()) != cuda_success_k)
-            return {nullptr, status_code_t::device_k};
-        f32_t* const device_outputs = reinterpret_cast<f32_t*>(staged.value.outputs);
-        if (status_t const launched = launch_attend_(
-                core, *kernels, staged.value, value_lookup, device_outputs,
-                reinterpret_cast<softmax_state_t*>(staged.value.outputs + outputs_bytes),
-                score_scale * std::numbers::log2e_v<f32_t>, context);
-            failed(launched))
-            return {nullptr, launched};
-        return {device_outputs, status_code_t::success_k};
+    /** The submission half of @c attend: stages the @p first_heads the walks navigate by and every
+     *  token's @p heads beside them, widens each warp's scratch by @p attend_scratch_bytes, and
+     *  launches the attend kernel of @p kernels over @p sink_type_ on the @p visible rows. Until
+     *  the context drains, the heads and the context stay live. */
+    template <typename sink_type_>
+    status_t submit_attend_(core_t& core, kernel_table_t const& kernels, rows_view_t first_heads, attend_heads_t heads,
+                            u32_t attend_scratch_bytes, vram_arguments_t& arguments, traversal_context_t& context,
+                            vram_search_config_t config, std::size_t visible) noexcept {
+        auto staged = stage_walk_(core, kernels, first_heads, heads, context, config.traversal,
+                                  core.non_zero_expansion_factor(config), 0, visible);
+        if (!staged) return staged.status;
+        walk_launch_t& walk = staged.value;
+        walk.scratch_bytes_per_warp += attend_scratch_bytes;
+        arguments.search = search_view_(core, walk, context);
+        arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), nullptr, walk.heads_count,
+                               core.row_fragments()};
+        vram_kernel_symbol_t symbol;
+        vram_kernel_symbol(symbol, "dense", "cuda_dense_kernel", "cuda_arguments_t", vram_dense_kernel_t::attend_k,
+                           capability_k, vector_dtype_, walk_slots_(walk), itanium_type<sink_type_> {});
+        return launch_walk_(core, kernels, vram_dense_kernel_t::attend_k, kernels.module.function(symbol.text), walk,
+                            arguments, context);
     }
 
 #pragma endregion Search
@@ -1008,12 +999,12 @@ struct vram_nvidia_kernels {
     }
 
     /** Walks every query of @p walk, writing its nearest @p count IDs and, unless null, their
-     *  distances; staged indexer weights pick the indexer-rescored walk. */
+     *  distances and how many it found; staged indexer weights pick the indexer-rescored walk. */
     status_t launch_search_(core_t& core, kernel_table_t const& kernels, walk_launch_t const& walk, node_id_t* ids,
-                            distance_t* distances, u32_t count, traversal_context_t& context) noexcept {
+                            distance_t* distances, u32_t* counts, u32_t count, traversal_context_t& context) noexcept {
         vram_arguments_t arguments {};
         arguments.search = search_view_(core, walk, context);
-        arguments.search_sink = {ids, distances, count, core.kernel_};
+        arguments.search_sink = {ids, distances, counts, count, core.kernel_};
         // Only the floating dtypes take indexer heads, so only they rescore.
         if constexpr (a_floating_scalar<scalar_t>)
             if (walk.weights) {
@@ -1031,9 +1022,10 @@ struct vram_nvidia_kernels {
     /** Scans every query of @p walk against every visible row on a persistent grid of every block
      *  the device keeps resident, claiming the work items @ref cuda_scan_ranges splits it into and
      *  keeping their matches in @p scratch, and writes each query's nearest @p count IDs and,
-     *  unless null, their distances. */
+     *  unless null, their distances and how many it found. */
     status_t launch_scan_(core_t& core, kernel_table_t const& kernels, walk_launch_t const& walk, byte_t* scratch,
-                          node_id_t* ids, distance_t* distances, u32_t count, traversal_context_t& context) noexcept {
+                          node_id_t* ids, distance_t* distances, u32_t* counts, u32_t count,
+                          traversal_context_t& context) noexcept {
         u32_t const blocks = divide_round_up<u32_t>(walk.queries_count, cuda_scan_tile_k);
         // The finished counts start at zero, so the last range of each block to finish merges it.
         if (cuda_fill_async(core.api(), scratch, 0, round_up_to_multiple<std::size_t>(blocks, 4) * sizeof(u32_t),
@@ -1042,7 +1034,7 @@ struct vram_nvidia_kernels {
         vram_arguments_t arguments {};
         arguments.search = search_view_(core, walk, context);
         arguments.search.arena = scratch;
-        arguments.search_sink = {ids, distances, count, core.kernel_};
+        arguments.search_sink = {ids, distances, counts, count, core.kernel_};
         return launch_(kernels, kernel_function_(kernels, vram_dense_kernel_t::scan_k, 0),
                        core.device_.multiprocessor_count * resident_blocks_(vram_dense_kernel_t::scan_k, 0),
                        cuda_scan_staged_bytes_k, context.stream(), arguments);
@@ -1057,36 +1049,6 @@ struct vram_nvidia_kernels {
         arguments.multiply_sink = {ids, reinterpret_cast<byte_t*>(products), counts, wanted};
         return launch_walk_(core, kernels, vram_dense_kernel_t::multiply_k,
                             kernel_function_(kernels, vram_dense_kernel_t::multiply_k, walk_slots_(walk)), walk,
-                            arguments, context);
-    }
-
-    /** Walks every token of @p walk under its staged heads, folding the value rows @p value_lookup
-     *  resolves into the normalized @p outputs and their @p states; the lookup travels as bytes to
-     *  the attend kernel instantiated over its type, found in the fatbin by name. */
-    template <typename value_lookup_type_>
-    status_t launch_attend_(core_t& core, kernel_table_t const& kernels, walk_launch_t const& walk,
-                            value_lookup_type_ const& value_lookup, f32_t* outputs, softmax_state_t* states,
-                            f32_t logit_scale, traversal_context_t& context) noexcept {
-        static_assert(std::is_trivially_copyable_v<value_lookup_type_> &&
-                          sizeof(value_lookup_type_) <= vram_value_lookup_capacity_k &&
-                          alignof(value_lookup_type_) <= 16,
-                      "A device value lookup travels to the kernels as its own bytes");
-        vram_arguments_t arguments {};
-        arguments.search = search_view_(core, walk, context);
-        arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), nullptr, walk.heads_count,
-                               core.row_fragments()};
-        vram_attend_t& attend = arguments.attend;
-        attend.outputs = outputs;
-        attend.states = states;
-        attend.missed = context.missed_.get();
-        attend.logit_scale = logit_scale;
-        attend.heads_count = walk.heads_count;
-        attend.columns = static_cast<u32_t>(core.dimensions());
-        std::memcpy(attend.value_lookup, &value_lookup, sizeof(value_lookup));
-        vram_kernel_symbol_t symbol;
-        vram_kernel_symbol(symbol, "dense", "cuda_dense_kernel", "cuda_arguments_t", vram_dense_kernel_t::attend_k,
-                           capability_k, vector_dtype_, walk_slots_(walk), itanium_type<value_lookup_type_> {});
-        return launch_walk_(core, kernels, vram_dense_kernel_t::attend_k, kernels.module.function(symbol.text), walk,
                             arguments, context);
     }
 
@@ -1244,7 +1206,7 @@ struct vram_nvidia_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p node is not visible.
      */
-    expected<key_t> key_of(node_id_t node) const noexcept { return core_.key_of(node); }
+    expected<key_t, status_code_t> key_of(node_id_t node) const noexcept { return core_.key_of(node); }
 
     /** Invokes @p callback for every published node stored under @p key, as of one acquire of the
      *  watermark. */
@@ -1308,18 +1270,14 @@ struct vram_nvidia_index {
         return core_.traversal_memory_usage(rows, config);
     }
 
-    std::size_t traversal_memory_usage(std::size_t rows, search_config_t config) const noexcept {
-        return core_.kernels().traversal_memory_usage(core_, rows, config);
+    /** The bytes a search of @p rows rows under @p config needs, each writing @p width matches. */
+    std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config) const noexcept {
+        return core_.traversal_memory_usage(rows, width, config);
     }
 
-    std::size_t traversal_memory_usage(std::size_t rows, search_config_t config,
-                                       indexer_heads<scalar_t> const& heads) const noexcept {
-        return core_.traversal_memory_usage(rows, config, heads);
-    }
-
-    std::size_t traversal_memory_usage(std::size_t rows, search_config_t config, std::size_t head_count,
-                                       std::size_t shards = 1) const noexcept {
-        return core_.traversal_memory_usage(rows, config, head_count, shards);
+    std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config,
+                                       indexer_heads<scalar_t> const& indexer) const noexcept {
+        return core_.traversal_memory_usage(rows, width, config, indexer);
     }
 
     std::size_t traversal_memory_usage(refine_config_t config, std::size_t targets = 0) const noexcept {
@@ -1328,110 +1286,161 @@ struct vram_nvidia_index {
 
     /**
      *  @brief Inserts @p new_rows under @p keys and contiguous IDs claimed from the watermark,
-     *      growing the storage on demand, as the core's @c insert does.
+     *      growing the storage on demand; the batch form, walking every row on @p context.
      *
      *  @par Statuses:
-     *  - @c cancelled_k The index keeps it, as @c status says.
-     *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
-     *    bits address, or @c status keeps it.
-     *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c uninitialized_k The @c status keeps it.
      *  - @c config_mismatch_k The @p keys are not one per row, the rows are not as wide as the
-     *    index, @p assigned_ids are not one per row, @p context rides another device or cannot
-     *    walk, or @c status keeps it.
+     *    index, @p node_ids are neither empty nor one per row, @p context rides another device or
+     *    cannot walk, or @c status keeps it.
+     *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @c status keeps it.
      *  - @c unsupported_k The rows' scalar has no device cast into the stored one, or @c status
      *    keeps it.
-     *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @c status keeps it.
+     *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
+     *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
+     *    bits address, or @c status keeps it.
+     *  - @c cancelled_k The index keeps it, as @c status says.
      */
-    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t assigned_ids,
-                                     traversal_context_t& context, insert_config_t config = {}) noexcept {
-        return core_.insert(keys, new_rows, assigned_ids, context, config);
+    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept {
+        return core_.insert(keys, new_rows, node_ids, config, context);
     }
 
     /**
-     *  @brief Finds every query row's nearest published neighbors, as the core's @c search does.
+     *  @brief Inserts one @p new_row under @p key, its node the result's @c first_id; the latency
+     *      form, safe from many threads at once, one @p context each.
      *
      *  @par Statuses:
-     *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
-     *  - @c config_mismatch_k The outputs hold other than one row per query or fewer than
-     *    @c count columns, the queries are not as wide as the index, or @p context rides another
-     *    device or cannot walk.
-     *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query
-     *    rows sit closer than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
+     *  - @c unsupported_layout_k The @p new_row is not contiguous.
+     *  - Those of the batch @c insert.
+     */
+    expected<insert_result_t> insert(key_t const& key, vector_view_t new_row, insert_config_t config,
+                                     traversal_context_t& context) noexcept {
+        return core_.insert(key, new_row, config, context);
+    }
+
+    /**
+     *  @brief Finds every query row's nearest published neighbors, ascending with sentinel IDs past
+     *      the found ones; the batch form, walking every row on @p context.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The outputs or @p counts hold other than one row per query,
+     *    @p distances is narrower than @p node_ids, the queries are not as wide as the index, or
+     *    @p context rides another device or cannot walk.
+     *  - @c unsupported_layout_k An output's rows stride closer than its width, or query rows sit
+     *    closer than one packed row apart.
+     *  - @c unsupported_k A scan is asked of a vendor without one, or the queries' scalar has no
+     *    device cast into the stored one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
-    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
-                                     nk::matrix_span<distance_t> result_distances, search_config_t config,
-                                     traversal_context_t& context,
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, traversal_context_t& context,
                                      completion_t completion = completion_t::blocking_k) noexcept {
-        return core_.search(queries, result_ids, result_distances, config, context, completion);
+        return core_.search(queries, node_ids, distances, counts, config, context, completion);
     }
 
     /**
-     *  @brief The core's batched @c search ranked by a lightning indexer over @p heads; a dot verb.
+     *  @brief Finds every query row's nearest neighbors ranked by a lightning indexer over
+     *      @p indexer, a dot verb; the batch form, walking every row on @p context.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
-     *    than one row per query or fewer than @c count columns, the heads or weights disagree with
-     *    the queries, rows are not as wide as the index, or @p context rides another device or
-     *    cannot walk.
+     *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
+     *    @p counts hold other than one row per query, the heads or weights disagree with the
+     *    queries, rows are not as wide as the index, or @p context rides another device or cannot
+     *    walk.
+     *  - @c unsupported_layout_k An output's rows stride closer than its width, or query or head
+     *    rows sit closer than one packed row apart.
      *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast into
      *    the stored one.
-     *  - @c unsupported_layout_k An output's rows stride closer than @c count values, or query or
-     *    head rows sit closer than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
-    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
-                                     nk::matrix_span<node_id_t> result_ids,
-                                     nk::matrix_span<distance_t> result_distances, search_config_t config,
-                                     traversal_context_t& context,
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
+                                     nk::matrix_span<node_id_t> node_ids, nk::matrix_span<distance_t> distances,
+                                     std::span<u32_t> counts, search_config_t config, traversal_context_t& context,
                                      completion_t completion = completion_t::blocking_k) noexcept
         requires a_floating_scalar<scalar_t>
     {
-        return core_.search(queries, heads, result_ids, result_distances, config, context, completion);
+        return core_.search(queries, indexer, node_ids, distances, counts, config, context, completion);
     }
 
     /**
-     *  @brief One query in, its nearest matches ascending in @c context.results, as the core's
-     *      @c search leaves them.
+     *  @brief Finds one query's nearest published neighbors into the caller's @p node_ids and
+     *      @p distances; the latency form, safe from many threads at once, one @p context each.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
-     *    device or cannot walk.
-     *  - @c uninitialized_k The index never grew.
-     *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - Those of the batch @c search.
      */
-    expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
+    expected<search_result_t> search(vector_view_t query, std::span<node_id_t> node_ids,
+                                     std::span<distance_t> distances, search_config_t config,
                                      traversal_context_t& context) noexcept {
-        return core_.search(query_vector, config, context);
+        return core_.search(query, node_ids, distances, config, context);
     }
 
     /**
-     *  @brief Filtered search, refused since a host predicate cannot run inside the walk.
+     *  @brief Finds one query's nearest neighbors ranked by a lightning indexer over @p indexer, a
+     *      dot verb; the latency form, safe from many threads at once, one @p context each.
      *
      *  @par Statuses:
-     *  - @c device_k Every call.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - Those of the batch indexer @c search.
+     */
+    expected<search_result_t> search(vector_view_t query, indexer_heads<scalar_t> const& indexer,
+                                     std::span<node_id_t> node_ids, std::span<distance_t> distances,
+                                     search_config_t config, traversal_context_t& context) noexcept
+        requires a_floating_scalar<scalar_t>
+    {
+        return core_.search(query, indexer, node_ids, distances, config, context);
+    }
+
+    /**
+     *  @brief Refuses a filtered search of one query once its arguments pass, since a host
+     *      predicate cannot run inside a device walk; the latency form.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k As the latency @c search refuses.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - @c unsupported_k Every call the checks above pass.
      */
     template <typename predicate_type_>
-    expected<search_result_t> search_if(vector_view_t query_vector, search_config_t config, predicate_type_&& predicate,
-                                        traversal_context_t& context) noexcept {
-        return core_.search_if(query_vector, config, std::forward<predicate_type_>(predicate), context);
+    expected<search_result_t> search_if(vector_view_t query, std::span<node_id_t> node_ids,
+                                        std::span<distance_t> distances, search_config_t config,
+                                        predicate_type_&& predicate, traversal_context_t& context) noexcept {
+        return core_.search_if(query, node_ids, distances, config, std::forward<predicate_type_>(predicate), context);
     }
 
     /**
-     *  @brief The core's @c multiply: every left-hand row's graph products; a dot verb.
+     *  @brief Refuses a filtered search of every query row once its arguments pass, since a host
+     *      predicate cannot run inside a device walk; the batch form.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k As the batch @c search refuses.
+     *  - @c unsupported_layout_k As the batch @c search refuses.
+     *  - @c unsupported_k Every call the checks above pass.
+     */
+    template <typename predicate_type_>
+    expected<search_result_t> search_if(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                        nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                        search_config_t config, predicate_type_&& predicate,
+                                        traversal_context_t& context,
+                                        completion_t completion = completion_t::blocking_k) noexcept {
+        return core_.search_if(queries, node_ids, distances, counts, config, std::forward<predicate_type_>(predicate),
+                               context, completion);
+    }
+
+    /**
+     *  @brief Keeps every left-hand row's graph products, node IDs beside native dots, a dot verb;
+     *      the batch form, walking every row on @p context.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
      *    @p counts disagree with the rows, the rows are not as wide as the index, or @p context
      *    rides another device or cannot walk.
-     *  - @c unsupported_k A scan is asked, or the rows' scalar has no device cast into the stored
-     *    one.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or rows sit closer
      *    than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
+     *  - @c unsupported_k A scan is asked, or the rows' scalar has no device cast into the stored
+     *    one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
@@ -1442,27 +1451,51 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  @brief Grouped-query attention of every token over the published nodes, as the core's
-     *      @c attend folds it.
+     *  @brief Keeps one left-hand row's graph products in the caller's @p node_ids and @p products,
+     *      a dot verb; the latency form, safe from many threads at once, one @p context each.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index scores by another metric than dot, @p outputs or
-     *    @p carry disagree with the rows, the queries are not as wide as the index, the heads'
-     *    scratch fits no walk, or @p context rides another device or cannot walk.
-     *  - @c unsupported_k A scan is asked, or the queries' or outputs' scalar has no device cast.
-     *  - @c unsupported_layout_k Output or query rows sit closer than one packed row apart.
-     *  - @c shape_mismatch_k The @p head_count is zero or does not divide the rows, or a walk
-     *    visited a node with no value row.
-     *  - @c uninitialized_k The index never grew.
+     *  - @c unsupported_layout_k The @p left row is not contiguous.
+     *  - Those of the batch @c multiply.
+     */
+    expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
+                                       std::span<dot_result_t> products, search_config_t config,
+                                       traversal_context_t& context) noexcept {
+        return core_.multiply(left, node_ids, products, config, context);
+    }
+
+    /**
+     *  @brief Walks every token by the best of its query heads, folding every node it scores into
+     *      @p sink through the attend kernel the code object holds over the sink's type; the batch
+     *      form, walking every token on @p context.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The index scores by another metric than dot or keeps no dimensions,
+     *    the queries are not as wide as the index, the heads' scratch fits no walk, or @p context
+     *    rides another device or cannot walk.
+     *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
+     *  - @c unsupported_k A scan is asked, or the queries' scalar has no device cast.
+     *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
+    template <an_attend_sink sink_type_>
+    expected<search_result_t> attend(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
                                      search_config_t config, traversal_context_t& context,
                                      completion_t completion = completion_t::blocking_k) noexcept {
-        return core_.attend(queries, head_count, std::forward<value_lookup_type_>(value_lookup), score_scale, outputs,
-                            carry, config, context, completion);
+        return core_.attend(queries, heads_count, sink, config, context, completion);
+    }
+
+    /**
+     *  @brief Walks one token by the best of its @p heads into @p sink; the latency form, safe
+     *      from many threads at once, one @p context each.
+     *
+     *  @par Statuses:
+     *  - Those of the batch @c attend.
+     */
+    template <an_attend_sink sink_type_>
+    expected<search_result_t> attend(vectors_view_t heads, sink_type_ const& sink, search_config_t config,
+                                     traversal_context_t& context) noexcept {
+        return core_.attend(heads, sink, config, context);
     }
 
     /**
@@ -1470,7 +1503,6 @@ struct vram_nvidia_index {
      *      core's @c plan_refine does.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
      *  - @c overflow_k A restitch warp's slice passes what 32 bits address.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
@@ -1483,7 +1515,6 @@ struct vram_nvidia_index {
      *  @brief One refinement round driven to its end on the calling thread.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot launch.
      *  - @c out_of_memory_k A column, a mirror, the arena or the counters cannot be placed.
      *  - @c device_k A launch or a copy failed.
@@ -1501,7 +1532,6 @@ struct vram_nvidia_index {
      *  - @c invalid_argument_k An empty list, a null index, or an index listed twice.
      *  - @c unsupported_k A nonzero shard capacity, or any shape but this index alone into two or
      *    more targets.
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k This index among the targets, a non-empty target, one of another
      *    device, metric or geometry, or a @p context of another device or one that cannot launch.
      *  - @c contended_k This index's or a target's claim word is open.
@@ -1559,7 +1589,6 @@ struct vram_nvidia_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
      *    short for the rows.
-     *  - @c uninitialized_k The index never grew.
      */
     expected<save_plan_t> plan_save(columns_t columns, synchronization_t synchronization,
                                     typename executor_t::stream_t const& stream) const noexcept {
@@ -1572,7 +1601,6 @@ struct vram_nvidia_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
      *    short for the rows.
-     *  - @c uninitialized_k The index never grew.
      */
     status_t save(columns_t columns, synchronization_t synchronization,
                   typename executor_t::stream_t const& stream) const noexcept {
@@ -1580,10 +1608,11 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Opens a load of @p rows at the watermark on @p stream, as the core's @c plan_load does.
+     *  @brief Opens a load of @p rows at the watermark on @p stream through the core's
+     *      @c plan_load, growing an index that never grew.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew, or @c status keeps it.
+     *  - @c uninitialized_k The @c status keeps it.
      *  - @c overflow_k The rows pass the ceiling or the reserved range, or @c status keeps it.
      *  - @c contended_k A batch or load is in flight.
      *  - @c cancelled_k, @c config_mismatch_k, @c unsupported_k or @c unsupported_layout_k
@@ -1595,10 +1624,10 @@ struct vram_nvidia_index {
     }
 
     /**
-     *  Appends the whole source on the calling thread, as the core's one-shot @c load does.
+     *  @brief Appends the whole source on the calling thread, as the core's one-shot @c load does.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew, or @c status keeps it.
+     *  - @c uninitialized_k The @c status keeps it.
      *  - @c config_mismatch_k The @p columns or @p keys are shorter than @p rows, refused before a
      *    row is claimed, or @c status keeps it.
      *  - @c overflow_k The rows pass the ceiling or the reserved range, or @c status keeps it.
@@ -1642,7 +1671,6 @@ struct vram_nvidia_index {
     void share_with_(std::bitset<gpu_devices_capacity_k> devices) noexcept { core_.share_with_(devices); }
 
     status_t grant_(std::bitset<gpu_devices_capacity_k> devices) noexcept { return core_.grant_(devices); }
-    std::size_t exported_bytes_(rows_span_t outputs) const noexcept { return core_.exported_bytes_(outputs); }
 
     expected<insert_result_t> submit_insert_(keys_view_t keys, rows_view_t new_rows, node_id_t first_id,
                                              node_ids_span_t assigned_ids, traversal_context_t& context,
@@ -1650,28 +1678,29 @@ struct vram_nvidia_index {
         return core_.submit_insert_(keys, new_rows, first_id, assigned_ids, context, config);
     }
 
+    /** The bytes a sharded walk under the launch record @p config needs, beside any indexer
+     *  @p heads. */
+    std::size_t traversal_memory_usage(std::size_t rows, vram_search_config_t config) const noexcept {
+        return core_.traversal_memory_usage(rows, config);
+    }
+    std::size_t traversal_memory_usage(std::size_t rows, vram_search_config_t config,
+                                       indexer_heads<scalar_t> const& indexer) const noexcept {
+        return core_.traversal_memory_usage(rows, config, indexer);
+    }
+
     template <typename heads_type_ = dummy_heads_t>
-    expected<search_result_t> submit_search_(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
-                                             nk::matrix_span<distance_t> result_distances, traversal_context_t& context,
-                                             search_config_t config, std::size_t visible,
+    expected<search_result_t> submit_search_(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                             nk::matrix_span<distance_t> distances, traversal_context_t& context,
+                                             vram_search_config_t config, std::size_t visible,
                                              heads_type_ const& heads = {}) noexcept {
-        return core_.kernels().submit_search_(core_, queries, result_ids, result_distances, context, config, visible,
-                                              heads);
+        return core_.kernels().submit_search_(core_, queries, node_ids, distances, {}, context, config, visible, heads);
     }
 
     expected<search_result_t> submit_multiply_(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                                nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
-                                               traversal_context_t& context, search_config_t config,
+                                               traversal_context_t& context, vram_search_config_t config,
                                                std::size_t visible) noexcept {
         return core_.kernels().submit_multiply_(core_, left, node_ids, products, counts, context, config, visible);
-    }
-
-    template <typename value_lookup_type_>
-    expected<f32_t*> submit_attend_(rows_view_t queries, std::size_t head_count, value_lookup_type_ const& value_lookup,
-                                    f32_t score_scale, traversal_context_t& context, search_config_t config,
-                                    std::size_t blocks, std::size_t exported_bytes, std::size_t visible) noexcept {
-        return core_.kernels().submit_attend_(core_, queries, head_count, value_lookup, score_scale, context, config,
-                                              blocks, exported_bytes, visible);
     }
 
     /** The sharded index's launches on @p context 's stream, each resolving this shard's kernel
@@ -1692,13 +1721,6 @@ struct vram_nvidia_index {
         if (failed(status)) return status;
         return core_.launch_merge_matches_(*kernels, gathered, block_bytes, shards, ranking, queries_count,
                                            context.stream());
-    }
-
-    status_t launch_merge_attention_(byte_t* blocks, u32_t rows, u32_t columns, u32_t shards,
-                                     traversal_context_t const& context) noexcept {
-        auto const [kernels, status] = kernels_t::kernel_table_of(context);
-        if (failed(status)) return status;
-        return core_.launch_merge_attention_(*kernels, blocks, rows, columns, shards, context.stream());
     }
 
     rows_view_t staged_queries_(traversal_context_t const& context, std::size_t rows) const noexcept {
@@ -1772,18 +1794,6 @@ struct vram_nvidia_index {
         auto const [kernels, status] = kernels_t::kernel_table_of(context);
         if (failed(status)) return status;
         return core_.launch_top_k_(*kernels, sums, nominated, wanted, tape, scored, context.stream());
-    }
-
-    status_t attend_refusal_(std::size_t rows, rows_span_t outputs,
-                             std::span<softmax_state_t const> carry) const noexcept {
-        return core_.attend_refusal_(rows, outputs, carry);
-    }
-
-    status_t copy_attended_(f32_t* attended, std::size_t blocks, rows_span_t outputs, std::span<softmax_state_t> carry,
-                            traversal_context_t const& context) const noexcept {
-        auto const [kernels, status] = kernels_t::kernel_table_of(context);
-        if (failed(status)) return status;
-        return core_.copy_attended_(*kernels, attended, blocks, outputs, carry, context.stream());
     }
 
     core_t core_;

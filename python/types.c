@@ -473,21 +473,6 @@ char const* usearch_py_scalar_buffer_format(usearch_scalar_t kind) {
     return naming && naming->values_packed == 1 ? naming->buffer_typestr : NULL;
 }
 
-int usearch_py_matrix_bytes(size_t rows, size_t columns, size_t unit, Py_ssize_t* bytes) {
-    size_t const cells = rows * columns;
-    if (columns && cells / columns != rows)
-        return usearch_py_raise(usearch_status_overflow_k, "the requested output matrix does not fit memory");
-    size_t const total = cells * unit;
-    if (unit && total / unit != cells)
-        return usearch_py_raise(usearch_status_overflow_k, "the requested output matrix does not fit memory");
-    // `PTRDIFF_MAX` rather than `PY_SSIZE_T_MAX`, which resolves to a POSIX macro a strict-C
-    // translation unit does not see; `Py_ssize_t` is a `ptrdiff_t` either way.
-    if (total > (size_t)PTRDIFF_MAX)
-        return usearch_py_raise(usearch_status_overflow_k, "the requested output matrix does not fit memory");
-    *bytes = (Py_ssize_t)total;
-    return 0;
-}
-
 int usearch_py_scalar_from_object(PyObject* object, char const* field, usearch_scalar_t* kind) {
     *kind = usearch_scalar_unknown_k;
     if (!object || object == Py_None) return 0;
@@ -658,23 +643,6 @@ static int buffer_from_object(PyObject* object, usearch_py_buffer_backing_t* bac
 void usearch_py_buffer_release(usearch_py_buffer_backing_t* backing) {
     PyBuffer_Release(&backing->buffer);
     Py_CLEAR(backing->synthesized_owner);
-}
-
-int usearch_py_output_from_object(PyObject* object, char const* field, Py_ssize_t bytes,
-                                  usearch_py_buffer_backing_t* backing, void** data) {
-    backing->synthesized_owner = NULL;
-    if (PyObject_GetBuffer(object, &backing->buffer, PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE) != 0)
-        // The exporter's own diagnosis is more precise than any guess we could make, so it rides
-        // along as the cause rather than being replaced.
-        return usearch_py_raise_from_cause(PyExc_ValueError, "the '%s' buffer must be contiguous and writable", field);
-    if (backing->buffer.len != bytes) {
-        Py_ssize_t const held = backing->buffer.len;
-        usearch_py_buffer_release(backing);
-        return usearch_py_raise(usearch_status_shape_mismatch_k, "the '%s' buffer must hold exactly %zd bytes, not %zd",
-                                field, bytes, held);
-    }
-    *data = backing->buffer.buf;
-    return 0;
 }
 
 int usearch_py_executor_follow_and_drain(usearch_executor_t executor, void* event, void* stream) {
@@ -2176,7 +2144,6 @@ static void call_release(usearch_py_call_t* call) {
     Py_CLEAR(holds->stats);
     Py_CLEAR(holds->plan);
     Py_CLEAR(holds->predicate);
-    Py_CLEAR(holds->row_of);
     Py_CLEAR(holds->path);
     Py_CLEAR(holds->sources);
     Py_CLEAR(holds->targets);
@@ -2703,7 +2670,6 @@ static int Deferred_traverse(Deferred* self, visitproc visit, void* arg) {
     Py_VISIT(holds->stats);
     Py_VISIT(holds->plan);
     Py_VISIT(holds->predicate);
-    Py_VISIT(holds->row_of);
     Py_VISIT(holds->path);
     Py_VISIT(holds->sources);
     Py_VISIT(holds->targets);
@@ -3823,7 +3789,7 @@ static PyMethodDef ArenaOutput_methods[] = {
 static char const doc_DenseVectors[] =                                                        //
     "DenseVectors\n"                                                                          //
     "\n"                                                                                      //
-    "The rows `get` or `attend` wrote into an `Arena`, viewing it until it rewinds.\n"        //
+    "The rows `get` wrote into an `Arena`, viewing it until it rewinds.\n"                    //
     "\n"                                                                                      //
     "A (count, dimensions) matrix for the kinds a buffer can format, and a (count,\n"         //
     "row_bytes) run of 'B' for the rest. Host rows export the writable buffer protocol;\n"    //

@@ -94,6 +94,7 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - `chunked_multimap` has no client: `chunked_column` zeroes each fresh chunk with a `std::memset` of runtime length into heap memory, which GenMC 0.20 refuses to run, and its first chunk holds 2048 slots, more turns than `--unroll` gives a zeroing loop.
 - The rows model has no client either: the row lock sits inside `basic::ram_index`.
 - The executors' holds are plain try-locks around the per-thread arenas and are not modelled.
+- The NVMe plans' `nvme_drive_` and Apple's deferred outputs are not modelled: one caller drives a plan's barriers and its task counter, a task's threads meet only inside the executor's fan-out, and an Apple context holds one call, copied back at its `wait`.
 - IMM may admit more than real Arm and POWER chips do, and nothing here runs on silicon.
 - A dying load plan's wait on its stream before the shards reopen is not modelled; `load_plan_t`'s destructor holds it.
 - The CUDA rows model folds the prior lock holder into one lane and takes `bar.warp.sync`'s ordering among its participants from the ISA text.

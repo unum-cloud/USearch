@@ -14,11 +14,12 @@
  *  Metal promises no forward progress between command buffers, while an insert's admission ramp
  *  waits on rows earlier batches publish, so the claim word admits one batch or load at a time and
  *  refuses another with @c contended_k; searches overlap them freely. The kernels compile from the
- *  embedded source at the first @c reserve, once per storage dtype and Apple class on each device.
+ *  embedded source at the first @c reserve, once per storage dtype and Apple class on each device,
+ *  and an attend's at its first call, once more per sink type, from the sink's own MSL.
  */
 #pragma once
 
-#include <array>   // `std::array` - a health check's entries per depth
+#include <array>   // `std::array` - a health check's entries per depth, an output's extents
 #include <cstddef> // `std::size_t`
 #include <cstdio>  // `std::snprintf` - the source's prelude
 #include <cstring> // `std::memcpy`, `std::memset`
@@ -27,6 +28,7 @@
 
 #include <atomic>       // `std::memory_order`
 #include <bit>          // `std::bit_ceil`, `std::bit_width`, `std::countr_zero`, `std::has_single_bit`
+#include <concepts>     // `std::convertible_to`, `std::same_as` - an attend's sink
 #include <mutex>        // `std::mutex` - the growth hold
 #include <shared_mutex> // `std::shared_mutex` - walks share the storage, growth takes it alone
 #include <span>         // `std::span`
@@ -132,6 +134,45 @@ char const* metal_source() noexcept {
     return source;
 }
 
+/** The attend kernels' rungs, instantiated over the @c metal_attend_sink_t a sink's MSL defines
+ *  and compiled after it, so each sink type's library exports them under these names. */
+inline constexpr char metal_attend_source_k[] = R"(
+namespace unum::usearch::dense {
+template [[host_name("metal_attend_kernel_0")]] kernel void metal_attend_kernel<0, ::metal_attend_sink_t>(
+    constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
+    device atomic_uint*, constant ::metal_attend_sink_t&, device uchar*, uint, uint, uint);
+template [[host_name("metal_attend_kernel_2")]] kernel void metal_attend_kernel<2, ::metal_attend_sink_t>(
+    constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
+    device atomic_uint*, constant ::metal_attend_sink_t&, device uchar*, uint, uint, uint);
+template [[host_name("metal_attend_kernel_4")]] kernel void metal_attend_kernel<4, ::metal_attend_sink_t>(
+    constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
+    device atomic_uint*, constant ::metal_attend_sink_t&, device uchar*, uint, uint, uint);
+template [[host_name("metal_attend_kernel_8")]] kernel void metal_attend_kernel<8, ::metal_attend_sink_t>(
+    constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
+    device atomic_uint*, constant ::metal_attend_sink_t&, device uchar*, uint, uint, uint);
+template [[host_name("metal_attend_kernel_16")]] kernel void metal_attend_kernel<16, ::metal_attend_sink_t>(
+    constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
+    device atomic_uint*, constant ::metal_attend_sink_t&, device uchar*, uint, uint, uint);
+}
+)";
+
+/**
+ *  @brief An Apple attend's sink: its MSL, @c metal_source_k, defines @c metal_attend_sink_t with
+ *      the host bytes' layout field for field, host pointers as @c ulong, and its fold writes the
+ *      one buffer @c memory names, which the walk binds beside the sink's bytes.
+ *
+ *  In MSL, @c open(token,memory,scratch,lane) answers the token's @c fold_t over that buffer and
+ *  the sink's scratch; the fold's @c absorb(scored,count,head_dots,lane) takes a batch's scored
+ *  nodes, read through @c metal_id_of and @c metal_distance_of, with each head's dots,
+ *  @b [heads,lanes], and answers a @c walk_demand_t, alike on every lane; and
+ *  @c close(fold,token,lane) ends the token.
+ */
+template <typename sink_type_>
+concept a_metal_attend_sink = an_attend_sink<sink_type_> && requires(sink_type_ const& sink) {
+    { sink_type_::metal_source_k[0] } -> std::convertible_to<char>;
+    { sink.memory() } noexcept -> std::same_as<metal_buffer_t const&>;
+};
+
 /** One exported kernel of @p kernel_enum_type_: the kernel and its register rung, zero where it
  *  keeps no ladder or walks the arena frontier. */
 template <typename kernel_enum_type_>
@@ -208,7 +249,12 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_ke
 }
 inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_dense_kernel_t> rung) noexcept {
     symbol = {};
-    if (rung.kernel == vram_dense_kernel_t::derive_norms_k) symbol.append("metal_derive_norms_kernel");
+    switch (rung.kernel) {
+    case vram_dense_kernel_t::derive_norms_k: symbol.append("metal_derive_norms_kernel"); return;
+    case vram_dense_kernel_t::attend_k: symbol.append("metal_attend_kernel_"); break;
+    default: return;
+    }
+    symbol.append_value(rung.slots);
 }
 
 /** What a search launch writes: ranked distances, or every scored pair of a product. */
@@ -220,9 +266,8 @@ enum class metal_output_t : bool { distances_k, products_k };
  *  Speaks @c vram_nvidia_index 's verbs: a batch's IDs are one contiguous range turning visible a
  *  whole batch at a time, the geometry is fixed at construction, and the first growth builds the
  *  pipelines. Every node's key lives in a host @c keyed_nodes the claim holder writes and files
- *  before the watermark turns, as the storage is shared memory the walks read in place. Attention
- *  is refused with @c unsupported_k until its value-lookup ABI is designed for Metal, and walks
- *  past the widest register rung take the arena frontier, as on NVIDIA and AMD.
+ *  before the watermark turns, as the storage is shared memory the walks read in place. Walks past
+ *  the widest register rung take the arena frontier, as on NVIDIA and AMD.
  *  A batch waits through @p wait_type_ for the batches before it to publish.
  */
 template <                                                          //
@@ -305,7 +350,7 @@ struct vram_apple_index {
         neighbors_allocator_.deallocate(neighbors_matrix_);
     }
 
-#pragma region Measures
+#pragma region Measures and Reservation
 
     /** Rows visible to searches. */
     std::size_t size() const noexcept {
@@ -336,7 +381,7 @@ struct vram_apple_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p node is not visible.
      */
-    expected<key_t> key_of(node_id_t node) const noexcept {
+    expected<key_t, status_code_t> key_of(node_id_t node) const noexcept {
         if (node >= size()) return {{}, status_code_t::config_mismatch_k};
         return {keyed_[node], status_code_t::success_k};
     }
@@ -387,9 +432,10 @@ struct vram_apple_index {
         constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
         if (row_bytes() > saturated_k) return saturated_k;
         u32_t const row = static_cast<u32_t>(row_bytes());
-        u32_t const candidate_bytes =
-            saturating_add(row, gpu_scored_node_bytes<node_id_t> + 3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
-        return saturating_add(metal_batch_spans_bytes_k, max_of(row, saturating_multiply(selection_nodes, candidate_bytes)));
+        u32_t const candidate_bytes = saturating_add(
+            row, gpu_scored_node_bytes<node_id_t> + 3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
+        return saturating_add(metal_batch_spans_bytes_k,
+                              max_of(row, saturating_multiply(selection_nodes, candidate_bytes)));
     }
 
     /** Which frontier a simdgroup's arena slice serves: the register ladder needs only the exact
@@ -409,16 +455,17 @@ struct vram_apple_index {
         return gpu_arena_shape(visits, tail, 0);
     }
 
-    /** Whether a search or multiply launch fits on this device: every simdgroup the widest
-     *  register rung's grid keeps in flight takes that rung's slice and the @p fold_bytes an
-     *  attend keeps past it, within one buffer; a wider walk sizes its arena tail per call. */
-    bool walk_scratch_fits(std::size_t fold_bytes = 0) const noexcept {
+    /** Whether a search, multiply or attend launch fits on this device: every simdgroup the
+     *  widest register rung's grid keeps in flight takes that rung's slice and the
+     *  @p attend_scratch_bytes an attend keeps past it, within one buffer; a wider walk sizes its
+     *  arena tail per call. */
+    bool walk_scratch_fits(std::size_t attend_scratch_bytes = 0) const noexcept {
         std::size_t const simdgroups = std::size_t {device_.multiprocessor_count} *
                                        resident_blocks_(vram_kernel_t::search_k, vram_widest_candidate_slots_k) *
                                        metal_simdgroups_k;
         u32_t const slice_bytes = walk_arena_shape_(0, vram_widest_candidate_slots_k).template slice_bytes<node_id_t>();
         if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return false;
-        return simdgroups * (slice_bytes + fold_bytes) <= device_.max_buffer_bytes;
+        return simdgroups * (slice_bytes + attend_scratch_bytes) <= device_.max_buffer_bytes;
     }
 
     /** Whether an insert launch fits on this device: every simdgroup the widest register rung's
@@ -428,7 +475,8 @@ struct vram_apple_index {
         std::size_t const simdgroups = std::size_t {device_.multiprocessor_count} *
                                        resident_blocks_(vram_kernel_t::insert_k, vram_widest_candidate_slots_k) *
                                        metal_simdgroups_k;
-        u32_t const slice_bytes = build_arena_shape_(0, vram_widest_candidate_slots_k, 1).template slice_bytes<node_id_t>();
+        u32_t const slice_bytes =
+            build_arena_shape_(0, vram_widest_candidate_slots_k, 1).template slice_bytes<node_id_t>();
         if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return false;
         return simdgroups * slice_bytes <= device_.max_buffer_bytes;
     }
@@ -515,22 +563,8 @@ struct vram_apple_index {
         std::size_t connectivity = 0;
     };
 
-#pragma endregion Measures
-
-#pragma region Reservation
-
-    /** Requested capacity for a @c reserve() call. */
-    struct reserve_capacity_t {
-        std::size_t capacity = 0;
-
-        /** Rows the index may ever host, clamped to the ID space; fixed by the first growth a
-         *  @c reserve makes, past it every claim answers @c overflow_k. */
-        std::size_t ceiling = max_node_count_k;
-
-        /** A request for @p entries; the ceiling is set by name only, so no positional field binds
-         *  on it. */
-        reserve_capacity_t(std::size_t entries = 0) noexcept : capacity(entries) {}
-    };
+    /** Requested capacity for a @c reserve() call; its ceiling is fixed by the first growth. */
+    using reserve_capacity_t = dense::reserve_capacity_t;
 
     /**
      *  @brief Ensures the index can host at least @p config.capacity entries - a hint, since every
@@ -554,14 +588,12 @@ struct vram_apple_index {
         return {capacity(), grown};
     }
 
-#pragma endregion Reservation
+#pragma endregion Measures and Reservation
 
 #pragma region Insertion
 
-    /** Optional tuning knobs; zeros mean "derive from connectivity". */
-    struct insert_config_t {
-        candidates_count_t expansion_factor = 0;
-    };
+    /** Optional tuning knobs of @c insert(); zeros mean "derive from connectivity". */
+    using insert_config_t = dense::insert_config_t;
 
     /** The bytes a context grows to before it can insert @p rows rows: its counters, one arena
      *  slice per simdgroup in flight, and the staged rows beside the row an import widens through
@@ -580,45 +612,58 @@ struct vram_apple_index {
     }
 
     /** Telemetry of one @c insert() batch over the contiguous IDs @b [first_id,first_id+count). */
-    struct [[nodiscard]] insert_result_t {
-        std::size_t new_size = 0;
-        node_id_t first_id = node_id_unknown_k;
-        std::size_t visited_members = 0;
-        std::size_t computed_distances = 0;
-        std::size_t restarts = 0;
-        std::size_t unlinked_neighbors = 0;
-        std::size_t tail_compactions = 0;
-        std::size_t tail_dropped = 0;
-        std::size_t visited_saturations = 0;
-        std::size_t computed_distances_in_refines = 0;
-        std::size_t computed_distances_in_reverse_refines = 0;
-    };
+    using insert_result_t = dense::insert_result_t;
 
     /**
-     *  @brief Inserts @p new_rows under @p keys and the contiguous IDs claimed from the watermark,
-     *      growing the storage on demand.
+     *  @brief Inserts @p new_row under @p key at the next ID claimed from the watermark, which the
+     *      result's @c first_id names; the latency form, safe from many threads at once, one
+     *      @p context each, the claim word admitting one batch at a time.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p new_row is not as wide as the index, @p context rides another
+     *    device or cannot walk, or @c status keeps it.
+     *  - @c unsupported_layout_k The @p new_row is not contiguous, or @c status keeps it.
+     *  - Those of the batch @c insert.
+     */
+    expected<insert_result_t> insert(key_t const& key, vector_view_t new_row, insert_config_t config,
+                                     traversal_context_t& context) noexcept {
+        if (new_row.size() != dimensions() || context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (!new_row.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        return insert(keys_view_t {&key, 1u}, vectors_view_t {new_row.data(), 1u, new_row.size()}, {}, config, context);
+    }
+
+    /**
+     *  @brief Inserts @p new_rows under @p keys at the contiguous IDs claimed from the watermark,
+     *      growing the storage on demand; the batch form, walking every row on @p context.
      *
      *  Waits for the device, files the keys, publishes the rows and reports telemetry. One batch
      *  or load holds the claim word at a time, so another one in flight, or a closed word, answers
      *  @c contended_k.
      *
+     *  @param[out] node_ids The ID each row took, or empty to read them from @c first_id.
+     *
      *  @par Statuses:
-     *  - @c cancelled_k The index keeps it, as @c status says.
-     *  - @c config_mismatch_k The @p keys are not one per row, the rows are not as wide as the
-     *    index, @p assigned_ids are not one per row, @p context rides another device or cannot
-     *    walk, or @c status keeps it.
+     *  - @c config_mismatch_k The @p keys or the non-empty @p node_ids are not one per row, the
+     *    rows are not as wide as the index, @p context rides another device or cannot walk, or
+     *    @c status keeps it.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart, or @c status keeps it.
-     *  - @c overflow_k The rows pass the ceiling, or a walker's slice what 32 bits address.
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
+     *  - @c overflow_k The rows pass the ceiling, or a walker's slice what 32 bits address.
+     *  - @c cancelled_k The index keeps it, as @c status says.
      */
-    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t assigned_ids,
-                                     traversal_context_t& context, insert_config_t config = {}) noexcept {
-        if (keys.size() != new_rows.rows) return {{}, status_code_t::config_mismatch_k};
+    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept {
+        if (keys.size() != new_rows.rows || (node_ids.size() && node_ids.size() != new_rows.rows) ||
+            new_rows.columns != dimensions() || context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (new_rows.stride && new_rows.stride < packed_bytes(new_rows.dtype, new_rows.columns))
+            return {{}, status_code_t::unsupported_layout_k};
         if (!new_rows.rows) return {{claimed_(), static_cast<node_id_t>(claimed_())}, status_code_t::success_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
         auto const [first_id, claim_status] = claim_(new_rows.rows);
         if (failed(claim_status)) return {{}, claim_status};
-        auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, assigned_ids, context, config);
+        auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config);
         if (failed(insert_status)) {
             // A refusal that kept no failure launched nothing.
             if (succeeded(status())) unclaim_(first_id, new_rows.rows);
@@ -634,34 +679,21 @@ struct vram_apple_index {
 
 #pragma region Search
 
-    /** Optional tuning knobs of @c search(); zeros mean "derive from connectivity". */
-    struct search_config_t {
-        candidates_count_t expansion_factor = 0;
-        candidates_count_t count = 10;
-        synchronization_t synchronization = synchronization_t::concurrent_k;
-        traversal_t traversal = traversal_t::walk_k;
-    };
+    /** Optional tuning knobs of every walk; zeros mean "derive from connectivity". */
+    using search_config_t = dense::search_config_t;
 
-    /** Telemetry of one @c search() batch. */
-    struct [[nodiscard]] search_result_t {
-        std::size_t count = 0;
-        std::size_t visited_members = 0;
-        std::size_t computed_distances = 0;
-        std::size_t restarts = 0;
-        std::size_t tail_compactions = 0;
-        std::size_t tail_dropped = 0;
-        std::size_t visited_saturations = 0;
-    };
+    /** Telemetry of one @c search(), @c multiply() or @c attend(). */
+    using search_result_t = dense::search_result_t;
 
-    /** The bytes a context grows to before it can search or multiply @p rows rows under @p config,
-     *  writing @c config.count columns per row: its counters, one arena slice per simdgroup in
-     *  flight, and the staged rows beside their outputs; zero for a slice past what 32 bits
-     *  address, which the walk refuses. */
-    std::size_t traversal_memory_usage(std::size_t rows, search_config_t config) const noexcept {
+    /** The bytes a context grows to before it can search or multiply @p rows rows writing @p width
+     *  columns each under @p config: its counters, one arena slice per simdgroup in flight, and the
+     *  staged rows beside their outputs and counts; zero for a slice past what 32 bits address,
+     *  which the walk refuses. */
+    std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config) const noexcept {
         if (!geometry_.dimensions || !device_.multiprocessor_count) return 0;
-        // Search widens the candidates to cover its count while multiply walks the bare factor, so
+        // Search widens the candidates to cover its width while multiply walks the bare factor, so
         // the wider one sizes.
-        u32_t const expansion = max_of<u32_t>(gpu_walk_breadth(config.expansion_factor, config.count),
+        u32_t const expansion = max_of<u32_t>(gpu_walk_breadth(config.expansion_factor, static_cast<u32_t>(width)),
                                               non_zero_expansion_factor(config));
         u32_t const candidate_slots = candidate_slots_for_(expansion);
         u32_t const slice_bytes = walk_arena_shape_(expansion, candidate_slots).template slice_bytes<node_id_t>();
@@ -670,120 +702,395 @@ struct vram_apple_index {
                                             rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots))} *
                                         metal_simdgroups_k;
         return counters_bytes_k + arena_warps * slice_bytes +
-               rows * (row_bytes() + config.count * (sizeof(node_id_t) + sizeof(distance_t)) + sizeof(u32_t)) +
+               rows * (row_bytes() + width * (sizeof(node_id_t) + sizeof(distance_t)) + sizeof(u32_t)) +
                widened_bytes_();
     }
 
-    /** The bytes a search under the indexer @p heads needs: the plain walk's, plus the staging of
-     *  the heads and their weights. */
-    std::size_t traversal_memory_usage(std::size_t rows, search_config_t config,
-                                       indexer_heads<scalar_t> const& heads) const noexcept {
-        std::size_t const walk_bytes = traversal_memory_usage(rows, config);
+    /** The bytes a search under the lightning @p indexer needs: the plain walk's, plus the
+     *  staging of the heads and their weights. */
+    std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config,
+                                       indexer_heads<scalar_t> const& indexer) const noexcept {
+        std::size_t const walk_bytes = traversal_memory_usage(rows, width, config);
         if (!walk_bytes) return 0;
-        return walk_bytes + heads.heads.extent(0) * (row_bytes() + sizeof(f32_t));
+        return walk_bytes + indexer.heads.extent(0) * (row_bytes() + sizeof(f32_t));
     }
 
     /**
-     *  @brief The nearest published neighbors of every query row, ascending, with sentinel IDs past
-     *      the live matches.
+     *  @brief Finds the nearest published neighbors of @p query, ascending, into @p node_ids and,
+     *      unless empty, @p distances, sentinel IDs past the live matches; the latency form, safe
+     *      from many threads at once, one @p context each.
+     *
+     *  A one-query grid never fills the device, so this form is the correctness path and the
+     *  batch @c search the throughput one.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The outputs hold other than one row per query or fewer than
-     *    @c count columns, the queries are not as wide as the index, or @p context rides another
-     *    device or cannot walk.
-     *  - @c unsupported_k A scan is asked.
-     *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
-     *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k The non-empty @p distances are not as long as @p node_ids, the
+     *    @p query is not as wide as the index, or @p context rides another device or cannot walk.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - Those of the batch @c search.
      */
-    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
-                                     nk::matrix_span<distance_t> result_distances, search_config_t config,
-                                     traversal_context_t& context, completion_t = completion_t::blocking_k) noexcept {
-        return search_(queries, result_ids, result_distances, context, config, size(), dummy_heads_t {});
+    expected<search_result_t> search(vector_view_t query, std::span<node_id_t> node_ids,
+                                     std::span<distance_t> distances, search_config_t config,
+                                     traversal_context_t& context) noexcept {
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if ((!distances.empty() && distances.size() != node_ids.size()) || query.size() != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        return search(vectors_view_t {query.data(), 1u, query.size()},
+                      nk::matrix_span<node_id_t> {node_ids.data(), 1u, node_ids.size()},
+                      distances.empty() ? nk::matrix_span<distance_t> {}
+                                        : nk::matrix_span<distance_t> {distances.data(), 1u, distances.size()},
+                      {}, config, context);
     }
 
     /**
-     *  @brief The batched @c search ranked by a lightning indexer, which only dot serves.
+     *  @brief Finds the nearest neighbors of @p query that the lightning @p indexer ranks, which
+     *      only dot serves; the latency form, safe from many threads at once, one @p context each.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index scores by another metric than dot, the outputs hold other
-     *    than one row per query or fewer than @c count columns, the heads or weights disagree with
-     *    the queries, the queries are not as wide as the index, or @p context rides another device
-     *    or cannot walk.
-     *  - @c unsupported_k A scan is asked.
-     *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
-     *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k The non-empty @p distances are not as long as @p node_ids, the
+     *    @p query is not as wide as the index, or @p context rides another device or cannot walk.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - Those of the batch @c search.
      */
-    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
-                                     nk::matrix_span<node_id_t> result_ids,
-                                     nk::matrix_span<distance_t> result_distances, search_config_t config,
-                                     traversal_context_t& context, completion_t = completion_t::blocking_k) noexcept
+    expected<search_result_t> search(vector_view_t query, indexer_heads<scalar_t> const& indexer,
+                                     std::span<node_id_t> node_ids, std::span<distance_t> distances,
+                                     search_config_t config, traversal_context_t& context) noexcept
         requires a_floating_scalar<scalar_t>
     {
-        if (kernel_ != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        return search_(queries, result_ids, result_distances, context, config, size(), heads);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if ((!distances.empty() && distances.size() != node_ids.size()) || query.size() != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        return search(vectors_view_t {query.data(), 1u, query.size()}, indexer,
+                      nk::matrix_span<node_id_t> {node_ids.data(), 1u, node_ids.size()},
+                      distances.empty() ? nk::matrix_span<distance_t> {}
+                                        : nk::matrix_span<distance_t> {distances.data(), 1u, distances.size()},
+                      {}, config, context);
     }
 
     /**
-     *  @brief One query in, the nearest matches ascending in @c context.results.
+     *  @brief Refuses a filtered search of one query once its arguments pass, since a host
+     *      predicate cannot run inside a device walk; the latency form.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The query is not as wide as the index, or @p context rides another
-     *    device or cannot walk.
-     *  - @c unsupported_k A scan is asked.
-     *  - @c overflow_k A walker's slice passes what 32 bits address.
-     */
-    expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
-                                     traversal_context_t& context) noexcept {
-        return search_one_(query_vector, context, config, size());
-    }
-
-    /**
-     *  @brief Filtered search is refused: a host predicate cannot run inside the walk, and a
-     *      device-resident admission bitmap is a design of its own.
-     *
-     *  @par Statuses:
-     *  - @c device_k Every call.
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k As the latency @c search refuses.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - @c unsupported_k Every call the checks above pass.
      */
     template <typename predicate_type_>
-    expected<search_result_t> search_if(vector_view_t, search_config_t, predicate_type_&&,
-                                        traversal_context_t&) noexcept {
-        return {{}, status_code_t::device_k};
+    expected<search_result_t> search_if(vector_view_t query, std::span<node_id_t> node_ids,
+                                        std::span<distance_t> distances, [[maybe_unused]] search_config_t config,
+                                        [[maybe_unused]] predicate_type_&& predicate,
+                                        traversal_context_t& context) noexcept {
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if ((!distances.empty() && distances.size() != node_ids.size()) || query.size() != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        return {{}, status_code_t::unsupported_k};
     }
 
     /**
-     *  @brief Graph products of every left-hand row: each keeps the pairs its walk scored, until
-     *      its output row fills.
+     *  @brief Finds the nearest published neighbors of every query row, ascending, as many per row
+     *      as @p node_ids is wide, sentinel IDs past the live matches; the batch form, walking
+     *      every row on @p context.
+     *
+     *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
+     *  the outputs land at the context's @c wait.
+     *
+     *  @param[out] node_ids @b [queries,width], each row contiguous.
+     *  @param[out] distances Parallel to @p node_ids, or empty to skip them.
+     *  @param[out] counts The live matches per query, or empty to skip them.
+     *  @return The live matches summed over the queries, and the walks' telemetry.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k The outputs hold other than one row per query or disagree in width,
+     *    the queries are not as wide as the index, or @p context rides another device or cannot
+     *    walk.
+     *  - @c unsupported_layout_k An output row is not contiguous, or query rows sit closer than
+     *    one packed row apart.
+     *  - @c unsupported_k A scan is asked.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c out_of_memory_k The context's buffers cannot grow.
+     *  - @c device_k The device failed the walks.
+     */
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const queries_count = queries.rows, width = node_ids.extent(1);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (node_ids.extent(0) != queries_count ||
+            (distances.extent(0) && (distances.extent(0) != queries_count || distances.extent(1) != width)) ||
+            (!counts.empty() && counts.size() != queries_count) || queries.columns != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if ((width && node_ids.stride_bytes(1) != sizeof(node_id_t)) ||
+            (width && distances.extent(0) && distances.stride_bytes(1) != sizeof(distance_t)) ||
+            (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!queries_count) return {{}, status_code_t::success_k};
+        auto const [counts_offset, submit_status] = submit_search_(queries, node_ids, distances, counts, config,
+                                                                   context, size(), dummy_heads_t {});
+        if (failed(submit_status)) return {{}, submit_status};
+        return finish_walk_(context, queries_count, counts_offset, completion);
+    }
+
+    /**
+     *  @brief Finds every query row's nearest neighbors ranked by a lightning indexer over
+     *      @p indexer, which only dot serves; the batch form, walking every row on @p context.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The index scores by another metric than dot, or the heads or weights
+     *    disagree with the queries.
+     *  - Those of the batch @c search.
+     */
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
+                                     nk::matrix_span<node_id_t> node_ids, nk::matrix_span<distance_t> distances,
+                                     std::span<u32_t> counts, search_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept
+        requires a_floating_scalar<scalar_t>
+    {
+        std::size_t const queries_count = queries.rows, width = node_ids.extent(1);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || node_ids.extent(0) != queries_count ||
+            (distances.extent(0) && (distances.extent(0) != queries_count || distances.extent(1) != width)) ||
+            (!counts.empty() && counts.size() != queries_count) || indexer.weights.extent(0) != queries_count ||
+            indexer.heads.extent(0) != queries_count * indexer.weights.extent(1) ||
+            indexer.heads.extent(1) != dimensions() || queries.columns != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if ((width && node_ids.stride_bytes(1) != sizeof(node_id_t)) ||
+            (width && distances.extent(0) && distances.stride_bytes(1) != sizeof(distance_t)) ||
+            (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!queries_count) return {{}, status_code_t::success_k};
+        auto const [counts_offset, submit_status] = submit_search_(queries, node_ids, distances, counts, config,
+                                                                   context, size(), indexer);
+        if (failed(submit_status)) return {{}, submit_status};
+        return finish_walk_(context, queries_count, counts_offset, completion);
+    }
+
+    /**
+     *  @brief Refuses a filtered search of every query row once its arguments pass, since a host
+     *      predicate cannot run inside a device walk; the batch form.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k As the batch @c search refuses.
+     *  - @c unsupported_layout_k As the batch @c search refuses.
+     *  - @c unsupported_k Every call the checks above pass.
+     */
+    template <typename predicate_type_>
+    expected<search_result_t> search_if(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                        nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                        [[maybe_unused]] search_config_t config,
+                                        [[maybe_unused]] predicate_type_&& predicate, traversal_context_t& context,
+                                        [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const queries_count = queries.rows, width = node_ids.extent(1);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (node_ids.extent(0) != queries_count ||
+            (distances.extent(0) && (distances.extent(0) != queries_count || distances.extent(1) != width)) ||
+            (!counts.empty() && counts.size() != queries_count) || queries.columns != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if ((width && node_ids.stride_bytes(1) != sizeof(node_id_t)) ||
+            (width && distances.extent(0) && distances.stride_bytes(1) != sizeof(distance_t)) ||
+            (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+            return {{}, status_code_t::unsupported_layout_k};
+        return {{}, status_code_t::unsupported_k};
+    }
+
+    /**
+     *  @brief Keeps the graph products of @p left: the pairs its walk scored, until @p node_ids
+     *      fills, the rest sentinel; the latency form, safe from many threads at once, one
+     *      @p context each.
+     *
+     *  @return The pairs scored, above the width when truncated, and the walk's telemetry.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k The index scores by another metric than dot, @p products are not as
+     *    long as @p node_ids, the row is not as wide as the index, or @p context rides another
+     *    device or cannot walk.
+     *  - @c unsupported_layout_k The @p left row is not contiguous.
+     *  - Those of the batch @c multiply.
+     */
+    expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
+                                       std::span<dot_result_t> products, search_config_t config,
+                                       traversal_context_t& context) noexcept {
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || products.size() != node_ids.size() || left.size() != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (!left.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        u32_t scored = 0;
+        return multiply(vectors_view_t {left.data(), 1u, left.size()},
+                        nk::matrix_span<node_id_t> {node_ids.data(), 1u, node_ids.size()},
+                        nk::matrix_span<dot_result_t> {products.data(), 1u, products.size()}, {&scored, 1u}, config,
+                        context);
+    }
+
+    /**
+     *  @brief Keeps the graph products of every left-hand row: the pairs each walk scored, until
+     *      its output row fills; the batch form, walking every row on @p context.
+     *
+     *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
+     *  the outputs land at the context's @c wait.
+     *
+     *  @param[out] counts The pairs each row scored, above the width when truncated.
+     *  @return The pairs scored summed over the rows, and the walks' telemetry.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k The index has no dimensions.
      *  - @c config_mismatch_k The index scores by another metric than dot, the outputs or
      *    @p counts disagree with the rows, the rows are not as wide as the index, or @p context
      *    rides another device or cannot walk.
-     *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
-     *  - @c uninitialized_k The index never grew.
+     *  - @c unsupported_layout_k An output row is not contiguous, or rows sit closer than one
+     *    packed row apart.
+     *  - @c unsupported_k A scan is asked.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c out_of_memory_k The context's buffers cannot grow.
+     *  - @c device_k The device failed the walks.
      */
     expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
                                        search_config_t config, traversal_context_t& context,
-                                       completion_t = completion_t::blocking_k) noexcept {
-        if (kernel_ != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        return multiply_(left, node_ids, products, counts, context, config, size());
+                                       completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const rows_count = left.rows, width = node_ids.extent(1);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || node_ids.extent(0) != rows_count || products.extent(0) != rows_count ||
+            products.extent(1) != width || counts.size() != rows_count || left.columns != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if ((width &&
+             (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_result_t))) ||
+            (left.stride && left.stride < packed_bytes(left.dtype, left.columns)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        auto const [counts_offset, submit_status] = submit_multiply_(left, node_ids, products, counts, config, context,
+                                                                     size());
+        if (failed(submit_status)) return {{}, submit_status};
+        return finish_walk_(context, rows_count, counts_offset, completion);
     }
 
     /**
-     *  Attention is refused with @c unsupported_k: a Metal kernel cannot call the caller's value
-     *  lookup, just as it cannot run a predicate.
+     *  @brief Walks one token by the best of its query @p heads, folding every node it scores
+     *      into the caller's @p sink; the latency form, safe from many threads at once, one
+     *      @p context each.
      *
      *  @par Statuses:
-     *  - @c unsupported_k Every call.
+     *  - Those of the batch @c attend.
      */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(rows_view_t, std::size_t, value_lookup_type_&&, f32_t, rows_span_t,
-                                     std::span<softmax_state_t>, search_config_t, traversal_context_t&,
-                                     completion_t = completion_t::blocking_k) noexcept {
-        return {{}, status_code_t::unsupported_k};
+    template <a_metal_attend_sink sink_type_>
+    expected<search_result_t> attend(vectors_view_t heads, sink_type_ const& sink, search_config_t config,
+                                     traversal_context_t& context) noexcept {
+        return attend(heads, heads.extent(0), sink, config, context);
+    }
+
+    /**
+     *  @brief Walks every token by the best of its query heads, folding every node it scores into
+     *      the caller's @p sink; the batch form, walking every token on @p context.
+     *
+     *  The sink's MSL compiles at the first call over its type into one more library, this index's
+     *  source, the sink's, then the attend kernels over it, which the process's kernel tables keep;
+     *  the walk binds the sink's bytes and the buffer its fold writes. Under @c deferred_k the
+     *  walks are committed and the call returns at once, the sink's writes landing by the context's
+     *  @c wait. An empty index walks nothing, but still opens and closes every token's fold, and
+     *  one that never grew builds its pipelines first, as its first @c reserve would.
+     *
+     *  @param[in] queries The query heads, in any scalar NumKong casts as in @c search; row t ·
+     *      @p heads_count + h is head h of token t.
+     *  @param[in] heads_count The query heads of one token; it must divide the rows.
+     *  @param[in] sink The caller's fold, copied to the kernels as its bytes.
+     *  @param[in] config The per-call breadth.
+     *  @param[in,out] context The command buffers the walk rides.
+     *  @return The query rows walked, zero when deferred, and this call's traversal telemetry.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k The index has no dimensions.
+     *  - @c config_mismatch_k The index scores by another metric than dot, the queries are not as
+     *    wide as the index, @p context rides another device or cannot walk, the heads' scratch
+     *    fits no walk, or the connectivity is not a power of two.
+     *  - @c unsupported_layout_k Query rows sit closer than one packed row apart.
+     *  - @c unsupported_k A scan is asked, or the attend kernel is too register-heavy for a
+     *    threadgroup.
+     *  - @c shape_mismatch_k The @p heads_count is zero or does not divide the rows.
+     *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
+     *  - @c overflow_k A walker's slice passes what 32 bits address.
+     *  - @c device_k The sink's MSL or the index's does not compile.
+     */
+    template <a_metal_attend_sink sink_type_>
+    expected<search_result_t> attend(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
+                                     search_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const rows_count = queries.rows;
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || queries.columns != dimensions() || context.device() != device_.ordinal ||
+            !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!heads_count || rows_count % heads_count) return {{}, status_code_t::shape_mismatch_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        {
+            batch_lock_t batch {batch_};
+            if (status_t const bound = bind_(); failed(bound)) return {{}, bound};
+        }
+        // Every head's batch dots, then the sink's scratch, close each walk's slice.
+        std::size_t const attend_scratch_bytes = round_up_to_multiple<std::size_t>(
+            heads_count * wave_lanes() * sizeof(f32_t) + sink.scratch_bytes(heads_count), fragment_bytes_k);
+        if (!walk_scratch_fits(attend_scratch_bytes)) return {{}, status_code_t::config_mismatch_k};
+        u32_t const expansion = non_zero_expansion_factor(config);
+        u32_t const candidate_slots = candidate_slots_for_(expansion);
+        vram_kernel_symbol_t symbol;
+        metal_kernel_symbol(symbol, {vram_dense_kernel_t::attend_k, candidate_slots});
+        auto const [state, state_status] = pipeline_state_(
+            {metal_source<vector_dtype_, capability_>(), sink_type_::metal_source_k, metal_attend_source_k},
+            symbol.text);
+        if (failed(state_status)) return {{}, state_status};
+        std::size_t const tokens = rows_count / heads_count;
+        rows_view_t const first_heads {queries.start, tokens, queries.columns, queries.stride * heads_count,
+                                       queries.dtype};
+        std::size_t const staging_bytes = (tokens + rows_count) * row_bytes();
+        auto staged = stage_walk_(first_heads, context, expansion, candidate_slots, staging_bytes, size(),
+                                  static_cast<u32_t>(attend_scratch_bytes));
+        if (!staged) return {{}, staged.status};
+        metal_arguments_t arguments = staged.value;
+        arguments.heads_count = static_cast<u32_t>(heads_count);
+        stage_rows_(context.staging_.host + tokens * row_bytes(), queries, context.staging_.host + staging_bytes);
+        shared_lock_t storage {storage_};
+        metal_launch_t launch {context.api(), context.commands(), state.pipeline};
+        if (!launch) return {{}, status_code_t::device_k};
+        bind_storage_(launch, arguments);
+        launch.bind(context.staging_, metal_staging_buffer_k);
+        launch.bind(context.arena_, metal_arena_buffer_k);
+        launch.bind(context.counters_, metal_counters_buffer_k);
+        launch.bind_bytes(&sink, sizeof(sink_type_), metal_attend_sink_buffer_k);
+        launch.bind(sink.memory(), metal_attend_memory_buffer_k);
+        if (status_t const submitted = launch.submit(
+                walk_blocks_(tokens, resident_blocks_(vram_kernel_t::search_k, candidate_slots)),
+                threadgroup_threads_());
+            failed(submitted))
+            return {{}, submitted};
+        storage.unlock();
+        if (completion == completion_t::deferred_k) {
+            context.record();
+            return {{}, status_code_t::success_k};
+        }
+        if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
+        return {spent_(context, rows_count), status_code_t::success_k};
     }
 
 #pragma endregion Search
@@ -904,6 +1211,7 @@ struct vram_apple_index {
          *  - @c device_k The pass could not be encoded.
          */
         status_t queue(traversal_context_t& context) noexcept {
+            if (step_ == step_t::done_k) return status_code_t::success_k;
             metal_arguments_t arguments = index_->arguments_();
             arguments.end_id = visible;
             arguments.depth = static_cast<u32_t>(depth_);
@@ -1060,6 +1368,7 @@ struct vram_apple_index {
 
         /** Entries reached from the root and reaching it, counted over the bitsets on the host. */
         std::size_t component_entries_() const noexcept {
+            if (!visible) return 0;
             u32_t const* const reached = column<u32_t>(layout.reached);
             u32_t const* const reaches_root = column<u32_t>(layout.reaches_root);
             std::size_t entries = 0;
@@ -1699,7 +2008,6 @@ struct vram_apple_index {
      *  GPU core keeps, never more than the device grants.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot submit.
      *  - @c out_of_memory_k The round buffer cannot grow.
      */
@@ -1770,7 +2078,6 @@ struct vram_apple_index {
      *    within a list.
      *  - @c unsupported_k A nonzero @c shard_capacity, or any shape but this index alone into two
      *    or more targets: a pack, a recut or several sources into several targets.
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k This index among the targets, a non-empty target, one of another
      *    device, metric or geometry, or a @p context of another device or one that cannot submit.
      *  - @c contended_k This index's or a target's claim word is open.
@@ -1781,15 +2088,18 @@ struct vram_apple_index {
                                           std::span<vram_apple_index* const> targets, reshard_config_t config,
                                           traversal_context_t& context, std::size_t rows) noexcept {
         reshard_plan_t plan;
-        for (std::span<vram_apple_index* const> const listed : {sources, targets}) {
-            if (listed.empty()) return {std::move(plan), status_code_t::invalid_argument_k};
-            if (status_t const refused = listed_refusal(listed); failed(refused)) return {std::move(plan), refused};
-        }
+        if (sources.empty() || targets.empty()) return {std::move(plan), status_code_t::invalid_argument_k};
+        for (std::span<vram_apple_index* const> const listed : {sources, targets})
+            for (std::size_t position = 0; position != listed.size(); ++position) {
+                std::size_t earlier = 0;
+                while (earlier != position && listed[earlier] != listed[position]) ++earlier;
+                if (!listed[position] || earlier != position)
+                    return {std::move(plan), status_code_t::invalid_argument_k};
+            }
         if (config.shard_capacity) return {std::move(plan), status_code_t::unsupported_k};
         if (sources.size() != 1 || sources[0] != this || targets.size() < 2)
             return {std::move(plan), status_code_t::unsupported_k};
         std::size_t const parts = targets.size();
-        if (!counters_) return {std::move(plan), status_code_t::uninitialized_k};
         if (context.device() != device_.ordinal || !context) return {std::move(plan), status_code_t::config_mismatch_k};
         for (vram_apple_index const* into : targets)
             if (into == this || into->device_.ordinal != device_.ordinal || into->kernel_ != kernel_ ||
@@ -1862,29 +2172,43 @@ struct vram_apple_index {
     }
 
     /**
-     *  @brief Measures how much of the graph a search reaches from one seeded root, on the device:
-     *      depths both ways, in-link counts, and the islands' components, as the RAM audit
-     *      reports them. Grows the context's round buffer to the check's columns once.
+     *  @brief Opens a health check of the rows published now: grows the context's round buffer to
+     *      the check's columns and draws its root; queues nothing. Over no rows the check is over
+     *      at once and queues nothing.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p context rides another device or cannot submit.
      *  - @c out_of_memory_k The round buffer cannot grow.
+     */
+    expected<health_plan_t> plan_health(traversal_context_t& context) noexcept {
+        health_plan_t plan;
+        std::size_t const rows = size();
+        if (!rows) return {plan, status_code_t::success_k};
+        if (!counters_) return {plan, status_code_t::uninitialized_k};
+        if (context.device() != device_.ordinal || !context) return {plan, status_code_t::config_mismatch_k};
+        if (status_t const carved = carve_round_(plan, rows, {}, context); failed(carved)) return {plan, carved};
+        plan.restart_sweep();
+        return {plan, status_code_t::success_k};
+    }
+
+    /**
+     *  @brief Measures how much of the graph a search reaches from one seeded root, on the device:
+     *      depths both ways, in-link counts, and the islands' components, as the RAM audit reports.
+     *
+     *  One @ref plan_health driven on the calling thread, waiting once per pass.
+     *
+     *  @par Statuses:
+     *  - Those of @ref plan_health.
      *  - @c device_k The device failed a pass.
      */
     expected<reachability_t> health(traversal_context_t& context) noexcept {
-        std::size_t const rows = size();
-        if (!rows) return {{}, status_code_t::success_k};
-        if (!counters_) return {{}, status_code_t::uninitialized_k};
-        if (context.device() != device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
-        health_plan_t check;
-        if (status_t const carved = carve_round_(check, rows, {}, context); failed(carved)) return {{}, carved};
-        check.restart_sweep();
+        auto [plan, status] = plan_health(context);
+        if (failed(status)) return {{}, status};
         do {
-            if (status_t const queued = check.queue(context); failed(queued)) return {{}, queued};
+            if (status_t const queued = plan.queue(context); failed(queued)) return {{}, queued};
             if (status_t const waited = context.wait(); failed(waited)) return {{}, waited};
-        } while (check.advance());
-        return {check.finish(), status_code_t::success_k};
+        } while (plan.advance());
+        return {plan.finish(), status_code_t::success_k};
     }
 
 #pragma endregion Refinement
@@ -1995,11 +2319,9 @@ struct vram_apple_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
      *    short for the rows.
-     *  - @c uninitialized_k The index never grew.
      */
     expected<save_plan_t> plan_save(columns_t columns, synchronization_t synchronization) noexcept {
         if (synchronization == synchronization_t::concurrent_k) return {{}, status_code_t::config_mismatch_k};
-        if (!counters_) return {{}, status_code_t::uninitialized_k};
         std::size_t const rows = size();
         if (columns.vectors.size() < rows * packed_row_bytes() ||
             columns.neighbors.size() < rows * connectivity() * sizeof(node_id_t) ||
@@ -2014,7 +2336,6 @@ struct vram_apple_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
      *    short for the rows.
-     *  - @c uninitialized_k The index never grew.
      */
     status_t save(columns_t columns, synchronization_t synchronization) noexcept {
         auto [plan, status] = plan_save(columns, synchronization);
@@ -2223,7 +2544,6 @@ struct vram_apple_index {
      *      batch or load in flight refuses it.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c contended_k Another batch or load is in flight.
      *  - @c overflow_k The rows pass the ceiling.
      *  - @c cancelled_k, @c config_mismatch_k or @c unsupported_layout_k The index keeps it, as
@@ -2257,7 +2577,6 @@ struct vram_apple_index {
      *      refused before a row is claimed.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index never grew.
      *  - @c config_mismatch_k The @p columns are shorter than @p rows, hold neighbor rows wider
      *    than the index's or norms it does not store, or @c status keeps it.
      *  - @c contended_k Another batch or load is in flight.
@@ -2301,13 +2620,15 @@ struct vram_apple_index {
      *  sharded twin does for every task at once. The caller holds the claim over them; a refusal
      *  before the launch keeps no failure, one after it keeps the failure. */
     expected<insert_result_t> submit_insert_(keys_view_t keys, rows_view_t new_rows, node_id_t first_id,
-                                             node_ids_span_t assigned_ids, traversal_context_t& context,
+                                             node_ids_span_t node_ids, traversal_context_t& context,
                                              insert_config_t config) noexcept {
         std::size_t const rows = new_rows.rows;
-        if (assigned_ids.size() && assigned_ids.size() != rows) return {{}, status_code_t::config_mismatch_k};
-        if (context.device() != device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
+        if ((node_ids.size() && node_ids.size() != rows) || new_rows.columns != dimensions() ||
+            context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (new_rows.stride && new_rows.stride < packed_bytes(new_rows.dtype, new_rows.columns))
+            return {{}, status_code_t::unsupported_layout_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const refusal = rows_refusal_(new_rows); failed(refusal)) return {{}, refusal};
 
         // Growth relocates the storage, so it runs under the hold a reserve takes too, and the
         // first one builds the pipelines every size below reads. Every inserting simdgroup owns an
@@ -2383,8 +2704,7 @@ struct vram_apple_index {
         result.visited_saturations = metal_tally(counters, metal_saturations_k);
         result.tail_compactions = metal_tally(counters, metal_tail_compactions_k);
         result.tail_dropped = metal_tally(counters, metal_tail_dropped_k);
-        for (std::size_t row = 0; row != assigned_ids.size(); ++row)
-            assigned_ids[row] = static_cast<node_id_t>(first_id + row);
+        for (std::size_t row = 0; row != node_ids.size(); ++row) node_ids[row] = static_cast<node_id_t>(first_id + row);
         return {result, status_code_t::success_k};
     }
 
@@ -2473,15 +2793,6 @@ struct vram_apple_index {
         return (total_nodes + 2 * rows * geometry_.connectivity + waves) * sizeof(u32_t);
     }
 
-    /** Why @p rows cannot cross into the staging: a width other than the index's, or rows closer
-     *  than one packed row apart, a zero stride repeating the first. */
-    status_t rows_refusal_(rows_view_t rows) const noexcept {
-        if (rows.columns != dimensions()) return status_code_t::config_mismatch_k;
-        if (rows.stride && rows.stride < packed_bytes(rows.dtype, rows.columns))
-            return status_code_t::unsupported_layout_k;
-        return status_code_t::success_k;
-    }
-
     /** Imports @p rows into @p staging at the vectors matrix pitch in the stored scalar, the
      *  fragment padding zeroed, widening through the f32 row at @p widened where they narrow at
      *  unit RMS from f64. */
@@ -2523,27 +2834,33 @@ struct vram_apple_index {
         return dense_pipelines_[std::to_underlying(kernel)][gpu_rung_index(candidate_slots)];
     }
 
-    /** Builds every pipeline this dtype's kernels need, once at the first @c reserve, so no launch
-     *  waits on the device's registry, the arena frontier's rung included; a pipeline too
+    /** Kernel @p name's pipeline from the library of @p sources, built at the first ask; one too
      *  register-heavy to hold one threadgroup of four simdgroups refuses with @c unsupported_k. */
+    expected<metal_pipeline_state_t> pipeline_state_(metal_sources_t const& sources, char const* name) const noexcept {
+        metal_context_t const& context = *vectors_allocator_.context();
+        auto const [state, status] = vectors_allocator_.kernels()->pipeline(*context.api, context.device, sources,
+                                                                            name);
+        if (failed(status)) return {{}, status};
+        if (state.max_threads < metal_simdgroups_k * metal_simdgroup_width_k) return {{}, status_code_t::unsupported_k};
+        return {state, status_code_t::success_k};
+    }
+
+    /** Builds every pipeline this dtype's kernels need, once at the first @c reserve, so no launch
+     *  waits on the device's registry, the arena frontier's rung included. */
     status_t load_pipelines_() noexcept {
-        metal_context_t* const context = vectors_allocator_.context();
-        kernel_tables<metal_module_t>* const kernels = vectors_allocator_.kernels();
-        if (!context || !kernels) return status_code_t::device_k;
-        char const* const source = metal_source<vector_dtype_, capability_>();
+        if (!vectors_allocator_.context() || !vectors_allocator_.kernels()) return status_code_t::device_k;
+        metal_sources_t const sources {metal_source<vector_dtype_, capability_>()};
         vram_kernel_symbol_t symbol;
         for (metal_rung<vram_kernel_t> const rung : metal_rungs) {
             metal_kernel_symbol(symbol, rung);
-            auto const [state, status] = kernels->pipeline(*context->api, context->device, source, symbol.text);
+            auto const [state, status] = pipeline_state_(sources, symbol.text);
             if (failed(status)) return status;
-            if (state.max_threads < metal_simdgroups_k * metal_simdgroup_width_k) return status_code_t::unsupported_k;
             pipelines_[std::to_underlying(rung.kernel)][gpu_rung_index(rung.slots)] = state;
         }
         for (metal_rung<vram_dense_kernel_t> const rung : metal_dense_rungs) {
             metal_kernel_symbol(symbol, rung);
-            auto const [state, status] = kernels->pipeline(*context->api, context->device, source, symbol.text);
+            auto const [state, status] = pipeline_state_(sources, symbol.text);
             if (failed(status)) return status;
-            if (state.max_threads < metal_simdgroups_k * metal_simdgroup_width_k) return status_code_t::unsupported_k;
             dense_pipelines_[std::to_underlying(rung.kernel)][gpu_rung_index(rung.slots)] = state;
         }
         return status_code_t::success_k;
@@ -2693,209 +3010,137 @@ struct vram_apple_index {
 
 #pragma region Walks
 
-    /** The batched search over the @p visible rows, under any indexer @p heads: submitted, awaited
-     *  and read back. */
-    template <typename heads_type_>
-    expected<search_result_t> search_(rows_view_t queries, nk::matrix_span<node_id_t> result_ids,
-                                      nk::matrix_span<distance_t> result_distances, traversal_context_t& context,
-                                      search_config_t config, std::size_t visible, heads_type_ const& heads) noexcept {
-        std::size_t const queries_count = queries.rows;
-        bool const wants_distances = result_distances.extent(0) != 0;
-        if (!queries_count) return {{}, status_code_t::success_k};
-        if (result_ids.extent(0) != queries_count || result_ids.extent(1) < config.count ||
-            (wants_distances &&
-             (result_distances.extent(0) != queries_count || result_distances.extent(1) < config.count)))
-            return {{}, status_code_t::config_mismatch_k};
-        if (expected<search_result_t> const submitted = submit_search_(queries, context, config, visible, heads);
-            !submitted)
-            return submitted;
-        if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
-        read_search_(context, result_ids, result_distances);
-        return {spent_(context, config.count), status_code_t::success_k};
-    }
-
-    /** The submission half of @c search: stages the queries and any indexer @p heads and launches
-     *  the walks over the @p visible rows; until the context finishes, its staging holds the
-     *  matches @c read_search_ reads back. */
+    /** The submission half of @c search: stages @p queries and any lightning @p indexer, launches
+     *  their walks over the @p visible rows, each keeping as many matches as @p node_ids is wide,
+     *  and parks @p node_ids, @p distances and @p counts on @p context for its @c wait to fill;
+     *  answers where the live counts sit in the staging. */
     template <typename heads_type_ = dummy_heads_t>
-    expected<search_result_t> submit_search_(rows_view_t queries, traversal_context_t& context, search_config_t config,
-                                             std::size_t visible, heads_type_ const& heads = {}) noexcept {
+    expected<std::size_t> submit_search_(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                         nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                         search_config_t config, traversal_context_t& context, std::size_t visible,
+                                         heads_type_ const& indexer = {}) noexcept {
         constexpr bool indexer_k = std::is_same_v<heads_type_, indexer_heads<scalar_t>>;
         std::size_t const queries_count = queries.rows;
-        context.walk_output_offsets_ = {};
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
-        if (!queries_count) return {{}, status_code_t::success_k};
+        u32_t const width = static_cast<u32_t>(node_ids.extent(1));
         std::size_t heads_count = 0;
-        if constexpr (indexer_k) {
-            heads_count = heads.weights.extent(1);
-            if (heads.weights.extent(0) != queries_count || heads.heads.extent(0) != queries_count * heads_count ||
-                heads.heads.extent(1) != dimensions())
-                return {{}, status_code_t::config_mismatch_k};
-        }
-        // The expansion covers the count, so the ladder's candidates hold every rank, and past it
+        if constexpr (indexer_k) heads_count = indexer.weights.extent(1);
+        // The expansion covers the width, so the ladder's candidates hold every rank, and past it
         // the arena frontier ranks everything it saw.
-        u32_t const expansion = gpu_walk_breadth(config.expansion_factor, config.count);
+        u32_t const expansion = gpu_walk_breadth(config.expansion_factor, width);
         u32_t const candidate_slots = candidate_slots_for_(expansion);
-        std::size_t const results = queries_count * config.count;
+        std::size_t const results = queries_count * width;
         std::size_t const rows_bytes = (queries_count + queries_count * heads_count) * row_bytes();
-        std::size_t const weights_bytes = queries_count * heads_count * sizeof(f32_t);
-        std::size_t const outputs_bytes = results * (sizeof(node_id_t) + sizeof(distance_t));
-        auto staged = stage_walk_(queries, context, expansion, candidate_slots,
-                                  rows_bytes + weights_bytes + outputs_bytes, visible);
+        std::size_t const ids_offset = rows_bytes + queries_count * heads_count * sizeof(f32_t);
+        std::size_t const distances_offset = ids_offset + results * sizeof(node_id_t);
+        std::size_t const counts_offset = distances_offset + results * sizeof(distance_t);
+        std::size_t const staging_bytes = counts_offset + queries_count * sizeof(u32_t);
+        auto staged = stage_walk_(queries, context, expansion, candidate_slots, staging_bytes, visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
-        arguments.count = config.count;
+        arguments.count = width;
         arguments.heads_count = static_cast<u32_t>(heads_count);
         byte_t* const staging = context.staging_.host;
         if constexpr (indexer_k) {
-            stage_rows_(staging + queries_count * row_bytes(), heads.heads,
-                        staging + rows_bytes + weights_bytes + outputs_bytes);
+            stage_rows_(staging + queries_count * row_bytes(), indexer.heads, staging + staging_bytes);
             for (std::size_t query = 0; query != queries_count; ++query)
                 std::memcpy(staging + rows_bytes + query * heads_count * sizeof(f32_t),
-                            heads.weights.byte_data() + query * heads.weights.stride_bytes(0),
+                            indexer.weights.byte_data() + query * indexer.weights.stride_bytes(0),
                             heads_count * sizeof(f32_t));
         }
-        std::size_t const ids_offset = rows_bytes + weights_bytes;
-        std::size_t const distances_offset = ids_offset + results * sizeof(node_id_t);
-        context.walk_output_offsets_ = {queries_count, config.count, ids_offset, distances_offset, 0};
         if (status_t const walked = launch_walk_(context, arguments, candidate_slots, ids_offset, distances_offset,
-                                                 distances_offset, queries_count * row_bytes(), rows_bytes,
+                                                 counts_offset, queries_count * row_bytes(), rows_bytes,
                                                  metal_output_t::distances_k);
             failed(walked))
             return {{}, walked};
-        return {{config.count}, status_code_t::success_k};
+        context.pending_outputs_[0] = {ids_offset, node_ids};
+        context.pending_outputs_[1] = {distances_offset, words_of_(distances)};
+        context.pending_outputs_[2] = {counts_offset, words_of_(counts)};
+        return {counts_offset, status_code_t::success_k};
     }
 
-    /** Copies the matches the last search on @p context left in its staging into @p result_ids
-     *  and, unless it is empty, @p result_distances; call it once the context finished. */
-    void read_search_(traversal_context_t const& context, nk::matrix_span<node_id_t> result_ids,
-                      nk::matrix_span<distance_t> result_distances) const noexcept {
-        auto const& offsets = context.walk_output_offsets_;
-        bool const wants_distances = result_distances.extent(0) != 0;
-        auto const* const ids = reinterpret_cast<node_id_t const*>(context.staging_.host + offsets.first_offset);
-        auto const* const distances = reinterpret_cast<distance_t const*>(context.staging_.host +
-                                                                          offsets.second_offset);
-        for (std::size_t query = 0; query != offsets.queries; ++query)
-            for (std::size_t rank = 0; rank != offsets.count; ++rank) {
-                result_ids[query, rank] = ids[query * offsets.count + rank];
-                if (wants_distances) result_distances[query, rank] = distances[query * offsets.count + rank];
-            }
-    }
-
-    /** The graph products over the @p visible rows: submitted, awaited and read back. */
-    expected<search_result_t> multiply_(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
-                                        nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
-                                        traversal_context_t& context, search_config_t config,
-                                        std::size_t visible) noexcept {
+    /** The submission half of @c multiply: stages @p left and launches walks over the @p visible
+     *  rows, each keeping as many pairs as @p node_ids is wide, and parks @p node_ids, @p products
+     *  and @p counts on @p context for its @c wait to fill; answers where in the staging the walk
+     *  counts the pairs each row scored. */
+    expected<std::size_t> submit_multiply_(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
+                                           nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                           search_config_t config, traversal_context_t& context,
+                                           std::size_t visible) noexcept {
         std::size_t const rows_count = left.rows, wanted = node_ids.extent(1);
-        if (node_ids.extent(0) != rows_count || products.extent(0) != rows_count || products.extent(1) != wanted ||
-            counts.size() != rows_count)
-            return {{}, status_code_t::config_mismatch_k};
-        if (!rows_count) return {{}, status_code_t::success_k};
-        if (expected<search_result_t> const submitted = submit_multiply_(left, wanted, context, config, visible);
-            !submitted)
-            return submitted;
-        if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
-        search_result_t result = spent_(context, 0);
-        result.count = read_multiply_(context, node_ids, products, counts);
-        return {result, status_code_t::success_k};
-    }
-
-    /** The submission half of @c multiply: stages the rows and launches walks keeping up to
-     *  @p wanted pairs each over the @p visible rows; until the context finishes, its staging holds
-     *  the pairs @c read_multiply_ reads back. */
-    expected<search_result_t> submit_multiply_(rows_view_t left, std::size_t wanted, traversal_context_t& context,
-                                               search_config_t config, std::size_t visible) noexcept {
-        std::size_t const rows_count = left.rows;
-        context.walk_output_offsets_ = {};
-        if (!rows_count) return {{}, status_code_t::success_k};
         u32_t const expansion = non_zero_expansion_factor(config);
         u32_t const candidate_slots = candidate_slots_for_(expansion);
-        std::size_t const rows_bytes = rows_count * row_bytes();
-        std::size_t const ids_bytes = rows_count * wanted * sizeof(node_id_t);
-        std::size_t const products_bytes = rows_count * wanted * sizeof(dot_t);
-        std::size_t const counts_bytes = rows_count * sizeof(u32_t);
-        auto staged = stage_walk_(left, context, expansion, candidate_slots,
-                                  rows_bytes + ids_bytes + products_bytes + counts_bytes, visible);
+        std::size_t const ids_offset = rows_count * row_bytes();
+        std::size_t const products_offset = ids_offset + rows_count * wanted * sizeof(node_id_t);
+        std::size_t const counts_offset = products_offset + rows_count * wanted * sizeof(dot_t);
+        auto staged = stage_walk_(left, context, expansion, candidate_slots, counts_offset + rows_count * sizeof(u32_t),
+                                  visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.count = static_cast<u32_t>(wanted);
-        std::size_t const products_offset = rows_bytes + ids_bytes;
-        std::size_t const counts_offset = products_offset + products_bytes;
-        context.walk_output_offsets_ = {rows_count, wanted, rows_bytes, products_offset, counts_offset};
-        if (status_t const walked = launch_walk_(context, arguments, candidate_slots, rows_bytes, products_offset,
+        if (status_t const walked = launch_walk_(context, arguments, candidate_slots, ids_offset, products_offset,
                                                  counts_offset, 0, 0, metal_output_t::products_k);
             failed(walked))
             return {{}, walked};
-        return {{}, status_code_t::success_k};
+        context.pending_outputs_[0] = {ids_offset, node_ids};
+        context.pending_outputs_[1] = {products_offset, words_of_(products)};
+        context.pending_outputs_[2] = {counts_offset, words_of_(counts)};
+        return {counts_offset, status_code_t::success_k};
     }
 
-    /** Copies the pairs and the scored counts the last multiply on @p context left in its staging
-     *  into @p node_ids, @p products and @p counts, and answers the pairs scored in all; call it
-     *  once the context finished. */
-    std::size_t read_multiply_(traversal_context_t const& context, nk::matrix_span<node_id_t> node_ids,
-                               nk::matrix_span<dot_result_t> products, std::span<u32_t> counts) const noexcept {
-        auto const& offsets = context.walk_output_offsets_;
-        byte_t const* const staging = context.staging_.host;
-        auto const* const ids = reinterpret_cast<node_id_t const*>(staging + offsets.first_offset);
-        auto const* const dots = reinterpret_cast<dot_t const*>(staging + offsets.second_offset);
-        auto const* const scored = reinterpret_cast<u32_t const*>(staging + offsets.third_offset);
-        std::size_t total = 0;
-        for (std::size_t row = 0; row != offsets.queries; ++row) {
-            for (std::size_t pair = 0; pair != offsets.count; ++pair) {
-                node_ids[row, pair] = ids[row * offsets.count + pair];
-                products[row, pair] = dot_result_t::from_raw(dots[row * offsets.count + pair]);
-            }
-            counts[row] = scored[row];
-            total += scored[row];
+    /** Ends a walk submitted on @p context: under @c deferred_k commits it and answers no count,
+     *  its outputs landing at the context's @c wait; otherwise awaits it, which lands them, and
+     *  sums the @p rows counts at @p counts_offset in the staging into the telemetry. */
+    static expected<search_result_t> finish_walk_(traversal_context_t& context, std::size_t rows,
+                                                  std::size_t counts_offset, completion_t completion) noexcept {
+        if (completion == completion_t::deferred_k) {
+            context.record();
+            return {{}, status_code_t::success_k};
         }
-        return total;
+        if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
+        u32_t const* const counts = reinterpret_cast<u32_t const*>(context.staging_.host + counts_offset);
+        std::size_t total = 0;
+        for (std::size_t row = 0; row != rows; ++row) total += counts[row];
+        return {spent_(context, total), status_code_t::success_k};
     }
 
-    /** The single-query search over the @p visible rows. */
-    expected<search_result_t> search_one_(vector_view_t query_vector, traversal_context_t& context,
-                                          search_config_t config, std::size_t visible) noexcept {
-        context.results.count_ = 0;
-        if (!visible) return {{}, status_code_t::success_k};
-        if (query_vector.size() != dimensions()) return {{}, status_code_t::config_mismatch_k};
-        u32_t const expansion = non_zero_expansion_factor(config);
-        u32_t const count = min_of<u32_t>(expansion, visible);
-        if (failed(context.results.entries_.reserve(std::size_t {count} * 2)))
-            return {{}, status_code_t::out_of_memory_k};
-        context.results.entries_.extend_uninitialized(std::size_t {count} * 2);
-        node_id_t* const staged_ids = reinterpret_cast<node_id_t*>(context.results.entries_.data() + count);
-        distance_t* const staged_distances = reinterpret_cast<distance_t*>(staged_ids + count);
-        vectors_view_t const one_query {query_vector.data(), {1, query_vector.size()}};
-        config.expansion_factor = expansion;
-        config.count = count;
-        auto [found, search_status] = search_(one_query, nk::matrix_span<node_id_t> {staged_ids, {1, count}},
-                                              nk::matrix_span<distance_t> {staged_distances, {1, count}}, context,
-                                              config, visible, dummy_heads_t {});
-        if (failed(search_status)) return {found, search_status};
-        std::size_t live = 0;
-        for (; live != count && staged_ids[live] != node_id_unknown_k; ++live)
-            context.results.entries_[live] = scored_node_t {staged_ids[live], staged_distances[live]};
-        context.results.count_ = live;
-        found.count = live;
-        return {found, search_status};
+    /** @p outputs as the rows of 32-bit words a context's @c wait copies into. */
+    template <typename value_type_>
+    static nk::matrix_span<u32_t> words_of_(nk::matrix_span<value_type_> outputs) noexcept {
+        static_assert(sizeof(value_type_) == sizeof(u32_t) && std::is_trivially_copyable_v<value_type_>,
+                      "A walk writes every output as one 32-bit word a lane, which the copy back moves as is");
+        return {reinterpret_cast<u32_t*>(outputs.byte_data()),
+                std::array<std::size_t, 2> {outputs.extent(0), outputs.extent(1)},
+                std::array<std::ptrdiff_t, 2> {outputs.stride_bytes(0), outputs.stride_bytes(1)}};
+    }
+
+    /** @p counts as the one row of words a context's @c wait copies into, or none when empty. */
+    static nk::matrix_span<u32_t> words_of_(std::span<u32_t> counts) noexcept {
+        if (counts.empty()) return {};
+        return {counts.data(), 1u, counts.size()};
     }
 
     /** Validates @p queries, sizes the arena and the staging, and stages the query rows: what every
      *  walking verb does before its kernel, on the rung of @p candidate_slots for a walk expanding
      *  @p expansion; the row an import widens through follows the @p staging_bytes the verb asks
-     *  for. */
+     *  for. An attend's @p attend_scratch_bytes then close each slice, after the spans that
+     *  @c metal_open carves for every walk. */
     expected<metal_arguments_t> stage_walk_(rows_view_t queries, traversal_context_t& context, u32_t expansion,
-                                            u32_t candidate_slots, std::size_t staging_bytes,
-                                            std::size_t visible) noexcept {
+                                            u32_t candidate_slots, std::size_t staging_bytes, std::size_t visible,
+                                            u32_t attend_scratch_bytes = 0) noexcept {
         if (!geometry_.dimensions) return {{}, status_code_t::uninitialized_k};
-        if (context.device() != device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const refusal = rows_refusal_(queries); failed(refusal)) return {{}, refusal};
+        if (queries.columns != dimensions() || context.device() != device_.ordinal || !context)
+            return {{}, status_code_t::config_mismatch_k};
+        if (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns))
+            return {{}, status_code_t::unsupported_layout_k};
         metal_arguments_t arguments = arguments_();
+        gpu_arena_shape_t shape = walk_arena_shape_(expansion, candidate_slots);
+        shape.scratch_bytes = saturating_add(shape.scratch_bytes, attend_scratch_bytes);
         if (status_t const sized = shape_arena_(
-                context, arguments, walk_arena_shape_(expansion, candidate_slots),
+                context, arguments, shape,
                 walk_blocks_(queries.rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots)), queries.rows);
             failed(sized))
             return {{}, sized};
+        arguments.attend_scratch_bytes = attend_scratch_bytes;
         arguments.expansion = expansion;
         arguments.concurrent_walks = device_.multiprocessor_count *
                                      resident_blocks_(vram_kernel_t::search_k, candidate_slots) * metal_simdgroups_k;
@@ -2911,8 +3156,8 @@ struct vram_apple_index {
         return {arguments, status_code_t::success_k};
     }
 
-    /** Submits the search kernel over the staged queries, its outputs at the given staging offsets;
-     *  an empty index writes its sentinels at once. */
+    /** Submits the search kernel over the staged queries, its outputs and per-row counts at the
+     *  given staging offsets; an empty index writes its sentinels and zero counts at once. */
     status_t launch_walk_(traversal_context_t& context, metal_arguments_t const& arguments, u32_t candidate_slots,
                           std::size_t ids_offset, std::size_t second_offset, std::size_t third_offset,
                           std::size_t heads_offset, std::size_t weights_offset, metal_output_t output) noexcept {
@@ -2922,7 +3167,7 @@ struct vram_apple_index {
             auto* const ids = reinterpret_cast<node_id_t*>(context.staging_.host + ids_offset);
             for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.count; ++slot)
                 ids[slot] = node_id_unknown_k;
-            if (keeps) std::memset(context.staging_.host + third_offset, 0, arguments.queries_count * sizeof(u32_t));
+            std::memset(context.staging_.host + third_offset, 0, arguments.queries_count * sizeof(u32_t));
             return status_code_t::success_k;
         }
         u32_t const keeps_word = keeps ? 1 : 0;
@@ -2937,7 +3182,7 @@ struct vram_apple_index {
         launch.bind(context.staging_, metal_ids_buffer_k, ids_offset);
         launch.bind(context.staging_, metal_distances_buffer_k, keeps ? 0 : second_offset);
         launch.bind(context.staging_, metal_products_buffer_k, keeps ? second_offset : 0);
-        launch.bind(context.staging_, metal_scored_counts_buffer_k, keeps ? third_offset : 0);
+        launch.bind(context.staging_, metal_scored_counts_buffer_k, third_offset);
         launch.bind(context.staging_, metal_heads_buffer_k, heads_offset);
         launch.bind(context.staging_, metal_weights_buffer_k, weights_offset);
         launch.bind_bytes(&keeps_word, sizeof(keeps_word), metal_keeps_buffer_k);

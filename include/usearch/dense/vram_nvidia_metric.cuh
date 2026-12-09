@@ -39,7 +39,7 @@
  */
 #pragma once
 
-#include <array> // `std::array` - a fragment's weighted sums
+#include <array> // `std::array` - a tile's accumulators
 
 #include <cuda/atomic>     // `cuda::atomic_ref` - the device twin of `std::atomic_ref`
 #include <cuda_bf16.h>     // `__nv_bfloat162` packed math, sm_80+
@@ -152,33 +152,6 @@ __device__ __forceinline__ float2 cuda_moments_bf16x8_ampere(uint4 a, float2 mom
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c f16 fragment's eight values, widened to
- *  f32. */
-__device__ __forceinline__ std::array<f32_t, 8> cuda_weighted_f16x8_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        float2 const values = __half22float2(*reinterpret_cast<__half2 const*>(&words[word]));
-        sums[2 * word] += weight * values.x;
-        sums[2 * word + 1] += weight * values.y;
-    }
-    return sums;
-}
-
-/** The @c bf16 twin of @ref cuda_weighted_f16x8_ampere. */
-__device__ __forceinline__ std::array<f32_t, 8> cuda_weighted_bf16x8_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 8> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        float2 const values = __bfloat1622float2(*reinterpret_cast<__nv_bfloat162 const*>(&words[word]));
-        sums[2 * word] += weight * values.x;
-        sums[2 * word + 1] += weight * values.y;
-    }
-    return sums;
-}
-
 /** One @c mma.sync m16n8k16 step over @c f16 pairs into f32: @p a is a lane's A fragment, @p b
  *  its B pair, and @p tile its D fragment. */
 __device__ __forceinline__ std::array<f32_t, 4> cuda_mma_f16_ampere(uint4 a, uint2 b,
@@ -206,7 +179,6 @@ struct f16_ampere_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -219,10 +191,6 @@ struct f16_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_f16x8_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_f16x8_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -243,7 +211,6 @@ struct bf16_ampere_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -256,10 +223,6 @@ struct bf16_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_bf16x8_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_bf16x8_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -321,7 +284,6 @@ struct f16_blackwell_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -334,10 +296,6 @@ struct f16_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_f16x8_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_f16x8_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -358,7 +316,6 @@ struct bf16_blackwell_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 8>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -371,10 +328,6 @@ struct bf16_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_bf16x8_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_bf16x8_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -437,26 +390,6 @@ __device__ __forceinline__ uint2 cuda_moments_u8x16_ampere(uint4 a, uint2 moment
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c i8 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_i8x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 16
-    for (u32_t byte = 0; byte != 16; ++byte)
-        sums[byte] += weight * static_cast<f32_t>(static_cast<i8_t>(words[byte / 4] >> (8 * (byte % 4))));
-    return sums;
-}
-
-/** Returns @p sums plus @p weight times each of a @c u8 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_u8x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 16
-    for (u32_t byte = 0; byte != 16; ++byte)
-        sums[byte] += weight * static_cast<f32_t>(static_cast<u8_t>(words[byte / 4] >> (8 * (byte % 4))));
-    return sums;
-}
-
 /** One @c mma.sync m16n8k32 step over signed bytes into s32, laid out as
  *  @ref cuda_mma_f16_ampere's. */
 __device__ __forceinline__ std::array<int, 4> cuda_mma_i8_ampere(uint4 a, uint2 b, std::array<int, 4> tile) noexcept {
@@ -483,7 +416,6 @@ struct i8_ampere_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -496,10 +428,6 @@ struct i8_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return cuda_moments_i8x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_i8x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -520,7 +448,6 @@ struct u8_ampere_quads_kit_t {
     using scalar_t = nk::u8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -533,10 +460,6 @@ struct u8_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_u8x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_u8x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.y};
@@ -650,21 +573,6 @@ __device__ __forceinline__ float2 cuda_moments_e5m2x16_ampere(uint4 a, float2 mo
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c e5m2 fragment's sixteen values. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e5m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e4m3 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -691,21 +599,6 @@ __device__ __forceinline__ float2 cuda_moments_e4m3x16_ampere(uint4 a, float2 mo
             moments.y += values.x * values.x + values.y * values.y;
         }
     return moments;
-}
-
-/** The @c e4m3 twin of @ref cuda_weighted_e5m2x16_ampere, widening by hand. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e4m3x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e4m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
 }
 
 /** The @c e3m2 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
@@ -736,21 +629,6 @@ __device__ __forceinline__ float2 cuda_moments_e3m2x16_ampere(uint4 a, float2 mo
     return moments;
 }
 
-/** The @c e3m2 twin of @ref cuda_weighted_e5m2x16_ampere, widening by hand. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e3m2x2_to_f32x2_ampere(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e2m3 twin of @ref cuda_dot_e5m2x16_ampere, widening by hand. */
 __device__ __forceinline__ f32_t cuda_dot_e2m3x16_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -779,28 +657,12 @@ __device__ __forceinline__ float2 cuda_moments_e2m3x16_ampere(uint4 a, float2 mo
     return moments;
 }
 
-/** The @c e2m3 twin of @ref cuda_weighted_e5m2x16_ampere, widening by hand. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e2m3x16_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e2m3x2_to_f32x2_ampere(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** e5m2 kit - the sm_80 floor, widening by shifts. */
 struct e5m2_ampere_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -809,10 +671,6 @@ struct e5m2_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e5m2x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e5m2x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -833,7 +691,6 @@ struct e4m3_ampere_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -842,10 +699,6 @@ struct e4m3_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e4m3x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e4m3x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -866,7 +719,6 @@ struct e3m2_ampere_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -875,10 +727,6 @@ struct e3m2_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e3m2x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e3m2x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -899,7 +747,6 @@ struct e2m3_ampere_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -908,10 +755,6 @@ struct e2m3_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e2m3x16_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e2m3x16_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -982,22 +825,6 @@ __device__ __forceinline__ float2 cuda_moments_e5m2x16_ada(uint4 a, float2 momen
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c e5m2 fragment's sixteen values, widened
- *  through the Ada conversion. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e5m2x16_ada( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e5m2x2_to_f32x2_ada(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e4m3 twin of @ref cuda_dot_e5m2x16_ada. */
 __device__ __forceinline__ f32_t cuda_dot_e4m3x16_ada(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -1024,21 +851,6 @@ __device__ __forceinline__ float2 cuda_moments_e4m3x16_ada(uint4 a, float2 momen
             moments.y += values.x * values.x + values.y * values.y;
         }
     return moments;
-}
-
-/** The @c e4m3 twin of @ref cuda_weighted_e5m2x16_ada. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e4m3x16_ada( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e4m3x2_to_f32x2_ada(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
 }
 
 /** One @c mma.sync m16n8k32 step over @c e5m2 bytes into f32, laid out as
@@ -1068,7 +880,6 @@ struct e5m2_ada_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1081,10 +892,6 @@ struct e5m2_ada_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e5m2x16_ada(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e5m2x16_ada(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1105,7 +912,6 @@ struct e4m3_ada_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1118,10 +924,6 @@ struct e4m3_ada_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e4m3x16_ada(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e4m3x16_ada(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1228,22 +1030,6 @@ __device__ __forceinline__ float2 cuda_moments_e3m2x16_blackwell(uint4 a, float2
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c e3m2 fragment's sixteen values, widened
- *  through the fp6 conversion. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e3m2x16_blackwell( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e3m2x2_to_f32x2_blackwell(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** The @c e2m3 twin of @ref cuda_dot_e3m2x16_blackwell. */
 __device__ __forceinline__ f32_t cuda_dot_e2m3x16_blackwell(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -1270,28 +1056,12 @@ __device__ __forceinline__ float2 cuda_moments_e2m3x16_blackwell(uint4 a, float2
     return moments;
 }
 
-/** The @c e2m3 twin of @ref cuda_weighted_e3m2x16_blackwell. */
-__device__ __forceinline__ std::array<f32_t, 16> cuda_weighted_e2m3x16_blackwell( //
-    uint4 a, f32_t weight, std::array<f32_t, 16> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word)
-#pragma unroll 2
-        for (u32_t pair = 0; pair != 2; ++pair) {
-            float2 const values = cuda_e2m3x2_to_f32x2_blackwell(words[word] >> (16 * pair));
-            sums[4 * word + 2 * pair] += weight * values.x;
-            sums[4 * word + 2 * pair + 1] += weight * values.y;
-        }
-    return sums;
-}
-
 /** e5m2 kit - Blackwell, converted halves through @c fma.rn.f32.f16. */
 struct e5m2_blackwell_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_blackwell_k | nk_cap_blackwellrtx_k;
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1304,10 +1074,6 @@ struct e5m2_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e5m2x16_ada(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e5m2x16_ada(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1328,7 +1094,6 @@ struct e4m3_blackwell_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1341,10 +1106,6 @@ struct e4m3_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e4m3x16_ada(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e4m3x16_ada(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1365,7 +1126,6 @@ struct e3m2_blackwell_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1374,10 +1134,6 @@ struct e3m2_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e3m2x16_blackwell(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e3m2x16_blackwell(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1398,7 +1154,6 @@ struct e2m3_blackwell_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using weighted_t = std::array<f32_t, 16>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = float2;
 
@@ -1407,10 +1162,6 @@ struct e2m3_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e2m3x16_blackwell(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_e2m3x16_blackwell(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1496,46 +1247,12 @@ __device__ __forceinline__ uint2 cuda_moments_u4x32_ampere(uint4 a, uint2 moment
     return moments;
 }
 
-/** Returns @p sums plus @p weight times each of an @c i4 fragment's thirty-two values, through the
- *  same unpacking; the even column of a byte is its high nibble. */
-__device__ __forceinline__ std::array<f32_t, 32> cuda_weighted_i4x32_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        uint2 const unpacked = cuda_unpack_i4x8_ampere(words[word]);
-#pragma unroll 4
-        for (u32_t byte = 0; byte != 4; ++byte) {
-            sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.y >> (8 * byte)));
-            sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<i8_t>(unpacked.x >> (8 * byte)));
-        }
-    }
-    return sums;
-}
-
-/** The @c u4 twin of @ref cuda_weighted_i4x32_ampere. */
-__device__ __forceinline__ std::array<f32_t, 32> cuda_weighted_u4x32_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 32> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 4
-    for (u32_t word = 0; word != 4; ++word) {
-        uint2 const unpacked = cuda_unpack_u4x8_ampere(words[word]);
-#pragma unroll 4
-        for (u32_t byte = 0; byte != 4; ++byte) {
-            sums[8 * word + 2 * byte] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.y >> (8 * byte)));
-            sums[8 * word + 2 * byte + 1] += weight * static_cast<f32_t>(static_cast<u8_t>(unpacked.x >> (8 * byte)));
-        }
-    }
-    return sums;
-}
-
 /** i4x2 kit - the sm_80 floor, the byte engine over unpacked nibbles. */
 struct i4x2_ampere_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = int2;
 
@@ -1544,10 +1261,6 @@ struct i4x2_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return cuda_moments_i4x32_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_i4x32_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1568,7 +1281,6 @@ struct u4x2_ampere_quads_kit_t {
     using scalar_t = nk::u4x2_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 32>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -1577,10 +1289,6 @@ struct u4x2_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_u4x32_ampere(a, moments);
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_u4x32_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.y};
@@ -1607,17 +1315,6 @@ __device__ __forceinline__ u32_t cuda_intersect_u1x128_ampere(uint4 a, uint4 b) 
     return static_cast<u32_t>(__popcll(low) + __popcll(high));
 }
 
-/** Returns @p sums plus @p weight times each of a fragment's 128 bits, most significant bit of each
- *  byte first, as NumKong's casts order them. */
-__device__ __forceinline__ std::array<f32_t, 128> cuda_weighted_u1x128_ampere( //
-    uint4 a, f32_t weight, std::array<f32_t, 128> sums) noexcept {
-    u32_t const words[4] = {a.x, a.y, a.z, a.w};
-#pragma unroll 128
-    for (u32_t bit = 0; bit != 128; ++bit)
-        sums[bit] += weight * static_cast<f32_t>((words[bit / 32] >> (8 * (bit / 8 % 4) + 7 - bit % 8)) & 1u);
-    return sums;
-}
-
 /** One @c mma.sync m16n8k256 step over packed bits into s32, each product the popcount of an
  *  intersection, laid out as @ref cuda_mma_f16_ampere's. */
 __device__ __forceinline__ std::array<u32_t, 4> cuda_mma_u1_ampere(uint4 a, uint2 b,
@@ -1636,7 +1333,6 @@ struct u1x8_ampere_quads_kit_t {
     using scalar_t = nk::u1x8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using weighted_t = std::array<f32_t, 128>;
     using norms_t = vector_norms<dot_t>;
     using norms_accumulator_t = uint2;
 
@@ -1650,10 +1346,6 @@ struct u1x8_ampere_quads_kit_t {
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         moments.x += cuda_intersect_u1x128_ampere(a, a);
         return moments;
-    }
-    static __device__ __forceinline__ weighted_t accumulate_weighted(fragment_t a, f32_t weight,
-                                                                     weighted_t sums) noexcept {
-        return cuda_weighted_u1x128_ampere(a, weight, sums);
     }
     static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
         return {moments.x, moments.x};

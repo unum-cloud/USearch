@@ -87,10 +87,8 @@
  *    places it in host memory.
  *  - Scratch and staging belong to the executor, placed at its creation and grown to a high-water mark.
  *  - Every output whose length scales with the call is written in an arena: matches, rows,
- *    products, monoliths, offsets, cursor and stream batches, and attention outputs alike. Only
- *    fixed-size reports, such as stats, descriptions, metadata and the scalar @c written and
- *    @c required, stay caller fields, and so does state the caller holds between calls, like
- *    attention's @c carry.
+ *    products, monoliths, offsets, cursor and stream batches. Fixed-size reports, such as stats,
+ *    descriptions, metadata and the scalar @c written and @c required, stay caller fields.
  *  - Executors make arenas. @c usearch_arena_init places one where its executor computes, host pages
  *    on its memory domains or the memory of its GPU, decided once; a @c NULL executor makes host
  *    pages for calls on the calling thread. Every arena is freed before its executor.
@@ -525,8 +523,7 @@ typedef struct usearch_rows_view_t {
 } usearch_rows_view_t;
 
 /**
- *  @brief A caller-owned strided matrix off the batch axis - an operand whose rows and columns are
- *      its own, like the value rows attention gathers from.
+ *  @brief A caller-owned strided matrix off the batch axis, with rows and columns of its own.
  *
  *  @c rows and @c columns are counts and @c stride alone is in bytes. A zero @c stride repeats the
  *  first row.

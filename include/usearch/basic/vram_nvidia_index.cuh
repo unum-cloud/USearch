@@ -228,7 +228,7 @@ constexpr cuda_block_layout_t cuda_block_layout(u32_t walkers, u32_t lanes_per_e
     if (walkers != 1)
         return {vram_warps_per_block_k,
                 static_cast<u32_t>(sizeof(cuda_gathered_ids<vram_warps_per_block_k, node_id_type_>) +
-                                   sizeof(vram_lane_round)),
+                                   sizeof(vram_lane_round_t)),
                 vram_warps_per_block_k};
     if (vram_scores_by_sketch<kit_, role_>() || lanes_per_entry < vram_warps_per_block_k) return {};
     return {1,

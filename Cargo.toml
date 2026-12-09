@@ -1,6 +1,6 @@
 [package]
 authors = ["Ash Vardanian <info@unum.cloud>"]
-description = "One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe"
+description = "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe"
 keywords = ["vector-search", "sequence-search", "shape-search", "geospatial-search", "nearest-neighbor"]
 edition = "2024"
 rust-version = "1.100"

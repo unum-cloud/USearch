@@ -751,65 +751,6 @@ struct LinearAlgebraTests {
         #expect(failureStatus(of: try index.maxsim(tokens, rowsPerQuery: 0, wanted: 2, arena: arena)) == .shapeMismatch)
     }
 
-    /// A graph this small walks every key, so attention is the exact softmax over all of them, with
-    /// one head per walk and with two sharing it; a key the lookup leaves without a row refuses.
-    @Test func attendIsExactAttentionOverEveryKey() throws {
-        let executor = try executor()
-        let index = try DenseIndex.initRam(DenseOptions(dimensions: 2, metric: .inner))
-        try index.reserve(4)
-        // Every key and value is one a bf16 holds exactly, so the stored vectors are these.
-        let keys: [Float] = [1, 0, 0.5, 0.75, 0, 1, -0.75, 0.5]
-        try index.insert(keys: [0, 1, 2, 3], vectors: try rows(keys, columns: 2))
-        let queries: [Float] = [1, 0, 0, 1]
-        let floats: [Float] = [10, 20, 30, 40, 50, 60, 70, 80]
-        let values = floats.map(BFloat16.init(float:))
-        func logit(_ query: Int, _ key: Int) -> Double {
-            let product = queries[query * 2] * keys[key * 2] + queries[query * 2 + 1] * keys[key * 2 + 1]
-            return Double(product) / 2.0.squareRoot()
-        }
-        // Keys at or past `resolvable` get no value row.
-        func attend<Value: ScalarValue>(
-            headCount: Int,
-            values: [Value],
-            resolvable: Int = 4
-        ) throws -> ([Float], [DenseSoftmaxState]) {
-            var carry = [DenseSoftmaxState](repeating: DenseSoftmaxState(), count: 2)
-            let lookup = ValueLookup(values: try rows(values, columns: 2)) { key in
-                key.integerIdentity.map(Int.init).flatMap { $0 < resolvable ? $0 : nil }
-            }
-            let queryRows = try rows(queries, columns: 2)
-            let context = try carry.withUnsafeMutableBufferPointer { carry in
-                try index.on(executor).attend(
-                    queryRows,
-                    lookup: lookup,
-                    as: Float.self,
-                    arena: try Arena(on: executor),
-                    config: DenseAttendConfig(headCount: headCount, carry: carry)
-                )
-            }
-            return (Array(context.joined()), carry)
-        }
-
-        for headCount in [1, 2] {
-            let (context, carry) = try attend(headCount: headCount, values: values)
-            for query in 0 ..< 2 {
-                let logits = (0 ..< 4).map { logit(query, $0) }
-                let maximum = logits.max()!
-                let weights = logits.map { exp($0 - maximum) }
-                let partition = weights.reduce(0, +)
-                for column in 0 ..< 2 {
-                    let mixed = weights.indices.map { Double(floats[$0 * 2 + column]) * weights[$0] }.reduce(0, +)
-                    #expect(nearly(Double(context[query * 2 + column]), mixed / partition))
-                }
-                #expect(nearly(Double(carry[query].maximumScore), maximum))
-                #expect(nearly(Double(carry[query].partition), partition))
-            }
-        }
-        #expect(failureStatus { _ = try attend(headCount: 2, values: values, resolvable: 3) } == .shapeMismatch)
-        // Values of another kind than the index stores answer no row at all.
-        #expect(failureStatus { _ = try attend(headCount: 1, values: floats) } == .shapeMismatch)
-    }
-
     @Test func refinementSettlesAndHealthAuditsEveryEntry() throws {
         let index = try triangle()
         let executor = try executor()

@@ -24,7 +24,6 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
-use core::slice;
 use core::str::FromStr;
 use std::path::Path;
 
@@ -33,15 +32,15 @@ use numkong::MatrixView;
 use crate::types::{
     Accepts, Arena, ArrowDeviceArray, ArrowExport, ArrowSchema, Batch, Blocking, CPUClass, Calling, Completion,
     Deferring, Element, Error, Executor, GPUClass, Handles, Key, Matches, On, PhaseProgress, Predicate, Progress,
-    QueryMatches, Residency, Result, RowsView, Scalar, Status, Submitting, Traversal, arena_slice, arrow_checked,
-    check, fail, lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views, ram_options,
-    read_named, spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k, usearch_completion_t,
+    QueryMatches, Result, RowsView, Scalar, Status, Submitting, Traversal, arena_slice, arrow_checked, check, fail,
+    lower_predicate, lower_progress, nvme_options, output_slot, path_view, path_views, ram_options, read_named,
+    spelling, usearch_arena_t, usearch_bytes_view_t, usearch_completion_blocking_k, usearch_completion_t,
     usearch_cpu_class_name, usearch_cpu_class_t, usearch_executor_t, usearch_gpu_class_name, usearch_gpu_class_t,
     usearch_key_t, usearch_keys_tape_view_t, usearch_keys_view_t, usearch_load_path_name, usearch_load_path_t,
     usearch_matches_tape_view_t, usearch_matches_tape_view_to_arrow, usearch_matches_view_t, usearch_nvme_options_t,
     usearch_outcome_t, usearch_predicate_t, usearch_progress_t, usearch_ram_options_t,
     usearch_refine_verdict_from_name, usearch_refine_verdict_name, usearch_rows_view_t, usearch_rows_view_to_arrow,
-    usearch_scalar_t, usearch_status_t, usearch_traversal_t, usearch_vram_options_t, values_of, vram_options,
+    usearch_scalar_t, usearch_status_t, usearch_traversal_t, usearch_vram_options_t, vram_options,
 };
 
 // region: Raw Declarations
@@ -469,34 +468,6 @@ pub struct usearch_dense_multiply_t {
     pub stats: *mut usearch_traversal_stats_t,
 }
 
-pub type usearch_dense_softmax_state_t = DenseSoftmaxState;
-
-pub type usearch_value_lookup_t =
-    Option<unsafe extern "C" fn(*mut c_void, *const usearch_key_t, usize, usearch_scalar_t, usize, *mut *const c_void)>;
-
-#[repr(C)]
-pub struct usearch_dense_attend_t {
-    pub index: usearch_dense_index_t,
-    pub executor: usearch_executor_t,
-    pub outcome: *mut usearch_outcome_t,
-    pub completion: usearch_completion_t,
-    pub count: usize,
-    pub queries: usearch_rows_view_t,
-    pub head_count: usize,
-    pub value_lookup: usearch_value_lookup_t,
-    pub value_lookup_state: *mut c_void,
-    pub carry: *mut usearch_dense_softmax_state_t,
-    pub outputs: *mut usearch_rows_view_t,
-    pub arena: usearch_arena_t,
-    pub outputs_scalar: usearch_scalar_t,
-    pub expansion_factor: usize,
-    pub score_scale: f32,
-    pub traversal: usearch_traversal_t,
-    pub predicate: usearch_predicate_t,
-    pub progress: usearch_progress_t,
-    pub stats: *mut usearch_traversal_stats_t,
-}
-
 #[repr(C)]
 pub struct usearch_dense_maxsim_t {
     pub index: usearch_dense_index_t,
@@ -566,7 +537,6 @@ unsafe extern "C" {
     pub fn usearch_dense_describe(arguments: *mut usearch_dense_describe_t);
 
     pub fn usearch_dense_multiply(arguments: *mut usearch_dense_multiply_t);
-    pub fn usearch_dense_attend(arguments: *mut usearch_dense_attend_t);
     pub fn usearch_dense_maxsim(arguments: *mut usearch_dense_maxsim_t);
 }
 
@@ -585,7 +555,7 @@ unsafe extern "C" {
 #[non_exhaustive]
 pub enum DenseMetric {
     /// Sum of elementwise products, unnormalized and scale-sensitive; the only kind the linear-algebra verbs
-    /// accept, since a product and a softmax both need logits rather than distances.
+    /// accept, since a product needs logits rather than distances.
     Inner = 1,
     /// Cosine distance in [0, 2], zero for identical directions and blind to magnitude, which is precomputed once
     /// per vector at insertion rather than per comparison.
@@ -864,52 +834,6 @@ pub struct RefineReport {
     pub opening: DenseReachability,
     /// The health check closing the heal, as a [`DenseVerbs::health`] right after would take it.
     pub reachability: DenseReachability,
-}
-
-/// The online-softmax carry of one query row, which folds one attention call into another over
-/// the same queries.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-#[repr(C)]
-pub struct DenseSoftmaxState {
-    /// The largest logit seen so far - the recurrence's `m`.
-    pub maximum_score: f32,
-    /// The sum of exponentials taken against that maximum - the recurrence's `l`.
-    pub partition: f32,
-}
-
-/// An attention's value lookup, passed as the callback and state the attention takes: one key at a
-/// time, it resolves the value row, stored in the index's own quantization and pointing into
-/// storage outliving the call, and `None` refuses the call.
-///
-/// The handler runs on the executor's threads together, so it owes `Sync`; a panic inside it
-/// aborts the process.
-pub struct ValueLookup<'handler, Value> {
-    callback:
-        unsafe extern "C" fn(*mut c_void, *const usearch_key_t, usize, usearch_scalar_t, usize, *mut *const c_void),
-    state: *mut c_void,
-    handler: PhantomData<&'handler [Value]>,
-}
-
-// Safety: it points at a `Sync` handler it references shared.
-unsafe impl<Value> Send for ValueLookup<'_, Value> {}
-
-impl<Value> Clone for ValueLookup<'_, Value> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Value> Copy for ValueLookup<'_, Value> {}
-
-impl<'handler, Value: Element> ValueLookup<'handler, Value> {
-    /// Passes `handler`, asked one key at a time.
-    pub fn each<Handler: Fn(Key) -> Option<&'handler [Value]> + Sync>(handler: &'handler Handler) -> Self {
-        ValueLookup {
-            callback: value_lookup_trampoline::<Value, Handler>,
-            state: ptr::from_ref(handler).cast_mut().cast(),
-            handler: PhantomData,
-        }
-    }
 }
 
 /// A checkpoint path and how it is copied into a new index in host memory; see
@@ -1333,42 +1257,6 @@ impl From<usize> for DenseMultiplyConfig<'_> {
     }
 }
 
-/// The heads, carry and knobs of an attention's walk; see [`DenseVerbs::attend`].
-pub struct DenseAttendConfig<'config> {
-    /// The query heads sharing the index's key-value head, and with it one walk per token: row
-    /// `t · head_count + h` is head `h` of token `t`, so it must divide the rows; zero means one.
-    pub head_count: usize,
-    /// Where the online-softmax state lands, one entry per query row, which folds this call into
-    /// another over the same queries by partial-softmax rescaling.
-    pub carry: Option<&'config mut [DenseSoftmaxState]>,
-    /// The breadth of the candidates; zero derives it. Wider candidates walk further, folding more of the
-    /// tail.
-    pub expansion_factor: usize,
-    /// The logit scale, conventionally the inverse square root of the head dimensionality; zero
-    /// derives it from the index's frozen geometry.
-    pub score_scale: f32,
-    /// Reports the queries resolved and stops wherever it says to.
-    pub progress: Option<Progress<'config>>,
-    /// Reports the call makes at most, the last at completion; zero derives to ten.
-    pub progress_steps: usize,
-    /// Where the traversal telemetry lands, overwritten by the call.
-    pub stats: Option<&'config mut DenseTraversalStats>,
-}
-
-impl From<usize> for DenseAttendConfig<'_> {
-    fn from(head_count: usize) -> Self {
-        DenseAttendConfig {
-            head_count,
-            carry: None,
-            expansion_factor: 0,
-            score_scale: 0.0,
-            progress: None,
-            progress_steps: 0,
-            stats: None,
-        }
-    }
-}
-
 /// The handles a reshard moves entries between, the placement a recut in place packs toward, and
 /// the knobs of the closing rounds; see [`DenseVerbs::reshard`].
 ///
@@ -1516,8 +1404,6 @@ impl Accepts<DenseRefineConfig<'static, &'static mut DenseRefinePlan<'static>>> 
 impl Accepts<DenseSearchConfig<'static>> for Deferring {}
 impl Accepts<DenseMaxsimConfig<'static>> for Deferring {}
 impl Accepts<DenseMultiplyConfig<'static>> for Deferring {}
-impl Accepts<DenseAttendConfig<'static>> for Deferring {}
-impl<Value> Accepts<ValueLookup<'static, Value>> for Deferring {}
 impl Accepts<DenseReshardConfig<'static, DenseReshardPlan<'_>>> for Deferring {}
 impl Accepts<DenseReshardConfig<'static, &'static mut DenseReshardPlan<'static>>> for Deferring {}
 impl Accepts<DenseSampleConfig<'static>> for Deferring {}
@@ -1528,7 +1414,7 @@ impl Accepts<DenseSaveBufferConfig<'static, '_, '_>> for Deferring {}
 
 // region: Results
 
-/// The rows [`DenseVerbs::get`] or [`DenseVerbs::attend`] exported into the arena it points into.
+/// The rows [`DenseVerbs::get`] exported into the arena it points into.
 ///
 /// Rust-only.
 pub struct DenseVectors<'arena, Value> {
@@ -2381,53 +2267,6 @@ pub trait DenseVerbs<'index>: Copy {
         })
     }
 
-    /// Softmax attention of every query row over every indexed key its walk scores, folded as
-    /// Flash Attention folds key tiles, with no top-k cut, writing into `arena` as rows of the
-    /// queries' own scalar type.
-    ///
-    /// The index holds one layer's keys for one key-value head and no values: `value_lookup`
-    /// resolves every scored key to its value row, as wide as the keys and stored in the index's
-    /// own quantization. A key left without a row, or given one of another type or width, refuses the
-    /// call with [`Status::ShapeMismatch`], since a missing row is a wrong softmax rather than a
-    /// smaller one. A VRAM walk resolves values on the device, where no Rust closure runs, so an
-    /// arena from a VRAM executor is refused with [`Status::Device`]. The outputs come back
-    /// already divided by the partition. Runs on an inner-product index alone, since a softmax
-    /// needs logits.
-    ///
-    /// See <https://arxiv.org/abs/2205.14135> - Flash Attention, whose recurrence this reuses.
-    fn attend<'config, 'lookup, 'arena, Queries: RowsView, Value: Element>(
-        self,
-        queries: Queries,
-        value_lookup: ValueLookup<'lookup, Value>,
-        config: impl Into<DenseAttendConfig<'config>>,
-        arena: &'arena mut Arena<'_>,
-    ) -> Result<Deferrable<'index, Self, DenseAttend<'config, 'lookup, 'arena, Queries, Value>>>
-    where
-        Self::Completion: Accepts<Queries> + Accepts<ValueLookup<'lookup, Value>> + Accepts<DenseAttendConfig<'config>>,
-    {
-        // A VRAM walk calls its value lookup on the device, where no host trampoline runs.
-        if arena.describe()?.residency == Residency::Vram {
-            return Err(fail(Status::Device, "a VRAM walk needs a device-callable value lookup"));
-        }
-        let (index, executor) = self.handles();
-        let config = config.into();
-        let batch = queries.batch()?;
-        // The carry pointer has no length, so only this side can see it fall short.
-        if config.carry.as_ref().is_some_and(|carry| carry.len() < batch.count) {
-            return Err(fail(Status::ShapeMismatch, "the softmax carry holds fewer entries than there are queries"));
-        }
-        let mut outputs = DenseVectors::new(arena);
-        outputs.count = batch.count;
-        Self::Completion::answer(DenseAttend {
-            handles: Handles::of(index, executor),
-            _queries: queries,
-            batch,
-            value_lookup,
-            config,
-            outputs,
-        })
-    }
-
     /// Moves the entries of the sources into the targets, keeping their links rather than
     /// re-inserting their vectors, then runs a round on every target that took entries.
     ///
@@ -2578,38 +2417,6 @@ struct ReshardLists {
 // Safety: the handles belong to referenced `DenseIndex`es, which are `Sync`, and the options point
 // into the referenced config and the paths beside them.
 unsafe impl Send for ReshardLists {}
-
-/// # Safety
-/// `state` must address the `Handler` a [`ValueLookup`] passed to the call, and `keys` and `rows`
-/// must hold `count` entries each.
-unsafe extern "C" fn value_lookup_trampoline<
-    'handler,
-    Value: Element,
-    Handler: Fn(Key) -> Option<&'handler [Value]>,
->(
-    state: *mut c_void,
-    keys: *const Key,
-    count: usize,
-    scalar: usearch_scalar_t,
-    columns: usize,
-    rows: *mut *const c_void,
-) {
-    unsafe {
-        let handler = &*state.cast::<Handler>();
-        // The library reads rows of its own shape, so a lookup typed otherwise answers no row.
-        let row_length = match scalar == Value::SCALAR as usearch_scalar_t {
-            true => values_of::<Value>(columns),
-            false => usize::MAX,
-        };
-        let keys = slice::from_raw_parts(keys, count);
-        for (key, row) in keys.iter().zip(slice::from_raw_parts_mut(rows, count)) {
-            *row = match handler(*key) {
-                Some(value) if value.len() == row_length => value.as_ptr().cast(),
-                _ => ptr::null(),
-            };
-        }
-    }
-}
 
 // endregion: Dense Index
 
@@ -3002,56 +2809,6 @@ impl<'arena, Left> Calling for DenseMultiply<'_, 'arena, Left> {
 
     fn finish(self, status: Result<()>) -> Result<DenseProducts<'arena>> {
         status.map(|()| self.products)
-    }
-}
-
-/// What [`DenseVerbs::attend`] runs: its queries, value lookup and config, and the rows it writes.
-pub struct DenseAttend<'config, 'lookup, 'arena, Queries: RowsView, Value> {
-    handles: Handles,
-    /// Held so the rows `batch` views live until the call is final.
-    _queries: Queries,
-    batch: Batch,
-    value_lookup: ValueLookup<'lookup, Value>,
-    config: DenseAttendConfig<'config>,
-    outputs: DenseVectors<'arena, Queries::Value>,
-}
-
-impl<'arena, Queries: RowsView, Value> Calling for DenseAttend<'_, '_, 'arena, Queries, Value> {
-    type Arguments = usearch_dense_attend_t;
-    type Output = DenseVectors<'arena, Queries::Value>;
-
-    fn arguments(&mut self, outcome: *mut usearch_outcome_t, completion: usearch_completion_t) -> Self::Arguments {
-        let Handles { handle: index, executor } = self.handles;
-        let (config, outputs) = (&mut self.config, &mut self.outputs);
-        usearch_dense_attend_t {
-            index,
-            executor,
-            outcome,
-            completion,
-            count: self.batch.count,
-            queries: self.batch.rows,
-            head_count: config.head_count,
-            value_lookup: Some(self.value_lookup.callback),
-            value_lookup_state: self.value_lookup.state,
-            carry: config.carry.as_deref_mut().map_or(ptr::null_mut(), <[DenseSoftmaxState]>::as_mut_ptr),
-            outputs: &mut outputs.vectors,
-            arena: outputs.arena.handle,
-            outputs_scalar: Queries::Value::SCALAR as usearch_scalar_t,
-            expansion_factor: config.expansion_factor,
-            score_scale: config.score_scale,
-            traversal: Traversal::Walk as usearch_traversal_t,
-            predicate: lower_predicate(&None),
-            progress: lower_progress(&config.progress, config.progress_steps),
-            stats: output_slot(&mut config.stats),
-        }
-    }
-
-    unsafe fn call(arguments: *mut Self::Arguments) {
-        unsafe { usearch_dense_attend(arguments) }
-    }
-
-    fn finish(self, status: Result<()>) -> Result<DenseVectors<'arena, Queries::Value>> {
-        status.map(|()| self.outputs)
     }
 }
 
@@ -3487,7 +3244,7 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use numkong::{Matrix, MatrixView, bf16, u1x8};
+    use numkong::{Matrix, MatrixView, u1x8};
     use rand::{RngExt, SeedableRng};
 
     use super::*;
@@ -4290,93 +4047,7 @@ mod tests {
         ));
     }
 
-    /// A graph this small walks every key, so each head's output and carry are exact attention's,
-    /// with one head per walk and with two sharing it; a key left without a row, or rows of another
-    /// scalar type than the index stores, refuse.
-    #[test]
-    fn attention_is_exact_over_every_key() {
-        const DIMENSIONS: usize = 4;
-        const ENTRIES: usize = 16;
-        const TOKENS: usize = 2;
-        let index = empty_index(DIMENSIONS, DenseMetric::Inner, Scalar::BF16).unwrap();
-        // Rounding every row through bf16 first lets the oracle score exactly what the index stores.
-        let in_bf16 =
-            |slab: Vec<f32>| -> Vec<f32> { slab.into_iter().map(|value| bf16::from_f32(value).to_f32()).collect() };
-        let slab = in_bf16(seeded_rows(ENTRIES, DIMENSIONS, case_stream_key(0)));
-        index.insert(sequential_keys(ENTRIES), &rows(&slab, DIMENSIONS).unwrap()).unwrap();
-        let values = in_bf16(seeded_rows(ENTRIES, DIMENSIONS, case_stream_key(1)));
-        let stored_values: Vec<bf16> = values.iter().map(|value| bf16::from_f32(*value)).collect();
-        fn row_of<Value>(table: &[Value], entry: usize) -> &[Value] {
-            &table[entry * DIMENSIONS..][..DIMENSIONS]
-        }
-        let lookup = |key: Key| u64::try_from(key).ok().map(|entry| row_of(&stored_values, entry as usize));
-        let value_lookup = ValueLookup::each(&lookup);
-
-        let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
-        for head_count in [1, 2] {
-            let queries = in_bf16(seeded_rows(TOKENS * head_count, DIMENSIONS, case_stream_key(2)));
-            let mut carry = vec![DenseSoftmaxState::default(); TOKENS * head_count];
-            let outputs = index
-                .on(&executor)
-                .attend(
-                    &rows(&queries, DIMENSIONS).unwrap(),
-                    value_lookup,
-                    DenseAttendConfig {
-                        expansion_factor: 2 * ENTRIES,
-                        carry: Some(&mut carry),
-                        ..DenseAttendConfig::from(head_count)
-                    },
-                    &mut arena,
-                )
-                .unwrap();
-            assert_eq!(outputs.view().unwrap().shape(), &[TOKENS * head_count, DIMENSIONS]);
-            let attended = flattened(outputs.view().unwrap());
-            for query in 0..TOKENS * head_count {
-                let logits: Vec<f64> = (0..ENTRIES)
-                    .map(|entry| {
-                        let products = row_of(&queries, query).iter().zip(row_of(&slab, entry));
-                        products.map(|(left, right)| f64::from(left * right)).sum::<f64>() / (DIMENSIONS as f64).sqrt()
-                    })
-                    .collect();
-                let maximum = logits.iter().copied().fold(f64::MIN, f64::max);
-                let weights: Vec<f64> = logits.iter().map(|logit| (logit - maximum).exp()).collect();
-                let partition = weights.iter().sum::<f64>();
-                for column in 0..DIMENSIONS {
-                    let mixed = weights
-                        .iter()
-                        .enumerate()
-                        .map(|(entry, weight)| weight * f64::from(row_of(&values, entry)[column]));
-                    let expected = mixed.sum::<f64>() / partition;
-                    assert_close(f64::from(attended[query * DIMENSIONS + column]), expected, 1e-3);
-                }
-                assert_close(f64::from(carry[query].maximum_score), maximum, 1e-3);
-                assert_close(f64::from(carry[query].partition), partition, 1e-3);
-            }
-        }
-
-        let refused = index.attend(
-            &rows(&slab[..DIMENSIONS], DIMENSIONS).unwrap(),
-            ValueLookup::each(&|_| None::<&[bf16]>),
-            1,
-            &mut arena,
-        );
-        assert!(matches!(refused, Err(Error { status: Status::ShapeMismatch, .. })));
-
-        let wide = vec![0.0f64; DIMENSIONS];
-        let mistyped = index.attend(
-            &rows(&slab[..DIMENSIONS], DIMENSIONS).unwrap(),
-            ValueLookup::each(&|_| Some(wide.as_slice())),
-            1,
-            &mut arena,
-        );
-        assert!(
-            matches!(mistyped, Err(Error { status: Status::ShapeMismatch, .. })),
-            "value rows are read in the index's own quantization"
-        );
-    }
-
-    /// A product and a softmax both need logits, so a graph frozen under a distance refuses.
+    /// A product needs logits, so a graph frozen under a distance refuses.
     #[test]
     fn linear_algebra_refuses_a_distance_kind() {
         const DIMENSIONS: usize = 4;

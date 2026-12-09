@@ -52,8 +52,6 @@
  *  Devices are named by USearch ordinal, a position in @c usearch_gpu_devices, so one binary drives
  *  NVIDIA, AMD and Apple GPUs alike. An index spans one vendor and one generation; Apple's unified
  *  memory counts as device memory, since the GPU manages it, and its single device hosts one shard.
- *  Attention runs on NVIDIA and AMD devices, and the Apple handles refuse it with
- *  @c usearch_status_unsupported_k.
  *
  *  Inputs already on the executor's device in the right layout are read in place, pinned and
  *  managed host inputs upload directly, and only pageable host inputs pass through the executor's
@@ -102,11 +100,11 @@
  *  call, and the verbs that empty or move entries in place - a clear, a reshard emptying its
  *  sources, and the closing step of every refinement, reshard, load and VRAM save - take it alone
  *  or report @c usearch_status_contended_k, never waiting. Readers take no lock at all: a search, a
- *  product, an attention call, a lookup of vectors or a cursor pull reads one epoch word before and
- *  after its work, repeats once when a destructive step ran in between, and reports
- *  @c usearch_status_contended_k when another one did. Nothing a reader can reach is freed while
- *  the handle lives: an emptied shard keeps its memory until the handle is freed, and a count of a
- *  key stays exact throughout, as a reshard moves each key's entry with one atomic store.
+ *  product, a lookup of vectors or a cursor pull reads one epoch word before and after its work,
+ *  repeats once when a destructive step ran in between, and reports @c usearch_status_contended_k
+ *  when another one did. Nothing a reader can reach is freed while the handle lives: an emptied
+ *  shard keeps its memory until the handle is freed, and a count of a key stays exact throughout,
+ *  as a reshard moves each key's entry with one atomic store.
  *
  *  The executor, not the handle, is what orders: a handle admits any number of concurrent
  *  callers, while calls on one executor run in the order they were submitted. Callers wanting
@@ -121,10 +119,7 @@
  *  @c usearch_dense_insert, @c usearch_dense_count, @c usearch_dense_refine,
  *  @c usearch_dense_reshard and the serialization family answer on a RAM handle and on a VRAM one
  *  alike, a reshard taking handles of one residency. @c usearch_dense_search answers on both, a
- *  VRAM handle ranking its shards' matches on the arena's device, and so does
- *  @c usearch_dense_attend, which resolves value rows through @c value_lookup, a host function on
- *  RAM and a device one on NVIDIA and AMD; Apple's Metal answers it with
- *  @c usearch_status_unsupported_k, since its kernels cannot call the caller's function.
+ *  VRAM handle ranking its shards' matches on the arena's device.
  *  @c usearch_dense_get, @c usearch_dense_save_buffer, @c usearch_dense_multiply and
  *  @c usearch_dense_maxsim write their outputs into the arena's device memory on NVIDIA and AMD,
  *  through the stream of the call's own executor, and into its host pages elsewhere.
@@ -143,28 +138,18 @@
  *  @c usearch_dense_reshard, each writing new parts, and @c usearch_status_unsupported_k to every
  *  other mutating verb and to saving.
  *
- *  @section dense_index_linear_algebra Approximate Products & Attention
+ *  @section dense_index_linear_algebra Approximate Products
  *
- *  Three opt-in verbs at the end of this header read the graph as linear algebra rather than as a
+ *  Two opt-in verbs at the end of this header read the graph as linear algebra rather than as a
  *  search. Each is one graph walk per query row, like a search, differing only in what it keeps:
- *  a search keeps the nearest matches, @c usearch_dense_multiply every scored pair,
- *  @c usearch_dense_attend an online softmax over them, and @c usearch_dense_maxsim each row's
- *  best score, summed per key.
+ *  a search keeps the nearest matches, @c usearch_dense_multiply every scored pair, and
+ *  @c usearch_dense_maxsim each row's best score, summed per key.
  *
  *  @c usearch_dense_multiply is an approximate A × Bᵀ in the shape of BLAS' @c ?GEMM, with the
  *  indexed vectors as B, and a sparse output: every pair the traversal scored, not only the
  *  nearest. Unlike a sparse @c ?GEMM, the output pattern is not implied by the operands' own
  *  pattern - it is whatever the walk touched - so the product is dense-in, sparse-out, and its
  *  sparsity follows the dots: the walk ranks by 1 − dot, so it skips the low and negative ones.
- *
- *  @c usearch_dense_attend folds a softmax over that same walk. A running maximum, partition,
- *  and weighted value sum update per scored batch and rescale whenever the maximum moves - the
- *  online-softmax recurrence of Flash Attention, with the graph replacing the linear sweep over
- *  key tiles. Softmax weights decay exponentially, so scoring a superset of the true top matches
- *  costs accuracy nothing, and neither verb pays for the ranking a search would. One index serves
- *  one layer's one key-value head: grouped-query and multi-head-latent attention already share
- *  their keys across query heads, so every query head is another row of the queries, and the
- *  heads of one token share its walk.
  *
  *  @c usearch_dense_maxsim is late interaction, and it is what @c values_per_key above one is for.
  *  A document is one key holding its token rows, a query is a run of token rows, and the score is
@@ -245,8 +230,7 @@ typedef enum usearch_dense_metric_t {
     usearch_dense_metric_unknown_k = 0,
 
     /** Sum of elementwise products, unnormalized and scale-sensitive; the only kind the
-     *  linear-algebra verbs accept, since a product and a softmax both need logits rather
-     *  than distances. */
+     *  linear-algebra verbs accept, since a product needs logits rather than distances. */
     usearch_dense_metric_inner_k = 1,
 
     /** Cosine distance in [0, 2], zero for identical directions and blind to magnitude,
@@ -2216,165 +2200,6 @@ typedef struct usearch_dense_multiply_t {
  *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
  */
 USEARCH_EXPORT void usearch_dense_multiply(usearch_dense_multiply_t* arguments);
-
-/**
- *  @brief The online-softmax carry for one query row - Flash Attention's running maximum and
- *      partition, which is what lets one call's output fold into another's.
- *
- *  The two are one concept: a maximum without its partition is a number nothing can rescale, so
- *  they share an element rather than travelling as two arrays a caller could supply half of.
- */
-typedef struct usearch_dense_softmax_state_t {
-
-    /** Largest logit seen so far - the recurrence's @c m. */
-    float maximum_score;
-
-    /** Sum of exponentials taken against that maximum - the recurrence's @c l. */
-    float partition;
-} usearch_dense_softmax_state_t;
-
-/** Resolves @p count keys to their value rows, one row per key, @p columns values of @p scalar each;
- *  a NULL row refuses the call. A host function for a RAM handle; for a VRAM one, a @c __device__
- *  function whose address comes from @c cudaMemcpyFromSymbol on NVIDIA or @c hipMemcpyFromSymbol on
- *  AMD, its @p state and rows 16-byte aligned in memory that device reads.
- *  No driver query tells the two kinds apart, so passing the wrong one is undefined, never refused. */
-typedef void (*usearch_value_lookup_t)(void* state, usearch_key_t const* keys, size_t count, usearch_scalar_t scalar,
-                                       size_t columns, void const** rows);
-
-/** The arguments of @c usearch_dense_attend. */
-typedef struct usearch_dense_attend_t {
-
-    /* Call */
-    /** The handle holding one layer's keys for one key-value head. */
-    usearch_dense_index_t index;
-
-    /** The executor driving the batch; its kind must match the handle's residency. */
-    usearch_executor_t executor;
-
-    /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
-    usearch_outcome_t* outcome;
-
-    /** Blocking, the default, or deferred. */
-    usearch_completion_t completion;
-
-    /* Inputs */
-    /** Query rows - the batch axis; row t · @c head_count + h is head h of token t. */
-    size_t count;
-
-    /** The query rows. */
-    usearch_rows_view_t queries;
-
-    /** The @b optional query heads sharing the index's key-value head, and with it one walk per token;
-     *  it must divide @c count, and zero means one. */
-    size_t head_count;
-
-    /** Resolves the keys of every scored batch to their value rows, on the host or the device. */
-    usearch_value_lookup_t value_lookup;
-
-    /** Opaque pointer forwarded into every @c value_lookup call. */
-    void* value_lookup_state;
-
-    /** The @b optional online-softmax state, one per query row, passed by the caller; @c NULL skips
-     *  it. */
-    usearch_dense_softmax_state_t* carry;
-
-    /* Outputs */
-    /** Output for the attended rows inside @c arena, @c count of them, as wide as the keys. */
-    usearch_rows_view_t* outputs;
-
-    /** Memory for @c outputs, rewound by the call. */
-    usearch_arena_t arena;
-
-    /* Knobs */
-    /** The @b optional scalar type the attended rows land as; zero takes the queries' own. */
-    usearch_scalar_t outputs_scalar;
-
-    /** The @b optional breadth of the candidates; zero derives. Wider candidates walk further,
-     *  folding more of the tail. */
-    size_t expansion_factor;
-
-    /** The @b optional logit scale, conventionally the inverse square root of the head
-     *  dimensionality; zero derives it from the index's frozen geometry. */
-    float score_scale;
-
-    /** How entries are reached: a walk, the default; no residency attends by an exact scan yet. */
-    usearch_traversal_t traversal;
-
-    /** The @b optional predicate, asked about a scored quad of keys at a time; a key it rejects
-     *  folds into no head and resolves no value row, while the walk still routes through it. */
-    usearch_predicate_t predicate;
-
-    /* Observers */
-
-    /** The @b optional handler, called with queries resolved. */
-    usearch_progress_t progress;
-
-    /** The @b optional traversal telemetry; @c NULL skips reporting. */
-    usearch_traversal_stats_t* stats;
-} usearch_dense_attend_t;
-
-/**
- *  @brief Softmax attention of a run of query heads over every indexed key their graph walks score,
- *      folded as Flash Attention folds key tiles. @ref dense_index_linear_algebra
- *
- *  One walk per token runs by a search's own frontier and stopping rule, ranking a key by the best
- *  of the token's heads, so every head's own region is explored. Every key the walk scores folds into
- *  each head's running maximum, partition and weighted value sum, rescaled whenever the maximum
- *  rises - Flash Attention's online softmax, with the graph replacing the sweep over key tiles. No
- *  top-k cut is taken: the long tail the walk scores is what brings the result toward exact dense
- *  attention, and @c outputs comes back divided by the partition.
- *
- *  Rows of @c queries, @c outputs and @c carry are tasks: row t · @c head_count + h is head h of
- *  token t. One index holds one layer's one key-value head, so the @c head_count query heads of
- *  grouped-query attention share its keys and one walk per token; one head per token is plain
- *  multi-head attention.
- *
- *  The index stores no values, so only keys a walk scores are ever resolved to value rows. A RAM
- *  handle calls @c value_lookup on the host once per scored batch; a GPU handle calls it on the
- *  device inside the walk. A value row is exactly as wide as the keys and stored in the index's own
- *  scalar kind, which every call states as @c columns and @c scalar. A NULL row refuses the call with
- *  @c usearch_status_shape_mismatch_k rather than skipping the key: a missing row is a wrong softmax,
- *  not a smaller one.
- *
- *  Keep the recent window out of the index, inserting a token once it leaves the window, so the
- *  dense window and the graph never share a key. @c carry holds the softmax's @c m and @c l, which
- *  is what merges this branch with another over the same queries - the recent window, attention
- *  sinks, or a second index of one context. The two travel in one element because a maximum without
- *  its partition is a number nothing can rescale. Two branches over the same queries merge as:
- *
- *  m = max(m₁, m₂),  aᵢ = lᵢ · e^(mᵢ − m),  l = a₁ + a₂,  o = (a₁ · o₁ + a₂ · o₂) / l
- *
- *  @see Flash Attention, whose recurrence this reuses: https://arxiv.org/abs/2205.14135
- *
- *  Runs on the inner-product kinds, since a softmax needs logits and only those kinds score one.
- *  A graph frozen under a distance kind refuses with @c usearch_status_config_mismatch_k.
- *
- *  Never writes to the graph, so any number of these may overlap with concurrent insertions -
- *  which is what streaming a growing context through this verb amounts to, the publication
- *  watermark acting as the causal mask. @ref dense_index_concurrency
- *
- *  @code{.c}
- *  // One layer, one key-value head shared by 8 query heads: row t · 8 + h is head h of token t.
- *  usearch_rows_view_t attended;
- *  usearch_outcome_t outcome = {0};
- *  usearch_dense_attend(&(usearch_dense_attend_t){
- *      .index = index, .executor = executor, .outcome = &outcome, .count = tokens * 8,
- *      .queries = {query_rows, dimensions * 2, dimensions, usearch_scalar_bf16_k}, .head_count = 8,
- *      .value_lookup = value_rows_of, .value_lookup_state = value_cache,
- *      .outputs = &attended, .carry = carry, .arena = arena});
- *
- *  // The recent window never entered the index, so it merges in by the same rule, counting no key twice.
- *  merge_recent_window(attended.data, attended.stride, carry, tokens * 8, dimensions);
- *  @endcode
- *
- *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k @c value_lookup is NULL.
- *  - @c usearch_status_shape_mismatch_k @c head_count does not divide @c count, or a lookup yields
- *    a NULL row.
- *  - @c usearch_status_unsupported_k A scan, or a @c predicate on a VRAM handle.
- *  - @c usearch_status_overflow_k A walk's @c expansion_factor passes 32 bits.
- */
-USEARCH_EXPORT void usearch_dense_attend(usearch_dense_attend_t* arguments);
 
 /** The arguments of @c usearch_dense_maxsim. */
 typedef struct usearch_dense_maxsim_t {

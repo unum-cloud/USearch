@@ -60,7 +60,7 @@ const call = index.deferred(executor).search(queries, 10, arena); // Deferred<Ma
 ```
 
 `DenseIndexOn` and `DenseIndexDeferredOn` offer the same verbs with the same arguments.
-Only the blocking receivers add `contains` and `searchStream`, whose every pull blocks, only the index itself adds `cursor` and `attend`, and a cursor's own `on(executor)` names the executor of each pull.
+Only the blocking receivers add `contains` and `searchStream`, whose every pull blocks, only the index itself adds `cursor`, and a cursor's own `on(executor)` names the executor of each pull.
 Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `executor` in their config.
 
 A `Deferred` keeps everything the library reads or writes alive until its call is final: the outcome, the inputs, the outputs and every handle it names.
@@ -302,7 +302,7 @@ index.on(executor).search(queries, 10, arena, { expansionFactor: 64 });
 index.on(executor).search(queries, 10, arena, { traversal: usearch.Traversal.Scan }); // exact, on RAM and NVMe handles
 ```
 
-`insert`, `refine`, `search`, `maxsim`, `multiply` and `attend` each report how much graph they walked, into a `DenseTraversalStats` reading passed through the config:
+`insert`, `refine`, `search`, `maxsim` and `multiply` each report how much graph they walked, into a `DenseTraversalStats` reading passed through the config:
 
 ```js
 const stats = new usearch.DenseTraversalStats();
@@ -458,33 +458,6 @@ const documents = index.on(executor).maxsim(queryTokens, 32, 10, arena);
 const best = documents.get(0); // A QueryMatches over the first query's documents
 ```
 
-### Attention
-
-`attend` is softmax attention over every key a query's graph walk scores, folded as Flash Attention folds key tiles, with no top-k cut: the long tail the walk scores is what brings it toward exact dense attention.
-It lands one key-wide row per query in the arena, in the queries' own kind unless `scalar` names another.
-The index stores no values: every key a walk scores, 16 bytes apiece, resolves through `rowOf` to a row of `values`, read only during the call rather than copied, as wide as the keys and stored in the index's own scalar kind.
-Answering with no row of `values`, or passing values of another width or kind, refuses the call with `ShapeMismatch`, since a missing row is a wrong softmax rather than a smaller one.
-
-```js
-// One value row per indexed key, stored like the keys
-const values = usearch.RowsView.of(valueMatrix, dimensions);
-// The row of `values` a 16-byte key resolves to
-const rowOf = (key) => tokenRows.get(usearch.integerFromKey(key));
-// A largest logit and a partition per query row, which the caller owns and the call updates in place
-const carry = new Float32Array(queries.rows * 2);
-// Row `t * 8 + h` is head `h` of token `t`
-const outputs = index.attend(queries, values, rowOf, arena, { headCount: 8, carry, scoreScale });
-// One key-wide row per query, `outputs.stride` bytes apart
-outputs.data;
-```
-
-One index holds one layer's one key-value head, so the `headCount` query heads of grouped-query attention share its keys and one walk per token.
-An exception `rowOf` throws never unwinds through the library: it reaches the process's `uncaughtException` handlers, and its key resolves to no row, which refuses the call with `Status.ShapeMismatch`.
-`rowOf` runs on the host, so `attend` serves RAM handles alone: a VRAM walk resolves rows through a device function, which this binding does not build, and a VRAM arena refuses with `Status.Device`.
-The carry is what folds one branch into another over the same queries, by the usual partial-softmax rescaling: attention sinks, a dense recent window, or a second index of one context.
-Its two floats travel in one row because a maximum without its partition is a number nothing can rescale, and omitting it altogether starts the softmax fresh.
-`scoreScale` multiplies every logit and derives from the geometry when left out, and a wider `expansionFactor` walks further, folding more of the tail.
-
 ### Introspection
 
 Describe an index's geometry, size and dispatched classes, test and count a key, audit how much of the graph a search reaches, and read the library's version and kernels:
@@ -584,8 +557,7 @@ No handle here holds a terrain, so `Visible` is refused, and `get` returns obser
 
 A JavaScript callback runs only on the thread owning the JavaScript context, and an executor's threads never are.
 A thread-safe function would queue onto a loop that sits blocked inside the verb, so the callback could never run.
-That is why `attend` runs on the calling thread alone, where its `rowOf` can, and no executor receiver offers it.
-It is also why a search `predicate`, a per-candidate callback the engine calls from the threads it fanned out over, is not exposed at all; pull through `searchStream` instead and filter in JavaScript.
+That is why a search `predicate`, a per-candidate callback the engine calls from the threads it fanned out over, is not exposed at all; pull through `searchStream` instead and filter in JavaScript.
 The same reasoning excludes the progress handlers every long verb takes, and the terrain callback a geospatial index fills its heights through.
 The Arrow converters of `c/usearch/arrow.h` are not bound either; `Tape` reads the offsets and elements of an Arrow column in place, but no column converts to or from a call's input or output.
 

@@ -8,8 +8,7 @@
  *  The shared composers include it for the AMD suite, so the scenarios stay vendor-neutral while
  *  the harness's live-bytes-must-balance ledger audits the AMD flat matrices. Plain C++ over the
  *  AMD faces, so the shared shards compile with the host compiler; the cells' kernels instantiate
- *  in @c vram_amd.hip, which also covers device attention, since its value lookups run on the
- *  device.
+ *  in @c vram_amd.hip.
  */
 #pragma once
 
@@ -18,6 +17,10 @@
 #include "dense.cuh"
 
 namespace unum::usearch::test::dense {
+
+/** The CUDA and HIP attend cells' sink, defined in @c vram_attend_sink.cuh, which only the vendor's
+ *  own units include. */
+struct dense_vram_attend_sink_t;
 
 /** The ledgered virtual-memory flat-matrix backend every AMD fixture places its index through. */
 using counting_hip_allocator_t = counting_device_allocator<hip_virtual_memory_allocator<byte_t>>;
@@ -57,6 +60,13 @@ struct vram_cell<gpu_vendor_t::amd_k, dtype_, kernel_> {
 
     /** A fresh traversal context on the stream. */
     typename index_t::traversal_context_t context() const noexcept { return {hip_device_allocator_t {stream}}; }
+
+    /** The attend sink the refusal cases name, over no records: each such call refuses or finds
+     *  an empty batch before a kernel would open it. */
+    template <typename sink_type_ = dense_vram_attend_sink_t>
+    sink_type_ attend_sink() const noexcept {
+        return {};
+    }
 };
 
 } // namespace unum::usearch::test::dense

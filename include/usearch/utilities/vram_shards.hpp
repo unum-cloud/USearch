@@ -62,7 +62,6 @@ struct vram_shard_fanout {
     using executor_t = typename vendor_t::executor_t;
     using traversal_context_t = typename index_t::traversal_context_t;
     using traversals_t = growing_buffer<traversal_context_t, forkunion_allocator_t>;
-    using search_config_t = typename index_t::search_config_t;
     using search_result_t = typename index_t::search_result_t;
 
     /** A fan-out of @p shards over @p executor, claimed and sized by @ref begin. */
@@ -72,19 +71,12 @@ struct vram_shard_fanout {
 
 #pragma region Pairing
 
-    /**
-     *  Whether @p executor drives a stream on every shard's device - shards sharing a device share
-     *  its stream, and queue on it in order.
-     *
-     *  @par Statuses:
-     *  - @c uninitialized_k The tower has no shards.
-     *  - @c config_mismatch_k The @p executor drives no stream on some shard's device.
-     */
-    static status_t pairs_with(shards_t const& shards, executor_t const& executor) noexcept {
-        if (shards.empty()) return status_code_t::uninitialized_k;
+    /** Whether @p executor drives a stream on every shard's device - shards sharing a device share
+     *  its stream, and queue on it in order. */
+    static bool pairs_with(shards_t const& shards, executor_t const& executor) noexcept {
         for (std::size_t shard = 0; shard != shards.size(); ++shard)
-            if (stream_of(shards, executor, shard) == executor.size()) return status_code_t::config_mismatch_k;
-        return status_code_t::success_k;
+            if (stream_of(shards, executor, shard) == executor.size()) return false;
+        return true;
     }
 
     /** Makes shard @p shard 's device current, since a launch fails on a stream of any other. */
@@ -122,29 +114,6 @@ struct vram_shard_fanout {
                 traversal_context_t {typename traversal_context_t::allocator_t {stream.memory.arena, stream}});
             if (!traversals.back()) return status_code_t::out_of_memory_k;
         }
-        return status_code_t::success_k;
-    }
-
-    /**
-     *  Why a batch of @p queries cannot rank into @p keys, @p scores and @p counts on @p executor:
-     *  the checks every window repeats, run once over the whole batch before any window slices it.
-     *
-     *  @par Statuses:
-     *  - @c uninitialized_k The tower has no shards.
-     *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, @p counts is
-     *    not @p queries long, or the row counts or widths of @p keys and @p scores disagree.
-     *  - @c unsupported_layout_k A row of @p keys or @p scores is not contiguous.
-     */
-    template <typename score_type_>
-    static status_t refusal(shards_t const& shards, executor_t const& executor, std::size_t queries,
-                            nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> scores,
-                            std::span<std::size_t const> counts) noexcept {
-        if (status_t const paired = pairs_with(shards, executor); failed(paired)) return paired;
-        if (counts.size() != queries || keys.extent(0) != queries || scores.extent(0) != queries ||
-            scores.extent(1) != keys.extent(1))
-            return status_code_t::config_mismatch_k;
-        if (keys.stride_bytes(1) != sizeof(key_t) || scores.stride_bytes(1) != sizeof(score_type_))
-            return status_code_t::unsupported_layout_k;
         return status_code_t::success_k;
     }
 

@@ -933,11 +933,6 @@ func TestRejectsMalformedShapes(t *testing.T) {
 			_, err := on.Maxsim(queries, 0, 4, arena, nil)
 			return err
 		}},
-		{"a hold shorter than the queries", func() error {
-			lookup := ValueLookup{Values: RowsOf(slab, dimensions), Row: func(Key) (uint, bool) { return 0, true }}
-			_, err := on.Attend(queries, lookup, arena, &DenseAttendConfig{Carry: make([]DenseSoftmaxState, 1)})
-			return err
-		}},
 	}
 
 	for _, single := range cases {
@@ -1220,59 +1215,6 @@ func TestMaxsimSizesItsOutputsOverDocuments(t *testing.T) {
 	}
 	if stats.ComputedDistances == 0 {
 		t.Errorf("the walk reported %+v", stats)
-	}
-}
-
-// The lookup crosses as a cgo handle over a pinned matrix, so its rows must be what the outputs
-// average: every value row equal makes every output that row, whatever the softmax weights.
-func TestAttendFoldsTheRowsTheLookupNames(t *testing.T) {
-	t.Parallel()
-	const dimensions = 8
-	const count = 16
-	options := angularBF16(dimensions)
-	options.Metric = DenseMetricInner
-	index, _, slab := populated(t, options, count)
-
-	arena := newArena(t, nil)
-
-	value := seededRows(1, dimensions)
-	stored := make([]BFloat16, dimensions)
-	for position := range stored {
-		stored[position] = bfloat16Of(value[position])
-	}
-	lookup := ValueLookup{Values: RowsOf(stored, dimensions), Row: func(Key) (uint, bool) { return 0, true }}
-	carry := make([]DenseSoftmaxState, 2)
-	attended, err := index.On(pool(t)).Attend(RowsOf(slab[:2*dimensions], dimensions), lookup, arena,
-		&DenseAttendConfig{OutputsScalar: ScalarF64, Carry: carry})
-	if err != nil {
-		t.Fatalf("the attention must resolve: %v", err)
-	}
-	outputs, err := DenseValues[float64](attended)
-	if err != nil || attended.Rows() != 2 || len(outputs) != 2*dimensions {
-		t.Fatalf("the attention wrote %d rows of %d values: %v", attended.Rows(), len(outputs), err)
-	}
-	for position, output := range outputs {
-		if !nearly(output, float64(value[position%dimensions]), 1e-4) {
-			t.Fatalf("output %d attended to %v, not %v", position, output, value[position%dimensions])
-		}
-	}
-	if carry[0].Partition <= 0 {
-		t.Errorf("the carry reported %+v", carry[0])
-	}
-
-	// A missing row and values of another width are a wrong softmax, never a smaller one.
-	single := RowsOf(slab[:dimensions], dimensions)
-	for name, refused := range map[string]ValueLookup{
-		"missing": {Values: lookup.Values, Row: func(Key) (uint, bool) { return 0, false }},
-		"past":    {Values: lookup.Values, Row: func(Key) (uint, bool) { return 1, true }},
-		"narrow":  {Values: RowsOf(stored[:dimensions/2], dimensions/2), Row: lookup.Row},
-	} {
-		if _, err := index.Attend(single, refused, arena, nil); !errors.Is(err, StatusShapeMismatch) {
-			t.Errorf("a %s lookup reported %v", name, err)
-		}
-	}
-	if _, err := index.Attend(single, ValueLookup{Values: lookup.Values}, arena, nil); !errors.Is(err, StatusInvalidArgument) {
-		t.Errorf("a lookup without a row function reported %v", err)
 	}
 }
 

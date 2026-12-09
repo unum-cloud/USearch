@@ -4594,6 +4594,107 @@ example(accepts = "type_suffixes", path = "include/@project_include_prefix@/prob
         head = source_file("include/@project_include_prefix@/probe.hpp", SMALL_PROBE),
         text = source_file("include/@project_include_prefix@/probe.hpp", SMALL_PROBE.replace("value_type_>", "item_type_>").replace("sizeof(value_type_)", "sizeof(item_type_)")))
 
+CONCRETE_TYPE_HEAD = (r"(^|[^A-Za-z0-9_])(struct|class)\s+((alignas|__attribute__|__declspec)\s*\(.*\)\s+|\[\[[^\]]*\]\]\s*|" +
+                      r"[A-Z][A-Z0-9_]*(\([^)]*\))?\s+)*(" + IDENTIFIER + r"(::" + IDENTIFIER + r")*)\s*(final\s*)?(:[^:][^{]*)?$")
+
+def _concrete_types_carry_suffix(c):
+    raw = c.lines()
+    unsuffixed = []
+    statement = ""
+    first = 0
+    keyword = 0
+    depth = 0
+    typedefs = {}
+    awaiting = None
+    directive = False
+    for number, line in enumerate(blank(c.lines(view = "code"), "literals"), 1):
+        if directive or re.match(r"\s*#", line):
+            directive = re.search(r"\\\s*$", line) != None
+            continue
+        if re.search(r"(^|[^A-Za-z0-9_])(struct|class)\s", line):
+            keyword = number
+        start = 0
+        for found in re.finditer("[{};]", line):
+            statement = statement + " " + line[start:found.start()]
+            start = found.end()
+            if not first and statement.strip():
+                first = number
+            changed = any([c.is_added(at) for at in range(first or number, number + 1)])
+            if found.group(0) == "{":
+                depth += 1
+                if re.search(r"(^|[^A-Za-z0-9_])typedef\s+(struct|class)([^A-Za-z0-9_]|$)", statement):
+                    typedefs[depth] = [keyword, changed]
+                elif not re.search(r"(^|[^A-Za-z0-9_])(template\s*<|enum\s+(struct|class)([^A-Za-z0-9_]|$))", statement):
+                    head = re.search(CONCRETE_TYPE_HEAD, statement.strip())
+                    if head and changed and not re.search("_t_?$|^(promise_type|iterator|const_iterator)$", head.group(6)):
+                        unsuffixed.append("line %d: %s" % (keyword, raw[keyword - 1]))
+            elif found.group(0) == "}":
+                awaiting = typedefs.pop(depth, None)
+                depth -= 1
+            elif awaiting:
+                names = re.findall(IDENTIFIER, re.sub(r"[,\[].*$", "", statement))
+                if names and (awaiting[1] or changed) and not re.search("_t_?$", names[-1]):
+                    unsuffixed.append("line %d: %s" % (awaiting[0], raw[awaiting[0] - 1]))
+                awaiting = None
+            statement = ""
+            first = 0
+        statement = statement + " " + line[start:]
+        if not first and statement.strip():
+            first = number
+    if not unsuffixed:
+        return []
+    return [c.deny(unsuffixed, "%s defines a concrete struct or class without '_t', or '_t_' when private - only templates\n" % c.path() +
+                               "            stay bare, so a reader tells the two apart by the name alone:")]
+
+check("concrete_types_carry_suffix", _concrete_types_carry_suffix, paths = C_SOURCES, exclude = ["python/*"], view = "raw",
+      patterns = {"head": r"(struct|class)\s", "name": r"^\s*\}\s*[A-Za-z_]"})
+example(rejects = "concrete_types_carry_suffix", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""struct dense_metal_heads_sink {
+    int heads = 0;
+};
+"""))
+example(rejects = "concrete_types_carry_suffix", path = "test/probe.cpp", text = source_file("test/probe.cpp", r"""struct dense_attend_record {
+    int heads = 0;
+};
+"""))
+example(rejects = "concrete_types_carry_suffix", path = "include/@project_include_prefix@/probe.metal", text = source_file("include/@project_include_prefix@/probe.metal", r"""struct attend_heads_arguments {
+    uint heads;
+};
+"""))
+example(accepts = "concrete_types_carry_suffix", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""struct dense_metal_attend_sink_t;
+
+struct alignas(64) dense_metal_attend_sink_t final {
+    int heads = 0;
+};
+
+template <typename scalar_type_>
+struct attend_heads_rescoring {
+    struct row_t {
+        scalar_type_ score;
+    };
+};
+
+struct attend_task_t {
+    struct promise_type {};
+    class iterator {};
+};
+
+enum class attend_stage_t { walking_k, rescoring_k };
+
+inline struct dense_metal_attend_sink_t *attend_sink(void) { return nullptr; }
+"""))
+example(accepts = "concrete_types_carry_suffix", path = "c/@project_include_prefix@/probe.h", text = source_file("c/@project_include_prefix@/probe.h", r"""typedef struct probe_rows_t {
+    int count;
+} probe_rows_t;
+
+typedef struct {
+    int count;
+} probe_columns_t;
+"""))
+example(rejects = "concrete_types_carry_suffix", path = "c/@project_include_prefix@/probe.h", text = source_file("c/@project_include_prefix@/probe.h", r"""typedef struct probe_rows_t {
+    int count;
+} probe_rows;
+"""))
+
 def _header_date(c):
     removed = {}
     added = {}
@@ -5595,7 +5696,120 @@ def _member_names(c):
     return [c.deny(misnamed, "%s names a member by its type or a role word alone; say what it holds and when, as the Lean\n" % c.path() +
                              "            State section of CONTRIBUTING.md asks:")]
 
-check("member_names", _member_names, paths = within(["c", "cpp", "include", "src"], [pattern[1:] for pattern in C_SOURCES]), view = "raw")
+check("member_names", _member_names, paths = within(["c", "cpp", "include", "src", "test", "bench"], [pattern[1:] for pattern in C_SOURCES]),
+      view = "raw")
+example(rejects = "member_names", path = "test/probe.cpp", text = source_file("test/probe.cpp", r"""struct attend_case_t {
+    bytes_span_t buffer;
+};
+"""), settings = {"member_names_refused": ["buffer"]})
+example(accepts = "member_names", path = "test/probe.cpp", text = source_file("test/probe.cpp", r"""struct attend_case_t {
+    bytes_span_t query_bytes;
+};
+"""), settings = {"member_names_refused": ["buffer"]})
+
+POINTER_MEMBER = (r"\s*((static|inline|constexpr)\s+)*(const\s+)?([A-Za-z_][A-Za-z0-9_:]*)(<[^;()]*>)?(\s+const)?\s*\*\s*(const\s+)?" +
+                  r"([A-Za-z_][A-Za-z0-9_]*)\s*(=[^;]*|\{[^}]*\})?;\s*$")
+MEMBER_NAME = r"\s*[A-Za-z_][A-Za-z0-9_:<>, ]*[\s*&]+(const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(=[^;]*|\{[^}]*\})?;"
+POINTER_COUNT_PAIR = (r"[(,]\s*(const\s+)?([A-Za-z_][A-Za-z0-9_:<>]*)(\s+const)?\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*(std::)?(size_t|nk_size_t)\s+" +
+                      r"([A-Za-z_][A-Za-z0-9_]*)")
+
+def _counts(pointer, count):
+    """Whether `count` names the length of the range `pointer` names, as `values_count`, `values_length` or `count_of_values`."""
+    stem = pointer.removesuffix("_")
+    return count.removesuffix("_") in [stem + "_count", stem + "_size", stem + "_length", "count_of_" + stem]
+
+def _pointer_count_members(c):
+    pointers = []
+    kind = {}
+    pending = {}
+    members = {}
+    depth = 0
+    c_linkage = 0
+    statement = ""
+    raw = c.lines()
+    for number, line in enumerate(c.lines(view = "code"), 1):
+        record = kind.get(depth, "") == "record"
+        if record and not re.match(r"\s*(using|typedef|return|friend|static_assert)\s", line):
+            member = re.match(MEMBER_NAME, line)
+            if member:
+                members[depth] = members.get(depth, []) + [member.group(2)]
+        if (c.is_added(number) and not c_linkage and not re.search(r'extern\s+"C"', line) and
+            not re.search("(vendor|device)-boundary", raw[number - 1])):
+            pointer = re.match(POINTER_MEMBER, line) if record else None
+            if pointer and not pointer.group(4) in ["void", "char"]:
+                pending[depth] = pending.get(depth, []) + [[pointer.group(8), "line %d: %s" % (number, raw[number - 1])]]
+            elif not re.search(r"(using\s+[A-Za-z_][A-Za-z0-9_]*\s*=|typedef)[^;]*\(\*", statement + " " + line):
+                for pair in re.finditer(POINTER_COUNT_PAIR, line):
+                    if not pair.group(2) in ["void", "char"] and _counts(pair.group(4), pair.group(7)):
+                        pointers.append("line %d: %s" % (number, raw[number - 1]))
+                        break
+        statement = statement + " " + line
+        for index in range(len(line)):
+            character = line[index]
+            if character == "{":
+                depth += 1
+                if kind.get(depth - 1, "") == "code":
+                    kind[depth] = "code"
+                elif re.search(r"(^|[^A-Za-z0-9_])(struct|class|union)\s+(alignas\([^)]*\)\s+)?[a-z][a-z0-9]*_[a-z0-9_]+_handle_t([^A-Za-z0-9_]|$)", statement):
+                    kind[depth] = "handle"
+                elif (re.search("(^|[^A-Za-z0-9_])(struct|class|union)([^A-Za-z0-9_]|$)", statement) and
+                      not re.search("(^|[^A-Za-z0-9_])enum([^A-Za-z0-9_]|$)", statement)):
+                    kind[depth] = "record"
+                elif re.search("(^|[^A-Za-z0-9_])(namespace|extern)([^A-Za-z0-9_]|$)", statement):
+                    kind[depth] = "namespace"
+                    if not c_linkage and re.search(r'extern\s+"C"\s*\{', statement):
+                        c_linkage = depth
+                else:
+                    kind[depth] = "code"
+                statement = ""
+            elif character == "}":
+                if depth > 0:
+                    if depth == c_linkage:
+                        c_linkage = 0
+                    names = members.get(depth, [])
+                    pointers += [evidence for name, evidence in pending.get(depth, []) if any([_counts(name, count) for count in names])]
+                    kind.pop(depth, None)
+                    pending.pop(depth, None)
+                    members.pop(depth, None)
+                    depth -= 1
+                statement = ""
+            elif character == ";":
+                statement = ""
+    if not pointers:
+        return []
+    return [c.deny(pointers, "%s holds or takes a range as a raw pointer beside the count named after it - use a std::span,\n" % c.path() +
+                             "            a NumKong view or a tape_view, or mark a register-bound or vendor line device-boundary or vendor-boundary:")]
+
+check("pointer_count_members", _pointer_count_members, paths = ["*.hpp", "*.cpp", "*.cc"], exclude = ["vram_*", "*/vram_*", "*_kernels*"],
+      view = "raw", patterns = {"pointer": r"\*"})
+example(rejects = "pointer_count_members", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""struct attend_weights_t {
+    float* weights;
+    std::size_t weights_count;
+};
+
+inline float attend_sum(float const* values, std::size_t values_length) noexcept;
+"""))
+example(accepts = "pointer_count_members", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""struct dense_heads_view_t {
+    dot_result_t* dots;
+    std::size_t heads_count;
+    server_t const* server;
+    std::size_t size;
+};
+
+struct dense_heads_arguments_t {
+    float* weights; // device-boundary
+    std::size_t weights_count;
+};
+
+extern "C" {
+void probe_rows_sum(float const *values, size_t values_count, float *result);
+} // extern "C"
+"""))
+example(accepts = "pointer_count_members", path = "include/@project_include_prefix@/vram_probe.hpp", text = source_file("include/@project_include_prefix@/vram_probe.hpp", r"""struct attend_weights_t {
+    float* weights;
+    std::size_t weights_count;
+};
+"""))
 
 def _nothrow_construction(c):
     if not any([c.path().startswith(directory + "/") for directory in c.setting("gated_source_directories")]):

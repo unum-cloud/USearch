@@ -46,8 +46,8 @@ namespace unum::usearch::dense {
  *  windows that move rows. Emptied shards stay as idle slots on their placement.
  *
  *  @par Statuses:
- *  - @c invalid_argument_k No source, no target, or a null or repeated index in either list.
  *  - @c uninitialized_k No target shard, or @p executor has no threads.
+ *  - @c invalid_argument_k No source, no target, or a null or repeated index in either list.
  *  - @c config_mismatch_k Another metric or geometry, a split's source among its targets, or a
  *    split target holding rows or a shard count other than the first source's once gathered.
  *  - @c unsupported_k A source shard past the capacity, which would have to be cut first.
@@ -93,6 +93,7 @@ struct [[nodiscard]] ram_reshard_plan {
     using index_t = typename indexes_t::index_t;
     using executor_t = typename indexes_t::executor_t;
     using traversal_context_t = typename indexes_t::traversal_context_t;
+    using traversals_t = typename indexes_t::traversals_t;
     using refine_plan_t = typename indexes_t::refine_plan_t;
     using shard_plan_t = typename index_t::reshard_plan_t;
 
@@ -134,8 +135,7 @@ struct [[nodiscard]] ram_reshard_plan {
      *  - @c overflow_k A move passes a shard's rows, or a queue capacity wraps when rounded.
      */
     template <typename progress_type_ = dummy_progress_t>
-    status_t run(executor_t& executor, std::span<traversal_context_t> traversals,
-                 progress_type_&& on_visited = {}) noexcept {
+    status_t run(executor_t& executor, traversals_t traversals, progress_type_&& on_visited = {}) noexcept {
         if (splits_()) {
             if (!splitting_) return status_code_t::uninitialized_k;
             if (status_t const moved = move_in_(*splitting_, executor); failed(moved)) return moved;
@@ -161,7 +161,7 @@ struct [[nodiscard]] ram_reshard_plan {
      *    split's source stayed held under its emptying window.
      *  - @c overflow_k A queue capacity wraps when rounded.
      */
-    expected<reshard_report_t> finish(executor_t& executor, std::span<traversal_context_t> traversals) noexcept {
+    expected<reshard_report_t> finish(executor_t& executor, traversals_t traversals) noexcept {
         reshard_report_t result;
         result.source_shards = source_shards_;
         result.moved_entries = moved_entries_;
@@ -240,7 +240,7 @@ struct [[nodiscard]] ram_reshard_plan {
     }
 
     /** Sizes the caller's @p traversals for every target shard's round. */
-    status_t reserve(std::span<traversal_context_t> traversals) const noexcept {
+    status_t reserve(traversals_t traversals) const noexcept {
         if (!splits_()) return rounds_.reserve(traversals);
         // The targets keep the geometry once the source empties.
         if (status_t const sized = targets_[0]->size_traversals_(traversals, insert_config_t {config_.expansion_factor},
@@ -285,10 +285,14 @@ struct [[nodiscard]] ram_reshard_plan {
     /** Validates both lists and opens the reshard they describe. */
     static expected<ram_reshard_plan> open_(std::span<indexes_t* const> sources, std::span<indexes_t* const> targets,
                                             executor_t const& executor, reshard_config_t const& config) noexcept {
+        if (!executor.size()) return {{}, status_code_t::uninitialized_k};
         if (sources.empty() || targets.empty()) return {{}, status_code_t::invalid_argument_k};
         for (std::span<indexes_t* const> const listed : {sources, targets})
-            if (status_t const refused = listed_refusal(listed); failed(refused)) return {{}, refused};
-        if (!executor.size()) return {{}, status_code_t::uninitialized_k};
+            for (std::size_t position = 0; position != listed.size(); ++position) {
+                std::size_t earlier = 0;
+                while (earlier != position && listed[earlier] != listed[position]) ++earlier;
+                if (!listed[position] || earlier != position) return {{}, status_code_t::invalid_argument_k};
+            }
         indexes_t const& shaped = *targets.front();
         for (std::span<indexes_t* const> const listed : {sources, targets})
             for (indexes_t const* index : listed)
@@ -467,8 +471,7 @@ struct [[nodiscard]] ram_reshard_plan {
 
     /** Runs a split's pending phases on @p executor, as @ref run describes. */
     template <typename progress_type_>
-    status_t run_split_(executor_t& executor, std::span<traversal_context_t> traversals,
-                        progress_type_& on_visited) noexcept {
+    status_t run_split_(executor_t& executor, traversals_t traversals, progress_type_& on_visited) noexcept {
         if (!splitting_) return status_code_t::uninitialized_k;
         if (executor.size() != traversals.size()) return status_code_t::config_mismatch_k;
         auto [executor_claim, claim_status] = executor.claim();
@@ -485,8 +488,7 @@ struct [[nodiscard]] ram_reshard_plan {
      *  target shard's rows and keys or none, and the barrier publishing the parts empties the
      *  source inside that window. */
     template <typename progress_type_>
-    status_t drain_split_(executor_t& executor, std::span<traversal_context_t> traversals,
-                          progress_type_& on_visited) noexcept {
+    status_t drain_split_(executor_t& executor, traversals_t traversals, progress_type_& on_visited) noexcept {
         indexes_t& source = *splitting_;
         auto run_task = [&](std::size_t shard, typename shard_plan_t::task_t const& task,
                             std::size_t thread) noexcept -> status_t {

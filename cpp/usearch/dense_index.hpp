@@ -31,8 +31,7 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint8_t`
 
-#include <span>        // `std::span`
-#include <type_traits> // `std::is_nothrow_invocable_r_v`
+#include <span> // `std::span`
 
 #include "usearch/dense_index.h" // `usearch_dense_*` verbs and their argument structs
 #include "usearch/types.hpp"     // `deferrable`, `answered_`, `opened_`, `owner`, `plan`, `executor_t`, `arena_t`
@@ -52,7 +51,7 @@ inline expected<usearch_dense_metric_t> dense_metric_from_name(usearch_bytes_vie
 #pragma region Outputs
 
 /** Rows a call wrote packed into its arena as @p element_type_, readable until the arena's next
- *  call: the entries @c get found under a key, or the outputs of @c attend. */
+ *  call: the entries @c get found under a key. */
 template <an_element element_type_>
 struct dense_vectors {
 
@@ -83,48 +82,6 @@ struct dense_products_t {
 };
 
 #pragma endregion Outputs
-
-#pragma region Handlers
-
-/** A value lookup handler: points each key at one row of the columns and scalar asked for. */
-template <typename handler_type_>
-concept a_value_lookup_handler = std::is_nothrow_invocable_r_v<void, handler_type_&, usearch_key_t const*, std::size_t,
-                                                               usearch_scalar_t, std::size_t, void const**>;
-
-/** The value rows @c attend gathers: a host handler read only during the call, or a device
- *  function. */
-class value_lookup_t {
-  public:
-    value_lookup_t() noexcept = default;
-
-    /** Resolves keys on the host through @p handler, for a RAM handle. */
-    template <a_value_lookup_handler handler_type_>
-    value_lookup_t(handler_type_& handler) noexcept
-        : function_(&trampoline_<handler_type_>), handler_state_(&handler) {}
-
-    /** A device function and its device state for a VRAM handle, untyped as the host sees them. */
-    static value_lookup_t device(usearch_value_lookup_t function, void* state) noexcept {
-        value_lookup_t lookup;
-        lookup.function_ = function;
-        lookup.handler_state_ = state;
-        return lookup;
-    }
-
-    usearch_value_lookup_t function() const noexcept { return function_; }
-    void* state() const noexcept { return handler_state_; }
-
-  private:
-    template <typename handler_type_>
-    static void trampoline_(void* state, usearch_key_t const* keys, std::size_t count, usearch_scalar_t scalar,
-                            std::size_t columns, void const** rows) noexcept {
-        (*static_cast<handler_type_*>(state))(keys, count, scalar, columns, rows);
-    }
-
-    usearch_value_lookup_t function_ = nullptr;
-    void* handler_state_ = nullptr;
-};
-
-#pragma endregion Handlers
 
 /** Owns one cursor, opened by @c dense_index_t::cursor_init. */
 using dense_cursor_t = owner<usearch_dense_cursor_t, usearch_dense_cursor_free>;
@@ -215,34 +172,6 @@ struct dense_multiply_config_t {
     usearch_traversal_t traversal = usearch_traversal_unknown_k;
 
     /** Which candidate keys may be reported; empty admits every key. */
-    predicate_t predicate {};
-
-    /** Hears the rows answered, and may cancel. */
-    progress_t progress {};
-
-    /** The traversal telemetry; @c nullptr skips reporting. */
-    usearch_traversal_stats_t* stats = nullptr;
-};
-
-/** The knobs of @c attend. */
-struct dense_attend_config_t {
-
-    /** Query heads sharing the index's key-value head, dividing the row count; zero means one. */
-    std::size_t head_count = 0;
-
-    /** One online-softmax state per query row, passed by the caller; @c nullptr skips it. */
-    usearch_dense_softmax_state_t* carry = nullptr;
-
-    /** The breadth of the candidates the walk explores; zero derives. */
-    std::size_t expansion_factor = 0;
-
-    /** The logit scale; zero derives it from the frozen geometry. */
-    float score_scale = 0;
-
-    /** A walk or a scan; unknown derives. */
-    usearch_traversal_t traversal = usearch_traversal_unknown_k;
-
-    /** Which candidate keys may be attended; empty admits every key. */
     predicate_t predicate {};
 
     /** Hears the rows answered, and may cancel. */
@@ -578,40 +507,6 @@ class dense_index {
                     .stats = config.stats,
                 };
                 usearch_dense_multiply(&arguments);
-            });
-    }
-
-    /** Attends every row of @p queries over the values @p value_lookup resolves, writing one
-     *  @p output_type_ row per query into @p arena. */
-    template <an_element output_type_, an_element element_type_>
-    deferrable<dense_vectors<output_type_>> attend(rows_view<element_type_> queries, value_lookup_t value_lookup,
-                                                   arena_t& arena,
-                                                   dense_attend_config_t const& config = {}) const noexcept {
-        return answered_<deferrable<dense_vectors<output_type_>>>(
-            [&](usearch_outcome_t* outcome, outputs<dense_vectors<output_type_>>* written) noexcept {
-                usearch_dense_attend_t arguments {
-                    .index = receiver_.handle(),
-                    .executor = receiver_.executor(),
-                    .outcome = outcome,
-                    .completion = completion_k,
-                    .count = queries.count,
-                    .queries = queries.view(),
-                    .head_count = config.head_count,
-                    .value_lookup = value_lookup.function(),
-                    .value_lookup_state = value_lookup.state(),
-                    .carry = config.carry,
-                    .outputs = &written->value.view,
-                    .arena = arena.handle(),
-                    .outputs_scalar = scalar_of<output_type_>,
-                    .expansion_factor = config.expansion_factor,
-                    .score_scale = config.score_scale,
-                    .traversal = config.traversal,
-                    .predicate = config.predicate.raw(),
-                    .progress = config.progress.raw(),
-                    .stats = config.stats,
-                };
-                written->value.written = queries.count;
-                usearch_dense_attend(&arguments);
             });
     }
 

@@ -513,7 +513,7 @@ __device__ __forceinline__ vram_distance_pair_t vram_score_pair(
 
 /** What a lane schedule keeps in shared memory beside the walking warp's own spans: nothing, on
  *  every rung. */
-struct vram_lane_round {};
+struct vram_lane_round_t {};
 
 /** Scores each lane's entry on @p rung_ of @p kit_ for @p role_ with the walking warp alone, so a
  *  warp walks one query by itself: in place when a lane scores an entry alone, in turns of two
@@ -530,7 +530,7 @@ struct vram_lane_schedule {
     inline static constexpr u32_t entries_per_turn_k = warp_t::width_k / lanes_per_entry_k;
     static_assert(warp_t::width_k % lanes_per_entry_k == 0, "An entry's lanes split the warp evenly");
 
-    using shared_t = vram_lane_round;
+    using shared_t = vram_lane_round_t;
 
     /** The walking warp's own scratch, which a kit scoring with one scores in. */
     vram_bytes_span_u32_t canonical_scratch;

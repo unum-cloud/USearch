@@ -4,9 +4,9 @@
  *  @date July 23, 2026
  *  @brief The bf16 cells of the CPU-resident dense residency.
  *
- *  The metric, the full single-index suite over the allocation ledger, again under a flaky waiter
- *  and over starved scratch, the sharded suite at the serial floor and under a flaky waiter, the
- *  dot recut of rows whose norms spread, and the SME and AMX scans.
+ *  The metric, the full single-index suite over the allocation ledger, again under a flaky waiter,
+ *  by dot and over starved scratch, the sharded suite at the serial floor and under a flaky waiter,
+ *  the dot recut of rows whose norms spread, and the SME and AMX scans.
  *
  *  CMake compiles the unit only when @c USEARCH_DENSE_DTYPES keeps bf16, and the unit registers
  *  itself with the runner, which names no dtype.
@@ -25,6 +25,8 @@ static void run_ram_bf16_cases(gpu_device_t const&) {
                   test_ram_index_configuration<nk_bf16_k, nk_kernel_angular_k>, seed);
     run_test_case("test_ram_index_configuration<nk_bf16_k, nk_kernel_angular_k, flaky_waiter_t>",
                   test_ram_index_configuration<nk_bf16_k, nk_kernel_angular_k, flaky_waiter_t>, seed);
+    run_test_case("test_ram_index_configuration<nk_bf16_k, nk_kernel_dot_k>",
+                  test_ram_index_configuration<nk_bf16_k, nk_kernel_dot_k>, seed);
     run_test_case("test_starved_configuration<nk_bf16_k, nk_kernel_angular_k>",
                   test_starved_configuration<nk_bf16_k, nk_kernel_angular_k>, seed);
     run_test_case("test_ram_indexes_configuration<nk_bf16_k, nk_kernel_angular_k>",

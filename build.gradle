@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "cloud.unum"
-description = "One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe"
+description = "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe"
 version = file("VERSION").text.trim()
 
 java {

@@ -258,42 +258,6 @@ public final class DenseTraversalStats: @unchecked Sendable {
     public var seedingDistances: Int { raw.pointee.seeding_distances }
 }
 
-/// Flash Attention's running maximum and partition for one query row.
-///
-/// The two are one concept: a maximum without its partition is a number nothing can rescale, so
-/// they share an element rather than travelling as two arrays a caller could supply half of.
-/// Holding them is what folds one attention call into another over the same queries.
-public struct DenseSoftmaxState: Equatable, Sendable {
-    /// The largest logit seen so far - the recurrence's `m`.
-    public var maximumScore: Float = 0
-    /// The sum of exponentials taken against that maximum - the recurrence's `l`.
-    public var partition: Float = 0
-
-    public init(maximumScore: Float = 0, partition: Float = 0) {
-        self.maximumScore = maximumScore
-        self.partition = partition
-    }
-}
-
-/// How `attend` resolves scored keys to value rows: a key names its row of `values`, whose rows
-/// must be as wide as the keys and stored in the index's own quantization.
-///
-/// The index stores no values, so only the keys a walk scores are ever resolved. A key without a
-/// row, or values of another width or scalar kind than the library reads, refuses the call with
-/// `shapeMismatch`, since a missing row is a wrong softmax rather than a smaller one.
-public struct ValueLookup: Sendable {
-    /// The value rows, which must outlive the call.
-    public var values: RowsView
-    /// The row of `values` holding a key's value, or nil for none. It runs on the executor's
-    /// threads together, so it must be safe for concurrent use.
-    public var row: @Sendable (Key) -> Int?
-
-    public init(values: RowsView, row: @escaping @Sendable (Key) -> Int?) {
-        self.values = values
-        self.row = row
-    }
-}
-
 /// The knobs of `insert`. Every zeroed field derives, which is what almost every caller wants.
 public struct DenseInsertConfig {
     /// The breadth of the candidates the insertion walk searches for neighbors with; zero derives it
@@ -438,45 +402,6 @@ public struct DenseMultiplyConfig {
     ) {
         self.wanted = wanted
         self.expansionFactor = expansionFactor
-        self.progress = progress
-        self.progressSteps = progressSteps
-        self.stats = stats
-    }
-}
-
-/// The knobs of `attend`. Every zeroed field derives.
-public struct DenseAttendConfig {
-    /// The query heads sharing the index's key-value head, and with it one walk per token; it must
-    /// divide the query rows, and zero means one.
-    public var headCount: Int
-    /// The softmax state to write, one per query row, which must outlive the call; nil skips it.
-    public var carry: UnsafeMutableBufferPointer<DenseSoftmaxState>?
-    /// The breadth of the candidates; zero derives it from the geometry. Wider candidates walk further,
-    /// folding more of the tail.
-    public var expansionFactor: Int
-    /// The logit scale, conventionally the inverse square root of the head dimensionality; zero
-    /// derives it from the index's frozen geometry.
-    public var scoreScale: Float
-    /// Called with queries resolved.
-    public var progress: Progress?
-    /// Reports the call makes at most, the last at completion; zero derives to ten.
-    public var progressSteps: Int
-    /// The traversal telemetry to write.
-    public var stats: DenseTraversalStats?
-
-    public init(
-        headCount: Int = 0,
-        carry: UnsafeMutableBufferPointer<DenseSoftmaxState>? = nil,
-        expansionFactor: Int = 0,
-        scoreScale: Float = 0,
-        progress: Progress? = nil,
-        progressSteps: Int = 0,
-        stats: DenseTraversalStats? = nil
-    ) {
-        self.headCount = headCount
-        self.carry = carry
-        self.expansionFactor = expansionFactor
-        self.scoreScale = scoreScale
         self.progress = progress
         self.progressSteps = progressSteps
         self.stats = stats
@@ -859,8 +784,8 @@ public struct DenseViewNvmeConfig {
 
 // MARK: - Results
 
-/// The rows `get` or `attend` wrote into an arena, one per entry sharing the key or per query, read
-/// in place as `Value` until the arena's next call, and holding the arena alive.
+/// The rows `get` wrote into an arena, one per entry sharing the key, read in place as `Value`
+/// until the arena's next call, and holding the arena alive.
 public struct DenseVectors<Value: ScalarValue>: RandomAccessCollection {
     /// The arena the rows live in, held so they outlive no release of it.
     let arena: ArenaWrite
@@ -1476,31 +1401,6 @@ public final class DenseIndex: @unchecked Sendable {
         try here.multiply(left, arena: arena, config: config)
     }
 
-    /// Softmax attention of a run of query heads over every indexed key their graph walks score,
-    /// folded as Flash Attention folds key tiles, with no top-k cut.
-    ///
-    /// Row `t · headCount + h` of `queries`, `outputs` and `carry` is head `h` of token `t`: the
-    /// `headCount` query heads of grouped-query attention share the index's one key-value head and
-    /// one walk per token. The index stores no values, so `lookup` resolves the keys of every
-    /// scored batch to rows of its values.
-    ///
-    /// The outputs land in `arena` as `Value` rows, and come back divided by the partition. Passing
-    /// a `carry` asks for the softmax state, one entry per query row, which folds this branch into
-    /// another over the same queries by partial-softmax rescaling. Runs on an inner-product index
-    /// alone, and on RAM and NVMe handles alone, since a VRAM walk needs a device function as its
-    /// lookup.
-    ///
-    /// See <https://arxiv.org/abs/2205.14135> - Flash Attention, whose recurrence this reuses.
-    public func attend<Value: ScalarValue>(
-        _ queries: RowsView,
-        lookup: ValueLookup,
-        as value: Value.Type,
-        arena: Arena,
-        config: DenseAttendConfig = DenseAttendConfig()
-    ) throws(USearchError) -> DenseVectors<Value> {
-        try here.attend(queries, lookup: lookup, as: value, arena: arena, config: config)
-    }
-
     /// Moves the entries of `sources` into `targets`, keeping their links rather than
     /// re-inserting their vectors, then runs a round on every target that took entries. Several
     /// sources gather into one target, itself among them; one source cuts into one graph-local
@@ -1668,19 +1568,6 @@ public struct DenseIndexOn: Sendable {
         try run { (call) throws(USearchError) in try call.multiply(left, arena: arena, config: config) }
     }
 
-    /// Softmax attention of query heads over every indexed key their walks score, into `arena`.
-    public func attend<Value: ScalarValue>(
-        _ queries: RowsView,
-        lookup: ValueLookup,
-        as value: Value.Type,
-        arena: Arena,
-        config: DenseAttendConfig = DenseAttendConfig()
-    ) throws(USearchError) -> DenseVectors<Value> {
-        try run { (call) throws(USearchError) in
-            try call.attend(queries, lookup: lookup, as: value, arena: arena, config: config)
-        }
-    }
-
     /// Moves the entries of `sources` into `targets`, then runs a round on every target that took
     /// entries.
     @discardableResult
@@ -1841,19 +1728,6 @@ public struct DenseIndexDeferredOn: Sendable {
         config: DenseMultiplyConfig = DenseMultiplyConfig()
     ) throws(USearchError) -> Deferred<DenseProducts> {
         try submit { (call) throws(USearchError) in try call.multiply(left, arena: arena, config: config) }
-    }
-
-    /// Softmax attention of query heads over every indexed key their walks score, into `arena`.
-    public func attend<Value: ScalarValue>(
-        _ queries: RowsView,
-        lookup: ValueLookup,
-        as value: Value.Type,
-        arena: Arena,
-        config: DenseAttendConfig = DenseAttendConfig()
-    ) throws(USearchError) -> Deferred<DenseVectors<Value>> {
-        try submit { (call) throws(USearchError) in
-            try call.attend(queries, lookup: lookup, as: value, arena: arena, config: config)
-        }
     }
 
     /// Moves the entries of `sources` into `targets`, then runs a round on every target that took
@@ -2180,48 +2054,6 @@ struct DenseCall {
         return try callState.submitted(products)
     }
 
-    func attend<Value: ScalarValue>(
-        _ queries: RowsView,
-        lookup: ValueLookup,
-        as value: Value.Type,
-        arena: Arena,
-        config: DenseAttendConfig
-    ) throws(USearchError) -> Submission<DenseVectors<Value>> {
-        // The carry pointer has no length, so only this side can see it fall short.
-        if let carry = config.carry, carry.count < queries.rows {
-            throw USearchError(status: .shapeMismatch, message: "the carry holds fewer states than there are queries")
-        }
-        callState.hold(queries)
-        callState.stats = config.stats
-        let lookup = Handler(lookup)
-        callState.lookup = lookup
-        let outputs = callState.slots(DenseVectors<Value>(arena: ArenaWrite(arena), endIndex: queries.rows))
-        var arguments = usearch_dense_attend_t(
-            index: index.raw,
-            executor: executor?.raw,
-            outcome: callState.outcome,
-            completion: completion,
-            count: queries.rows,
-            queries: queries.raw,
-            head_count: config.headCount,
-            value_lookup: valueLookupTrampoline,
-            value_lookup_state: lookup.state,
-            carry: UnsafeMutableRawPointer(config.carry?.baseAddress)?
-                .assumingMemoryBound(to: usearch_dense_softmax_state_t.self),
-            outputs: outputs.pointer(to: \.vectors)!,
-            arena: arena.raw,
-            outputs_scalar: Value.scalarKind.raw,
-            expansion_factor: config.expansionFactor,
-            score_scale: config.scoreScale,
-            traversal: Traversal.walk.raw,
-            predicate: usearch_predicate_t(),
-            progress: callState.pass(config.progress, steps: config.progressSteps),
-            stats: config.stats?.raw
-        )
-        usearch_dense_attend(&arguments)
-        return try callState.submitted(outputs)
-    }
-
     func reshard(
         sources: [DenseIndex],
         targets: [DenseIndex],
@@ -2450,20 +2282,6 @@ extension CallState {
         let handler = Handler(predicate.body)
         self.predicate = handler
         return usearch_predicate_t(callback: admissionTrampoline, state: handler.state, cost: predicate.cost.raw)
-    }
-}
-
-/// The value-lookup trampoline the engine calls from the executor's threads, once per scored batch.
-private let valueLookupTrampoline: usearch_value_lookup_t = { state, keys, count, scalar, columns, rows in
-    let lookup = Unmanaged<Handler<ValueLookup>>.fromOpaque(state!).takeUnretainedValue().body
-    let values = lookup.values
-    // The library reads rows of its own shape, so values of another one answer no row at all.
-    guard scalar == values.scalar.raw, columns == values.columns else {
-        return rows!.update(repeating: nil, count: count)
-    }
-    for position in 0 ..< count {
-        let row = lookup.row(Key(raw: keys![position]))
-        rows![position] = row.flatMap { $0 >= 0 && $0 < values.rows ? values.data + $0 * values.stride : nil }
     }
 }
 

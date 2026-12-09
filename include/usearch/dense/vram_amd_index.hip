@@ -4,7 +4,7 @@
  *  @date October 11, 2026
  *  @brief The AMD index's kernels: @c amd_kernel for the walks basic graphs share and
  *      @c amd_dense_kernel for the rest, both over the kernel, the capability ceiling, the dtype,
- *      the rung and the attend value lookup.
+ *      the rung and the attend sink.
  *
  *  Included by the per-dtype kernel units, which HIP-Clang compiles device-only once per class,
  *  and by the class units host-only. Each instantiation turns the plain records of
@@ -33,7 +33,8 @@ template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_,
           typename key_type_, typename key_hash_type_>
 bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                       neighbors_allocator_type_, traversals_allocator_type_, key_type_,
-                      key_hash_type_>::walk_scratch_fits(core_t const& core, std::size_t fold_bytes) const noexcept {
+                      key_hash_type_>::walk_scratch_fits(core_t const& core,
+                                                         std::size_t attend_scratch_bytes) const noexcept {
     using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
     using warp_t = typename schedule_ladder<capability_k>::schedule_t::warp_t;
     static_assert(std::is_same_v<typename kit_t::norms_t, norms_t> &&
@@ -42,7 +43,7 @@ bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type
     static_assert(warp_t::width_k == wave_lanes(),
                   "Walk scratch is sized per wavefront, so the schedule's warp must span the device's wave");
     return std::size_t {vram_warps_per_block_k} *
-               (core.row_bytes() + fold_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
+               (core.row_bytes() + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
            core.device_.shared_memory_per_block_bytes;
 }
 
@@ -107,14 +108,14 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
         vram_back_link<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.build));
     else if constexpr (kernel_ == vram_kernel_t::search_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_kernel_t::rebase_links_k)
         vram_rebase_links<warp_t>(graph.neighbors, graph.first_id, graph.rows_count, graph.connectivity,
                                   graph.source_first, graph.source_bound, graph.shift);
     else if constexpr (kernel_ == vram_kernel_t::gather_neighborhoods_k)
         vram_gather_neighborhoods<kit_t, warp_t>(vram_view<kit_t>(arguments.gather_neighborhoods));
     else if constexpr (kernel_ == vram_kernel_t::restitch_k)
-        vram_restitch<kit_t, schedule_t, resident_blocks, vram_simt_mates>(vram_view<kit_t>(arguments.restitch));
+        vram_restitch<kit_t, schedule_t, resident_blocks, vram_simt_mates_t>(vram_view<kit_t>(arguments.restitch));
     else if constexpr (vram_health_kernel(kernel_)) vram_health_pass<kernel_, warp_t, scan_t>(arguments.health);
     else if constexpr (vram_split_kernel(kernel_)) vram_split_pass<kernel_, warp_t>(graph);
     else if constexpr (kernel_ == vram_kernel_t::gather_vectors_k) vram_gather_vectors<warp_t>(arguments.gather);
@@ -158,9 +159,9 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
 }
 
 /** Every AMD kernel only dense indexes launch, alike in its arguments to @c amd_kernel, with
- *  @p lookup_type_ an attend's value lookup record and @c void for every other kernel. */
+ *  @p sink_type_ an attend's sink and @c void for every other kernel. */
 template <vram_dense_kernel_t kernel_, nk_capability_t capability_, nk_dtype_t dtype_, u32_t slots_,
-          typename lookup_type_>
+          typename sink_type_>
 __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capability_>::schedule_t::warp_t::width_k,
                                   hip_waves_per_simd(hip_resident_blocks<capability_, dtype_>(kernel_, slots_)))
     amd_dense_kernel(vram_arguments_t arguments) {
@@ -177,22 +178,21 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
                                                                    vram_view<kit_t, schedule_t>(arguments.rescoring));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_dense_kernel_t::multiply_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
                                                                    vram_view<kit_t, warp_t>(arguments.multiply_sink),
-                                                                   vram_no_rescoring {});
+                                                                   vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_dense_kernel_t::attend_k) {
-        vram_attend_t const& attend = arguments.attend;
-        vram_rescoring_t const& heads = arguments.rescoring;
-        lookup_type_ value_lookup;
-        warp_t::copy_bytes(&value_lookup, attend.value_lookup, sizeof(lookup_type_));
+        vram_rescoring_t const& rescoring = arguments.rescoring;
+        sink_type_ sink;
+        warp_t::copy_bytes(&sink, arguments.attend.sink_bytes, sizeof(sink_type_));
+        vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search),
-            vram_attend_sink<kit_t, warp_t, lookup_type_> {value_lookup, attend.outputs, attend.states, attend.missed,
-                                                           attend.logit_scale, attend.heads_count, attend.columns},
-            vram_heads_rescoring<kit_t, warp_t> {reinterpret_cast<typename kit_t::fragment_t const*>(heads.heads),
-                                                 nullptr, heads.heads_count, heads.row_fragments});
+            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
+            vram_attend_heads_rescoring<kit_t, warp_t> {
+                reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
+                rescoring.row_fragments});
     }
     else if constexpr (kernel_ == vram_dense_kernel_t::fold_k)
         vram_fold<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.fold));
@@ -222,9 +222,6 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
         vram_merge_matches<warp_t>(vram_view(arguments.matches.gathered), arguments.matches.block_bytes,
                                    arguments.matches.shards, arguments.matches.queries_count,
                                    vram_view(arguments.matches.ranking));
-    else if constexpr (kernel_ == vram_dense_kernel_t::merge_attention_k)
-        vram_merge_attention<warp_t>(reinterpret_cast<byte_t*>(arguments.attend.outputs), arguments.attend.rows,
-                                     arguments.attend.columns, arguments.attend.shards);
 }
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>
@@ -239,25 +236,25 @@ void amd_instantiate_dense_rungs(std::index_sequence<rungs_...>) {
      ...);
 }
 
-template <nk_capability_t capability_, nk_dtype_t dtype_, typename lookup_type_, std::size_t... rungs_>
+template <nk_capability_t capability_, nk_dtype_t dtype_, typename sink_type_, std::size_t... rungs_>
 void amd_instantiate_attends(std::index_sequence<rungs_...>) {
     (static_cast<void>(
-         &amd_dense_kernel<vram_dense_kernel_t::attend_k, capability_, dtype_, amd_walk_rungs[rungs_], lookup_type_>),
+         &amd_dense_kernel<vram_dense_kernel_t::attend_k, capability_, dtype_, amd_walk_rungs[rungs_], sink_type_>),
      ...);
 }
 
 /** Instantiates every kernel one dtype exports under one ceiling, and its attends over each of
- *  @p lookup_types_; a unit compiling a code object names it once per compiled dtype. Host-side,
+ *  @p sink_types_; a unit compiling a code object names it once per compiled dtype. Host-side,
  *  since HIP-Clang refuses a kernel's address in device code, while a host reference still makes
  *  the device pass emit it. Only a device-only entry names it: on a host pass the addresses would
  *  emit launch stubs and a fat-binary registration the library never links, since it loads each
  *  code object itself. */
-template <nk_capability_t capability_, nk_dtype_t dtype_, typename... lookup_types_>
+template <nk_capability_t capability_, nk_dtype_t dtype_, typename... sink_types_>
 void amd_instantiate() {
     amd_instantiate_rungs<capability_, dtype_>(std::make_index_sequence<sizeof(amd_rungs) / sizeof(amd_rungs[0])> {});
     amd_instantiate_dense_rungs<capability_, dtype_>(
         std::make_index_sequence<sizeof(amd_dense_rungs) / sizeof(amd_dense_rungs[0])> {});
-    (amd_instantiate_attends<capability_, dtype_, lookup_types_>(
+    (amd_instantiate_attends<capability_, dtype_, sink_types_>(
          std::make_index_sequence<sizeof(amd_walk_rungs) / sizeof(amd_walk_rungs[0])> {}),
      ...);
 }

@@ -69,8 +69,6 @@ DenseSave::usage = "DenseSave[receiver, path] saves the index under path, as one
 DenseSaveBuffer::usage = "DenseSaveBuffer[receiver, arena] saves the index into arena, as one monolith for an index of one shard or as a manifest leading one part per shard."
 DenseDescribe::usage = "DenseDescribe[receiver] reports the index's frozen metadata and current counters."
 DenseMultiply::usage = "DenseMultiply[receiver, left, arena] approximates the sparse product of the rows of left with the indexed vectors, answering every pair the walk scored as \"Offsets\", \"Keys\" and \"Scores\"; DenseMultiply[receiver, left, columnKeys, arena] lays the same products out as a SparseArray with one column per key of columnKeys, on a blocking receiver. \"Wanted\" bounds the pairs kept per row, the first ones its walk scored, 0 keeping every pair, and \"ExpansionFactor\" sets the breadth of the candidates, which widens the pattern, 0 deriving it."
-DenseValues::usage = "DenseValues[receiver, keys, values] prepares immutable value rows, one per key, in the index's quantization, for DenseAttend, on a blocking receiver."
-DenseAttend::usage = "DenseAttend[receiver, queries, values, arena] folds softmax attention of the query heads over every key their graph walks score, reading each key's row from values, a DenseValues. \"HeadCount\" is how many query heads share one walk per token, dividing the query count; \"ExpansionFactor\" sets the breadth of the candidates the walk explores, 0 deriving it; and \"ScoreScale\" is the logit scale, conventionally the inverse square root of the head dimensionality, 0. deriving it from the index's geometry."
 
 SequenceInitRam::usage = "SequenceInitRam[metric] creates an empty, mutable sequence index in host memory, scoring by metric, \"protein-alignment\", \"dna-overlap\" or \"utf8-containment\", the default. Every metric stores a sequence folded, and SequenceGet returns the stored form: packed class codes for a protein, one class code a byte for DNA, case-folded UTF-8 for text. \"Similarities\" is the 256 by 256 integer matrix of scores between raw bytes, beside its \"Gap\" cost, replacing the metric's own costs, which None keeps and a containment refuses; \"Connectivity\" bounds the connections per node, 0 deriving it; \"SketchBytes\" sets the bytes of the sketch in front of each stored sequence, a multiple of four, 0 taking the metric's default and \"dna-overlap\" keeping none; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
 SequenceInitVram::usage = "SequenceInitVram[metric] creates an empty, mutable sequence index in device memory, taking the options of SequenceInitRam with \"Devices\", the device ordinals to place shards on, {} picking device zero, in place of \"MemoryDomains\"."
@@ -228,8 +226,6 @@ denseSave = receiving["DenseSave", {"UTF8String"}];
 denseSaveBuffer = receiving["DenseSaveBuffer", {Integer}];
 denseDescribe = receiving["DenseDescribe", {}];
 denseMultiply = receivingRows["DenseMultiply", {}, {Integer, Integer, Integer}];
-denseValues = receivingRows["DenseValues", {passed}, {}];
-denseAttend = receivingRows["DenseAttend", {}, {passed, passed, "UTF8String", Integer, Integer, Integer, Integer, Real}];
 
 sequenceInitRam =
     verb["SequenceInitRam", {Integer, "UTF8String", costs, Integer, Integer, Integer, "DataStore", Integer}];
@@ -559,15 +555,6 @@ DenseMultiply[receiver : denseBlocking, left : (_List | _NumericArray), columnKe
         If[!FreeQ[positions, _Missing] || !DuplicateFreeQ[positions], Return[Failure["invalid-argument",
             <|"MessageTemplate" -> "each product must identify a unique row and a known column"|>]]];
         SparseArray[Thread[positions -> products["Scores"]], {Length[products["Offsets"]] - 1, Length[columnKeys]}]]
-(* The library prepares no value rows, so the binding fills them in one blocking call. *)
-DenseValues[receiver : denseBlocking, keys : {__?keyQ}, values : (_List | _NumericArray)] :=
-    Replace[submitRows[receiver, denseValues, {keyBytes[keys]}, values, {}], fields_Association :> DenseValues[fields]]
-Options[DenseAttend] = {"HeadCount" -> 1, "ExpansionFactor" -> 0, "ScoreScale" -> 0.};
-DenseAttend[receiver : dense, {}, values_DenseValues, arena_Arena, OptionsPattern[]] := <|"Outputs" -> {}, "Carry" -> {}|>
-DenseAttend[receiver : dense, queries : ({__List} | _NumericArray), DenseValues[values_Association], arena_Arena,
-    OptionsPattern[]] := submitRows[receiver, denseAttend, {}, queries,
-        {values["ValueKeys"], values["ValueRows"], values["Quantization"], values["Dimensions"], arena,
-            OptionValue["HeadCount"], OptionValue["ExpansionFactor"], N[OptionValue["ScoreScale"]]}]
 
 Options[SequenceInitRam] = {"Similarities" -> None, "Gap" -> 0, "Connectivity" -> 0,
     "SketchBytes" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}, "ShardCapacity" -> 0};

@@ -12,7 +12,7 @@
  *  matches into the caller's keys. Memory is unified, so the keys live on the host alone, a reshard
  *  crosses as host copies, and a submission writes its own results. The shards and their keys are a
  *  @c shard_set and checkpoints ride @c shard_save_plan and @c shard_load_plan; the fan-out and the
- *  drivers are this tower's own. Attention refuses with @c unsupported_k, as the shards do.
+ *  drivers are this tower's own.
  *
  *  Beyond the executor's claim, each shard's claim word admits one batch or load at a time and
  *  closes around a refine, a reshard, a checkpoint load or a save, which refuse with
@@ -153,9 +153,13 @@ struct vram_apple_indexes {
     using shard_t = typename shards_t::shard_t;
 
     /** The streams and their scratch every bulk verb runs on, paired positionally with the
-     *  shards. */
+     *  shards; a one-row verb runs on it too, since a context never reaches past its device. */
     using executor_t = metal_executor_t;
+    using row_executor_t = executor_t;
     using traversal_context_t = typename index_t::traversal_context_t;
+
+    /** What RAM's carved contexts stand in for: each fan-out opens its own per shard. */
+    using traversals_t = no_traversals_t;
 
     /* Scalars and Views */
     using distance_t = typename index_t::distance_t;
@@ -163,7 +167,6 @@ struct vram_apple_indexes {
     using dot_result_t = typename scalar_t::dot_result_t;
     using vector_view_t = typename index_t::vector_view_t;
     using vectors_view_t = typename index_t::vectors_view_t;
-    using vectors_span_t = nk::matrix_span<scalar_t>;
 
     /* Configs and Results */
     using search_config_t = typename index_t::search_config_t;
@@ -173,12 +176,7 @@ struct vram_apple_indexes {
     using insert_result_t = typename index_t::insert_result_t;
     using search_result_t = typename index_t::search_result_t;
     using refine_config_t = typename index_t::refine_config_t;
-
-    /** A MaxSim's walk knobs and the keys each query keeps, zero keeping every key it scored. */
-    struct maxsim_config_t {
-        search_config_t search {};
-        std::size_t wanted = 0;
-    };
+    using maxsim_config_t = dense::maxsim_config_t;
     using refine_report_t = typename index_t::refine_report_t;
     using reachability_t = typename index_t::reachability_t;
     static_assert(an_index_family<index_t>,
@@ -401,7 +399,8 @@ struct vram_apple_indexes {
          *    keeps it.
          *  - @c cancelled_k The index keeps it, as @ref status says.
          */
-        status_t insert(std::size_t first_row, nk::vector_view<key_t> keys, rows_view_t rows) noexcept {
+        status_t insert(std::size_t first_row, nk::vector_view<key_t> keys, rows_view_t rows,
+                        [[maybe_unused]] traversals_t traversals) noexcept {
             if (!owner_) return status_code_t::uninitialized_k;
             if (failed(status_)) return status_;
             shared_lock_t const held {owner_->gate_};
@@ -586,8 +585,9 @@ struct vram_apple_indexes {
      *  - @c cancelled_k or @c unsupported_layout_k The index keeps it, as @ref status says.
      */
     expected<insert_plan_t> plan_insert(std::size_t rows, executor_t& executor, insert_config_t config = {}) noexcept {
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
         shared_lock_t const held {gate_};
         if (shards_.sealed()) return {{}, {status_code_t::contended_k, "A plan holds the index sealed"}};
         insert_plan_t plan {shards_.allocator()};
@@ -654,8 +654,8 @@ struct vram_apple_indexes {
      *
      *  @param[in] keys One caller identity per row; several rows may share one.
      *  @param[in] new_rows The batch, one row per entry, in any scalar NumKong casts.
-     *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *  @param[in] config The per-shard insertion configuration, applied uniformly.
+     *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p keys are not one per row, the rows are not as wide as the
@@ -670,37 +670,40 @@ struct vram_apple_indexes {
      *    it.
      *  - @c cancelled_k The index keeps it, as @ref status says.
      */
-    expected<insert_result_t> insert(std::span<key_t const> keys, rows_view_t new_rows, executor_t& executor,
-                                     insert_config_t config = {}) noexcept {
+    expected<insert_result_t> insert(std::span<key_t const> keys, rows_view_t new_rows, insert_config_t config,
+                                     executor_t& executor) noexcept {
         if (keys.size() != new_rows.rows) return {{size()}, status_code_t::config_mismatch_k};
         auto [plan, status] = plan_insert(new_rows.rows, executor, config);
         if (failed(status)) return {{size()}, status};
         // A refused task leaves rows short, and `finish` reports the refusal it kept or the
         // shortfall.
-        [[maybe_unused]] status_t const launched = plan.insert(0, keys, new_rows);
+        [[maybe_unused]] status_t const launched = plan.insert(0, keys, new_rows, {});
         return plan.finish();
     }
 
     /**
-     *  Inserts one row under @p key into whichever shard the rotation names next - the one-row
-     *  sibling of the batched form, priced identically: one launch on one device.
+     *  @brief Inserts @p new_row under @p key into whichever shard the rotation names next; the
+     *      latency form, priced as the batch form: one launch on one device.
      *
      *  @par Statuses:
-     *  - @c unsupported_layout_k The @p new_vector is not contiguous, or @ref status keeps it.
-     *  - @c config_mismatch_k The row is not as wide as the index, the @p executor drives no
+     *  - @c uninitialized_k The index has no shards.
+     *  - @c config_mismatch_k The @p new_row is not as wide as the index, the @p executor drives no
      *    stream on some shard's device, a shard's build scratch outgrows its device or the shard
      *    refuses to grow, or @ref status keeps it.
-     *  - @c uninitialized_k The index has no shards.
+     *  - @c unsupported_layout_k The @p new_row is not contiguous, or @ref status keeps it.
      *  - @c contended_k The index is sealed, another call holds the @p executor, or a shard has a
      *    batch or load in flight or its claim word closed.
      *  - @c overflow_k A shard's rows pass its ceiling or its ID space.
      *  - @c cancelled_k The index keeps it, as @ref status says.
      */
-    expected<insert_result_t> insert(key_t const& key, vector_view_t new_vector, executor_t& executor,
-                                     insert_config_t config = {}) noexcept {
-        if (!new_vector.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
-        vectors_view_t const row {new_vector.data(), 1u, new_vector.size()};
-        return insert(std::span<key_t const> {&key, 1u}, row, executor, config);
+    expected<insert_result_t> insert(key_t const& key, vector_view_t new_row, insert_config_t config,
+                                     row_executor_t& executor) noexcept {
+        if (shards_.empty()) return {{size()}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{size()}, status_code_t::config_mismatch_k};
+        if (new_row.size() != dimensions()) return {{size()}, status_code_t::config_mismatch_k};
+        if (!new_row.is_contiguous()) return {{size()}, status_code_t::unsupported_layout_k};
+        return insert(std::span<key_t const> {&key, 1u}, vectors_view_t {new_row.data(), 1u, new_row.size()}, config,
+                      executor);
     }
 
 #pragma endregion Insertion
@@ -759,9 +762,11 @@ struct vram_apple_indexes {
          *  - @c unsupported_layout_k The index keeps it, as @ref status says.
          */
         template <typename progress_type_ = dummy_progress_t>
-        status_t run(executor_t& executor, progress_type_&& on_visited = {}) noexcept {
+        status_t run(executor_t& executor, [[maybe_unused]] traversals_t traversals,
+                     progress_type_&& on_visited = {}) noexcept {
             if (!owner_) return status_code_t::uninitialized_k;
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired)) return paired;
+            if (owner_->shards_.empty()) return status_code_t::uninitialized_k;
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return status_code_t::config_mismatch_k;
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return claim_status;
             if (shard_plans_.empty())
@@ -782,7 +787,7 @@ struct vram_apple_indexes {
          *  - @c cancelled_k, @c unsupported_k, @c unsupported_layout_k or @c overflow_k A pass
          *    found the index keeping it, as @ref status says.
          */
-        expected<refine_report_t> finish(executor_t& executor) noexcept {
+        expected<refine_report_t> finish(executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept {
             if (!owner_) return {{}, status_code_t::uninitialized_k};
             stop_(shard_plans_);
             return close_(executor);
@@ -847,8 +852,8 @@ struct vram_apple_indexes {
         /** Drives what a stopped round leaves to its closing check, reopens the claim words, and
          *  reports. */
         expected<refine_report_t> close_(executor_t& executor) noexcept {
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired))
-                return {{}, paired};
+            if (owner_->shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
             auto const [healed, healed_status] = heal_(shard_plans_);
@@ -976,10 +981,12 @@ struct vram_apple_indexes {
          *  - @c overflow_k The appended rows pass a shard's ceiling or key column.
          */
         template <typename progress_type_ = dummy_progress_t>
-        status_t run(executor_t& executor, progress_type_&& on_visited = {}) noexcept {
+        status_t run(executor_t& executor, [[maybe_unused]] traversals_t traversals,
+                     progress_type_&& on_visited = {}) noexcept {
             vram_apple_indexes* const target = rounds_.owner_;
             if (!target) return status_code_t::uninitialized_k;
-            if (status_t const paired = fanout_t::pairs_with(target->shards_, executor); failed(paired)) return paired;
+            if (target->shards_.empty()) return status_code_t::uninitialized_k;
+            if (!fanout_t::pairs_with(target->shards_, executor)) return status_code_t::config_mismatch_k;
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return claim_status;
             for (; moved_sources_ != incoming_(); ++moved_sources_) {
@@ -1001,7 +1008,7 @@ struct vram_apple_indexes {
          *  @par Statuses:
          *  - Those of @c refine_plan_t::finish.
          */
-        expected<reshard_report_t> finish(executor_t& executor) noexcept {
+        expected<reshard_report_t> finish(executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept {
             reshard_report_t result;
             result.source_shards = source_shards_;
             result.moved_entries = moved_entries_;
@@ -1090,8 +1097,8 @@ struct vram_apple_indexes {
 
         /** Closes the rounds, then reopens every index the plan closed. */
         expected<refine_report_t> close_(executor_t& executor) noexcept {
-            if (status_t const paired = fanout_t::pairs_with(rounds_.owner_->shards_, executor); failed(paired))
-                return {{}, paired};
+            if (rounds_.owner_->shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(rounds_.owner_->shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
             auto const [healed, healed_status] = splitting_() ? rounds_.heal_(shard_splits_)
@@ -1146,19 +1153,20 @@ struct vram_apple_indexes {
      *      runs on, then opens the shards' passes.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or was never reserved, or @ref status keeps
-     *    it.
+     *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, or
      *    @ref status keeps it.
+     *  - @c unsupported_k A nonzero @c memory_limit: a round's columns sit whole in unified memory.
      *  - @c contended_k A call, batch, load or save in flight, or another plan holding the index.
-     *  - @c cancelled_k, @c unsupported_k, @c unsupported_layout_k or @c overflow_k The index
-     *    keeps it, as @ref status says.
+     *  - @c cancelled_k, @c unsupported_layout_k or @c overflow_k The index keeps it, as
+     *    @ref status says.
      */
     expected<refine_plan_t> plan_refine(refine_config_t config, executor_t& executor) noexcept {
         std::size_t const shards = shards_.size();
         if (!shards) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+        if (config.memory_limit) return {{}, status_code_t::unsupported_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
         if (status_t const closed = close_gated_(); failed(closed)) return {{}, closed};
         refine_plan_t plan {shards_.allocator()};
         plan.owner_ = this;
@@ -1188,8 +1196,7 @@ struct vram_apple_indexes {
      *      barrier, still runs its closing health check, and reports @c cancelled_k.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or was never reserved, or @ref status keeps
-     *    it.
+     *  - @c uninitialized_k The index has no shards, or @ref status keeps it.
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, or
      *    @ref status keeps it.
      *  - @c contended_k A call, batch, load or save in flight, another plan holding the index, or
@@ -1202,8 +1209,8 @@ struct vram_apple_indexes {
                                      progress_type_&& on_visited = {}) noexcept {
         auto [plan, status] = plan_refine(config, executor);
         if (failed(status)) return {{}, status};
-        status_t const ran = plan.run(executor, on_visited);
-        auto const [result, finish_status] = plan.finish(executor);
+        status_t const ran = plan.run(executor, {}, on_visited);
+        auto const [result, finish_status] = plan.finish(executor, {});
         return {result, failed(finish_status) ? finish_status : ran};
     }
 
@@ -1220,12 +1227,12 @@ struct vram_apple_indexes {
      *    the read twice.
      *  - @c cancelled_k or @c unsupported_layout_k The index keeps it, as @ref status says.
      */
-    expected<reachability_t> health(executor_t& executor) noexcept {
+    expected<reachability_t> health(executor_t& executor) const noexcept {
         return bracketed_([&]() noexcept -> expected<reachability_t> {
             std::size_t const shards = shards_.size();
             if (!shards) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             if (status_t const kept = status(); failed(kept)) return {{}, kept};
-            if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
 
@@ -1252,44 +1259,44 @@ struct vram_apple_indexes {
      *      distance - the end-to-end multi-shard lookup.
      *
      *  Takes the executor rather than one context: a context is pinned to the device its stream was
-     *  opened on, so no single one can walk every shard.
+     *  opened on, so no single one can walk every shard. The batched search over one row, so every
+     *  shard walks at once and the rankings merge as they finish. A failing shard keeps whatever
+     *  the others already merged, so the reported count and the ranking always agree.
      *
-     *  @param[in] query_vector The query, in the shards' stored scalar type.
-     *  @param[in,out] keys Keys of the merged ranking; its length is the capacity. Resolved through
-     *      the shards' key columns, so colliding ID spaces still merge into one ranking.
-     *  @param[in,out] distances Distances of the same ranking, parallel to @p keys.
+     *  @param[in] query The query, in the shards' stored scalar type.
+     *  @param[out] keys Keys of the merged ranking; the shorter of it and @p distances is the
+     *      capacity. Resolved through the shards' key columns, so colliding ID spaces still merge
+     *      into one ranking.
+     *  @param[out] distances Distances of the same ranking, parallel to @p keys.
      *  @param[in] config The per-shard search configuration, applied uniformly.
      *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *
-     *  The batched search over one row, so every shard walks at once and the rankings merge as they
-     *  finish. A failing shard keeps whatever the others already merged, so the reported count and
-     *  the ranking always agree.
-     *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or was never reserved, or the @p executor has
-     *    no streams.
-     *  - @c unsupported_layout_k The @p query_vector is not contiguous.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, or the
      *    query is not as wide as the index.
+     *  - @c unsupported_layout_k The @p query is not contiguous.
+     *  - @c unsupported_k A scan is asked.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked.
      */
-    expected<search_result_t> search(vector_view_t query_vector, std::span<key_t> keys, std::span<distance_t> distances,
-                                     search_config_t config, executor_t& executor) noexcept {
+    expected<search_result_t> search(vector_view_t query, std::span<key_t> keys, std::span<distance_t> distances,
+                                     search_config_t config, row_executor_t& executor) noexcept {
         return bracketed_([&]() noexcept -> expected<search_result_t> {
             if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
-            if (!query_vector.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+            if (query.size() != dimensions()) return {{}, status_code_t::config_mismatch_k};
+            if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+            if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
             std::size_t const width = min_of(keys.size(), distances.size());
-            if (!width) return {{}, fanout_t::pairs_with(shards_, executor)};
+            if (!width) return {{}, status_code_t::success_k};
             config.expansion_factor = static_cast<typename index_t::candidates_count_t>(
                 shards_[0].index->non_zero_expansion_factor(config));
-            config.count = static_cast<typename index_t::candidates_count_t>(width);
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
             std::size_t count = 0;
-            auto [found, search_status] = search_window_(
-                fanout, vectors_view_t {query_vector.data(), 1u, query_vector.size()}, config,
+            auto [found, search_status] = fanout.search_shards(
+                vectors_view_t {query.data(), 1u, query.size()}, config,
                 nk::matrix_span<key_t> {keys.data(), 1u, width},
                 nk::matrix_span<distance_t> {distances.data(), 1u, width}, std::span<std::size_t> {&count, 1u});
             found.count = count;
@@ -1308,102 +1315,145 @@ struct vram_apple_indexes {
      *  @param[in] queries The batch, one query per row, in any scalar NumKong casts.
      *  @param[out] matches Merged rankings, one query per row, as many matches as its width: the
      *      keys, their distances in any score type, and per-query merged hit counts.
-     *  @param[in] config The per-shard search configuration, applied uniformly; the width of
-     *      @p matches sets its @c count.
+     *  @param[in] config The per-shard search configuration, applied uniformly.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
+     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
+     *  @param[in] hints Refused unless empty, until device walks seed from keys.
      *  @return The merged hits summed over queries, and the telemetry summed over shards.
      *
      *  A refused shard stops the fan-out but keeps every shard and window already merged, so the
      *  rankings and the counts always agree.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or was never reserved, or the @p executor has
-     *    no streams.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, @p matches
-     *    holds other than one count per query, or its row counts or widths disagree, or the queries
-     *    are not as wide as the index.
+     *    or the non-empty @p hints hold other than one row per query, the widths of @p matches
+     *    disagree, or the queries are not as wide as the index.
      *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows sit closer
      *    than one packed row apart.
+     *  - @c unsupported_k A scan is asked, or @p hints are not empty.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped the
      *    read twice.
-     *  - @c unsupported_k A scan is asked.
      */
     template <typename score_type_>
     expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
-                                     search_config_t config, executor_t& executor) noexcept {
+                                     search_config_t config, executor_t& executor,
+                                     [[maybe_unused]] traversals_t traversals,
+                                     ranked_hints_view<key_t> hints = {}) noexcept {
         return bracketed_([&]() noexcept -> expected<search_result_t> {
-            if (status_t const refusal = fanout_t::refusal(shards_, executor, queries.rows, matches.keys,
-                                                           matches.scores, matches.counts);
-                failed(refusal) || !queries.rows)
-                return {{}, refusal};
-            config.count = static_cast<typename index_t::candidates_count_t>(matches.keys.extent(1));
+            std::size_t const queries_count = queries.rows;
+            if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+            if (matches.counts.size() != queries_count || matches.keys.extent(0) != queries_count ||
+                matches.scores.extent(0) != queries_count || matches.scores.extent(1) != matches.keys.extent(1) ||
+                (!hints.counts.empty() &&
+                 (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count)) ||
+                queries.columns != dimensions())
+                return {{}, status_code_t::config_mismatch_k};
+            if (matches.keys.stride_bytes(1) != sizeof(key_t) ||
+                matches.scores.stride_bytes(1) != sizeof(score_type_) ||
+                (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+                return {{}, status_code_t::unsupported_layout_k};
+            if (config.traversal != traversal_t::walk_k || !hints.counts.empty())
+                return {{}, status_code_t::unsupported_k};
+            if (!queries_count) return {{}, status_code_t::success_k};
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
             auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
-                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking));
+                return fanout.search_shards(queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                            matches.scores[rows, nk::slice], matches.counts.subspan(first, taking));
             };
-            return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);
+            return for_each_window<search_result_t>(queries_count, window_rows_k, search_window);
         });
     }
 
     /**
      *  @brief The batched @c search ranked by a lightning indexer: every shard walks the queries
-     *      under the same @p heads, passed to it as is, so whichever shard scored them, the
+     *      under the same @p indexer, passed to it as is, so whichever shard scored them, the
      *      merged distances are: <tt>1 − Σₕ wₕ · ReLU(qₕ · k)</tt>.
      *
-     *  A dot verb: any other metric refuses with @c config_mismatch_k.
-     *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index scores by another metric than dot, the @p executor drives
-     *    no stream on some shard's device, or the queries are not as wide as the index.
-     *  - @c config_mismatch_k The @p matches hold other than one count per query, their row counts
-     *    or widths disagree, or the heads or weights disagree with the queries.
-     *  - @c uninitialized_k The index has no shards or was never reserved, or the @p executor has
-     *    no streams.
-     *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows
-     *    sit closer than one packed row apart.
+     *  - @c uninitialized_k The index has no shards.
+     *  - @c config_mismatch_k As the batch @c search refuses, or the index scores by another metric
+     *    than dot, or the heads or weights disagree with the queries.
+     *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows sit closer
+     *    than one packed row apart.
+     *  - @c unsupported_k A scan is asked.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked.
      */
-    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,
-                                     executor_t& executor) noexcept
+                                     executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept
         requires a_floating_scalar<scalar_t>
     {
         return bracketed_([&]() noexcept -> expected<search_result_t> {
-            if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-            if (status_t const refusal = fanout_t::refusal(shards_, executor, queries.rows, matches.keys,
-                                                           matches.scores, matches.counts);
-                failed(refusal) || !queries.rows)
-                return {{}, refusal};
-            std::size_t const heads_count = heads.weights.extent(1);
-            if (heads.weights.extent(0) != queries.rows || heads.heads.extent(0) != queries.rows * heads_count)
+            std::size_t const queries_count = queries.rows, heads_count = indexer.weights.extent(1);
+            if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+            if (kernel() != nk_kernel_dot_k || matches.counts.size() != queries_count ||
+                matches.keys.extent(0) != queries_count || matches.scores.extent(0) != queries_count ||
+                matches.scores.extent(1) != matches.keys.extent(1) || indexer.weights.extent(0) != queries_count ||
+                indexer.heads.extent(0) != queries_count * heads_count || indexer.heads.extent(1) != dimensions() ||
+                queries.columns != dimensions())
                 return {{}, status_code_t::config_mismatch_k};
-            config.count = static_cast<typename index_t::candidates_count_t>(matches.keys.extent(1));
+            if (matches.keys.stride_bytes(1) != sizeof(key_t) || matches.scores.stride_bytes(1) != sizeof(distance_t) ||
+                (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+                return {{}, status_code_t::unsupported_layout_k};
+            if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+            if (!queries_count) return {{}, status_code_t::success_k};
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
-            auto search_window = [&, &indexer = heads](std::size_t first, std::size_t taking) noexcept {
+            auto search_window = [&](std::size_t first, std::size_t taking) noexcept {
                 nk::range_t const rows = nk::range(first, first + taking);
                 indexer_heads<scalar_t> const window_heads {
                     indexer.heads[nk::range(first * heads_count, (first + taking) * heads_count), nk::slice],
                     indexer.weights[rows, nk::slice]};
-                return search_window_(fanout, queries.slice(first, taking), config, matches.keys[rows, nk::slice],
-                                      matches.scores[rows, nk::slice], matches.counts.subspan(first, taking),
-                                      window_heads);
+                return fanout.search_shards(queries.slice(first, taking), config, matches.keys[rows, nk::slice],
+                                            matches.scores[rows, nk::slice], matches.counts.subspan(first, taking),
+                                            window_heads);
             };
-            return for_each_window<search_result_t>(queries.rows, window_rows_k, search_window);
+            return for_each_window<search_result_t>(queries_count, window_rows_k, search_window);
         });
+    }
+
+    /**
+     *  @brief Refuses a filtered search of every query row once its arguments pass, since a host
+     *      predicate cannot run inside a device walk; the batch form.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k As the batch @c search refuses.
+     *  - @c config_mismatch_k As the batch @c search refuses.
+     *  - @c unsupported_layout_k As the batch @c search refuses.
+     *  - @c unsupported_k Every call the checks above pass.
+     */
+    template <typename score_type_, typename predicate_type_>
+    expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
+                                        [[maybe_unused]] search_config_t config,
+                                        [[maybe_unused]] predicate_type_&& predicate, executor_t& executor,
+                                        [[maybe_unused]] traversals_t traversals,
+                                        ranked_hints_view<key_t> hints = {}) noexcept {
+        std::size_t const queries_count = queries.rows;
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+        if (matches.counts.size() != queries_count || matches.keys.extent(0) != queries_count ||
+            matches.scores.extent(0) != queries_count || matches.scores.extent(1) != matches.keys.extent(1) ||
+            (!hints.counts.empty() &&
+             (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count)) ||
+            queries.columns != dimensions())
+            return {{}, status_code_t::config_mismatch_k};
+        if (matches.keys.stride_bytes(1) != sizeof(key_t) || matches.scores.stride_bytes(1) != sizeof(score_type_) ||
+            (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
+            return {{}, status_code_t::unsupported_layout_k};
+        return {{}, status_code_t::unsupported_k};
     }
 
     /**
      *  @brief Graph products of a whole matrix of left-hand rows against every shard: each row
      *      keeps the pairs its walks scored, keys resolved and dots at their native width.
      *
-     *  @param[in] left The left-hand rows, one walk per row, in the shards' stored scalar type, as
-     *      in @c search.
+     *  @param[in] left The left-hand rows, one walk per row, in any scalar NumKong casts.
      *  @param[out] products The tape the kept pairs land on, one run per left-hand row from its
      *      offset, each up to the tape's stride of pairs: each pair's key and its dot in any
      *      product type; unified memory, which the host writes.
@@ -1411,41 +1461,42 @@ struct vram_apple_indexes {
      *      truncated.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
+     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
      *
      *  Each window's rows stage their runs at their strides, and the offsets publish once every
-     *  window is merged.
-     *
-     *  A full row keeps whichever pairs came first. The rows cross @c window_rows_k at a time, and
-     *  a refused shard stops the fan-out and leaves the tape unpublished; the first refusal is
-     *  what the merged result reports. A metric other than dot refuses with @c config_mismatch_k.
+     *  window is merged. A full row keeps whichever pairs came first. The rows cross
+     *  @c window_rows_k at a time, and a refused shard stops the fan-out and leaves the tape
+     *  unpublished; the first refusal is what the merged result reports.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index scores by another metric than dot, the @p executor drives
      *    no stream on some shard's device, @p scored or the tape disagree with the rows, or the
      *    rows are not as wide as the index.
-     *  - @c uninitialized_k The index has no shards or was never reserved, or the @p executor has
-     *    no streams.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
+     *  - @c unsupported_k A scan is asked.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
      */
     template <typename product_type_>
     expected<search_result_t> multiply(rows_view_t left, products_tape<key_t, product_type_> products,
-                                       std::span<std::size_t> scored, search_config_t config,
-                                       executor_t& executor) noexcept {
+                                       std::span<std::size_t> scored, search_config_t config, executor_t& executor,
+                                       [[maybe_unused]] traversals_t traversals) noexcept {
         return bracketed_([&]() noexcept -> expected<search_result_t> {
             std::size_t const rows_count = left.rows, wanted = products.stride;
             std::size_t const shards = shards_.size();
-            if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-            if (status_t const paired = fanout_t::pairs_with(shards_, executor); paired != status_code_t::success_k)
-                return {{}, paired};
-            if (status_t const refusal = products.refusal(rows_count, scored); failed(refusal)) return {{}, refusal};
+            if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+            if (kernel() != nk_kernel_dot_k || failed(products.refusal(rows_count, scored)) ||
+                left.columns != dimensions())
+                return {{}, status_code_t::config_mismatch_k};
+            if (left.stride && left.stride < packed_bytes(left.dtype, left.columns))
+                return {{}, status_code_t::unsupported_layout_k};
+            if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
             if (!rows_count) return {{}, status_code_t::success_k};
-            if (left.columns != dimensions()) return {{}, status_code_t::config_mismatch_k};
 
             // Every shard copies into its own columns of one host staging, as tall as a window and
             // reused by every one.
-            config.count = static_cast<typename index_t::candidates_count_t>(wanted);
             std::size_t const staged_rows = min_of(rows_count, window_rows_k);
             std::size_t const staged_entries = staged_rows * shards * wanted;
             growing_buffer<node_id_t, forkunion_allocator_t> ids_staging {shards_.allocator()};
@@ -1467,32 +1518,37 @@ struct vram_apple_indexes {
                 rows_view_t const window_left = left.slice(first, taking);
                 nk::matrix_span<node_id_t> const ids_wide {ids_staging.data(), taking, shards * wanted};
                 nk::matrix_span<dot_result_t> const products_wide {products_outputs.data(), taking, shards * wanted};
+                auto shard_ids = [&](std::size_t shard) noexcept {
+                    return ids_wide[nk::all, shard_columns(shard), nk::slice];
+                };
+                auto shard_products = [&](std::size_t shard) noexcept {
+                    return products_wide[nk::all, shard_columns(shard), nk::slice];
+                };
                 auto shard_counts = [&](std::size_t shard) noexcept {
                     return to_writable_span(counts_staging).subspan(shard * taking, taking);
                 };
                 auto multiply_shard = [&](std::size_t shard, traversal_context_t& traversal,
                                           std::size_t visible) noexcept {
                     return shards_[shard]
-                        .index->submit_multiply_(window_left, wanted, traversal, config, visible)
+                        .index
+                        ->submit_multiply_(window_left, shard_ids(shard), shard_products(shard), shard_counts(shard),
+                                           config, traversal, visible)
                         .status;
                 };
                 // Shards append as they finish until a row's stride fills, so a full row keeps
                 // whichever pairs came first.
-                auto merge_shard = [&](std::size_t shard, traversal_context_t const& traversal) noexcept {
-                    nk::matrix_span<node_id_t> const shard_ids = ids_wide[nk::all, shard_columns(shard), nk::slice];
-                    nk::matrix_span<dot_result_t> const shard_products =
-                        products_wide[nk::all, shard_columns(shard), nk::slice];
+                auto merge_shard = [&](std::size_t shard, traversal_context_t const&) noexcept {
+                    nk::matrix_span<node_id_t> const ids = shard_ids(shard);
+                    nk::matrix_span<dot_result_t> const dots = shard_products(shard);
                     std::span<u32_t> const scored_counts = shard_counts(shard);
                     typename index_t::keyed_t const& shard_keys = shards_[shard].index->keys();
-                    [[maybe_unused]] std::size_t const read_pairs = shards_[shard].index->read_multiply_(
-                        traversal, shard_ids, shard_products, scored_counts);
                     for (std::size_t row = 0; row != taking; ++row) {
                         std::size_t const kept = min_of(scored[first + row], wanted);
                         std::size_t const staged = products.staging_of(first + row);
                         std::size_t const shard_scored = scored_counts[row];
                         for (std::size_t pair = 0; pair != min_of(shard_scored, wanted - kept); ++pair) {
-                            products.keys[staged + kept + pair] = shard_keys[shard_ids[row, pair]];
-                            products.scores[staged + kept + pair] = shard_products[row, pair];
+                            products.keys[staged + kept + pair] = shard_keys[ids[row, pair]];
+                            products.scores[staged + kept + pair] = dots[row, pair];
                         }
                         scored[first + row] += shard_scored;
                     }
@@ -1507,6 +1563,30 @@ struct vram_apple_indexes {
     }
 
     /**
+     *  @brief Refuses filtered graph products of every left-hand row once their arguments pass,
+     *      since a host predicate cannot run inside a device walk; the batch form.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k As @c multiply refuses.
+     *  - @c config_mismatch_k As @c multiply refuses.
+     *  - @c unsupported_layout_k As @c multiply refuses.
+     *  - @c unsupported_k Every call the checks above pass.
+     */
+    template <typename product_type_, typename predicate_type_>
+    expected<search_result_t> multiply_if(rows_view_t left, products_tape<key_t, product_type_> products,
+                                          std::span<std::size_t> scored, [[maybe_unused]] search_config_t config,
+                                          [[maybe_unused]] predicate_type_&& predicate, executor_t& executor,
+                                          [[maybe_unused]] traversals_t traversals) noexcept {
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+        if (kernel() != nk_kernel_dot_k || failed(products.refusal(left.rows, scored)) || left.columns != dimensions())
+            return {{}, status_code_t::config_mismatch_k};
+        if (left.stride && left.stride < packed_bytes(left.dtype, left.columns))
+            return {{}, status_code_t::unsupported_layout_k};
+        return {{}, status_code_t::unsupported_k};
+    }
+
+    /**
      *  @brief Late-interaction scores of query groups against every shard: each query row takes its
      *      best dot within a key among the tokens it ranked, and those maxima sum to that key's
      *      score.
@@ -1514,60 +1594,68 @@ struct vram_apple_indexes {
      *  @param[in] queries The token rows of every query, back to back.
      *  @param[in] query_offsets Where each query's rows start, one more than the queries, the
      *      first zero and the last the row count; every query holds as many rows as the first.
-     *  @param[out] scored Keys scored per query, before @c config.wanted cut any.
      *  @param[out] matches The tape each query's kept keys land on in rank order, their summed
      *      maxima largest first, from its offset, up to @c config.wanted of them and every scored
      *      one for zero, at most the tape's stride; unified memory, which the host writes.
-     *  @param[in] maxsim_config The per-shard walk configuration, applied uniformly, each row
-     *      ranking as many tokens as its expansion factor; and the keys kept per query.
+     *  @param[out] scored Keys scored per query, before @c config.wanted cut any.
+     *  @param[in] config The per-shard walk configuration, applied uniformly, each row ranking as
+     *      many tokens as its expansion factor; and the keys kept per query.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
+     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
+     *  @param[in] hints Refused unless empty, until device walks seed from keys.
      *
      *  Each window's queries stage their runs at their strides, and the offsets publish once every
-     *  window is reduced.
-     *
-     *  A key some row never ranked misses that row's maximum, so with non-negative per-row maxima a
-     *  score comes out below its exact value, never above. Whole queries cross @c window_rows_k
-     *  rows at a time, or one query when it outgrows that, and a refused window leaves the tape
-     *  unpublished. A metric other than dot refuses with @c config_mismatch_k.
+     *  window is reduced. A key some row never ranked misses that row's maximum, so with
+     *  non-negative per-row maxima a score comes out below its exact value, never above. Whole
+     *  queries cross @c window_rows_k rows at a time, or one query when it outgrows that, and a
+     *  refused window leaves the tape unpublished.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index scores by another metric than dot, the @p executor drives
      *    no stream on some shard's device, the offsets disagree with the queries or the rows,
-     *    @p scored or the tape disagree with the queries, or the rows are not as wide as the index.
-     *  - @c uninitialized_k The index has no shards or was never reserved, or the @p executor has
-     *    no streams.
-     *  - @c shape_mismatch_k A query holds no rows.
+     *    @p scored, the tape or the non-empty @p hints disagree with the queries, or the rows are
+     *    not as wide as the index.
      *  - @c unsupported_layout_k Rows sit closer than one packed row apart.
+     *  - @c unsupported_k A scan is asked, @p hints are not empty, or the queries hold unequal
+     *    rows.
+     *  - @c shape_mismatch_k A query holds no rows.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, or the queries hold unequal rows.
      */
     template <typename score_type_>
     expected<search_result_t> maxsim(rows_view_t queries, std::span<std::size_t const> query_offsets,
-                                     std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                     maxsim_config_t maxsim_config, executor_t& executor) noexcept {
+                                     products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                     maxsim_config_t config, executor_t& executor,
+                                     [[maybe_unused]] traversals_t traversals,
+                                     ranked_hints_view<key_t> hints = {}) noexcept {
         return bracketed_([&]() noexcept -> expected<search_result_t> {
             std::size_t const rows_count = queries.rows, groups_count = scored.size();
-            search_config_t config = maxsim_config.search;
-            if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-            if (status_t const paired = fanout_t::pairs_with(shards_, executor); paired != status_code_t::success_k)
-                return {{}, paired};
-            if (query_offsets.size() != groups_count + 1 || query_offsets.front() != 0 ||
-                query_offsets.back() != rows_count)
+            if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+            if (kernel() != nk_kernel_dot_k || query_offsets.size() != groups_count + 1 || query_offsets.front() != 0 ||
+                query_offsets.back() != rows_count || failed(matches.refusal(groups_count, scored)) ||
+                (!hints.counts.empty() &&
+                 (hints.counts.size() != groups_count || hints.keys.extent(0) != groups_count)) ||
+                queries.columns != dimensions())
                 return {{}, status_code_t::config_mismatch_k};
-            if (status_t const refusal = matches.refusal(groups_count, scored); failed(refusal)) return {{}, refusal};
-            if (!groups_count) return {{}, status_code_t::success_k};
-            std::size_t const rows_per_query = query_offsets[1];
-            if (!rows_per_query) return {{}, status_code_t::shape_mismatch_k};
+            if (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns))
+                return {{}, status_code_t::unsupported_layout_k};
+            if (config.search.traversal != traversal_t::walk_k || !hints.counts.empty())
+                return {{}, status_code_t::unsupported_k};
+            std::size_t const rows_per_query = groups_count ? query_offsets[1] : 0;
             for (std::size_t group = 0; group != groups_count; ++group)
                 if (query_offsets[group + 1] - query_offsets[group] != rows_per_query)
                     return {{}, status_code_t::unsupported_k};
+            if (groups_count && !rows_per_query) return {{}, status_code_t::shape_mismatch_k};
+            if (!groups_count) return {{}, status_code_t::success_k};
             std::size_t const stride = matches.stride;
-            std::size_t const kept = maxsim_config.wanted ? min_of(maxsim_config.wanted, stride) : stride;
+            std::size_t const kept = config.wanted ? min_of(config.wanted, stride) : stride;
 
             // Every token row keeps all of its ranked candidates, its keys resolved and merged
             // across the shards; a window holds whole queries, so none splits across two.
-            std::size_t const width = shards_[0].index->non_zero_expansion_factor(config);
+            search_config_t const rows_config = config.search;
+            std::size_t const width = shards_[0].index->non_zero_expansion_factor(rows_config);
             std::size_t const window_rows = max_of<std::size_t>(window_rows_k / rows_per_query, 1) * rows_per_query;
             std::size_t const staged_rows = min_of(rows_count, window_rows);
             growing_buffer<key_t, forkunion_allocator_t> row_keys {shards_.allocator()};
@@ -1581,7 +1669,6 @@ struct vram_apple_indexes {
                 failed(group_counts.resize_uninitialized(staged_rows / rows_per_query)) ||
                 failed(reduce.reserve(rows_per_query, width)))
                 return {{}, status_code_t::out_of_memory_k};
-            config.count = static_cast<typename index_t::candidates_count_t>(width);
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
             // The reducer writes a rectangle, which the queries' stagings on the tape are.
@@ -1595,8 +1682,8 @@ struct vram_apple_indexes {
                 nk::matrix_span<key_t> const ranked_keys {row_keys.data(), taking, width};
                 nk::matrix_span<distance_t> const ranked_distances {row_distances.data(), taking, width};
                 std::span<std::size_t> const ranked_counts = to_writable_span(row_counts).first(taking);
-                auto [ranked, search_status] = search_window_(fanout, queries.slice(first, taking), config, ranked_keys,
-                                                              ranked_distances, ranked_counts);
+                auto [ranked, search_status] = fanout.search_shards(queries.slice(first, taking), rows_config,
+                                                                    ranked_keys, ranked_distances, ranked_counts);
                 if (failed(search_status)) return {ranked, search_status};
                 std::size_t const first_group = first / rows_per_query, groups = taking / rows_per_query;
                 nk::range_t const window_groups = nk::range(first_group, first_group + groups);
@@ -1608,42 +1695,39 @@ struct vram_apple_indexes {
             };
             auto const [reduced, reduced_status] = for_each_window<search_result_t>(rows_count, window_rows,
                                                                                     maxsim_window);
-            if (succeeded(reduced_status)) matches.publish_runs(scored, maxsim_config.wanted);
+            if (succeeded(reduced_status)) matches.publish_runs(scored, config.wanted);
             return {reduced, reduced_status};
         });
     }
 
     /**
-     *  @brief Grouped-query attention of every token over every shard, vetted as on NVIDIA and AMD,
-     *      then answered by the first shard's face on its own stream; @c config_mismatch_k unless
-     *      the shards score by dot.
+     *  @brief Refuses filtered late-interaction scores of every query once their arguments pass,
+     *      since a host predicate cannot run inside a device walk; the batch form.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The shards score by another metric than dot, the @p executor drives
-     *    no stream on some shard's device, @p outputs or @p carry disagree with the rows, or the
-     *    queries are not as wide as the index.
-     *  - @c uninitialized_k The index has no shards.
-     *  - @c shape_mismatch_k The @p head_count is zero or does not divide the rows.
-     *  - @c unsupported_k Any rows at all.
+     *  - @c uninitialized_k As @c maxsim refuses.
+     *  - @c config_mismatch_k As @c maxsim refuses.
+     *  - @c unsupported_layout_k As @c maxsim refuses.
+     *  - @c unsupported_k Every call the checks above pass.
      */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
-                                     search_config_t config, executor_t& executor) noexcept {
-        std::size_t const rows_count = queries.rows;
-        if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); paired != status_code_t::success_k)
-            return {{}, paired};
-        if (!head_count || rows_count % head_count) return {{}, status_code_t::shape_mismatch_k};
-        if (outputs.rows != rows_count || outputs.columns != dimensions() ||
-            (!carry.empty() && carry.size() != rows_count))
+    template <typename score_type_, typename predicate_type_>
+    expected<search_result_t> maxsim_if(rows_view_t queries, std::span<std::size_t const> query_offsets,
+                                        products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                        [[maybe_unused]] maxsim_config_t config,
+                                        [[maybe_unused]] predicate_type_&& predicate, executor_t& executor,
+                                        [[maybe_unused]] traversals_t traversals,
+                                        ranked_hints_view<key_t> hints = {}) noexcept {
+        std::size_t const rows_count = queries.rows, groups_count = scored.size();
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
+        if (kernel() != nk_kernel_dot_k || query_offsets.size() != groups_count + 1 || query_offsets.front() != 0 ||
+            query_offsets.back() != rows_count || failed(matches.refusal(groups_count, scored)) ||
+            (!hints.counts.empty() && (hints.counts.size() != groups_count || hints.keys.extent(0) != groups_count)) ||
+            queries.columns != dimensions())
             return {{}, status_code_t::config_mismatch_k};
-        if (!rows_count) return {{}, status_code_t::success_k};
-        if (queries.columns != dimensions()) return {{}, status_code_t::config_mismatch_k};
-        traversal_context_t traversal {
-            metal_shared_allocator_t {executor.stream(util::stream_of(shards_, executor, 0))}};
-        return shards_[0].index->attend(queries, head_count, std::forward<value_lookup_type_>(value_lookup),
-                                        score_scale, outputs, carry, config, traversal);
+        if (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns))
+            return {{}, status_code_t::unsupported_layout_k};
+        return {{}, status_code_t::unsupported_k};
     }
 
 #pragma endregion Search
@@ -1695,7 +1779,6 @@ struct vram_apple_indexes {
          *  @par Statuses:
          *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
          *    short for the shard's rows.
-         *  - @c uninitialized_k The shard was never reserved.
          */
         static expected<typename index_t::save_plan_t> open_shard_save(shards_t& shards, std::size_t shard,
                                                                        typename index_t::columns_t const& columns,
@@ -1742,7 +1825,7 @@ struct vram_apple_indexes {
      *  - @c config_mismatch_k The @p config asks for @c concurrent_k or does not validate, the
      *    @p executor drives no stream on some shard's device, a shard's columns cannot hold its
      *    rows, or @ref status keeps it.
-     *  - @c uninitialized_k The index has no shards or was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
@@ -1757,15 +1840,15 @@ struct vram_apple_indexes {
     }
 
     /**
-     *  Opens a save into @p buffer - the in-memory sibling of the path form: a lone live shard's
-     *  monolith, or the manifest leading the buffer and the parts it lists. Size the bytes by
-     *  @ref storage_requirements; fewer answer @c overflow_k.
+     *  @brief Opens a save into @p buffer - the in-memory sibling of the path form: a lone live
+     *      shard's monolith, or the manifest leading the buffer and the parts it lists. Size the
+     *      bytes by @ref storage_requirements; fewer answer @c overflow_k.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p config asks for @c concurrent_k or does not validate, the
      *    @p executor drives no stream on some shard's device, a shard's columns cannot hold its
      *    rows, or @ref status keeps it.
-     *  - @c uninitialized_k The index has no shards or was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
@@ -1791,7 +1874,7 @@ struct vram_apple_indexes {
      *  @param[in,out] executor The streams the imports ride, held until the plan dies.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or a shard was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index holds entries, the @p executor drives no stream on some
      *    shard's device, the checkpoint's geometry, dtypes or metric differ from the shards', or
      *    @ref status keeps it.
@@ -1814,11 +1897,11 @@ struct vram_apple_indexes {
     }
 
     /**
-     *  Opens a load of the checkpoint held in @p buffer: a lone monolith, or the manifest leading
-     *  the buffer and the parts it lists.
+     *  @brief Opens a load of the checkpoint held in @p buffer: a lone monolith, or the manifest
+     *      leading the buffer and the parts it lists.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or a shard was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index holds entries, the @p executor drives no stream on some
      *    shard's device, the checkpoint's geometry, dtypes or metric differ from the shards', or
      *    @ref status keeps it.
@@ -1854,7 +1937,7 @@ struct vram_apple_indexes {
      *    @p executor drives no stream on some shard's device, a shard's columns cannot hold its
      *    rows, a shard's tasks never copied all its rows, a header does not fit before its data,
      *    or @ref status keeps it.
-     *  - @c uninitialized_k The index has no shards or was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
@@ -1882,7 +1965,7 @@ struct vram_apple_indexes {
      *    @p executor drives no stream on some shard's device, a shard's columns cannot hold its
      *    rows, a shard's tasks never copied all its rows, a header does not fit before its data,
      *    or @ref status keeps it.
-     *  - @c uninitialized_k The index has no shards or was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c contended_k Another call holds the @p executor, or a call, batch, load or plan holds
      *    the index.
      *  - @c unknown_kind_k The stored scalar has no interchange dtype.
@@ -1908,7 +1991,7 @@ struct vram_apple_indexes {
      *  published and the next load starts clean.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or a shard was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index holds entries, the @p executor drives no stream on some
      *    shard's device, the checkpoint's geometry, dtypes or metric differ from the shards', a
      *    task cannot write its rows, a shard's tasks never copied them, or @ref status keeps it.
@@ -1947,7 +2030,7 @@ struct vram_apple_indexes {
      *  The one-shot over the bytes form of @ref plan_load.
      *
      *  @par Statuses:
-     *  - @c uninitialized_k The index has no shards or a shard was never reserved.
+     *  - @c uninitialized_k The index has no shards.
      *  - @c config_mismatch_k The index holds entries, the @p executor drives no stream on some
      *    shard's device, the checkpoint's geometry, dtypes or metric differ from the shards', a
      *    task cannot write its rows, a shard's tasks never copied them, or @ref status keeps it.
@@ -2010,14 +2093,15 @@ struct vram_apple_indexes {
     bool contains(key_t const& key) const noexcept { return shards_.contains(key); }
 
     /**
-     *  @brief Copies up to @p wanted rows stored under @p key into @p vectors and reports the
-     *      @b true total under that key - a return above @p wanted means the copy truncated, so
-     *      the caller resizes and asks again; zero means absent.
+     *  @brief Copies up to @p wanted rows stored under @p key into @p vectors, in any scalar
+     *      NumKong casts the stored one into, and reports the @b true total under that key.
      *
-     *  Safe against concurrent insertions, which only ever add; each row is read in place from
-     *  unified memory, so the executor rides in the signature unused, as in the batched @ref count.
+     *  A return above @p wanted means the copy truncated, so the caller resizes and asks again;
+     *  zero means absent. Safe against concurrent insertions, which only ever add; each row is
+     *  read in place from unified memory, so the @p executor rides in the signature unused.
      */
-    std::size_t get(key_t const& key, vectors_span_t vectors, std::size_t wanted, executor_t&) const noexcept {
+    std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted,
+                    [[maybe_unused]] executor_t& executor) const noexcept {
         return shards_.read_until_settled([&]() noexcept { return get_(key, vectors, wanted); });
     }
 
@@ -2033,7 +2117,8 @@ struct vram_apple_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p entries are not as many as the @p keys.
      */
-    status_t count(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t&) const noexcept {
+    status_t count(std::span<key_t const> keys, std::span<std::size_t> entries,
+                   [[maybe_unused]] executor_t& executor) const noexcept {
         if (entries.size() != keys.size()) return status_code_t::config_mismatch_k;
         for (std::size_t position = 0; position != keys.size(); ++position) entries[position] = count(keys[position]);
         return status_code_t::success_k;
@@ -2046,7 +2131,8 @@ struct vram_apple_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k The @p entries are not as many as the @p keys.
      */
-    status_t contains(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t&) const noexcept {
+    status_t contains(std::span<key_t const> keys, std::span<std::size_t> entries,
+                      [[maybe_unused]] executor_t& executor) const noexcept {
         if (entries.size() != keys.size()) return status_code_t::config_mismatch_k;
         for (std::size_t position = 0; position != keys.size(); ++position)
             entries[position] = contains(keys[position]) ? 1 : 0;
@@ -2058,7 +2144,7 @@ struct vram_apple_indexes {
      *      true total, read from unified memory and cast into the rows' scalar on the host.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
-     *  @param[out] rows @b [keys·wanted,dimensions] in any scalar NumKong casts the stored one
+     *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts the stored one
      *      into, where row q · @p wanted + i is the i-th row of key q; refused with
      *      @c config_mismatch_k when the rows are another count or narrower than the index.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
@@ -2066,19 +2152,20 @@ struct vram_apple_indexes {
      *  @param[in] wanted Rows kept per key.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The @p entries are not as many as the @p keys, or @p rows hold other
-     *    than @p keys · @p wanted rows or narrower ones.
+     *  - @c config_mismatch_k The @p entries are not as many as the @p keys, or @p vectors hold
+     *    other than @p keys · @p wanted rows or narrower ones.
      *  - @c contended_k A destructive window overlapped the read twice.
      */
-    status_t get(std::span<key_t const> keys, rows_span_t rows, std::span<std::size_t> entries, std::size_t wanted,
-                 executor_t&) const noexcept {
+    status_t get(std::span<key_t const> keys, rows_span_t vectors, std::span<std::size_t> entries, std::size_t wanted,
+                 [[maybe_unused]] executor_t& executor) const noexcept {
         std::size_t const rows_count = keys.size() * wanted;
-        if (entries.size() != keys.size() || rows.rows != rows_count || (rows_count && rows.columns < dimensions()))
+        if (entries.size() != keys.size() || vectors.rows != rows_count ||
+            (rows_count && vectors.columns < dimensions()))
             return status_code_t::config_mismatch_k;
         return bracketed_([&]() noexcept -> status_t {
             for (std::size_t position = 0; position != keys.size(); ++position)
                 entries[position] = shards_.read_committed(
-                    [&]() noexcept { return get_(keys[position], rows.slice(position * wanted, wanted), wanted); });
+                    [&]() noexcept { return get_(keys[position], vectors.slice(position * wanted, wanted), wanted); });
             return status_code_t::success_k;
         });
     }
@@ -2092,11 +2179,11 @@ struct vram_apple_indexes {
      *      its device's stream, and one snapshot of the shards' visible rows, so every window reads
      *      the same rows.
      *
-     *  Each context grows its buffers at its first verb, and each submission writes its own
-     *  results, so nothing is sized ahead and no output is copied back from a device.
+     *  Each context grows its buffers at its first verb, and each shard's outputs land in the
+     *  fan-out's host staging once its context finished, so nothing is sized ahead.
      */
     struct fanout_t {
-        using traversals_t = growing_buffer<traversal_context_t, forkunion_allocator_t>;
+        using contexts_t = growing_buffer<traversal_context_t, forkunion_allocator_t>;
 
         /** A fan-out of @p shards over @p executor, claimed by @c begin. */
         fanout_t(shards_t const& shards, executor_t& executor) noexcept
@@ -2105,17 +2192,15 @@ struct vram_apple_indexes {
 
         /** Whether @p executor drives a stream on every shard's device - shards sharing a device
          *  share its stream, and queue on it in order. */
-        static status_t pairs_with(shards_t const& shards, executor_t const& executor) noexcept {
-            if (shards.empty()) return status_code_t::uninitialized_k;
+        static bool pairs_with(shards_t const& shards, executor_t const& executor) noexcept {
             for (std::size_t shard = 0; shard != shards.size(); ++shard)
-                if (util::stream_of(shards, executor, shard) == executor.size())
-                    return status_code_t::config_mismatch_k;
-            return status_code_t::success_k;
+                if (util::stream_of(shards, executor, shard) == executor.size()) return false;
+            return true;
         }
 
         /** Opens one traversal context per shard over its device's stream, so a fan-out never
          *  shares scratch; each grows its buffers at its first verb. */
-        static status_t reserve_traversals(shards_t const& shards, traversals_t& traversals,
+        static status_t reserve_traversals(shards_t const& shards, contexts_t& traversals,
                                            executor_t& executor) noexcept {
             if (failed(traversals.reserve_exactly(shards.size()))) return status_code_t::out_of_memory_k;
             for (std::size_t shard = 0; shard != shards.size(); ++shard) {
@@ -2125,20 +2210,6 @@ struct vram_apple_indexes {
             }
             return status_code_t::success_k;
         }
-
-        /** Why a batch of @p rows cannot rank into @p keys, @p scores and @p counts on @p executor:
-         *  the checks every window repeats, run once over the whole batch. */
-        template <typename score_type_>
-        static status_t refusal(shards_t const& shards, executor_t const& executor, std::size_t rows,
-                                nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> scores,
-                                std::span<std::size_t const> counts) noexcept {
-            if (status_t const paired = pairs_with(shards, executor); failed(paired)) return paired;
-            if (counts.size() != rows) return status_code_t::config_mismatch_k;
-            return rankings_refusal(rows, keys, scores);
-        }
-
-        /** The executor every window queues on. */
-        executor_t& executor() noexcept { return executor_; }
 
         /** Claims the executor, opens one context per shard, and snapshots the shards' visible
          *  rows. */
@@ -2202,36 +2273,40 @@ struct vram_apple_indexes {
             return {merged, first_refusal};
         }
 
-        /** Ranks one window of @p queries: every shard submits its walks, and each one's matches
-         *  are copied into its own columns of one wide staging and merge query by query through its
-         *  key column as it finishes. Passes any indexer @p heads to every shard as is. */
+        /** Ranks one window of @p queries, as many matches each as @p keys is wide: every shard
+         *  submits its walks, whose matches land in its own columns of one wide staging as it
+         *  finishes and merge query by query through its key column. Passes any lightning
+         *  @p indexer to every shard as is. */
         template <typename score_type_, typename... heads_types_>
         expected<search_result_t> search_shards(rows_view_t queries, search_config_t config,
                                                 nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> distances,
-                                                std::span<std::size_t> counts, heads_types_ const&... heads) noexcept {
-            std::size_t const queries_count = queries.rows, shards = shards_.size();
-            std::size_t const staged_entries = queries_count * shards * config.count;
+                                                std::span<std::size_t> counts,
+                                                heads_types_ const&... indexer) noexcept {
+            std::size_t const queries_count = queries.rows, shards = shards_.size(), width = keys.extent(1);
+            std::size_t const staged_entries = queries_count * shards * width;
             frame_.clear();
             if (failed(shard_ids_.reserve_exactly(staged_entries)) ||
-                failed(shard_distances_.reserve_exactly(staged_entries)) ||
-                failed(frame_.reserve_exactly(config.count)))
+                failed(shard_distances_.reserve_exactly(staged_entries)) || failed(frame_.reserve_exactly(width)))
                 return {{}, status_code_t::out_of_memory_k};
-            frame_.extend_uninitialized(config.count);
-            nk::matrix_span<node_id_t> const ids_wide {shard_ids_.data(), queries_count, shards * config.count};
-            nk::matrix_span<distance_t> const distances_wide {shard_distances_.data(), queries_count,
-                                                              shards * config.count};
+            frame_.extend_uninitialized(width);
+            nk::matrix_span<node_id_t> const ids_wide {shard_ids_.data(), queries_count, shards * width};
+            nk::matrix_span<distance_t> const distances_wide {shard_distances_.data(), queries_count, shards * width};
 
             auto shard_columns = [&](std::size_t shard) noexcept {
-                return nk::range(shard * config.count, (shard + 1) * config.count);
+                return nk::range(shard * width, (shard + 1) * width);
             };
             auto search_shard = [&](std::size_t shard, traversal_context_t& traversal, std::size_t visible) noexcept {
-                return shards_[shard].index->submit_search_(queries, traversal, config, visible, heads...).status;
+                return shards_[shard]
+                    .index
+                    ->submit_search_(queries, ids_wide[nk::all, shard_columns(shard), nk::slice],
+                                     distances_wide[nk::all, shard_columns(shard), nk::slice], {}, config, traversal,
+                                     visible, indexer...)
+                    .status;
             };
-            auto merge_shard = [&](std::size_t shard, traversal_context_t const& traversal) noexcept {
+            auto merge_shard = [&](std::size_t shard, traversal_context_t const&) noexcept {
                 nk::matrix_span<node_id_t> const shard_ids = ids_wide[nk::all, shard_columns(shard), nk::slice];
                 nk::matrix_span<distance_t> const shard_distances =
                     distances_wide[nk::all, shard_columns(shard), nk::slice];
-                shards_[shard].index->read_search_(traversal, shard_ids, shard_distances);
                 for (std::size_t query = 0; query != queries_count; ++query) {
                     std::size_t live = 0;
                     nk::vector_view<node_id_t> const query_ids = shard_ids.row(query).as_vector();
@@ -2260,7 +2335,7 @@ struct vram_apple_indexes {
         typename executor_t::claim_t claim_;
 
         /** One context per shard. */
-        traversals_t traversals_;
+        contexts_t traversals_;
 
         /** Every shard's visible rows in the one snapshot every window reads below. */
         growing_buffer<node_id_t, forkunion_allocator_t> visible_;
@@ -2281,22 +2356,9 @@ struct vram_apple_indexes {
                                             index_t(kernel(), geometry_, allocator, allocator, shards_.allocator()));
     }
 
-    /** Up to @p wanted rows under @p key read in place from unified memory into @p vectors, and
-     *  the true total, under the caller's epoch and commit sequence: the body of both @ref get
-     *  forms. */
-    std::size_t get_(key_t const& key, vectors_span_t vectors, std::size_t wanted) const noexcept {
-        std::size_t total = 0;
-        for (shard_t const& shard : shards_)
-            shard.index->find_each(key, [&](node_id_t node) noexcept {
-                if (total < wanted && total < vectors.extent(0)) [[maybe_unused]]
-                    status_t const copied = shard.index->vector(node, vectors.row(total).as_vector());
-                ++total;
-            });
-        return total;
-    }
-
     /** The rows under @p key across every shard into @p vectors in their scalar, as RAM's twin
-     *  gathers them, and the key's true total. */
+     *  gathers them, and the key's true total, under the caller's epoch and commit sequence: the
+     *  body of both @ref get forms. */
     std::size_t get_(key_t const& key, rows_span_t vectors, std::size_t wanted) const noexcept {
         std::size_t const room = min_of(wanted, vectors.rows);
         std::size_t total = 0;
@@ -2344,18 +2406,22 @@ struct vram_apple_indexes {
     static expected<reshard_plan_t> open_reshard_(std::span<vram_apple_indexes* const> sources,
                                                   std::span<vram_apple_indexes* const> targets, executor_t& executor,
                                                   reshard_config_t const& config) noexcept {
-        for (std::span<vram_apple_indexes* const> const listed : {sources, targets}) {
-            if (listed.empty()) return {{}, status_code_t::invalid_argument_k};
-            if (status_t const refused = listed_refusal(listed); failed(refused)) return {{}, refused};
-        }
+        if (sources.empty() || targets.empty()) return {{}, status_code_t::invalid_argument_k};
+        for (std::span<vram_apple_indexes* const> const listed : {sources, targets})
+            for (std::size_t position = 0; position != listed.size(); ++position) {
+                std::size_t earlier = 0;
+                while (earlier != position && listed[earlier] != listed[position]) ++earlier;
+                if (!listed[position] || earlier != position) return {{}, status_code_t::invalid_argument_k};
+            }
         vram_apple_indexes& lead = *targets[0];
         for (std::span<vram_apple_indexes* const> const listed : {sources, targets})
             for (vram_apple_indexes const* index : listed)
                 if (index->kernel() != lead.kernel() || !(index->geometry() == lead.geometry()))
                     return {{}, status_code_t::config_mismatch_k};
         if (targets.size() > 1 && lists_share(sources, targets)) return {{}, status_code_t::config_mismatch_k};
-        // The moves keep each source shard whole, so no capacity can be honoured.
-        if (config.shard_capacity) return {{}, status_code_t::unsupported_k};
+        // The moves keep each source shard whole, so no capacity can be honoured, and a round's
+        // columns sit whole in unified memory, so no memory limit either.
+        if (config.shard_capacity || config.refine.memory_limit) return {{}, status_code_t::unsupported_k};
         reshard_plan_t plan {lead.shards_.allocator()};
         if (failed(plan.sources_.reserve_exactly(sources.size())) ||
             failed(plan.targets_.reserve_exactly(targets.size())))
@@ -2372,14 +2438,15 @@ struct vram_apple_indexes {
      *  closes it and every other source under its gate and packs their shards. */
     status_t open_gather_(reshard_plan_t& plan, executor_t& executor, reshard_config_t const& config) noexcept {
         if (!shards_.size()) return status_code_t::uninitialized_k;
-        if (status_t const kept = status(); failed(kept)) return kept;
         std::size_t const packed = plan.incoming_();
         for (std::size_t position = 0; position != packed; ++position) {
             vram_apple_indexes const* source = plan.incoming_source_(position);
+            if (source->shards_.empty()) return status_code_t::uninitialized_k;
+            if (!fanout_t::pairs_with(source->shards_, executor)) return status_code_t::config_mismatch_k;
             if (status_t const kept = source->status(); failed(kept)) return kept;
-            if (status_t const paired = fanout_t::pairs_with(source->shards_, executor); failed(paired)) return paired;
         }
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return paired;
+        if (!fanout_t::pairs_with(shards_, executor)) return status_code_t::config_mismatch_k;
+        if (status_t const kept = status(); failed(kept)) return kept;
         if (status_t const closed = close_gated_(); failed(closed)) return closed;
         refine_plan_t& rounds = plan.rounds_;
         rounds.owner_ = this;
@@ -2546,8 +2613,9 @@ struct vram_apple_indexes {
      *  shard's claim word, which the device storage needs, since it cannot be settlement-probed. */
     expected<checkpoint_residency_t> gate_save_(save_config_t const& config, executor_t& executor) noexcept {
         if (config.synchronization == synchronization_t::concurrent_k) return {{}, status_code_t::config_mismatch_k};
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
         auto [claim, claim_status] = executor.claim();
         if (failed(claim_status)) return {{}, claim_status};
         if (status_t const closed = close_gated_(); failed(closed)) return {{}, closed};
@@ -2558,9 +2626,8 @@ struct vram_apple_indexes {
      *  paired - then takes the executor's streams; the load plan closes the claim words. */
     expected<checkpoint_residency_t> gate_load_(executor_t& executor) noexcept {
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (size()) return {{}, status_code_t::config_mismatch_k};
+        if (size() || !fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
         auto [claim, claim_status] = executor.claim();
         if (failed(claim_status)) return {{}, claim_status};
         return {checkpoint_residency_t {this, std::move(claim)}, status_code_t::success_k};
@@ -2588,25 +2655,6 @@ struct vram_apple_indexes {
                 if (failed(stepped)) return stepped;
             }
         return status_code_t::success_k;
-    }
-
-    /** One window of the batched @c search, ranked through the host staging. */
-    template <typename score_type_, typename... heads_types_>
-    expected<search_result_t> search_window_(fanout_t& fanout, rows_view_t queries, search_config_t config,
-                                             nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> distances,
-                                             std::span<std::size_t> counts, heads_types_ const&... heads) noexcept {
-        std::size_t const queries_count = queries.rows;
-        if (status_t const paired = fanout_t::pairs_with(shards_, fanout.executor());
-            paired != status_code_t::success_k)
-            return {{}, paired};
-        if (counts.size() != queries_count) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const refusal = rankings_refusal(queries_count, keys, distances); failed(refusal))
-            return {{}, refusal};
-        if (!queries_count) return {{}, status_code_t::success_k};
-        // Vetted before anything is carved; the shards would refuse only after the staging had
-        // been sized for a doomed call.
-        if (queries.columns != dimensions()) return {{}, status_code_t::config_mismatch_k};
-        return fanout.search_shards(queries, config, keys, distances, counts, heads...);
     }
 
     /** The gate every mutator holds shared for one call and every destructive window takes alone,
@@ -2660,8 +2708,8 @@ expected<reshard_report_t> reshard(std::span<indexes_type_* const> sources, std:
                                    progress_type_&& on_visited) noexcept {
     auto [plan, status] = plan_reshard(sources, targets, executor, config);
     if (failed(status)) return {{}, status};
-    status_t const ran = plan.run(executor, on_visited);
-    auto const [result, finish_status] = plan.finish(executor);
+    status_t const ran = plan.run(executor, {}, on_visited);
+    auto const [result, finish_status] = plan.finish(executor, {});
     return {result, failed(finish_status) ? finish_status : ran};
 }
 

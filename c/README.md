@@ -287,10 +287,9 @@ The caller allocates every buffer a call reads or writes, and frees it after the
 
 Every dense verb is exported for every residency, and the engine answers what a residency lacks with `usearch_status_unsupported_k`:
 
-- RAM answers every verb but `usearch_dense_view_ram` and `usearch_dense_search_stream_init`, and exact scans serve `multiply` and `attend` too.
-- VRAM answers insertion, refinement, resharding, counting, `get`, search, `multiply`, `maxsim`, attention and the serialization family, `save_buffer` included, while cursors answer `usearch_status_unsupported_k`, as [GPUs](#gpus) explains.
+- RAM answers every verb but `usearch_dense_view_ram` and `usearch_dense_search_stream_init`, and exact scans serve `multiply` too.
+- VRAM answers insertion, refinement, resharding, counting, `get`, search, `multiply`, `maxsim` and the serialization family, `save_buffer` included, while cursors answer `usearch_status_unsupported_k`, as [GPUs](#gpus) explains.
   NVIDIA devices answer exact scans, while AMD and Apple ones refuse them with `usearch_status_unsupported_k`.
-  Apple's Metal answers attention `usearch_status_unsupported_k` too, since its kernels cannot call the caller's value lookup.
   A sequence, shape or geospatial VRAM index answers `save_buffer` with `usearch_status_unsupported_k` for now, and those modalities load from memory into RAM alone, through `load_ram_buffer`.
 - NVMe answers every read verb as RAM does, `sample` and `health` included.
   A view refuses every mutating verb with `usearch_status_read_only_k`, and refuses `save` and `save_buffer`, since it already is its checkpoint.
@@ -679,7 +678,7 @@ for (size_t row = 0; row != m; ++row)
 ```
 
 Pairs arrive in traversal order without duplicates, a non-zero `wanted` keeps each left row's first pairs, and `required` reports how many there were before the cut.
-The linear-algebra verbs run on `usearch_dense_metric_inner_k` alone, since products and softmaxes need logits rather than distances, and any other kind refuses with `usearch_status_config_mismatch_k`.
+The linear-algebra verbs run on `usearch_dense_metric_inner_k` alone, since products need logits rather than distances, and any other kind refuses with `usearch_status_config_mismatch_k`.
 
 ### Late Interaction
 
@@ -705,38 +704,6 @@ usearch_dense_maxsim(&(usearch_dense_maxsim_t) {
 
 Query `i` spans `documents.offsets[i]` up to `documents.offsets[i+1]`, largest first, and `written` counts every query's documents on the host, even when the arena lives in VRAM.
 The walks only nominate keys, and every entry of a nominated key is scored, so a walk may miss a key but never scores one short, and widening the expansion narrows what it misses.
-
-### Attention
-
-`usearch_dense_attend` folds Flash Attention's online softmax over the keys each walk scores, with the graph replacing the sweep over key tiles and no top-k cut, so the tail the walk scores brings the result toward exact attention.
-One index holds one layer's one key-value head, row `t * head_count + h` is head `h` of token `t`, and the `head_count` query heads of grouped-query attention share one walk per token.
-The index stores no values, so `value_lookup` resolves the keys of every scored batch to rows as wide as the keys, in the index's own scalar kind:
-
-```c
-void value_rows_of(void* state, usearch_key_t const* keys, size_t count, usearch_scalar_t scalar, size_t columns,
-                   void const** rows) {
-    for (size_t i = 0; i != count; ++i) rows[i] = find_value_row(state, keys[i]); // a NULL row refuses the call
-}
-
-usearch_dense_softmax_state_t carry[64 * 8];
-usearch_rows_view_t attended = {0};
-usearch_dense_attend(&(usearch_dense_attend_t) {.index = index,
-                                                .executor = executor,
-                                                .outcome = &outcome,
-                                                .count = 64 * 8,
-                                                .queries = {query_rows, 128 * 2, 128, usearch_scalar_bf16_k},
-                                                .head_count = 8,
-                                                .value_lookup = value_rows_of,
-                                                .value_lookup_state = &values,
-                                                .carry = carry,
-                                                .outputs = &attended,
-                                                .arena = arena});
-```
-
-On RAM `value_lookup` is a host function, and on VRAM a `__device__` one whose address comes from `cudaMemcpyFromSymbol` on NVIDIA or `hipMemcpyFromSymbol` on AMD; passing the wrong kind is undefined, never refused.
-`carry` holds each row's running maximum and partition, which merges this branch with the recent window kept out of the index, attention sinks, or a second index of one context:
-$m = \max(m_1, m_2)$, $a_i = l_i e^{m_i - m}$, $l = a_1 + a_2$, $o = (a_1 o_1 + a_2 o_2) / l$.
-Attention never writes the graph, so it overlaps insertions freely, the publication watermark acting as the causal mask.
 
 ### Introspection
 

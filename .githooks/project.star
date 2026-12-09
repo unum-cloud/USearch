@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "ffb989aa6f512a828fae90806e0c7990cfeb3e1eaa05097c273f59420cf9bdbe",
+    shared_sha256 = "3ddc20e384d9a7ae368f35e4265a9158795007f664dcfd39c4c713e189314792",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -52,7 +52,7 @@ settings(
     gated_source_directories = ["include", "src", "src_stub"],
     # Test and bench units waived to include a private header or source, each explained under CONTRIBUTING's
     # "Private Surface Waivers"; adding one is a decision for review, so it lands with the include it waives.
-    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp"],
+    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_attend_nvidia_bf16.cu", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp"],
     # The Python test files that are scaffolding, the only ones that may skip from inside a function.
     python_test_scaffolding_paths = ["test/conftest.py", "test/base.py"],
     # The GPU vendors whose `<PREFIX>_ARCH_<VENDOR>_` switches one unit may carry together, empty without GPU code.
@@ -1718,7 +1718,7 @@ example(rejects = "vocabulary_table", path = "CONTRIBUTING.md", text = r"""### V
 | :- | :- | :- |
 | the device fan-out's wait | await | join |
 """)
-example(accepts = "vocabulary_table", path = "CONTRIBUTING.md", text = r"""### Vocabulary
+VOCABULARY_FIXTURE = r"""### Vocabulary
 
 | Concept | Word | Refused |
 | :- | :- | :- |
@@ -1736,7 +1736,8 @@ example(accepts = "vocabulary_table", path = "CONTRIBUTING.md", text = r"""### V
 | how long what a call reads lives | valid until final | loan, loans, loaned, lease, leases, leased |
 | a member of a plan, cursor or walk | what it holds | bits, current, state, data, flags |
 | a member's lifetime | when it holds it | tmp, scratch, bitset, buffer |
-""")
+"""
+example(accepts = "vocabulary_table", path = "CONTRIBUTING.md", text = VOCABULARY_FIXTURE)
 
 def _abstraction_growth(c):
     changed = c.changed()
@@ -2042,6 +2043,308 @@ example(accepts = "struct_mirrors_staged", path = "c/usearch/probe.h",
         text = source_file("c/usearch/probe.h", "typedef struct usearch_probe_t {\n    int count;\n    int depth;\n} usearch_probe_t;\n"),
         files = {"rust/probe.rs": source_file("rust/probe.rs", "/// Mirrors `usearch_probe_t`.\n#[repr(C)]\npub struct usearch_probe_t {\n" +
                                                                 "    pub count: i32,\n    pub depth: i32,\n}\n")})
+
+SHAPE_DECLARATION = r"^\s*(expected<[^()]*>|status_t|std::size_t)\s+(search|search_if|multiply|multiply_if|maxsim|maxsim_if|attend|" + \
+                    r"insert|plan_insert|plan_refine|refine|health|count|contains|get)\("
+SHAPE_RUNNER = r"(^|[^A-Za-z0-9_])(nvme_traversal_context_t|traversal_context_t|row_executor_t|executor_t)([^A-Za-z0-9_]|$)"
+SHAPE_SINK = r"[A-Za-z0-9_]*sink[A-Za-z0-9_]*(<[^<>]*>)?( auto)?"
+
+# Each level's headers, the struct declaring its verbs, and the residencies a Kept Asymmetries row names it by.
+DENSE_SHAPE_HEADERS = [
+    ["include/usearch/dense/ram_index.hpp", "ram_index", ["RAM"]],
+    ["include/usearch/dense/nvme_index.hpp", "nvme_index", ["NVMe"]],
+    ["include/usearch/dense/vram_index.hpp", "vram_shard_core", ["NVIDIA", "AMD"]],
+    ["include/usearch/dense/vram_nvidia_index.hpp", "vram_nvidia_index", ["NVIDIA"]],
+    ["include/usearch/dense/vram_amd_index.hpp", "vram_amd_index", ["AMD"]],
+    ["include/usearch/dense/vram_apple_index.hpp", "vram_apple_index", ["Apple"]],
+]
+SHARDED_SHAPE_HEADERS = [
+    ["include/usearch/dense/ram_indexes.hpp", "ram_indexes", ["RAM"]],
+    ["include/usearch/dense/nvme_indexes.hpp", "nvme_indexes", ["NVMe"]],
+    ["include/usearch/dense/vram_nvidia_indexes.hpp", "vram_nvidia_indexes", ["NVIDIA"]],
+    ["include/usearch/dense/vram_amd_indexes.hpp", "vram_amd_indexes", ["AMD"]],
+    ["include/usearch/dense/vram_apple_indexes.hpp", "vram_apple_indexes", ["Apple"]],
+]
+
+def _shape_split(text, separator):
+    """`text` cut at each `separator` outside its brackets."""
+    pieces = [""]
+    depth = 0
+    for token in re.findall(r"[<>(){}\[\],=]|[^<>(){}\[\],=]+", text):
+        if token in ["<", "(", "{", "["]:
+            depth += 1
+        elif token in [">", ")", "}", "]"]:
+            depth -= 1
+        if token == separator and depth == 0:
+            pieces.append("")
+        else:
+            pieces[-1] += token
+    return pieces
+
+def _shape_parameter(text):
+    """One parameter as `type name = default`, the runner and sink types named by their role alone."""
+    # Attributes such as `[[maybe_unused]]` sit on a body detail, not on the shape.
+    pieces = _shape_split(re.sub(r"\[\[[^\]]*\]\]", "", text), "=")
+    declarator = re.sub(r",\s*", ", ", re.sub(r"\s+([&*>,])", r"\1", re.sub(r"<\s+", "<", re.sub(r"\s+", " ", pieces[0].strip()))))
+    named = re.match(r"(.*[ &*>])([A-Za-z_][A-Za-z0-9_]*)$", declarator)
+    kind, name = declarator, ""
+    if named and not named.group(2) in ["const", "volatile"]:
+        kind, name = named.group(1).strip(), named.group(2)
+    kind = re.sub(SHAPE_SINK, "SINK", re.sub(SHAPE_RUNNER, r"\1RUNNER\3", kind))
+    if re.fullmatch(r"RUNNER( const)?&", kind):
+        name = "runner"
+    shown = kind + (" " + name if name else "")
+    if len(pieces) > 1:
+        shown += " = " + re.sub(r"\s+", " ", "=".join(pieces[1:]).strip())
+    return [kind, shown]
+
+def _shape_declarations(text, owner):
+    """The public declarations of the compared verbs in struct `owner` and its public nested structs.
+
+    Answers the nested paths it found, `""` for `owner` itself, and each declaration as
+    `[nested path, verb, first parameter type, signature]`.
+    """
+    lines = blank(blank(text.split("\n"), "comments"), "literals")
+    owners = {}
+    found = []
+    stack = []
+    depth = 0
+    for number in range(len(lines)):
+        line = lines[number]
+        member = stack and depth == stack[-1][1]
+        public = member and all([entry[2] for entry in stack])
+        opened = re.match(r"\s*(template\s*<.*>\s*)?(class|struct)\s+(alignas\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)[^;]*\{", line)
+        if opened and (member or (not stack and not owners and opened.group(4) == owner)):
+            path = "" if not stack else (stack[-1][0] + "::" if stack[-1][0] else "") + opened.group(4)
+            stack.append([path, depth + 1, opened.group(2) == "struct"])
+            if all([entry[2] for entry in stack]):
+                owners[path] = True
+        elif member and re.match(r"\s*(public|private|protected)\s*:([^:]|$)", line):
+            stack[-1][2] = line.strip().startswith("public")
+        elif public and re.match(SHAPE_DECLARATION, line):
+            joined = ""
+            for extra in lines[number:number + 40]:
+                joined += " " + extra.strip()
+                if joined.count("(") <= joined.count(")"):
+                    break
+            verb = re.match(SHAPE_DECLARATION, joined.strip()).group(2)
+            inside, tail, depth_of = "", "", 1
+            for token in re.findall(r"[()]|[^()]+", joined[joined.find("(") + 1:]):
+                if depth_of == 0:
+                    tail += token
+                    continue
+                depth_of += 1 if token == "(" else -1 if token == ")" else 0
+                if depth_of > 0:
+                    inside += token
+            parameters = [_shape_parameter(piece) for piece in _shape_split(inside, ",") if piece.strip()]
+            constant = " const" if re.match(r"\s*const([^A-Za-z0-9_]|$)", tail) else ""
+            first = parameters[0][0] if parameters else ""
+            found.append([stack[-1][0], verb, first, verb + "(" + ", ".join([entry[1] for entry in parameters]) + ")" + constant])
+        depth += line.count("{") - line.count("}")
+        for _ in range(len(stack)):
+            if depth >= stack[-1][1]:
+                break
+            stack.pop()
+    return [owners, found]
+
+def _kept_asymmetries(text):
+    """The `level|verb|residency` triples CONTRIBUTING.md's Kept Asymmetries table lets differ or go absent.
+
+    A verb written as `count(key_t const&)` names only its overloads taking that first parameter.
+    """
+    kept = {}
+    inside = False
+    for line in (text or "").split("\n"):
+        if line.startswith("#"):
+            inside = line.startswith("### Kept Asymmetries")
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if inside and line.startswith("|") else []
+        # Only a row whose verb cell lists verbs alone exempts them; a row naming a behaviour leaves the shapes compared.
+        verbs = r"`[a-z_]+(?:\([^()`]*\))?`"
+        if len(cells) < 2 or not re.fullmatch(r"((single-shard|sharded) )?" + verbs + "((,| and|, and) " + verbs + ")*", cells[0]):
+            continue
+        levels = [cells[0].split(" ")[0]] if cells[0].startswith("s") else ["single-shard", "sharded"]
+        residencies = re.findall(r"RAM|NVMe|NVIDIA|AMD|Apple", cells[1].replace("GPUs", "NVIDIA, AMD, Apple"))
+        for level in levels:
+            for verb in re.findall(r"`([a-z_]+(?:\([^()`]*\))?)`", cells[0]):
+                for residency in residencies:
+                    kept[level + "|" + verb + "|" + residency] = True
+    return kept
+
+def _verb_shapes(c, headers, level):
+    if not c.changed([entry[0] for entry in headers] + ["CONTRIBUTING.md"]):
+        return []
+    kept = _kept_asymmetries(c.read("proposed", "CONTRIBUTING.md"))
+    owners = {}
+    declared = {}
+    for path, owner, _ in headers:
+        text = c.read("proposed", path)
+        if text == None:
+            continue
+        owners[path], found = _shape_declarations(text, owner)
+        for nested, verb, first, signature in found:
+            key = nested + "|" + verb + "|" + first
+            declared.setdefault(key, {}).setdefault(path, []).append(signature)
+    problems = ""
+    for key in sorted(declared.keys()):
+        nested, verb, first = key.split("|")
+        forms = {}
+        absent = []
+        for path, _, residencies in headers:
+            if not path in owners or any([kept.get(level + "|" + verb + "|" + residency) or
+                                          kept.get(level + "|" + verb + "(" + first + ")|" + residency) for residency in residencies]):
+                continue
+            name = path.split("/")[-1]
+            if path in declared[key]:
+                # Overloads told apart only by `requires` clauses print alike, so each signature counts once.
+                forms.setdefault("; ".join(sorted({signature: True for signature in declared[key][path]}.keys())), []).append(name)
+            elif nested in owners[path]:
+                absent.append(name)
+        # A key only exempted residencies declare is theirs alone, so the others lack nothing.
+        if not forms or (len(forms) < 2 and not absent):
+            continue
+        problems += "\n    %s%s(%s, ...):" % (nested + "::" if nested else "", verb, first)
+        for form in sorted(forms.keys(), key = lambda form: -len(forms[form])):
+            problems += "\n        %s: %s" % (", ".join(forms[form]), form)
+        if absent:
+            problems += "\n        %s: absent" % ", ".join(absent)
+    if problems == "":
+        return []
+    return [c.deny(problems, "the %s dense verbs differ across residencies; give each the shape the others declare, or list the\n" % level +
+                             "            verb and residency in CONTRIBUTING.md's Kept Asymmetries table with its reason:")]
+
+check("dense_verb_shapes", lambda c: _verb_shapes(c, DENSE_SHAPE_HEADERS, "single-shard"), trigger = "tree")
+check("sharded_verb_shapes", lambda c: _verb_shapes(c, SHARDED_SHAPE_HEADERS, "sharded"), trigger = "tree")
+RAM_SHAPES_FIXTURE = source_file("include/usearch/dense/ram_index.hpp", r"""template <typename scalar_type_>
+struct ram_index {
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept;
+    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept;
+
+  private:
+    expected<search_result_t> search(vector_view_t query, traversal_context_t& context) noexcept;
+};
+""")
+NVIDIA_SHAPES_FIXTURE = source_file("include/usearch/dense/vram_nvidia_index.hpp", r"""template <typename scalar_type_>
+struct vram_nvidia_index {
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept;
+    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept;
+};
+""")
+NVME_SHAPES_FIXTURE = source_file("include/usearch/dense/nvme_index.hpp", r"""template <typename scalar_type_>
+struct nvme_index {
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, executor_t& executor,
+                                     completion_t completion = completion_t::blocking_k) noexcept;
+};
+""")
+RAM_SHARDED_SHAPES_FIXTURE = source_file("include/usearch/dense/ram_indexes.hpp", r"""template <typename key_type_>
+struct ram_indexes {
+    template <typename score_type_>
+    expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
+                                     search_config_t config, executor_t& executor, traversals_t traversals,
+                                     ranked_hints_view<key_t> hints = {}) noexcept;
+};
+""")
+KEPT_ASYMMETRIES_FIXTURE = VOCABULARY_FIXTURE + r"""
+### Kept Asymmetries
+
+| Verb | Residency | Reason |
+| :- | :- | :- |
+| `insert`, `plan_insert` | NVMe | read-only; rewrites go out of place |
+"""
+
+example(rejects = "dense_verb_shapes", path = "include/usearch/dense/vram_nvidia_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE},
+        text = NVIDIA_SHAPES_FIXTURE.replace("search_config_t config, traversal_context_t& context,",
+                                             "traversal_context_t& context, search_config_t config,"),
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE})
+example(accepts = "dense_verb_shapes", path = "include/usearch/dense/vram_nvidia_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE}, text = NVIDIA_SHAPES_FIXTURE,
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE})
+example(accepts = "dense_verb_shapes", path = "include/usearch/dense/vram_nvidia_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE},
+        text = NVIDIA_SHAPES_FIXTURE.replace("search_config_t config, traversal_context_t& context,",
+                                             "[[maybe_unused]] search_config_t config, traversal_context_t& context,"),
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE})
+example(accepts = "dense_verb_shapes", path = "include/usearch/dense/vram_nvidia_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE},
+        text = NVIDIA_SHAPES_FIXTURE.replace("};\n", """    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept;
+};
+"""),
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE})
+example(accepts = "dense_verb_shapes", path = "include/usearch/dense/nvme_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE, "CONTRIBUTING.md": KEPT_ASYMMETRIES_FIXTURE},
+        text = NVME_SHAPES_FIXTURE,
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE, "CONTRIBUTING.md": KEPT_ASYMMETRIES_FIXTURE})
+example(rejects = "dense_verb_shapes", path = "include/usearch/dense/nvme_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE}, text = NVME_SHAPES_FIXTURE,
+        files = {"include/usearch/dense/ram_index.hpp": RAM_SHAPES_FIXTURE})
+example(rejects = "sharded_verb_shapes", path = "include/usearch/dense/nvme_indexes.hpp",
+        head = {"include/usearch/dense/ram_indexes.hpp": RAM_SHARDED_SHAPES_FIXTURE},
+        text = source_file("include/usearch/dense/nvme_indexes.hpp", r"""template <typename key_type_>
+struct nvme_indexes {
+    template <typename score_type_>
+    expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
+                                     search_config_t config, executor_t& executor, std::span<u64_t> latencies = {},
+                                     ranked_hints_view<key_t> hints = {}) noexcept;
+};
+"""),
+        files = {"include/usearch/dense/ram_indexes.hpp": RAM_SHARDED_SHAPES_FIXTURE})
+
+RAM_HEALTH_FIXTURE = source_file("include/usearch/dense/ram_index.hpp", r"""template <typename scalar_type_>
+struct ram_index {
+    expected<reachability_t> health() const noexcept;
+};
+""")
+RAM_KEYED_FIXTURE = source_file("include/usearch/dense/ram_indexes.hpp", r"""template <typename key_type_>
+struct ram_indexes {
+    std::size_t count(key_t const& key) const noexcept;
+    status_t count(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t& executor) const noexcept;
+};
+""")
+KEPT_FORMS_FIXTURE = VOCABULARY_FIXTURE + r"""
+### Kept Asymmetries
+
+| Verb | Residency | Reason |
+| :- | :- | :- |
+| single-shard `health` | RAM | its audit state lives in the plan |
+| sharded `count(key_t const&)` | NVMe | every probe confirms on the media through the executor |
+"""
+
+example(accepts = "dense_verb_shapes", path = "include/usearch/dense/vram_nvidia_index.hpp",
+        head = {"include/usearch/dense/ram_index.hpp": RAM_HEALTH_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE},
+        text = source_file("include/usearch/dense/vram_nvidia_index.hpp", r"""template <typename scalar_type_>
+struct vram_nvidia_index {
+    expected<reachability_t> health(traversal_context_t& context) const noexcept;
+};
+"""),
+        files = {"include/usearch/dense/ram_index.hpp": RAM_HEALTH_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE})
+example(accepts = "sharded_verb_shapes", path = "include/usearch/dense/nvme_indexes.hpp",
+        head = {"include/usearch/dense/ram_indexes.hpp": RAM_KEYED_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE},
+        text = source_file("include/usearch/dense/nvme_indexes.hpp", r"""template <typename key_type_>
+struct nvme_indexes {
+    status_t count(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t& executor) const noexcept;
+};
+"""),
+        files = {"include/usearch/dense/ram_indexes.hpp": RAM_KEYED_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE})
+example(rejects = "sharded_verb_shapes", path = "include/usearch/dense/nvme_indexes.hpp",
+        head = {"include/usearch/dense/ram_indexes.hpp": RAM_KEYED_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE},
+        text = source_file("include/usearch/dense/nvme_indexes.hpp", r"""template <typename key_type_>
+struct nvme_indexes {
+    std::size_t count(key_t const& key) const noexcept;
+};
+"""),
+        files = {"include/usearch/dense/ram_indexes.hpp": RAM_KEYED_FIXTURE, "CONTRIBUTING.md": KEPT_FORMS_FIXTURE})
 
 # Examples of the shared checks whose verdicts this project's settings shape.
 

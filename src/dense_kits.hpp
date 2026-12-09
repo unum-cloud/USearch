@@ -13,17 +13,15 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uint64_t` - the mask of kept dtypes
 
-#include <array>       // `std::array` - a scored batch's keys and rows, a list's dtypes
-#include <bit>         // `std::bit_cast` - the C key struct & `uuid128_t` share sixteen bytes
-#include <span>        // `std::span` - a scored batch, the bounds of a class's device code
+#include <array>       // `std::array` - a list's dtypes
+#include <span>        // `std::span` - the bounds of a class's device code
 #include <type_traits> // `std::conditional_t` - a dtype kept or dropped
 
 #include <usearch_features.h> // `dense_dtypes_compiled_k` - generated from `cmake/usearch_features.cmake`
 
-#include <numkong/types.h>    // `nk_dtype_t`
-#include <numkong/vector.hpp> // `nk::vector_view` - the rows a value lookup resolves
+#include <numkong/types.h> // `nk_dtype_t`
 
-#include "usearch/dense_index.h"       // `usearch_value_lookup_t`
+#include "usearch/dense_index.h"       // `usearch_scalar_t`
 #include "usearch/utilities/types.hpp" // `uuid128_t`, `bytes_view_t`
 #include "usearch/dense/types.hpp"     // `dense::quads_ladder` & kin - the CPU kit picks
 
@@ -96,29 +94,6 @@ using dense_dtypes_t = typename kept_dtypes<dense_dtypes_compiled_k, dense_ladde
 #pragma endregion Type Lists
 
 #pragma region Kits
-
-/** The C value lookup lifted onto the index's key vocabulary: one callback per scored batch, at
- *  the batch's static extent, a NULL row answering an empty view that refuses the call. A GPU walk
- *  takes it as bytes and calls it one key at a time on the device. */
-struct value_lookup_t {
-    usearch_value_lookup_t callback;
-    void* callback_state;
-    usearch_scalar_t scalar;
-    std::size_t dimensions;
-
-    template <typename scalar_type_, std::size_t extent_>
-    void operator()(std::span<util::uuid128_t const, extent_> keys,
-                    std::span<nk::vector_view<scalar_type_>, extent_> rows) const noexcept {
-        std::array<usearch_key_t, extent_> batch;
-        std::array<void const*, extent_> found;
-        for (std::size_t lane = 0; lane != extent_; ++lane) batch[lane] = std::bit_cast<usearch_key_t>(keys[lane]);
-        callback(callback_state, batch.data(), extent_, scalar, dimensions, found.data());
-        for (std::size_t lane = 0; lane != extent_; ++lane)
-            rows[lane] = found[lane]
-                             ? nk::vector_view<scalar_type_> {static_cast<scalar_type_ const*>(found[lane]), dimensions}
-                             : nk::vector_view<scalar_type_> {};
-    }
-};
 
 /** The start and end of every dtype's device code one GPU class unit embeds, in pairs in
  *  @c dense_dtypes_t order, as the table CMake writes for the class, which each VRAM class unit

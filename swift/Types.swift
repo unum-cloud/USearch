@@ -640,8 +640,6 @@ final class CallState {
     private var progress: Handler<Progress>?
     /// The handler a search admits candidates through.
     var predicate: Handler<Predicate.Body>?
-    /// The handler an attend reads values through.
-    var lookup: Handler<ValueLookup>?
     /// The telemetry the call writes.
     var stats: DenseTraversalStats?
     /// The plan a refine or a reshard continues.

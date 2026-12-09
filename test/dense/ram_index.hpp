@@ -24,6 +24,7 @@
 #include "usearch/dense/ram_index.hpp"
 
 #include "dense.cuh"
+#include "verb_shapes.hpp"
 
 namespace unum::usearch::test::dense {
 
@@ -58,8 +59,8 @@ static void test_ram_index_keys(make_index_type_ const& make_index, u64_t seed) 
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         nk::vector<node_id_t> assigned = make_vector<node_id_t>(rows);
         expect_equal(index.capacity(), 0u);
-        expect_true(
-            succeeded(index.insert(keys_view_t {keys.data(), rows}, vectors.view(), assigned.span(), context).status));
+        expect_true(succeeded(
+            index.insert(keys_view_t {keys.data(), rows}, vectors.view(), assigned.span(), {}, context).status));
         expect_equal(index.size(), rows);
 
         std::size_t wrong = 0;
@@ -475,7 +476,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         expect_true(succeeded(index->reserve({built}).status));
         typename index_type_::insert_config_t cheap;
         cheap.expansion_factor = 4;
-        expect_true(succeeded(index->insert(to_span(keys), vectors.view(), {}, context, cheap).status));
+        expect_true(succeeded(index->insert(to_span(keys), vectors.view(), {}, cheap, context).status));
         expect_equal(
             dense_save(*index, make_index, {dense_matrix_bytes(saved_vectors), dense_matrix_bytes(saved_neighbors)},
                        synchronization_t::exclusive_k),
@@ -539,7 +540,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         }
         std::unique_ptr<index_type_> const index = make_index(ledger);
         expect_true(succeeded(index->reserve({entries}).status));
-        expect_true(succeeded(index->insert(std::span(keys).first(entries), copies.view(), {}, context).status));
+        expect_true(succeeded(index->insert(std::span(keys).first(entries), copies.view(), {}, {}, context).status));
         auto const [report, status] = ram_index_round(*index, narrow, context, ignore_barriers);
         expect_true(succeeded(status));
         expect_equal(report.reselected_nodes, entries);
@@ -587,7 +588,8 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         std::unique_ptr<index_type_> const index = make_index(ledger);
         expect_true(succeeded(index->reserve({entries}).status));
         expect_true(succeeded(
-            index->insert(std::span(keys).first(entries), rows[nk::range(0, entries), nk::slice], {}, context).status));
+            index->insert(std::span(keys).first(entries), rows[nk::range(0, entries), nk::slice], {}, {}, context)
+                .status));
         bool converged = false;
         for (std::size_t round = 0; round != rounds && !converged; ++round) {
             auto const [round_report, round_status] = ram_index_round(*index, {}, context, ignore_barriers);
@@ -634,6 +636,10 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
                       typename rmscast_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t,
                       typename visits_hash_set_ladder<caps_>::kit_t, waiter_type_, atomic_ref_, dummy_cache_hints_t,
                       counting_allocator_t, counting_allocator_t, std::allocator<byte_t>>;
+        static_assert(a_dense_shard_searcher<index_t> && a_dense_shard_multiplier<index_t> &&
+                          a_dense_shard_attender<index_t, dense_attend_sink<typename index_t::dot_result_t>> &&
+                          a_dense_shard_writer<index_t>,
+                      "Every residency's single shard takes both forms of every verb in one order");
 
         if (!dense_cell_admitted<caps_, atomic_ref_>()) return case_result_t::skipped(needs_capabilities_k);
 
@@ -668,6 +674,8 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
         test_dense_load_append<index_t, kernel_>(make_index, seed);
         test_dense_concurrent_build<index_t, kernel_>(make_index, seed);
         test_dense_concurrent_search<index_t, kernel_>(make_index, seed);
+        test_dense_latency_concurrency<index_t, kernel_>(make_index, seed);
+        test_dense_refusal_parity<index_t, kernel_>(make_index, seed);
         test_dense_save_race<index_t, kernel_>(make_index, seed);
         test_dense_immutable_parity<index_t, kernel_>(make_index, seed);
         using concurrent_cursor_t = ram_cursor<index_t, synchronization_t::concurrent_k, //

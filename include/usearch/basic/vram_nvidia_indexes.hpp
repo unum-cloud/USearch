@@ -356,7 +356,8 @@ struct vram_nvidia_indexes {
     expected<insert_plan_t> plan_insert(std::size_t entries, executor_t& executor,
                                         insert_config_t config = {}) noexcept {
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
         insert_plan_t plan {shards_.allocator()};
         plan.entries_ = entries;
         plan.config_ = config;
@@ -526,7 +527,8 @@ struct vram_nvidia_indexes {
     template <typename codec_type_, typename progress_type_ = dummy_progress_t>
     status_t save(std::string_view path, codec_type_ const& codec, executor_t& executor, save_config_t const& config,
                   std::string_view metric, progress_type_&& progress = {}) noexcept {
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return paired;
+        if (shards_.empty()) return status_code_t::uninitialized_k;
+        if (!fanout_t::pairs_with(shards_, executor)) return status_code_t::config_mismatch_k;
         auto [claim, claim_status] = executor.claim();
         if (failed(claim_status)) return claim_status;
         serial_executor_t in_order;
@@ -557,7 +559,8 @@ struct vram_nvidia_indexes {
     template <typename checkpoint_type_, typename codec_type_, typename progress_type_ = dummy_progress_t>
     status_t load(checkpoint_type_ checkpoint, codec_type_ const& codec, executor_t& executor,
                   load_config_t const& config, connectivity_t connectivity, progress_type_&& progress = {}) noexcept {
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return paired;
+        if (shards_.empty()) return status_code_t::uninitialized_k;
+        if (!fanout_t::pairs_with(shards_, executor)) return status_code_t::config_mismatch_k;
         auto [claim, claim_status] = executor.claim();
         if (failed(claim_status)) return claim_status;
         checkpoint_residency_t residency {this, &executor};
@@ -628,9 +631,12 @@ struct vram_nvidia_indexes {
                                                  search_shard_type_&& search_shard, nk::matrix_span<key_t> keys,
                                                  nk::matrix_span<score_type_> scores, std::span<std::size_t> counts,
                                                  usage_types_ const&... usage) noexcept {
-        if (status_t const refused = fanout_t::refusal(shards_, executor, queries_count, keys, scores, counts);
-            failed(refused))
-            return {{}, refused};
+        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (!fanout_t::pairs_with(shards_, executor) || counts.size() != queries_count ||
+            keys.extent(0) != queries_count || scores.extent(0) != queries_count || scores.extent(1) != keys.extent(1))
+            return {{}, status_code_t::config_mismatch_k};
+        if (keys.stride_bytes(1) != sizeof(key_t) || scores.stride_bytes(1) != sizeof(score_type_))
+            return {{}, status_code_t::unsupported_layout_k};
         for (std::size_t& count : counts) count = 0;
         if (!queries_count || !keys.extent(1)) return {{}, status_code_t::success_k};
         fanout_t fanout {shards_, executor};
@@ -680,7 +686,8 @@ struct vram_nvidia_indexes {
         using health_plan_t = typename graph_t::health_plan_t;
         using round_shape_t = typename graph_t::round_shape_t;
         return shards_.read_retrying_once([&]() noexcept -> expected<reachability_t> {
-            if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return {{}, paired};
+            if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
             std::size_t widest = 0;
@@ -775,7 +782,8 @@ struct vram_nvidia_indexes {
         template <typename progress_type_ = dummy_progress_t>
         status_t run(executor_t& executor, progress_type_&& on_visited = {}) noexcept {
             if (!owner_) return status_code_t::uninitialized_k;
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired)) return paired;
+            if (owner_->shards_.empty()) return status_code_t::uninitialized_k;
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return status_code_t::config_mismatch_k;
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return claim_status;
             return owner_->drive_shard_plans_(shard_plans_, traversals_, on_visited);
@@ -790,8 +798,8 @@ struct vram_nvidia_indexes {
          */
         expected<refine_report_t> finish(executor_t& executor) noexcept {
             if (!owner_) return {{}, status_code_t::uninitialized_k};
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired))
-                return {{}, paired};
+            if (owner_->shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
             auto const [healed, healed_status] = owner_->close_shard_plans_(shard_plans_, traversals_);
@@ -861,7 +869,8 @@ struct vram_nvidia_indexes {
         template <typename progress_type_ = dummy_progress_t>
         status_t run(executor_t& executor, progress_type_&& on_visited = {}) noexcept {
             if (!owner_) return status_code_t::uninitialized_k;
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired)) return paired;
+            if (owner_->shards_.empty()) return status_code_t::uninitialized_k;
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return status_code_t::config_mismatch_k;
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return claim_status;
             return owner_->drive_shard_plans_(shard_plans_, traversals_, on_visited);
@@ -876,8 +885,8 @@ struct vram_nvidia_indexes {
          */
         expected<refine_report_t> finish(executor_t& executor) noexcept {
             if (!owner_) return {{}, status_code_t::uninitialized_k};
-            if (status_t const paired = fanout_t::pairs_with(owner_->shards_, executor); failed(paired))
-                return {{}, paired};
+            if (owner_->shards_.empty()) return {{}, status_code_t::uninitialized_k};
+            if (!fanout_t::pairs_with(owner_->shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
             auto const [healed, healed_status] = owner_->close_shard_plans_(shard_plans_, traversals_);
@@ -1150,7 +1159,8 @@ struct vram_nvidia_indexes {
                         std::size_t targets, open_shard_type_&& open_shard) noexcept {
         std::size_t const live = live_shards_count(), first = shards_.retired_shards();
         if (!live) return status_code_t::uninitialized_k;
-        if (status_t const paired = fanout_t::pairs_with(shards_, executor); failed(paired)) return paired;
+        if (shards_.empty()) return status_code_t::uninitialized_k;
+        if (!fanout_t::pairs_with(shards_, executor)) return status_code_t::config_mismatch_k;
         auto [claim, claim_status] = executor.claim();
         if (failed(claim_status)) return claim_status;
         std::size_t widest = 0;

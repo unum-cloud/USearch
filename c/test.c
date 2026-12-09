@@ -5,14 +5,13 @@
  *  @brief Unit tests for the pure-C ABI of USearch.
  *
  *  Exercises the dense surface through the ABI every binding consumes: initialization and
- *  reservation, batch @c add, @c search, @c multiply and @c attend, retrieval by key, the arenas
- *  every output lands in, the contract of @c usearch_outcome_t, and deferred calls on an executor.
- *  The sequence, shapes and geospatial surfaces each get one checkpoint round trip. A blocking
- *  call's outcome is final once it returns; a deferred one is waited on or drained. Scoped to the
- *  verbs @c src/ instantiates today - the header runs ahead of the implementation, and a smoke
- *  test that cannot link proves nothing. The harness is intentionally dependency-free so it can
- *  run in the same matrix as the C++ tests and on cross-compilation targets where only the C
- *  runtime is available.
+ *  reservation, batch @c add, @c search, @c multiply, retrieval by key, the arenas every output
+ *  lands in, the contract of @c usearch_outcome_t, and deferred calls on an executor. The sequence,
+ *  shapes and geospatial surfaces each get one checkpoint round trip. A blocking call's outcome is
+ *  final once it returns; a deferred one is waited on or drained. Scoped to the verbs @c src/
+ *  instantiates today - the header runs ahead of the implementation, and a smoke test that cannot
+ *  link proves nothing. The harness is intentionally dependency-free so it can run in the same
+ *  matrix as the C++ tests and on cross-compilation targets where only the C runtime is available.
  *
  *  A failed check prints its location and lets the case go on; a case returns where the next step
  *  would read past a call that failed. On startup @c install_test_signal_handlers arms a handler
@@ -4422,147 +4421,6 @@ void test_multiply_packed(void) {
     usearch_dense_free(index);
 }
 
-/** The @c int8_t value table an attend test resolves keys through, its first @c rows resolvable. */
-typedef struct attend_values_t {
-    int8_t const* data;
-    size_t rows;
-    size_t columns;
-    usearch_scalar_t scalar;
-} attend_values_t;
-
-/** Resolves a key made by @c key_of to its row of the table, NULL past the resolvable rows. */
-static void attend_value_rows(void* state, usearch_key_t const* keys, size_t count, usearch_scalar_t scalar,
-                              size_t columns, void const** rows) {
-    attend_values_t const* const values = (attend_values_t const*)state;
-    expect_at(scalar == values->scalar && columns == values->columns, __FILE__, __LINE__,
-              "The lookup must learn the stored row shape");
-    for (size_t key = 0; key != count; ++key) {
-        size_t const token = keys[key].bytes[15];
-        rows[key] = token < values->rows ? values->data + token * values->columns : NULL;
-    }
-}
-
-/** A graph this small walks every key, so attention reproduces the exact softmax over all of them, with one
- *  head per walk and with two sharing it; heads that do not divide the rows, a key without a value row, a
- *  device row lookup or no host one, and a distance kind refuse the call. */
-void test_attention_is_exact_over_every_key(void) {
-
-    enum { tokens = 4, dimensions = 4, heads = 2 };
-    usearch_outcome_t outcome = {0};
-    usearch_dense_index_t index = NULL;
-    usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &index,
-                                                        .outcome = &outcome,
-                                                        .metric = usearch_dense_metric_inner_k,
-                                                        .quantization = usearch_scalar_i8_k,
-                                                        .dimensions = dimensions});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    usearch_executor_t const executor = create_executor(0);
-    usearch_dense_reserve(
-        &(usearch_dense_reserve_t) {.index = index, .executor = executor, .outcome = &outcome, .capacity = tokens});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-
-    // Token `t` scores a dot of `t` against a query of ones, and its value row is `{t, 1, 0, 0}`.
-    float rows[tokens * dimensions] = {0};
-    int8_t table[tokens * dimensions] = {0};
-    usearch_key_t keys[tokens];
-    for (size_t token = 0; token != tokens; ++token) {
-        keys[token] = key_of(token);
-        rows[token * dimensions + token] = (float)token;
-        table[token * dimensions] = (int8_t)token, table[token * dimensions + 1] = 1;
-    }
-    usearch_dense_insert(
-        &(usearch_dense_insert_t) {.index = index,
-                                   .executor = executor,
-                                   .outcome = &outcome,
-                                   .count = tokens,
-                                   .keys = {keys, sizeof(usearch_key_t)},
-                                   .vectors = {rows, dimensions * sizeof(float), dimensions, usearch_scalar_f32_k}});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-
-    // A logit scale of ln 2 turns the ones' dots into weights 1/8, 1/4, 1/2 and 1, and the negated
-    // head's into the same weights in reverse, both summing to 1.875.
-    float const queries[heads * dimensions] = {1, 1, 1, 1, -1, -1, -1, -1};
-    usearch_rows_view_t outputs = {0};
-    usearch_dense_softmax_state_t carry[heads];
-    attend_values_t values = {table, tokens, dimensions, usearch_scalar_i8_k};
-    usearch_arena_t const arena = create_arena(executor);
-    usearch_dense_attend_t attend = {.index = index,
-                                     .executor = executor,
-                                     .outcome = &outcome,
-                                     .count = heads,
-                                     .queries = {queries, dimensions * sizeof(float), dimensions, usearch_scalar_f32_k},
-                                     .value_lookup = attend_value_rows,
-                                     .value_lookup_state = &values,
-                                     .carry = carry,
-                                     .outputs = &outputs,
-                                     .arena = arena,
-                                     .score_scale = 0.69314718f};
-    for (size_t head_count = 1; head_count <= heads; ++head_count) {
-        attend.head_count = head_count;
-        memset(carry, 0, sizeof(carry));
-        usearch_dense_attend(&attend);
-        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-        expect_at(outputs.scalar == usearch_scalar_f32_k && outputs.columns == dimensions, __FILE__, __LINE__,
-                  "A zero output scalar lands the queries' own, as wide as the keys");
-        float const* const attended = (float const*)outputs.data;
-        size_t const pitch = outputs.stride / sizeof(float);
-        expect_at(fabsf(carry[0].maximum_score - 3 * 0.69314718f) < 1e-5f && fabsf(carry[1].maximum_score) < 1e-5f,
-                  __FILE__, __LINE__, "Each head's carry must hold its own largest logit");
-        expect_at(fabsf(carry[0].partition - 1.875f) < 1e-4f && fabsf(carry[1].partition - 1.875f) < 1e-4f, __FILE__,
-                  __LINE__, "Each head's carry must hold its partition over every key");
-        expect_at(fabsf(attended[0] - 4.25f / 1.875f) < 1e-4f && fabsf(attended[pitch] - 1.375f / 1.875f) < 1e-4f,
-                  __FILE__, __LINE__, "Every key must weigh the value row it resolves to");
-        expect_at(fabsf(attended[1] - 1) < 1e-4f && fabsf(attended[pitch + 1] - 1) < 1e-4f && attended[2] == 0 &&
-                      attended[pitch + 3] == 0,
-                  __FILE__, __LINE__, "The attended rows must be normalized and as wide as the keys");
-    }
-
-    // Narrower outputs land the same rows to their own precision, and a NULL carry keeps no state.
-    attend.outputs_scalar = usearch_scalar_bf16_k;
-    attend.carry = NULL;
-    usearch_dense_attend(&attend);
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    expect_at(outputs.scalar == usearch_scalar_bf16_k && outputs.stride == dimensions * sizeof(uint16_t), __FILE__,
-              __LINE__, "Outputs land packed in the scalar asked for");
-    uint16_t const* const narrowed = (uint16_t const*)outputs.data;
-    uint32_t const widened_bits = (uint32_t)narrowed[0] << 16;
-    float widened;
-    memcpy(&widened, &widened_bits, sizeof(widened));
-    expect_at(fabsf(widened - 4.25f / 1.875f) < 1e-2f, __FILE__, __LINE__, "A bf16 output must round the f32 one");
-    attend.outputs_scalar = 0;
-    attend.carry = carry;
-
-    attend.head_count = 3;
-    usearch_dense_attend(&attend);
-    expect_at(outcome.status == usearch_status_shape_mismatch_k, __FILE__, __LINE__,
-              "Heads that do not divide the rows must refuse");
-    expect_at(outputs.data == NULL, __FILE__, __LINE__, "A refused call leaves its outputs NULL");
-
-    attend.head_count = heads;
-    values.rows = tokens - 1;
-    usearch_dense_attend(&attend);
-    expect_at(outcome.status == usearch_status_shape_mismatch_k, __FILE__, __LINE__,
-              "A key without a value row must refuse the call");
-
-    values.rows = tokens;
-    attend.value_lookup = NULL;
-    usearch_dense_attend(&attend);
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
-              "A missing value lookup must refuse the call");
-
-    usearch_dense_index_t const angular = create_index(dimensions);
-    attend.index = angular;
-    attend.value_lookup = attend_value_rows;
-    usearch_dense_attend(&attend);
-    expect_at(outcome.status == usearch_status_config_mismatch_k, __FILE__, __LINE__,
-              "A distance kind must refuse attention");
-
-    usearch_arena_free(arena);
-    usearch_executor_free(executor);
-    usearch_dense_free(angular);
-    usearch_dense_free(index);
-}
-
 /** Every written run of @p matches against @p exact, <tt>[query][document]</tt> totals: as many keys
  *  as @p expected_count per query, largest first, each at its exact total, even keys alone when
  *  @p even_only. */
@@ -7093,8 +6951,6 @@ int main(int argc, char* argv[]) {
                                             "built without bf16 in USEARCH_DENSE_DTYPES");
     char const* const needs_u1x8 = left_out(dense_dtypes, usearch_scalar_u1x8_k,
                                             "built without u1x8 in USEARCH_DENSE_DTYPES");
-    char const* const needs_i8 = left_out(dense_dtypes, usearch_scalar_i8_k,
-                                          "built without i8 in USEARCH_DENSE_DTYPES");
     char const* const needs_alignment = left_out(sequence_metrics, usearch_sequence_metric_protein_alignment_k,
                                                  "built without protein-alignment in USEARCH_SEQUENCE_METRICS");
     char const* const needs_overlap = left_out(sequence_metrics, usearch_sequence_metric_dna_overlap_k,
@@ -7224,9 +7080,6 @@ int main(int argc, char* argv[]) {
     start_test_case("test_multiply_packed");
     if (!needs_u1x8) test_multiply_packed();
     finish_test_case(needs_u1x8);
-    start_test_case("test_attention_is_exact_over_every_key");
-    if (!needs_i8) test_attention_is_exact_over_every_key();
-    finish_test_case(needs_i8);
     start_test_case("test_late_interaction_scores_over_documents");
     if (!needs_bf16) test_late_interaction_scores_over_documents();
     finish_test_case(needs_bf16);

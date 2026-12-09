@@ -442,9 +442,10 @@ inline queue_later_shard(shard, call) {
     queue_record(shard)
 }
 
-// `vram_shard_fanout::await_every_shard` queueing one call: every shard's work and record in shard
-// order, the first shard's stream waiting on every other shard's record, the merge, and the record
-// the host sleeps on; without @c record_before_wait the wait is queued ahead of the record it names
+/** @c vram_shard_fanout::submit_every_shard queueing one call: every shard's work and record in
+ *  shard order, the first shard's stream waiting on every other shard's record, the merge, and the
+ *  record the host sleeps on; without @c record_before_wait, the first stream's wait is queued
+ *  ahead of the record it names. */
 inline submit_call(call) {
     stream_queue[0] ! block_kind, 0, call;
     queue_record(0);

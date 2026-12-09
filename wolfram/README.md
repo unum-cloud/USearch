@@ -89,7 +89,7 @@ Only the `DeferredCall` that submitted a call polls it, and the kernel releases 
 `DenseClose[index]` and its sequence, shapes and geospatial twins release the index's memory and files at once and make every later call on it and on its cursors refuse as `"uninitialized"`, while the kernel frees the small handle left once nothing references it.
 Arrays a deferred call reads cross as `"Shared"`, so the kernel keeps them, uncopied, until the call is final, and its outputs are copied out of the arena when it is waited on.
 `SequenceIndexOn`, `ShapesIndexOn` and `GeospatialIndexOn` and their `Deferred` twins work the same way, and each family's verbs take only its own receivers.
-`DenseValues` and `DenseMultiply` with column keys read the answer of the call they make, so they take only the blocking receivers.
+`DenseMultiply` with column keys reads the answer of the call it makes, so it takes only the blocking receivers.
 Constructors address no index yet, so they take no receiver; the ones the C interface lets fan out take an `"Executor"` option instead, and block.
 
 ## Executors
@@ -289,33 +289,6 @@ The original three-argument form keeps the offsets & keys, which identify the co
 Query `i` owns keys `offsets[[i]] + 1` through `offsets[[i + 1]]`, largest summed maxima first, and `"Required"` counts the keys scored before `wanted` cut any.
 `wanted` keeps at most that many keys per query, zero keeping every key a query scored.
 The token rows of every query are laid end to end, so their number divides by `rowsPerQuery`.
-
-### Folded Attention
-
-Prepare values once in the index's quantization, then reuse them across attention calls:
-
-```wolfram
-values = DenseValues[index, {41, 42}, NumericArray[valueRows, "Real32"]];
-attention = DenseAttend[index, queryRows, values, arena,
-    "HeadCount"->2, "ExpansionFactor"->64, "ScoreScale"->0.1];
-attention["Outputs"]
-attention["Carry"]
-```
-
-`DenseValues` stores sorted 128-bit keys & quantized rows in kernel-owned `NumericArray` buffers.
-Values have the same width as the indexed keys, with one value row per unique key; every key the walk scores needs a value.
-Native worker threads look up those immutable rows directly, without entering the evaluator.
-This cache serves RAM & NVMe attention; device value lookup is not exposed here.
-
-`DenseAttend` folds every scored key-value pair into online softmax, including candidates rejected by the nearest-neighbor candidates.
-It requires the `inner` metric, as `DenseMultiply` does.
-`"HeadCount"` consecutive query rows share one key-value head & graph walk; it must divide the number of query rows.
-Zero means one head.
-`"ScoreScale"->0.` derives the usual inverse square root of the dimension.
-The answer contains `"Outputs"`, one real row per query head, & `"Carry"`, one `{maximumLogit, partition}` row per head.
-The partition is the sum of exponentials relative to that maximum, over the scored subset.
-Native folding accumulates in `f32`; the binding exports real tensors as `f64`.
-Outputs & carry are copied before the Arena is reused.
 
 ### Introspection
 

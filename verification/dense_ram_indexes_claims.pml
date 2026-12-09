@@ -7,7 +7,8 @@
  *
  *  `include/usearch/dense/ram_indexes.hpp` claims a batch's rows from every shard's own capacity
  *  counter in `plan_insert`, one shard at a time, and a refused claim releases every share granted
- *  as the claims die. Two shards of two rows each. A third planner drops its plan before `insert`.
+ *  as the claims die. Two shards of two rows each. A third planner's plan dispenses nothing: it is
+ *  dropped before its step, or the step refuses before the dispense and @c finish answers that.
  *  `dense_ram_index_capacity/` covers the counter itself, and `dense_ram_indexes_commits.pml` the
  *  bracket's orders.
  *
@@ -127,7 +128,8 @@ proctype planner(byte t) {
         }
     fi;
     batch_dispensed[t] = true;
-    // a refused fan-out places the rows on the calling thread, since a dispensed row must still be placed
+    // past the dispense the claims are consumed: a refused step keeps its refusal for `finish`, and
+    // the plan must still place its rows
     if
     :: release_after_dispense ->
         if
@@ -154,7 +156,8 @@ refused:
     adder_done()
 }
 
-// a plan dropped before its first step: every share it was granted goes back as its claims die
+/** A plan that dispensed nothing, dropped before its step or after a step that refused before the
+ *  dispense: every share it was granted goes back as its claims die. */
 proctype dropper(byte t) {
     byte claimed_shards;
     plan_claims(t, claimed_shards);
@@ -178,7 +181,7 @@ proctype single_adder(byte t) {
         :: else -> shard++
         fi
     od;
-    // the key column's cover, the locator seats or the traversal refused: the claim dies unconsumed
+    // the context's sizing refused: the claim dies unconsumed
     if
     :: add_no_return(t, claimed(shard), order_release, 0 - 1); goto refused
     :: skip

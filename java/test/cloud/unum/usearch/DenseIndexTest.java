@@ -22,7 +22,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
-import cloud.unum.usearch.DenseIndex.DenseAttendConfig;
 import cloud.unum.usearch.DenseIndex.DenseBatch;
 import cloud.unum.usearch.DenseIndex.DenseCursor;
 import cloud.unum.usearch.DenseIndex.DenseIndexDescription;
@@ -38,12 +37,10 @@ import cloud.unum.usearch.DenseIndex.DenseReshardPlan;
 import cloud.unum.usearch.DenseIndex.DenseSampleConfig;
 import cloud.unum.usearch.DenseIndex.DenseSearchConfig;
 import cloud.unum.usearch.DenseIndex.DenseSearchStream;
-import cloud.unum.usearch.DenseIndex.DenseSoftmaxState;
 import cloud.unum.usearch.DenseIndex.DenseTraversalStats;
 import cloud.unum.usearch.DenseIndex.DenseVectors;
 import cloud.unum.usearch.DenseIndex.RefineReport;
 import cloud.unum.usearch.DenseIndex.Sample;
-import cloud.unum.usearch.DenseIndex.ValueLookup;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.ArenaDescription;
 import cloud.unum.usearch.Types.BatchPredicate;
@@ -105,15 +102,6 @@ public class DenseIndexTest {
 
     private static float[] floatsOf(DenseVectors vectors) {
         return vectors.segment().toArray(ValueLayout.JAVA_FLOAT);
-    }
-
-    /** The bf16 bits of values whose low sixteen f32 bits are zero, as every value here is. */
-    private static RowsView bf16RowsOf(long columns, float... values) {
-        short[] bits = new short[values.length];
-        for (int position = 0; position != values.length; ++position) {
-            bits[position] = (short) (Float.floatToRawIntBits(values[position]) >>> 16);
-        }
-        return RowsView.of(bits, columns, Scalar.BF16);
     }
 
     private static DenseIndex populated() {
@@ -610,36 +598,6 @@ public class DenseIndexTest {
             assertEquals(
                     Status.SHAPE_MISMATCH,
                     assertThrows(USearchException.class, () -> products.key(0, 2))
-                            .status());
-        }
-    }
-
-    /** The value lookup is told the scalar and width it must answer in, and a key it misses refuses the call. */
-    @Test
-    public void attentionResolvesValuesThroughTheLookup() {
-        try (DenseIndex index = empty(new DenseOptions().dimensions(2).metric(DenseMetric.INNER));
-                Arena arena = new Arena()) {
-            index.reserve(2);
-            index.insert(new Key[] {Key.of(0), Key.of(1)}, RowsView.of(new float[] {1, 0, 0, 1}, 2));
-            RowsView values = bf16RowsOf(2, 5, 5, 7, 7);
-            ValueLookup byKey = new ValueLookup(values, Key::toLong);
-            DenseSoftmaxState[] carry = new DenseSoftmaxState[1];
-            DenseVectors outputs = index.on(POOL)
-                    .attend(RowsView.of(new float[] {1, 0}, 2), byKey, new DenseAttendConfig().carry(carry), arena);
-            assertEquals(1, outputs.rows());
-            assertEquals(Scalar.F32, outputs.scalar());
-            float[] attended = floatsOf(outputs);
-            // A convex mix of the two value rows, weighted toward the first key.
-            assertTrue(attended[0] > 5 && attended[0] < 6);
-            assertTrue(carry[0].partition() > 1);
-
-            // Values of another scalar than the index stores resolve to nothing, so the call is refused.
-            ValueLookup mistyped = new ValueLookup(RowsView.of(new double[] {5, 5, 7, 7}, 2), Key::toLong);
-            assertEquals(
-                    Status.SHAPE_MISMATCH,
-                    assertThrows(
-                                    USearchException.class,
-                                    () -> index.attend(RowsView.of(new float[] {1, 0}, 2), mistyped, arena))
                             .status());
         }
     }

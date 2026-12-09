@@ -254,20 +254,6 @@ export interface CompiledIndex {
   ): CompiledDraws | CompiledDeferred;
   save(...arguments_: [...On, path: string]): undefined | CompiledDeferred;
   saveBuffer(...arguments_: [...On, arena: CompiledArena]): Uint8Array | CompiledDeferred;
-  attend(
-    ...arguments_: [
-      ...queries: CompiledRows,
-      ...values: CompiledRows,
-      rowOf: (key: Uint8Array) => number,
-      arena: CompiledArena,
-      scalar: number | undefined,
-      carry: Float32Array | undefined,
-      headCount: number | undefined,
-      expansion: number | undefined,
-      scoreScale: number | undefined,
-      stats: CompiledStats | undefined,
-    ]
-  ): CompiledVectors;
   cursor(starts: Uint8Array | BigUint64Array | undefined): CompiledCursor;
   searchStream(
     ...arguments_: [executor: CompiledExecutor | undefined, ...query: CompiledRows, expansion: number | undefined]

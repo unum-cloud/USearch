@@ -2695,27 +2695,16 @@ struct quads_ladder<nk::u1x8_t, caps_> {
     /** The capability bit of the rung that won - compare against the requested ceiling. */
 };
 
-/** Widens value rows to @c f32, weighs them by base-2 exponentials and folds them into a running sum, with the
- *  kernels every CPU runs. */
+/** Casts rows between dtypes, with the kernels every CPU runs. */
 struct serial_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     static constexpr auto cast = nk_cast_serial;
-    static constexpr auto scale = nk_each_scale_f32_serial;
-    static constexpr auto blend = nk_each_blend_f32_serial;
-
-    using vec_t = f32_t;
-    static constexpr auto exp2 = nk_f32_exp2_serial_;
 };
 
 #if NUMKONG_TARGET_HASWELL
 struct haswell_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
     static constexpr auto cast = nk_cast_haswell;
-    static constexpr auto scale = nk_each_scale_f32_haswell;
-    static constexpr auto blend = nk_each_blend_f32_haswell;
-
-    using vec_t = __m256;
-    static constexpr auto exp2 = nk_exp2_f32x8_haswell_;
 };
 #else
 
@@ -2728,14 +2717,11 @@ struct haswell_elementwise_kit_t {
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
-/** Skylake's casts and arithmetic over Haswell's exponentials, as one tile fills a single AVX2 register. */
+
+/** Skylake's casts. */
 struct skylake_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
     static constexpr auto cast = nk_cast_skylake;
-    static constexpr auto scale = nk_each_scale_f32_skylake;
-    static constexpr auto blend = nk_each_blend_f32_skylake;
-    using vec_t = haswell_elementwise_kit_t::vec_t;
-    static constexpr auto exp2 = haswell_elementwise_kit_t::exp2;
 };
 #else
 
@@ -2748,14 +2734,11 @@ struct skylake_elementwise_kit_t {
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_ICELAKE
-/** Icelake's casts over Skylake's arithmetic, which Icelake adds no kernels to. */
+
+/** Icelake's casts. */
 struct icelake_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
     static constexpr auto cast = nk_cast_icelake;
-    static constexpr auto scale = skylake_elementwise_kit_t::scale;
-    static constexpr auto blend = skylake_elementwise_kit_t::blend;
-    using vec_t = skylake_elementwise_kit_t::vec_t;
-    static constexpr auto exp2 = skylake_elementwise_kit_t::exp2;
 };
 #else
 
@@ -2768,14 +2751,11 @@ struct icelake_elementwise_kit_t {
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_SAPPHIRE
-/** Sapphire's half-precision casts over Skylake's arithmetic. */
+
+/** Sapphire's half-precision casts. */
 struct sapphire_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sapphire_k;
     static constexpr auto cast = nk_cast_sapphire;
-    static constexpr auto scale = skylake_elementwise_kit_t::scale;
-    static constexpr auto blend = skylake_elementwise_kit_t::blend;
-    using vec_t = skylake_elementwise_kit_t::vec_t;
-    static constexpr auto exp2 = skylake_elementwise_kit_t::exp2;
 };
 #else
 
@@ -2791,11 +2771,6 @@ struct sapphire_elementwise_kit_t {
 struct neon_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
     static constexpr auto cast = nk_cast_neon;
-    static constexpr auto scale = nk_each_scale_f32_neon;
-    static constexpr auto blend = nk_each_blend_f32_neon;
-
-    using vec_t = float32x4_t;
-    static constexpr auto exp2 = nk_exp2_f32x4_neon_;
 };
 #else
 
@@ -2811,13 +2786,6 @@ struct neon_elementwise_kit_t {
 struct rvv_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
     static constexpr auto cast = nk_cast_rvv;
-    static constexpr auto scale = nk_each_scale_f32_rvv;
-    static constexpr auto blend = nk_each_blend_f32_rvv;
-
-    /** RVV's @c vfloat32m4_t is sizeless, so no tile copies into it; the serial helper takes its
-     *  place. */
-    using vec_t = serial_elementwise_kit_t::vec_t;
-    static constexpr auto exp2 = serial_elementwise_kit_t::exp2;
 };
 #else
 
@@ -2833,11 +2801,6 @@ struct rvv_elementwise_kit_t {
 struct v128relaxed_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
     static constexpr auto cast = nk_cast_v128relaxed;
-    static constexpr auto scale = nk_each_scale_f32_v128relaxed;
-    static constexpr auto blend = nk_each_blend_f32_v128relaxed;
-
-    using vec_t = v128_t;
-    static constexpr auto exp2 = nk_exp2_f32x4_v128relaxed_;
 };
 #else
 
@@ -2851,14 +2814,10 @@ struct v128relaxed_elementwise_kit_t {
 
 #if NUMKONG_TARGET_POWERVSX
 
-/** POWER's casts over the serial arithmetic, which POWER adds no kernels to. */
+/** POWER's casts. */
 struct powervsx_elementwise_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
     static constexpr auto cast = nk_cast_powervsx;
-    static constexpr auto scale = serial_elementwise_kit_t::scale;
-    static constexpr auto blend = serial_elementwise_kit_t::blend;
-    using vec_t = serial_elementwise_kit_t::vec_t;
-    static constexpr auto exp2 = serial_elementwise_kit_t::exp2;
 };
 #else
 
@@ -2870,7 +2829,7 @@ struct powervsx_elementwise_kit_t {
 };
 #endif // NUMKONG_TARGET_POWERVSX
 
-/** The values kit for one capability ceiling. Reading order is the priority order. */
+/** The casting kit for one capability ceiling. Reading order is the priority order. */
 template <nk_capability_t caps_>
 struct elementwise_ladder {
     using kit_t = typename highest_kit< //
@@ -3242,58 +3201,6 @@ void export_row(void const* native, nk_dtype_t native_dtype, rows_span_t target,
     [[maybe_unused]] nk_status_t const status = elementwise_kit_type_::cast(native, native_dtype, target.row(row),
                                                                             target.dtype, target.columns, nullptr);
     assert(status == nk_success_k && "Every kit casts every dtype pair");
-}
-
-/** Raises two to every value of @p values in place, one kit register at a time, as NumKong's
- *  attention weighs its logits. */
-struct exp2_loop_ {
-    template <typename kit_, std::size_t extent_>
-    [[gnu::always_inline]] static void invoke(std::span<f32_t, extent_> values) noexcept {
-        using vec_t = typename kit_::vec_t;
-        constexpr std::size_t lanes_k = sizeof(vec_t) / sizeof(f32_t);
-        static_assert(extent_ % lanes_k == 0, "The tile holds whole registers");
-        for (std::size_t offset = 0; offset != extent_; offset += lanes_k) {
-            vec_t lanes;
-            std::memcpy(&lanes, values.data() + offset, sizeof(lanes));
-            lanes = kit_::exp2(lanes);
-            std::memcpy(values.data() + offset, &lanes, sizeof(lanes));
-        }
-    }
-};
-
-/** Scales each of @p heads @c f32 sums, at most eight, by its correction, then adds @p count value rows into it, each
- *  row's weights one tile over the heads. Each chunk of the rows widens once and stays in L1 while every head
- *  blends it. */
-template <nk::a_numeric_dtype scalar_type_, typename elementwise_kit_type_>
-void values_step(f32_t* outputs, std::size_t heads, std::size_t columns, char const* const* rows,
-                 std::array<f32_t, 8> const* weights, std::array<f32_t, 8> const& corrections,
-                 std::size_t count) noexcept {
-    using kit_t = elementwise_kit_type_;
-    // A multiple of eight columns, so every chunk starts on a byte even for the packed kinds.
-    constexpr std::size_t chunk_columns_k = 64;
-    std::size_t const bits = nk_dtype_bits(scalar_type_::dtype());
-    quad<std::array<f32_t, chunk_columns_k>> widened;
-    assert(count <= widened.size() && heads <= corrections.size() && "Four nodes and eight heads per step");
-    f32_t const one = 1, zero = 0;
-    for (std::size_t first = 0; first < columns; first += chunk_columns_k) {
-        std::size_t const width = min_of(chunk_columns_k, columns - first);
-        [[maybe_unused]] nk_status_t status = nk_success_k;
-        for (std::size_t row = 0; row != count; ++row) {
-            status = kit_t::cast(rows[row] + first * bits / 8, scalar_type_::dtype(), widened[row].data(), nk_f32_k,
-                                 width, nullptr);
-            assert(status == nk_success_k && "The serial tier casts every dtype pair");
-        }
-        for (std::size_t head = 0; head != heads; ++head) {
-            f32_t* const target = outputs + head * columns + first;
-            if (corrections[head] != 1)
-                status = kit_t::scale(target, width, &corrections[head], &zero, target, nullptr);
-            assert(status == nk_success_k && "The serial tier scales on every CPU");
-            for (std::size_t row = 0; row != count; ++row) {
-                status = kit_t::blend(target, widened[row].data(), width, &one, &weights[row][head], target, nullptr);
-                assert(status == nk_success_k && "The serial tier blends on every CPU");
-            }
-        }
-    }
 }
 
 /** One finalize read two ways: the native dots, and the distances derived from them. */
@@ -3960,7 +3867,7 @@ inline scores_result<typename kit_::scalar_t::dot_result_t> scores(             
  *  residency and sink. Every metric is symmetric, so a row in the query's seat scores as a walk
  *  scores it. Empty @p row_norms stand for rows that keep none, which only an unbiased dot reads.
  */
-struct score_step_loop {
+struct score_step_loop_t {
     template <a_quads_kit kit_>
     [[gnu::always_inline]] static void invoke(
         nk_kernel_kind_t kernel, nk::matrix_view<typename kit_::scalar_t> step,

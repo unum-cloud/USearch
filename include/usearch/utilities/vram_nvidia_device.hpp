@@ -1499,7 +1499,7 @@ inline cufile_staging_t cufile_register_staging(cufile_api_t const& api, void co
  *  one stream, so those finish before the next owner's, which it reads only once they finished. */
 struct cuda_pinned_slots_t {
 
-    /** Bytes one slot holds: a context's telemetry snapshot and its missed word, with room to
+    /** Bytes one slot holds: a context's telemetry snapshot and its matched count, with room to
      *  spare. */
     inline static constexpr std::size_t slot_bytes_k = 128;
 
@@ -1791,12 +1791,12 @@ inline constexpr u32_t cuda_claim_counters_k = 3 * (std::numeric_limits<u32_t>::
                                                     std::countr_zero(vram_admission_ramp_floor_k) + 1);
 
 /** One stream's device-side scratch for driving a CUDA index: the traversal arena, the batch
- *  staging, the output staging, the telemetry counters and the attend miss word, riding the stream
- *  its allocator names and never opening one. Those buffers come from that stream's pool and only
- *  grow, so a context kept across calls allocates nothing once warm; the allocator carves only a
- *  call's own scratch, from a run its owner rewinds. Two contexts on one index share only the
- *  storage and the published counter, never scratch. Callers observe it through @c results,
- *  @ref spent, @ref missed and @ref matched, its scratch being the indexes' verbs' alone. */
+ *  staging, the output staging and the telemetry counters, riding the stream its allocator names
+ *  and never opening one. Those buffers come from that stream's pool and only grow, so a context
+ *  kept across calls allocates nothing once warm; the allocator carves only a call's own scratch,
+ *  from a run its owner rewinds. Two contexts on one index share only the storage and the published
+ *  counter, never scratch. Callers observe it through @c results, @ref spent and @ref matched, its
+ *  scratch being the indexes' verbs' alone. */
 template <a_cuda_allocator allocator_type_ = cuda_device_allocator_t>
 struct cuda_traversal_context {
     using allocator_t = allocator_type_;
@@ -1828,13 +1828,11 @@ struct cuda_traversal_context {
           telemetry_ {cuda_make_unique(telemetry_allocator_t {device_allocator_t {allocator_}}, 1)},
           assigned_nodes_ {
               cuda_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, cuda_claim_counters_k)},
-          missed_ {cuda_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, 1)},
           host_counters_ {take_counters_(allocator_.pinned_slots())},
           arena_ {nullptr, cuda_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           staging_ {nullptr, cuda_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           event_ {allocator_.api()} {
         if (telemetry_) cuda_fill_async(api(), telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream());
-        if (missed_) cuda_fill_async(api(), missed_.get(), 0, sizeof(u32_t), stream());
     }
 
     cuda_traversal_context(cuda_traversal_context const&) = delete;
@@ -1871,9 +1869,7 @@ struct cuda_traversal_context {
 
     /** Whether this context can walk at all: every device-side word and its host twin claimed, and
      *  its event born. */
-    explicit operator bool() const noexcept {
-        return telemetry_ && assigned_nodes_ && missed_ && host_counters_ && event_;
-    }
+    explicit operator bool() const noexcept { return telemetry_ && assigned_nodes_ && host_counters_ && event_; }
 
     /** Waits for every transfer and launch queued on this context's stream - one stream's
      *  completion, the executor's @c drain being the fleet's - sleeping on the context's event
@@ -1887,17 +1883,15 @@ struct cuda_traversal_context {
 
     /**
      *  @brief Marks everything queued on this context's stream so far as the submission
-     *      @ref finished polls, behind the copies of the counters @ref spent and @ref missed
-     *      read; the context's device must be current.
+     *      @ref finished polls, behind the copy of the telemetry @ref spent reads; the context's
+     *      device must be current.
      *
      *  @par Statuses:
      *  - @c device_k The context has no counters.
      */
     status_t record() noexcept {
-        if (!host_counters_ ||
-            cuda_copy_async(api(), &host_counters_->telemetry, telemetry_.get(), sizeof(vram_telemetry_block_t),
-                            stream()) != cuda_success_k ||
-            cuda_copy_async(api(), &host_counters_->missed, missed_.get(), sizeof(u32_t), stream()) != cuda_success_k)
+        if (!host_counters_ || cuda_copy_async(api(), &host_counters_->telemetry, telemetry_.get(),
+                                               sizeof(vram_telemetry_block_t), stream()) != cuda_success_k)
             return status_code_t::device_k;
         return event_.record(stream());
     }
@@ -1915,10 +1909,6 @@ struct cuda_traversal_context {
     vram_telemetry_block_t spent() const noexcept {
         return host_counters_ ? host_counters_->telemetry : vram_telemetry_block_t {};
     }
-
-    /** Whether the last attend visited a node its value lookup had no row for, which refuses it;
-     *  read once it finished. */
-    bool missed() const noexcept { return host_counters_ && host_counters_->missed != 0; }
 
     /**
      *  @brief Queues on this context's stream the copy of the device word @p total into the host
@@ -1950,7 +1940,6 @@ struct cuda_traversal_context {
      *  @ref copy_matched copies. */
     struct host_counters_t {
         vram_telemetry_block_t telemetry;
-        u32_t missed;
         std::size_t matched;
     };
     static_assert(sizeof(host_counters_t) <= cuda_pinned_slots_t::slot_bytes_k &&
@@ -1982,10 +1971,6 @@ struct cuda_traversal_context {
     /** Entries the current launch's batch warps have assigned themselves so far: a builder's nodes,
      *  or a walk's queries; @ref cuda_claim_counters_k words, the first serving one launch. */
     cuda_unique_ptr<u32_t, counter_allocator_t> assigned_nodes_;
-
-    /** Raised by the last attend's walks at a node their value lookup had no row for, zeroed when
-     *  it was queued. */
-    cuda_unique_ptr<u32_t, counter_allocator_t> missed_;
 
     /** Taken from the stream's page-locked slots, so the copies @ref record queues into it
      *  never wait on the device, and no context pins memory of its own. */

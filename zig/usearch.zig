@@ -91,7 +91,6 @@ pub const sequenceMetricsCompiled = types.sequenceMetricsCompiled;
 pub const geospatialRelationsCompiled = types.geospatialRelationsCompiled;
 
 // dense
-pub const ValueLookup = dense.ValueLookup;
 pub const DenseMetric = dense.DenseMetric;
 pub const DenseOptions = dense.DenseOptions;
 pub const DenseMetadata = dense.DenseMetadata;
@@ -102,7 +101,6 @@ pub const DenseRefineVerdict = dense.DenseRefineVerdict;
 pub const DenseRefineReport = dense.DenseRefineReport;
 pub const DenseRefinePlan = dense.DenseRefinePlan;
 pub const DenseReshardPlan = dense.DenseReshardPlan;
-pub const DenseSoftmaxState = dense.DenseSoftmaxState;
 pub const DenseLoadRamConfig = dense.DenseLoadRamConfig;
 pub const DenseLoadVramConfig = dense.DenseLoadVramConfig;
 pub const DenseLoadRamBufferConfig = dense.DenseLoadRamBufferConfig;
@@ -116,7 +114,6 @@ pub const DenseSearchConfig = dense.DenseSearchConfig;
 pub const DenseReshardConfig = dense.DenseReshardConfig;
 pub const DenseSampleConfig = dense.DenseSampleConfig;
 pub const DenseMultiplyConfig = dense.DenseMultiplyConfig;
-pub const DenseAttendConfig = dense.DenseAttendConfig;
 pub const DenseMaxsimConfig = dense.DenseMaxsimConfig;
 pub const DenseSaveConfig = dense.DenseSaveConfig;
 pub const DenseSaveBufferConfig = dense.DenseSaveBufferConfig;

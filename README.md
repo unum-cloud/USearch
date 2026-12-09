@@ -1,6 +1,6 @@
 <h1 align="center">USearch</h1>
 <h3 align="center">
-One Proximity Graph for Search, Sparse Products &amp; Attention<br/>
+One Proximity Graph for Search &amp; Sparse Products<br/>
 across RAM, VRAM &amp; NVMe
 </h3>
 <br/>
@@ -477,7 +477,7 @@ If USearch helps your work, please cite it:
 ```bibtex
 @software{Vardanian_USearch,
   author = {Vardanian, Ash},
-  title = {{USearch: One Proximity Graph for Search, Sparse Products \& Attention across RAM, VRAM \& NVMe}},
+  title = {{USearch: One Proximity Graph for Search \& Sparse Products across RAM, VRAM \& NVMe}},
   doi = {10.5281/zenodo.7949415},
   url = {https://github.com/unum-cloud/USearch},
   license = {Apache-2.0}

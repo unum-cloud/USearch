@@ -1,4 +1,4 @@
-//! USearch - One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe.
+//! USearch - One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe.
 //!
 //! The crate links the precompiled engine, so building it compiles no index.
 //!
@@ -39,15 +39,14 @@ mod types;
 
 // The C mirror items are public within their modules, so only these names leave the crate.
 pub use dense_index::{
-    DenseAttend, DenseAttendConfig, DenseBatch, DenseCount, DenseCursor, DenseDescribe, DenseGet, DenseHealth,
-    DenseIndex, DenseIndexDescription, DenseInsert, DenseInsertConfig, DenseLoadRamBufferConfig, DenseLoadRamConfig,
-    DenseLoadVramBufferConfig, DenseLoadVramConfig, DenseMaxsim, DenseMaxsimConfig, DenseMetadata, DenseMetric,
-    DenseMultiply, DenseMultiplyConfig, DenseOptions, DenseProducts, DenseReachability, DenseRefine, DenseRefineConfig,
+    DenseBatch, DenseCount, DenseCursor, DenseDescribe, DenseGet, DenseHealth, DenseIndex, DenseIndexDescription,
+    DenseInsert, DenseInsertConfig, DenseLoadRamBufferConfig, DenseLoadRamConfig, DenseLoadVramBufferConfig,
+    DenseLoadVramConfig, DenseMaxsim, DenseMaxsimConfig, DenseMetadata, DenseMetric, DenseMultiply,
+    DenseMultiplyConfig, DenseOptions, DenseProducts, DenseReachability, DenseRefine, DenseRefineConfig,
     DenseRefinePlan, DenseRefinePlanFinish, DenseReserve, DenseReshard, DenseReshardConfig, DenseReshardPlan,
     DenseReshardPlanFinish, DenseSample, DenseSampleConfig, DenseSave, DenseSaveBuffer, DenseSaveBufferConfig,
-    DenseSaveConfig, DenseSearch, DenseSearchConfig, DenseSearchStream, DenseSearchStreamInitConfig, DenseSoftmaxState,
+    DenseSaveConfig, DenseSearch, DenseSearchConfig, DenseSearchStream, DenseSearchStreamInitConfig,
     DenseTraversalStats, DenseVectors, DenseVerbs, DenseViewNvmeConfig, Monolith, RefineReport, RefineVerdict, Sample,
-    ValueLookup,
 };
 pub use geospatial_index::{
     GeospatialCount, GeospatialCursor, GeospatialDescribe, GeospatialGet, GeospatialHealth, GeospatialIndex,

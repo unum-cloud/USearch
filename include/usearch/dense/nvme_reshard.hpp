@@ -217,7 +217,25 @@ template <typename indexes_type_, typename queue_type_, typename threads_type_>
 expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_* const> sources,
                                                         std::span<indexes_type_* const> targets,
                                                         nvme_executor<queue_type_, threads_type_>& executor,
-                                                        reshard_config_t config = {}) noexcept;
+                                                        reshard_config_t const& config = {}) noexcept;
+
+/** Runs what is left of every phase of @p plan over @p executor, the tasks a failed call ran
+ *  skipped, and closes each phase at its barrier, where @p on_visited hears its tasks run and in
+ *  all; a cancel stops there, so a later call starts at the next phase. */
+template <typename plan_type_, typename progress_type_>
+status_t nvme_drive_(plan_type_& plan, typename plan_type_::executor_t& executor, progress_type_& on_visited) noexcept {
+    while (true) {
+        for (typename plan_type_::task_t const task : plan.tasks()) {
+            if (task.position < plan.completed()) continue;
+            if (status_t const ran = plan.run(task, executor); failed(ran)) return ran;
+        }
+        std::size_t const completed = plan.completed(), total = plan.total();
+        bool const follows = plan.advance();
+        if (total && on_visited(completed, total) == continuation_t::cancel_k)
+            return follows ? status_code_t::cancelled_k : status_code_t::success_k;
+        if (!follows) return status_code_t::success_k;
+    }
+}
 
 /** Gives a loaded index's writer back as the plan that held it ends. */
 struct end_rewrite_t {
@@ -241,6 +259,7 @@ template <typename indexes_type_>
 struct [[nodiscard]] nvme_reshard_plan {
     using indexes_t = indexes_type_;
     using executor_t = typename indexes_t::executor_t;
+    using traversals_t = typename indexes_t::traversals_t;
     using key_t = typename indexes_t::key_t;
     using result_t = reshard_report_t;
 
@@ -360,6 +379,26 @@ struct [[nodiscard]] nvme_reshard_plan {
         return ran;
     }
 
+    /**
+     *  @brief Runs every phase left on @p executor until the plan ends or @p on_visited cancels;
+     *      @c cancelled_k means a later call starts at the next phase.
+     *
+     *  @param[in,out] executor The threads every task runs across, claimed per task.
+     *  @param[in] traversals Empty, as every task keeps its state in the plan and in the arenas
+     *      of the executor it runs on.
+     *  @param[in] on_visited Fires at every barrier with the tasks of the phase it closed, run and
+     *      in all; a @c cancel_k answer stops there.
+     *
+     *  @par Statuses:
+     *  - @c cancelled_k @p on_visited stopped the rewrite.
+     *  - Any status a task answers, as the task's @ref run lists them.
+     */
+    template <typename progress_type_ = dummy_progress_t>
+    status_t run(executor_t& executor, [[maybe_unused]] traversals_t traversals,
+                 progress_type_&& on_visited = {}) noexcept {
+        return nvme_drive_(*this, executor, on_visited);
+    }
+
     /** The barrier between phases, one caller after every task ran: enters the next phase with
      *  tasks, ordering a gather's entries by neighborhood, and answers whether one follows. */
     bool advance() noexcept {
@@ -413,7 +452,7 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  - @c invalid_argument_k A manifest path does not parse.
      *  - Any status @ref nvme_indexes::replace_parts, or a target's load, answers.
      */
-    expected<result_t> finish(executor_t& executor) noexcept {
+    expected<result_t> finish(executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept {
         if (target_indexes_.empty()) {
             if (status_t const sealed = seal_(); failed(sealed)) return {result_, sealed};
             auto part_at = [&](std::size_t part) noexcept { return part_entry(part); };
@@ -526,7 +565,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     friend expected<nvme_reshard_plan<other_type_>> plan_reshard(std::span<other_type_* const>,
                                                                  std::span<other_type_* const>,
                                                                  nvme_executor<queue_type_, threads_type_>&,
-                                                                 reshard_config_t) noexcept;
+                                                                 reshard_config_t const&) noexcept;
 
     /** Opens a freestanding reshard of @p sources into the manifest @p target, as @ref plan_reshard
      *  describes. */
@@ -718,7 +757,7 @@ struct [[nodiscard]] nvme_reshard_plan {
                                   dummy_cache_hints_t, workspace_allocator_t, workspace_allocator_t,
                                   arena_allocator<byte_t, forkunion_allocator_t>, node_id_t>;
     using traversal_context_t = typename ram_index_t::traversal_context_t;
-    using traversals_t = growing_buffer<traversal_context_t, scratch_allocator_t>;
+    using ram_traversals_t = growing_buffer<traversal_context_t, scratch_allocator_t>;
 
     /** Ends the life of a RAM index built inside the workspace, which keeps its bytes. */
     struct destroy_in_place_t {
@@ -1812,7 +1851,7 @@ struct [[nodiscard]] nvme_reshard_plan {
 
     /** One traversal per executor thread over its own arena, sized for @p index, listed in the
      *  first arena; runs inside the call its task began, which rewound the arenas. */
-    status_t traversals_(ram_index_t& index, executor_t& executor, traversals_t& traversals) noexcept {
+    status_t traversals_(ram_index_t& index, executor_t& executor, ram_traversals_t& traversals) noexcept {
         typename ram_index_t::insert_config_t const config {static_cast<u32_t>(expansion_factor_())};
         if (failed(traversals.reserve_exactly(executor.size()))) return status_code_t::out_of_memory_k;
         for (std::size_t thread = 0; thread != executor.size(); ++thread) {
@@ -1825,7 +1864,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     }
 
     /** Folds the telemetry a RAM index's traversals ran up into the result. */
-    void fold_traversals_(traversals_t const& traversals) noexcept {
+    void fold_traversals_(ram_traversals_t const& traversals) noexcept {
         for (traversal_context_t const& traversal : traversals) result_.graph.traversal_stats += traversal.telemetry();
     }
 
@@ -1881,7 +1920,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         std::array<staged_column_t, 1> const columns {{{part_of_(target).values_begin, value_row_bytes_(), values}}};
         if (status_t const read = read_rows_(target.view, 0, first, count, columns, executor); failed(read))
             return read;
-        traversals_t traversals {scratch_allocator_t {executor.arena(0)}};
+        ram_traversals_t traversals {scratch_allocator_t {executor.arena(0)}};
         if (status_t const ready = traversals_(index, executor, traversals); failed(ready)) return ready;
         status_t refusal = status_code_t::success_k;
         auto refuse = [&](status_t status) noexcept { keep_first_failure<atomic_ref>(refusal, status); };
@@ -1892,8 +1931,8 @@ struct [[nodiscard]] nvme_reshard_plan {
             node_id_t const block_row = static_cast<node_id_t>(row);
             refuse(index
                        .insert(typename ram_index_t::keys_view_t {&block_row, std::size_t {1}}, inserted_row,
-                               typename ram_index_t::node_ids_span_t {nodes + row, std::size_t {1}}, traversals[thread],
-                               config)
+                               typename ram_index_t::node_ids_span_t {nodes + row, std::size_t {1}}, config,
+                               traversals[thread])
                        .status);
         };
         if (status_t const fanned = executor.for_tasks(count, insert); failed(fanned)) return fanned;
@@ -1960,7 +1999,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         auto [call, call_status] = nvme_begin_call(executor, std::span<medium_t const> {}, media_list_key_t {},
                                                    executor.queue_depth(), index.traversal_memory_usage(sizing), 0, 0);
         if (failed(call_status)) return call_status;
-        traversals_t traversals {scratch_allocator_t {executor.arena(0)}};
+        ram_traversals_t traversals {scratch_allocator_t {executor.arena(0)}};
         if (status_t const ready = traversals_(index, executor, traversals); failed(ready)) return ready;
         status_t refusal = status_code_t::success_k;
         auto refuse = [&](status_t status) noexcept { keep_first_failure<atomic_ref>(refusal, status); };
@@ -2932,28 +2971,14 @@ expected<nvme_reshard_plan<indexes_type_>> plan_build(std::span<std::string_view
     return {std::move(plan), status_code_t::success_k};
 }
 
-/** Runs every task of @p plan over @p executor, @p progress hearing the phase's tasks run and in
- *  all after each, so a cancel stops at the next task. */
-template <typename plan_type_, typename progress_type_>
-status_t nvme_drive_(plan_type_& plan, typename plan_type_::executor_t& executor, progress_type_& progress) noexcept {
-    do
-        for (typename plan_type_::task_t const task : plan.tasks()) {
-            if (status_t const ran = plan.run(task, executor); failed(ran)) return ran;
-            if (progress(plan.completed(), plan.total()) == continuation_t::cancel_k) return status_code_t::cancelled_k;
-        }
-    while (plan.advance());
-    return status_code_t::success_k;
-}
-
 /** Drains @p planned over @p executor: every task of every phase in order, then the commit. */
 template <typename plan_type_>
 expected<reshard_report_t> nvme_drain_(expected<plan_type_>&& planned,
                                        typename plan_type_::executor_t& executor) noexcept {
     if (!planned) return {{}, planned.status};
     plan_type_& plan = planned.value;
-    dummy_progress_t progress;
-    if (status_t const driven = nvme_drive_(plan, executor, progress); failed(driven)) return {{}, driven};
-    return plan.finish(executor);
+    if (status_t const ran = plan.run(executor, {}); failed(ran)) return {{}, ran};
+    return plan.finish(executor, {});
 }
 
 /**
@@ -3135,6 +3160,7 @@ template <typename indexes_type_>
 struct [[nodiscard]] nvme_refine_plan {
     using indexes_t = indexes_type_;
     using executor_t = typename indexes_t::executor_t;
+    using traversals_t = typename indexes_t::traversals_t;
     using rewrite_t = nvme_reshard_plan<indexes_t>;
     using task_t = typename rewrite_t::task_t;
 
@@ -3149,6 +3175,14 @@ struct [[nodiscard]] nvme_refine_plan {
 
     /** Runs @p task of the part in hand, as @ref nvme_reshard_plan::run does. */
     status_t run(task_t const& task, executor_t& executor) noexcept { return part_.run(task, executor); }
+
+    /** Runs every phase left on @p executor, part after part, until the pass ends or @p on_visited
+     *  cancels at a barrier, as @ref nvme_reshard_plan::run drives a rewrite. */
+    template <typename progress_type_ = dummy_progress_t>
+    status_t run(executor_t& executor, [[maybe_unused]] traversals_t traversals,
+                 progress_type_&& on_visited = {}) noexcept {
+        return nvme_drive_(*this, executor, on_visited);
+    }
 
     /** The barrier between phases: past a part's last one, commits the part in place of its old one
      *  and opens the next part's rewrite; answers whether a phase with tasks follows. A failed
@@ -3191,7 +3225,7 @@ struct [[nodiscard]] nvme_refine_plan {
      *  - @c cancelled_k The pass has not ended.
      *  - Any status a commit, the next part's opening or the health check answered.
      */
-    expected<refine_report_t> finish(executor_t& executor) noexcept {
+    expected<refine_report_t> finish(executor_t& executor, [[maybe_unused]] traversals_t traversals) noexcept {
         if (!index_) return {{}, status_code_t::uninitialized_k};
         if (failed(status_) || part_.phase() != phase_t::done_k || part_.parts()) {
             replace_part_(rewrite_t {});
@@ -3319,22 +3353,21 @@ expected<nvme_refine_plan<indexes_type_>> plan_refine(indexes_type_& index, refi
 
 /**
  *  @brief Refines every part of the loaded @p index: the one-shot
- *      @ref unum::usearch::dense::plan_refine, run to its end and finished. @p progress hears the
- *      phase's tasks run and in all after each, and a cancel stops at the next task, leaving the
+ *      @ref unum::usearch::dense::plan_refine, run to its end and finished. @p on_visited hears
+ *      the phase's tasks run and in all at every barrier, and a cancel stops there, leaving the
  *      parts before it refined.
  *
  *  @par Statuses:
- *  - @c cancelled_k @p progress stopped the pass; the report counts the parts committed.
+ *  - @c cancelled_k @p on_visited stopped the pass; the report counts the parts committed.
  *  - Any status @ref unum::usearch::dense::plan_refine, its tasks or its finish answers.
  */
-template <typename indexes_type_, typename progress_type_ = dummy_progress_t>
+template <typename indexes_type_, typename progress_type_>
 expected<refine_report_t> refine(indexes_type_& index, refine_config_t config,
-                                 typename indexes_type_::executor_t& executor,
-                                 progress_type_&& progress = {}) noexcept {
+                                 typename indexes_type_::executor_t& executor, progress_type_&& on_visited) noexcept {
     auto [plan, status] = plan_refine(index, config, executor);
     if (failed(status)) return {{}, status};
-    if (status_t const driven = nvme_drive_(plan, executor, progress); failed(driven)) return {plan.running(), driven};
-    return plan.finish(executor);
+    if (status_t const ran = plan.run(executor, {}, on_visited); failed(ran)) return {plan.running(), ran};
+    return plan.finish(executor, {});
 }
 
 template <typename indexes_type_, typename queue_type_, typename threads_type_>
@@ -3342,36 +3375,42 @@ template <typename indexes_type_, typename queue_type_, typename threads_type_>
 expected<nvme_reshard_plan<indexes_type_>> plan_reshard(std::span<indexes_type_* const> sources,
                                                         std::span<indexes_type_* const> targets,
                                                         nvme_executor<queue_type_, threads_type_>& executor,
-                                                        reshard_config_t config) noexcept {
+                                                        reshard_config_t const& config) noexcept {
     nvme_reshard_plan<indexes_type_> plan;
     if (sources.empty() || targets.empty()) return {std::move(plan), status_code_t::invalid_argument_k};
     for (std::span<indexes_type_* const> const listed : {sources, targets})
-        if (status_t const refused = listed_refusal(listed); failed(refused)) return {std::move(plan), refused};
-    if (!config.refine.cache_bytes) config.refine.cache_bytes = executor.cache_bytes_per_core();
-    status_t const opened = targets.size() == 1 ? plan.open_gathered_(sources, targets, config)
-                                                : plan.open_scattered_(sources, targets, config);
+        for (std::size_t position = 0; position != listed.size(); ++position) {
+            std::size_t earlier = 0;
+            while (earlier != position && listed[earlier] != listed[position]) ++earlier;
+            if (!listed[position] || earlier != position) return {std::move(plan), status_code_t::invalid_argument_k};
+        }
+    reshard_config_t opened_config = config;
+    if (!opened_config.refine.cache_bytes) opened_config.refine.cache_bytes = executor.cache_bytes_per_core();
+    status_t const opened = targets.size() == 1 ? plan.open_gathered_(sources, targets, opened_config)
+                                                : plan.open_scattered_(sources, targets, opened_config);
     return {std::move(plan), opened};
 }
 
 /**
  *  @brief Reshards the loaded @p sources into the loaded @p targets: the one-shot
- *      @ref unum::usearch::dense::plan_reshard, run to its end and finished. @p progress hears the
- *      phase's tasks run and in all after each; a cancel leaves every index serving its own parts.
+ *      @ref unum::usearch::dense::plan_reshard, run to its end and finished. @p on_visited hears
+ *      the phase's tasks run and in all at every barrier; a cancel leaves every index serving the
+ *      parts it served before.
  *
  *  @par Statuses:
- *  - @c cancelled_k @p progress stopped the rewrite.
+ *  - @c cancelled_k @p on_visited stopped the rewrite.
  *  - Any status @ref unum::usearch::dense::plan_reshard, its tasks or its finish answers.
  */
 template <typename indexes_type_, typename queue_type_, typename threads_type_,
           typename progress_type_ = dummy_progress_t>
     requires std::is_same_v<nvme_executor<queue_type_, threads_type_>, typename indexes_type_::executor_t>
 expected<reshard_report_t> reshard(std::span<indexes_type_* const> sources, std::span<indexes_type_* const> targets,
-                                   nvme_executor<queue_type_, threads_type_>& executor, reshard_config_t config = {},
-                                   progress_type_&& progress = {}) noexcept {
+                                   nvme_executor<queue_type_, threads_type_>& executor,
+                                   reshard_config_t const& config = {}, progress_type_&& on_visited = {}) noexcept {
     auto [plan, status] = plan_reshard(sources, targets, executor, config);
     if (failed(status)) return {{}, status};
-    if (status_t const driven = nvme_drive_(plan, executor, progress); failed(driven)) return {{}, driven};
-    return plan.finish(executor);
+    if (status_t const ran = plan.run(executor, {}, on_visited); failed(ran)) return {{}, ran};
+    return plan.finish(executor, {});
 }
 
 } // namespace unum::usearch::dense

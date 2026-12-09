@@ -1,9 +1,9 @@
-"""One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe, bound over its C ABI.
+"""One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe, bound over its C ABI.
 
 USearch indexes dense embeddings in a navigable graph and answers approximate nearest-neighbor
 queries over it, with SIMD kernels dispatched to the machine it runs on. This package binds the
-dense modality: the index, its cursor, its search stream, and the three linear-algebra verbs
-that read products, attention, and late-interaction scores off the same walk. Beside it sit the
+dense modality: the index, its cursor, its search stream, and the two linear-algebra verbs
+that read products and late-interaction scores off the same walk. Beside it sit the
 sequence, shape and geospatial indexes, whose variable-size entries cross as Apache Arrow tapes
 or as the library's own observation records, under the same receivers, plans and arenas.
 
@@ -48,10 +48,10 @@ function, so a second would force every caller raising `Error` to catch and conv
 refusal is never folded into an `Optional` a caller has to interpret.
 
 A closure capturing anything cannot be handed to C, so every callback is a capture-free function
-with its state crossing beside it as an address: the `ValueLookup` of `attend`, and the handlers
-`PredicateArguments.each`, `PredicateArguments.batch` and `ProgressArguments.of` compile from a
-comptime Mojo function, each reading its state through a `Pointer`. A kernel
-compiled in C installs unchanged through the same slots.
+with its state crossing beside it as an address: the handlers `PredicateArguments.each`,
+`PredicateArguments.batch` and `ProgressArguments.of` compile from a comptime Mojo function, each
+reading its state through a `Pointer`. A kernel compiled in C installs unchanged through the same
+slots.
 
 This package root re-exports every public symbol from the modules that mirror the C headers, so
 `from usearch import X` resolves whatever module X lives in.
@@ -100,7 +100,6 @@ from .types import (
 
 # dense
 from .dense import (
-    DenseAttendConfig,
     DenseBatch,
     DenseCursor,
     DenseDraws,
@@ -125,14 +124,12 @@ from .dense import (
     DenseSearchConfig,
     DenseSearchStream,
     DenseSearchStreamInitConfig,
-    DenseSoftmaxState,
     DenseTraversalStats,
     DenseVectors,
     DenseVerbs,
     Phase,
     PhaseProgress,
     RefineVerdict,
-    ValueLookup,
     dense_metadata_read,
     dense_metadata_read_buffer,
     dense_reshard,

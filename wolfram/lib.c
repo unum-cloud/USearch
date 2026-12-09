@@ -41,12 +41,12 @@
  *  @section wolfram_arenas Arenas
  *
  *  Every verb whose outputs scale with the call - @c DenseSearch, @c DenseMaxsim, @c DenseGet,
- *  @c DenseMultiply, @c DenseAttend and @c DenseSaveBuffer - takes the ID of an @c Arena, made by
- *  @c ArenaInit where its executor computes, and refuses a released one. The call rewinds and
- *  refills it, and its outputs are copied into Wolfram tensors before the verb returns, since
- *  LibraryLink cannot alias memory it did not allocate, so no result ever reads an arena a later
- *  call rewound. An arena made by a VRAM executor holds device memory the kernel cannot read, so
- *  the verbs refuse it as @c device.
+ *  @c DenseMultiply and @c DenseSaveBuffer - takes the ID of an @c Arena, made by @c ArenaInit
+ *  where its executor computes, and refuses a released one. The call rewinds and refills it, and
+ *  its outputs are copied into Wolfram tensors before the verb returns, since LibraryLink cannot
+ *  alias memory it did not allocate, so no result ever reads an arena a later call rewound. An
+ *  arena made by a VRAM executor holds device memory the kernel cannot read, so the verbs refuse
+ *  it as @c device.
  *
  *  @section wolfram_failures Failures
  *
@@ -73,8 +73,6 @@
 #include <WolframIOLibraryFunctions.h>
 #include <WolframLibrary.h>
 #include <WolframNumericArrayLibrary.h>
-
-#include <numkong/cast.h>
 
 #include "usearch/dense_index.h"
 #include "usearch/geospatial_index.h"
@@ -429,14 +427,6 @@ typedef struct call_t call_t;
 /** Lands a final call's outputs in @p store, named after the C fields they came from. */
 typedef int (*answer_t)(WolframLibraryData library_data, call_t* call, DataStore store);
 
-/** The value rows @c DenseAttend reads, sorted by key, and the shape the call states for them. */
-typedef struct value_lookup_t {
-    usearch_key_t const* keys;
-    uint8_t const* values;
-    size_t count, stride, columns;
-    usearch_scalar_t scalar;
-} value_lookup_t;
-
 /** The most arrays and lists one verb passes the library. */
 #define call_holds_k 4
 
@@ -479,10 +469,6 @@ struct call_t {
     void* owned[call_holds_k];
     size_t owned_count;
 
-    /** The value rows of @c attend, and its online-softmax states. */
-    value_lookup_t lookup;
-    usearch_dense_softmax_state_t* carry;
-
     /** Queries of @c search and @c within, or left rows of @c multiply, one per output row. */
     size_t count;
 
@@ -506,7 +492,7 @@ struct call_t {
     /** Matches of @c search, inside the arena. */
     usearch_matches_view_t matches;
 
-    /** Rows of @c get or outputs of @c attend, inside the arena. */
+    /** Rows of @c get, inside the arena. */
     usearch_rows_view_t vectors;
 
     /** Sequences or shapes of @c get, inside the arena. */
@@ -576,7 +562,6 @@ static void call_free(WolframLibraryData library_data, call_t* call) {
         library_data->numericarrayLibraryFunctions->MNumericArray_disown(call->arrays[position]);
     for (size_t position = 0; position != call->owned_count; ++position) free(call->owned[position]);
     if (call->text) library_data->UTF8String_disown(call->text);
-    free(call->carry);
     free(call);
 }
 
@@ -1714,7 +1699,7 @@ static int answer_get(WolframLibraryData library_data, call_t* call, DataStore s
     for (size_t row = 0; row != call->written; ++row)
         memcpy(cells + row * vectors.columns, (uint8_t const*)vectors.data + row * vectors.stride,
                vectors.columns * sizeof(double));
-    library_data->ioLibraryFunctions->DataStore_addNamedMTensor(store, call->carry ? "Outputs" : "Vectors", tensor);
+    library_data->ioLibraryFunctions->DataStore_addNamedMTensor(store, "Vectors", tensor);
     return LIBRARY_NO_ERROR;
 }
 
@@ -2259,194 +2244,6 @@ EXTERN_C DLLEXPORT int DenseMultiply(WolframLibraryData library_data, mint argum
             .wanted = wanted,
             .expansion_factor = expansion,
         });
-    return call_answer(library_data, call, result);
-}
-
-typedef struct value_row_t {
-    usearch_key_t key;
-    size_t row;
-} value_row_t;
-
-static int value_row_compare(void const* left, void const* right) {
-    return memcmp(&((value_row_t const*)left)->key, &((value_row_t const*)right)->key, sizeof(usearch_key_t));
-}
-
-static nk_dtype_t value_dtype(usearch_scalar_t scalar) {
-    switch (scalar) {
-    case usearch_scalar_i4x2_k: return nk_i4_k;
-    case usearch_scalar_u4x2_k: return nk_u4_k;
-    case usearch_scalar_u1x8_k: return nk_u1_k;
-    default: {
-        char const* const name = usearch_scalar_name(scalar);
-        return nk_dtype_named(name, strlen(name));
-    }
-    }
-}
-
-/** Prepares sorted, quantized value rows once on a blocking receiver, for attention to view. */
-EXTERN_C DLLEXPORT int DenseValues(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
-                                   MArgument result) {
-    call_t* const call = dense_open(arguments);
-    usearch_key_t const* keys = NULL;
-    usearch_rows_view_t values;
-    size_t keys_count = 0, count = 0;
-    call_keys(library_data, call, arguments[receiver_arguments], &keys, &keys_count);
-    call_rows(library_data, call, arguments[receiver_arguments + 1], arguments[receiver_arguments + 2], &values,
-              &count);
-    if (call_ready(call))
-        usearch_dense_describe(&(usearch_dense_describe_t) {.index = (usearch_dense_index_t)call->index,
-                                                            .executor = call->executor,
-                                                            .outcome = &call->outcome,
-                                                            .description = &call->description.dense});
-    if (call_ready(call) && (!count || count != keys_count))
-        call_refuse(call, usearch_status_shape_mismatch_k, "values need one row per key");
-    nk_dtype_t const dtype = value_dtype(call->description.dense.metadata.quantization);
-    size_t const row_bytes = (values.columns * nk_dtype_bits(dtype) + 7) / 8;
-    if (call_ready(call) &&
-        (!row_bytes || count > SIZE_MAX / sizeof(value_row_t) || count > (size_t)PTRDIFF_MAX / row_bytes))
-        call_refuse(call, usearch_status_shape_mismatch_k, "value storage is too large or unsupported");
-    value_row_t* const ordered = call_ready(call) ? (value_row_t*)call_own(call, malloc(count * sizeof(value_row_t)))
-                                                  : NULL;
-    if (call_ready(call) && !ordered)
-        call_refuse(call, usearch_status_out_of_memory_k, "the kernel could not sort the value keys");
-    if (!call_ready(call)) return call_finish(library_data, call, result);
-    for (size_t row = 0; row != count; ++row) ordered[row] = (value_row_t) {keys[row], row};
-    qsort(ordered, count, sizeof(value_row_t), value_row_compare);
-    for (size_t row = 1; row != count; ++row)
-        if (!memcmp(&ordered[row - 1].key, &ordered[row].key, sizeof(usearch_key_t))) {
-            call_refuse(call, usearch_status_invalid_argument_k, "value keys must be unique");
-            return call_finish(library_data, call, result);
-        }
-    WolframNumericArrayLibrary_Functions const arrays = library_data->numericarrayLibraryFunctions;
-    MNumericArray stored_keys = NULL, stored_rows = NULL;
-    mint const key_shape[2] = {(mint)count, 16}, value_shape[2] = {(mint)count, (mint)row_bytes};
-    if (arrays->MNumericArray_new(MNumericArray_Type_UBit8, 2, key_shape, &stored_keys) != LIBRARY_NO_ERROR ||
-        arrays->MNumericArray_new(MNumericArray_Type_UBit8, 2, value_shape, &stored_rows) != LIBRARY_NO_ERROR) {
-        if (stored_keys) arrays->MNumericArray_free(stored_keys);
-        if (stored_rows) arrays->MNumericArray_free(stored_rows);
-        call_free(library_data, call);
-        return LIBRARY_MEMORY_ERROR;
-    }
-    usearch_key_t* const key_cells = (usearch_key_t*)arrays->MNumericArray_getData(stored_keys);
-    uint8_t* const value_cells = (uint8_t*)arrays->MNumericArray_getData(stored_rows);
-    nk_status_t status = nk_success_k;
-    for (size_t row = 0; row != count && status == nk_success_k; ++row) {
-        key_cells[row] = ordered[row].key;
-        status = nk_cast_serial((uint8_t const*)values.data + ordered[row].row * values.stride,
-                                values.scalar == usearch_scalar_f32_k ? nk_f32_k : nk_f64_k,
-                                value_cells + row * row_bytes, dtype, values.columns, NULL);
-    }
-    usearch_scalar_t const quantization = call->description.dense.metadata.quantization;
-    call_free(library_data, call);
-    if (status != nk_success_k) {
-        arrays->MNumericArray_free(stored_keys);
-        arrays->MNumericArray_free(stored_rows);
-        return answer_failure(library_data, usearch_status_unsupported_k, "value quantization is unsupported", result);
-    }
-    int const answered = answer_nothing(library_data, result);
-    if (answered != LIBRARY_NO_ERROR) {
-        arrays->MNumericArray_free(stored_keys);
-        arrays->MNumericArray_free(stored_rows);
-        return answered;
-    }
-    DataStore const store = MArgument_getDataStore(result);
-    library_data->ioLibraryFunctions->DataStore_addNamedMNumericArray(store, "ValueKeys", stored_keys);
-    library_data->ioLibraryFunctions->DataStore_addNamedMNumericArray(store, "ValueRows", stored_rows);
-    store_size(library_data, store, "Dimensions", values.columns);
-    store_text(library_data, store, "Quantization", usearch_scalar_name(quantization));
-    return LIBRARY_NO_ERROR;
-}
-
-/** Finds each key's value row; rows of another kind or width than the call states resolve to none,
- *  which refuses the call. */
-static void value_lookup(void* state, usearch_key_t const* keys, size_t count, usearch_scalar_t scalar, size_t columns,
-                         void const** rows) {
-    value_lookup_t const* const lookup = (value_lookup_t const*)state;
-    int const shaped = scalar == lookup->scalar && columns == lookup->columns;
-    for (size_t row = 0; row != count; ++row) {
-        size_t first = 0, last = lookup->count;
-        while (first != last) {
-            size_t const middle = first + (last - first) / 2;
-            if (memcmp(&lookup->keys[middle], &keys[row], sizeof(usearch_key_t)) < 0) first = middle + 1;
-            else last = middle;
-        }
-        rows[row] = shaped && first != lookup->count && !memcmp(&lookup->keys[first], &keys[row], sizeof(usearch_key_t))
-                        ? lookup->values + first * lookup->stride
-                        : NULL;
-    }
-}
-
-static int answer_attend(WolframLibraryData library_data, call_t* call, DataStore store) {
-    int const answered = answer_get(library_data, call, store);
-    if (answered != LIBRARY_NO_ERROR) return answered;
-    mint const shape[2] = {(mint)call->count, 2};
-    MTensor tensor;
-    if (library_data->MTensor_new(MType_Real, 2, shape, &tensor) != LIBRARY_NO_ERROR) return LIBRARY_MEMORY_ERROR;
-    double* const cells = library_data->MTensor_getRealData(tensor);
-    for (size_t row = 0; row != call->count; ++row) {
-        cells[row * 2] = call->carry[row].maximum_score;
-        cells[row * 2 + 1] = call->carry[row].partition;
-    }
-    library_data->ioLibraryFunctions->DataStore_addNamedMTensor(store, "Carry", tensor);
-    return LIBRARY_NO_ERROR;
-}
-
-/** Calls @c usearch_dense_attend on a RAM index: @c queries → value keys → value rows → their
- *  scalar → their columns → @c arena → @c headCount → @c expansionFactor → @c scoreScale, the value
- *  rows read from a @c DenseValues cache the call passes. */
-EXTERN_C DLLEXPORT int DenseAttend(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
-                                   MArgument result) {
-    call_t* const call = dense_open(arguments);
-    MArgument const* const verb = arguments + receiver_arguments;
-    usearch_rows_view_t queries;
-    size_t heads = 0, expansion = 0;
-    call_rows(library_data, call, verb[0], verb[1], &queries, &call->count);
-    call_keys(library_data, call, verb[2], &call->lookup.keys, &call->lookup.count);
-    MNumericArray const values = MArgument_getMNumericArray(verb[3]);
-    call_hold_array(library_data, call, values);
-    usearch_arena_t const arena = call_arena(call, verb[6]);
-    call_size(call, verb[7], &heads, "head count must not be negative");
-    call_size(call, verb[8], &expansion, "expansion factor must not be negative");
-    if (call_ready(call)) {
-        char* scalar_name = MArgument_getUTF8String(verb[4]);
-        usearch_status_t const named = usearch_scalar_from_name(bytes_from_text(scalar_name), &call->lookup.scalar);
-        library_data->UTF8String_disown(scalar_name);
-        if (named != usearch_status_success_k) call_refuse(call, named, "the scalar names no kind");
-    }
-    call->lookup.columns = (size_t)MArgument_getInteger(verb[5]);
-    call->lookup.stride = (call->lookup.columns * nk_dtype_bits(value_dtype(call->lookup.scalar)) + 7) / 8;
-    WolframNumericArrayLibrary_Functions const arrays = library_data->numericarrayLibraryFunctions;
-    mint const* const shape = arrays->MNumericArray_getDimensions(values);
-    // The value rows are this side's own, so only this side can see them disagree with their keys.
-    if (call_ready(call) && (arrays->MNumericArray_getType(values) != MNumericArray_Type_UBit8 ||
-                             arrays->MNumericArray_getRank(values) != 2 || (size_t)shape[0] != call->lookup.count ||
-                             (size_t)shape[1] != call->lookup.stride))
-        call_refuse(call, usearch_status_shape_mismatch_k,
-                    "value rows must hold one row per key, as wide as their dimensions");
-    call->lookup.values = (uint8_t const*)arrays->MNumericArray_getData(values);
-    if (call_ready(call) && call->count > SIZE_MAX / sizeof(usearch_dense_softmax_state_t))
-        call_refuse(call, usearch_status_out_of_memory_k, "the softmax states overflow");
-    if (call_ready(call) && !(call->carry = (usearch_dense_softmax_state_t*)calloc(
-                                  call->count ? call->count : 1, sizeof(usearch_dense_softmax_state_t))))
-        call_refuse(call, usearch_status_out_of_memory_k, "the kernel could not allocate the softmax states");
-    call->written = call->count;
-    call->answer = answer_attend;
-    if (call_ready(call))
-        usearch_dense_attend(&(usearch_dense_attend_t) {.index = (usearch_dense_index_t)call->index,
-                                                        .executor = call->executor,
-                                                        .outcome = &call->outcome,
-                                                        .completion = call->completion,
-                                                        .count = call->count,
-                                                        .queries = queries,
-                                                        .head_count = heads,
-                                                        .value_lookup = value_lookup,
-                                                        .value_lookup_state = &call->lookup,
-                                                        .carry = call->carry,
-                                                        .outputs = &call->vectors,
-                                                        .arena = arena,
-                                                        .outputs_scalar = usearch_scalar_f64_k,
-                                                        .expansion_factor = expansion,
-                                                        .score_scale = (float)MArgument_getReal(verb[9])});
     return call_answer(library_data, call, result);
 }
 

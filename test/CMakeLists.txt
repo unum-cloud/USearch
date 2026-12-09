@@ -110,6 +110,12 @@ if (USEARCH_CUDA_ARCH)
         DEFINITIONS ${usearch_gpu_gates_} "NUMKONG_TARGET_CUDA=0" "STRINGZILLA_TARGET_CUDA=0"
         CODES ${usearch_test_cuda_codes_}
     )
+    # The attend cell's fatbin: an attend's sink spells itself into its kernels' names, so no class fatbin of the
+    # library holds the suite's.
+    usearch_gpu_bundle(
+        usearch_test_vram_shards_nvidia nvidia test_vram_attend_bf16 ${CMAKE_CURRENT_SOURCE_DIR}/dense/vram_nvidia.cpp
+        ${usearch_test_cuda_codes_} DEVICE ${CMAKE_CURRENT_SOURCE_DIR}/dense/vram_attend_nvidia_bf16.cu
+    )
 endif ()
 if (USEARCH_ROCM_ARCH)
     usearch_rocm_codes(usearch_test_rocm_codes_ gfx942 gfx950)

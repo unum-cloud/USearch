@@ -1422,7 +1422,7 @@ template <uint slots_>
 inline float metal_radius_of(thread metal_sorted_candidates<slots_>& frontier) {
     return metal_radius_of(metal_warp_t::shuffle(frontier.entries[slots_ - 1], metal_warp_t::width_k - 1));
 }
-inline float metal_radius_of(thread metal_arena_frontier&) { return numeric_limits<float>::infinity(); }
+inline float metal_radius_of(thread metal_arena_frontier_t&) { return numeric_limits<float>::infinity(); }
 
 /**
  *  @brief Scores each round of a walk's entries for @p role_ with the whole threadgroup:
@@ -1929,7 +1929,7 @@ inline void metal_back_link_one(thread metal_basic_walk_t& walk, thread schedule
         }
 
         metal_query<metal_score_build_k> const query = walk.prepare_node<metal_score_build_k>(node_id, walk.query_span);
-        metal_sorted_buffer sorted_candidates {walk.scored_entries, 0, walk.selection_nodes};
+        metal_sorted_buffer_t sorted_candidates {walk.scored_entries, 0, walk.selection_nodes};
         for (uint slot_base = 0; slot_base < candidates_count; slot_base += metal_warp_t::width_k) {
             uint const slot = slot_base + walk.lane;
             uint const candidate_id = slot < candidates_count ? candidate_ids[slot] : metal_unknown_k;
@@ -2170,7 +2170,7 @@ inline uint metal_nearest_mates(thread metal_basic_walk_t& walk, thread schedule
                                 device uint const* entries, uint count, uint live_count) {
     uint const connectivity = walk.connectivity;
     device uint* const candidate_ids = walk.candidate_ids;
-    metal_sorted_buffer nearest {walk.scored_entries, 0, connectivity};
+    metal_sorted_buffer_t nearest {walk.scored_entries, 0, connectivity};
     // Simdgroup-uniform bounds.
     for (uint base = 0; base < count; base += metal_warp_t::width_k) {
         uint const at = base + walk.lane;
@@ -2236,7 +2236,7 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
     if (!candidates_count) return;
 
     // Ascending by distance, positions breaking ties, into the second half, as the selector reads.
-    metal_sorted_buffer ascending {walk.scored_entries, 0, candidates_count};
+    metal_sorted_buffer_t ascending {walk.scored_entries, 0, candidates_count};
     for (uint base = 0; base < candidates_count; base += metal_warp_t::width_k) {
         uint const at = base + walk.lane;
         ulong const scored = at < candidates_count ? metal_make(candidate_distances[at], at) : metal_sentinel_k;

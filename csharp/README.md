@@ -162,7 +162,7 @@ Parsing reads the dashes as separators rather than positions, so they may sit an
 ## Errors
 
 Every failure arrives as a `USearchException` holding a `Status`, one enumerator per `usearch_status_*_k`, such as `ShapeMismatch`, `Io`, `Unsupported`, or `InvalidArgument`.
-Width and geometry checks belong to the library, which sees every row view's `columns`; the binding checks only what the C interface cannot see, like a key count against the rows it accompanies, a softmax carry against the queries, or a negative `wanted`.
+Width and geometry checks belong to the library, which sees every row view's `columns`; the binding checks only what the C interface cannot see, like a key count against the rows it accompanies or a negative `wanted`.
 
 The closed sets spell themselves through the library's own name tables, so a message reads `usearch: shape-mismatch: ...` and parsing user text never restates a table:
 
@@ -279,7 +279,7 @@ The predicate runs on the executor's worker threads, so it must be safe for conc
 `KeyPredicate.Each` answers one key at a time, asked as candidates are scored, while `KeyPredicate.Batch` writes an `Admission` for every key of a span, each starting as `Admission.Reject`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
 `KeyPredicate.Batch(handler, PredicateCost.Cheap)` asks it as candidates arrive instead.
 It must not throw: an exception escaping it terminates the process.
-`Maxsim`, `Multiply` and `Attend` take the same `predicate` argument.
+`Maxsim` and `Multiply` take the same `predicate` argument.
 A host predicate cannot narrow a device walk, so a VRAM handle refuses one with `Status.Unsupported`.
 
 ### Retrieval and Streaming
@@ -391,26 +391,6 @@ ReadOnlySpan<double> totals = scored.Scores(0);       // Each document's summed 
 Every query row takes its best match within a key, and those maxima sum to that key's score, so the wanted count is the "k" over documents rather than over rows.
 Each query lands a ragged run in the arena, the same `DenseProducts` that `Multiply` returns, and a wanted count of zero keeps every document the query scored.
 That is what a values-per-key bound above one exists for, and a graph frozen under a distance kind refuses with `Status.ConfigMismatch`.
-
-### Attention
-
-`Attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the outputs come back already divided by the partition.
-The index stores no values, so every scored key resolves to a row of a values `RowsView` the caller passes, as wide as the keys and stored in the index's own quantization.
-
-```csharp
-DenseSoftmaxState[] carry = new DenseSoftmaxState[queryRows];
-DenseVectors attended = index.On(pool).Attend<F32>(
-    RowsView.RowsOf<float>(queryHeads, 128), RowsView.RowsOf<ushort>(valueCache, 128, Scalar.BF16),
-    rowOf: key => positionOf[key],                       // Runs on the executor's threads together
-    arena, headCount: 8, carry: carry);                  // One row per query row, as F32
-ReadOnlySpan<float> first = attended.Row<float>(0);
-```
-
-With `headCount: 8`, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-A key resolving outside the values, or values of another kind or width than the library reads, refuses the call with `Status.ShapeMismatch`, since a missing row is a wrong softmax rather than a smaller one.
-The `carry` holds one `DenseSoftmaxState` per query row, which folds this branch into another over the same queries, such as a recent window kept out of the index; it is state the caller keeps between calls, so it stays in the caller's memory rather than in the arena.
-The type argument names the kind the attended rows land as, `F32` here, as it names the kind `Get` exports.
-`rowOf` is a host function that must not throw, so it serves RAM handles alone: a VRAM walk resolves rows through a device function, which this binding does not build.
 
 ### Introspection
 
@@ -535,4 +515,4 @@ Every verb takes one argument struct, as the C interface does, and holds a refer
 - __Blocking calls stay on the stack.__
   A blocking call keeps its outputs on the stack and answers a view by value; a deferred one allocates its handle and one pinned outputs struct.
 - __Callbacks never raise.__
-  A `predicate`, `progress` or `rowOf` delegate runs on the engine's threads and must not throw; an exception escaping one terminates the process.
+  A `predicate` or `progress` delegate runs on the engine's threads and must not throw; an exception escaping one terminates the process.

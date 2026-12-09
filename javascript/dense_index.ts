@@ -26,7 +26,6 @@ import {
   Arena,
   Deferred,
   Executor,
-  Key,
   KeyLike,
   KeysLike,
   Matches,
@@ -42,7 +41,6 @@ import {
   keyBytes,
   normalizeKey,
   normalizeKeys,
-  rowsOf,
   scalarCodes,
 } from "./types";
 
@@ -191,26 +189,6 @@ export interface DenseMultiplyConfig {
 export interface DenseCursorNextConfig {
   /** Whether to export the keys each entry links to beside it; absent pulls the keys alone. */
   links?: boolean;
-}
-
-/** Optional per-call settings of attention. */
-export interface DenseAttendConfig {
-  /** Query heads sharing the index's key-value head, and with it one walk per token; absent is one. */
-  headCount?: number;
-  /** The scalar kind the attended rows land as; absent takes the queries' own. */
-  scalar?: Scalar;
-  /** Breadth of the candidates the walk explores; absent lets the engine derive it. Wider candidates fold more of the tail. */
-  expansionFactor?: number;
-  /** The logit scale, conventionally the inverse square root of the head dimensionality; absent derives it. */
-  scoreScale?: number;
-  /** Two floats per query row - the largest logit and the partition taken against it.
-   *
-   *  Supplying one folds this branch into another over the same queries by partial-softmax
-   *  rescaling; a maximum without its partition is a number nothing can rescale, which is why
-   *  they share a row rather than travelling as two arrays. */
-  carry?: Float32Array;
-  /** The reading this call overwrites with its own telemetry; absent skips reporting. */
-  stats?: DenseTraversalStats;
 }
 
 /** Optional settings of a resumable search stream. */
@@ -434,13 +412,6 @@ export interface DenseOptions {
   shardCapacity?: number;
 }
 
-/** Resolves one scored key to its row of the values `attend` views, on the calling thread.
- *
- *  Anything but the index of a row the values hold refuses the call with
- *  {@link Status.ShapeMismatch}; an exception it throws goes to the process's `uncaughtException`
- *  handlers, and its key resolves to no row. */
-export type ValueRowOf = (key: Key) => number;
-
 /** Lifts the canonical spellings the addon reports into the binding's enumerations. */
 function metadataOf(read: CompiledMetadata): DenseMetadata {
   return {
@@ -451,7 +422,7 @@ function metadataOf(read: CompiledMetadata): DenseMetadata {
   };
 }
 
-/** Rows a call wrote into its arena: the entries `get` exported, or the rows `attend` attended.
+/** Rows a call wrote into its arena: the entries `get` exported.
  *
  *  `data` is a `Float64Array`, `Float32Array`, `Float16Array` or `Int8Array` for the kinds
  *  JavaScript spells, a `Uint16Array` for `bf16` and for `f16` on a runtime without `Float16Array`,
@@ -1216,8 +1187,7 @@ export class DenseIndexDeferredOn {
 const indexSeal = Symbol("DenseIndex");
 
 /** A dense vector index, running every verb on the calling thread. `on(executor)` and
- *  `deferred(executor)` reach the same verbs on an executor, all but `attend`, whose `rowOf`
- *  runs here. */
+ *  `deferred(executor)` reach the same verbs on an executor. */
 export class DenseIndex implements Disposable {
   /** The native handle every verb names. @internal */
   readonly compiled: CompiledIndex;
@@ -1507,53 +1477,6 @@ export class DenseIndex implements Disposable {
    */
   searchStream(query: RowsView | Vector, config: DenseSearchStreamInitConfig = {}): DenseSearchStream {
     return new DenseSearchStream(this.compiled.searchStream(undefined, ...crossing(query), config.expansionFactor));
-  }
-
-  /**
-   *  Softmax attention of every query row over every key its graph walk scores, folded as Flash
-   *  Attention folds key tiles, writing one attended row per query in `arena`.
-   *
-   *  The index stores no values: every key a walk scores resolves through `rowOf` to a row of
-   *  `values`, read only during the call, so only the keys a walk scores are ever resolved. The
-   *  values must be as wide as the keys and stored in the index's own scalar kind, and a key
-   *  resolving outside them refuses the call with `ShapeMismatch`, since a missing row is a wrong
-   *  softmax rather than a smaller one. Row `t * headCount + h` of the queries, outputs and carry
-   *  is head `h` of token `t`, every head of a token sharing one walk.
-   *
-   *  `rowOf` runs on the calling thread, which no executor's thread is, so only the index itself
-   *  offers `attend`. An exception it throws never unwinds through the library: it reaches the
-   *  process's `uncaughtException` handlers, and its key resolves to no row, which refuses the
-   *  call. Being a host function, it serves RAM handles alone: a VRAM walk resolves rows through a
-   *  device function, which this binding does not build, so a `Vram` arena refuses with
-   *  {@link Status.Device}.
-   *
-   *  @param queries - One query row, or a run of them, at the index's own width.
-   *  @param values - The value rows the scored keys resolve into, never copied.
-   *  @param rowOf - Answers one 16-byte key with the index of its row of `values`.
-   *  @param arena - The memory the attended rows land in, rewound by the call.
-   *  @param config - Head count, output kind, softmax shape, the carry, and the telemetry sink.
-   *  @returns One key-width row per query, viewed inside `arena`.
-   */
-  attend(
-    queries: RowsView | Vector,
-    values: RowsView | Vector,
-    rowOf: ValueRowOf,
-    arena: Arena,
-    config: DenseAttendConfig = {},
-  ): DenseVectors {
-    const outputs = this.compiled.attend(
-      ...crossing(queries),
-      ...crossing(values),
-      rowOf,
-      arena,
-      config.scalar === undefined ? undefined : scalarCodes[config.scalar],
-      config.carry,
-      config.headCount,
-      config.expansionFactor,
-      config.scoreScale,
-      config.stats,
-    );
-    return new DenseVectors(outputs, config.scalar ?? rowsOf(queries).scalar);
   }
 
   /** Waits out the calls running on the index, then releases its memory and files at once, so every

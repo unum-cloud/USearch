@@ -231,7 +231,7 @@ The metadata holds only the four fields a checkpoint froze, so `values_per_key` 
 `DenseOptions` freezes an index's geometry: its dimensions, metric, quantization, connectivity and `values_per_key`, angular over `BF16` vectors unless told otherwise, with every zeroed optional field derived.
 `DenseMetric` names `INNER`, `ANGULAR`, `EUCLIDEAN`, `HAMMING` and `JACCARD`; the last two read vectors as `ScalarKind.U1X8` bit sets and refuse any other quantization.
 Insertions and searches overlap freely on one handle: a search never writes to the graph, and an insertion publishes an entry only once it is reachable.
-`multiply`, `maxsim` and `attend` treat the index as a sparse operand, folding their arithmetic into the walk instead of materializing a match list, and need logits rather than distances, so they run on `DenseMetric.INNER` alone and refuse other metrics with `Status.CONFIG_MISMATCH`.
+`multiply` and `maxsim` treat the index as a sparse operand, folding their arithmetic into the walk instead of materializing a match list, and need logits rather than distances, so they run on `DenseMetric.INNER` alone and refuse other metrics with `Status.CONFIG_MISMATCH`.
 
 ### Rows & Scalars
 
@@ -411,29 +411,6 @@ var offsets = documents.offsets()
 for query in range(documents.queries):
     print(query, Int(offsets[query + 1] - offsets[query]), "documents")
 ```
-
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the attended rows land in the arena already divided by the partition.
-The index stores no values, so a `ValueLookup` resolves every scored batch of keys to value rows, `columns` values of `scalar` apiece, the index's own width and kind, which it checks before answering any row.
-A key without a row refuses the call with `Status.SHAPE_MISMATCH`, since a missing row is a wrong softmax rather than a smaller one.
-A VRAM index calls its lookup inside the device walk, so there `value_lookup` must be a `__device__` function's address, read with `cudaMemcpyFromSymbol` on NVIDIA or `hipMemcpyFromSymbol` on AMD; a host function there is undefined, never refused.
-
-```mojo
-def value_rows(
-    state: Address, keys: Pointer[Key, ImmUntrackedOrigin], count: c_size_t,
-    scalar: ScalarKind, columns: c_size_t, rows: Pointer[Address, MutAnyOrigin],
-) abi("C"):
-    ...  # write one row address per key, or NULL_ADDRESS when it has none
-
-var carry = List[DenseSoftmaxState](length=queries_count, fill=DenseSoftmaxState())
-var context = index.on(executor).attend[DType.float32](
-    queries, value_rows, cache_address, arena, DenseAttendConfig(head_count=8, carry=carry)
-)
-```
-
-With `head_count=8`, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-A `carry` of one `DenseSoftmaxState` per query row, which you own, folds this branch into another over the same queries, such as a recent window kept out of the index; a shorter one is refused, since the C structure holds no count for it.
 
 ### Introspection
 

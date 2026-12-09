@@ -6,13 +6,12 @@
  *
  *  A kit binds one storage dtype to one Apple family, named like the CPU and CUDA kits -
  *  @b dtype_metal_quads_kit_t, where @c metal is NumKong's capability of the Apple7 floor. It
- *  accumulates the dot of two 16-byte fragments, a fragment's {sum, sum of squares} norms and its
- *  weighted values, and finalizes a distance "through the dot" exactly as the CUDA kits do, so a
- *  graph saved on one GPU reads back on another with the same norms. Each kit states the capability
- *  it runs under, @c capability_k, and @c quads_ladder picks one per dtype through @c highest_kit,
- *  leaving room for Apple9 and Apple10 rungs above the floor. No Apple GPU this runtime reaches has
- *  fp8 or fp6 arithmetic, so the minifloats widen to @c half per byte, as NumKong's
- *  @c apple10.metal does.
+ *  accumulates the dot of two 16-byte fragments and a fragment's {sum, sum of squares} norms, and
+ *  finalizes a distance "through the dot" exactly as the CUDA kits do, so a graph saved on one GPU
+ *  reads back on another with the same norms. Each kit states the capability it runs under,
+ *  @c capability_k, and @c quads_ladder picks one per dtype through @c highest_kit, leaving room
+ *  for Apple9 and Apple10 rungs above the floor. No Apple GPU this runtime reaches has fp8 or fp6
+ *  arithmetic, so the minifloats widen to @c half per byte, as NumKong's @c apple10.metal does.
  *
  *  The host compiles one library per dtype and Apple class from @c vram_apple_shared.hpp, a prelude
  *  spelling NumKong's dtypes and capabilities with the @c metal_dtype_k and @c metal_capability_k
@@ -102,7 +101,6 @@ struct bf16_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 8>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -118,14 +116,6 @@ struct bf16_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float2 const values = metal_bf16x2_to_f32x2(a[word]);
-            sums[word * 2] += weight * values.x;
-            sums[word * 2 + 1] += weight * values.y;
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -138,7 +128,6 @@ struct f16_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 8>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -154,14 +143,6 @@ struct f16_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float2 const values = metal_f16x2_to_f32x2(a[word]);
-            sums[word * 2] += weight * values.x;
-            sums[word * 2 + 1] += weight * values.y;
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -174,7 +155,6 @@ struct e5m2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 16>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -190,13 +170,6 @@ struct e5m2_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = metal_e5m2x4_to_f32x4(a[word]);
-            for (uint value = 0; value != 4; ++value) sums[word * 4 + value] += weight * values[value];
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -209,7 +182,6 @@ struct e4m3_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 16>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -225,13 +197,6 @@ struct e4m3_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = metal_e4m3x4_to_f32x4(a[word]);
-            for (uint value = 0; value != 4; ++value) sums[word * 4 + value] += weight * values[value];
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -244,7 +209,6 @@ struct e3m2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 16>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -260,13 +224,6 @@ struct e3m2_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = metal_e3m2x4_to_f32x4(a[word]);
-            for (uint value = 0; value != 4; ++value) sums[word * 4 + value] += weight * values[value];
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -279,7 +236,6 @@ struct e2m3_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using weighted_t = array<float, 16>;
     using norms_t = float2;
     using norms_accumulator_t = float2;
 
@@ -295,13 +251,6 @@ struct e2m3_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = metal_e2m3x4_to_f32x4(a[word]);
-            for (uint value = 0; value != 4; ++value) sums[word * 4 + value] += weight * values[value];
-        }
-        return sums;
-    }
     static float2 partials_to_norms(float2 moments) { return moments; }
     static float distance(uint metric, float dot, float2 query, float2 target) {
         return metal_distance(metric, dot, query, target);
@@ -314,7 +263,6 @@ struct i8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = array<float, 16>;
     using norms_t = int2;
     using norms_accumulator_t = int2;
 
@@ -333,13 +281,6 @@ struct i8_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = float4(as_type<char4>(a[word]));
-            for (uint byte = 0; byte != 4; ++byte) sums[word * 4 + byte] += weight * values[byte];
-        }
-        return sums;
-    }
     static int2 partials_to_norms(int2 moments) { return moments; }
     static float distance(uint metric, int dot, int2 query, int2 target) {
         return metal_distance(metric, dot, query, target);
@@ -347,13 +288,12 @@ struct i8_metal_quads_kit_t {
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
 };
 
-/** Signed nibbles, each sign-extended from four bits; the pairing within a byte is irrelevant to a dot, while
- *  the weighted columns put a byte's high nibble first, as the CUDA kit does. */
+/** Signed nibbles, each sign-extended from four bits; the pairing within a byte is irrelevant
+ *  to a dot. */
 struct i4x2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = int;
-    using weighted_t = array<float, 32>;
     using norms_t = int2;
     using norms_accumulator_t = int2;
 
@@ -371,12 +311,6 @@ struct i4x2_metal_quads_kit_t {
             }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word)
-            for (uint index = 0; index != 8; ++index)
-                sums[word * 8 + (index ^ 1u)] += weight * float(nibble(a[word], index));
-        return sums;
-    }
     static int2 partials_to_norms(int2 moments) { return moments; }
     static float distance(uint metric, int dot, int2 query, int2 target) {
         return metal_distance(metric, dot, query, target);
@@ -389,7 +323,6 @@ struct u8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using weighted_t = array<float, 16>;
     using norms_t = uint2;
     using norms_accumulator_t = uint2;
 
@@ -408,13 +341,6 @@ struct u8_metal_quads_kit_t {
         }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word) {
-            float4 const values = float4(as_type<uchar4>(a[word]));
-            for (uint byte = 0; byte != 4; ++byte) sums[word * 4 + byte] += weight * values[byte];
-        }
-        return sums;
-    }
     static uint2 partials_to_norms(uint2 moments) { return moments; }
     static float distance(uint metric, uint dot, uint2 query, uint2 target) {
         return metal_distance(metric, dot, query, target);
@@ -422,12 +348,11 @@ struct u8_metal_quads_kit_t {
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
 };
 
-/** Unsigned nibbles, the weighted columns ordered as the signed kit's. */
+/** Unsigned nibbles. */
 struct u4x2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using weighted_t = array<float, 32>;
     using norms_t = uint2;
     using norms_accumulator_t = uint2;
 
@@ -445,12 +370,6 @@ struct u4x2_metal_quads_kit_t {
             }
         return moments;
     }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint word = 0; word != 4; ++word)
-            for (uint index = 0; index != 8; ++index)
-                sums[word * 8 + (index ^ 1u)] += weight * float(nibble(a[word], index));
-        return sums;
-    }
     static uint2 partials_to_norms(uint2 moments) { return moments; }
     static float distance(uint metric, uint dot, uint2 query, uint2 target) {
         return metal_distance(metric, dot, query, target);
@@ -459,12 +378,11 @@ struct u4x2_metal_quads_kit_t {
 };
 
 /** Packed bits: the "dot" is the intersection popcount, and the norms mirror each row's set-bit count into both
- *  fields, the currency of Jaccard's union; the weighted columns take each byte's most significant bit first. */
+ *  fields, the currency of Jaccard's union. */
 struct u1x8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using weighted_t = array<float, 128>;
     using norms_t = uint2;
     using norms_accumulator_t = uint2;
 
@@ -476,11 +394,6 @@ struct u1x8_metal_quads_kit_t {
         uint4 const set = popcount(a);
         moments.x += set.x + set.y + set.z + set.w;
         return moments;
-    }
-    static weighted_t accumulate_weighted(uint4 a, float weight, weighted_t sums) {
-        for (uint bit = 0; bit != 128; ++bit)
-            sums[bit] += weight * float((a[bit / 32] >> (8 * (bit / 8 % 4) + 7 - bit % 8)) & 1u);
-        return sums;
     }
     static uint2 partials_to_norms(uint2 moments) { return uint2(moments.x, moments.x); }
     static float distance(uint metric, uint dot, uint2 query, uint2 target) {

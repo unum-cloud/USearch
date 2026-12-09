@@ -12,7 +12,6 @@ None of it is a public header: the C libraries, the C test and every binding lin
 - `sequence_kernels.hpp` names the family of kernels each sequence score runs, so every modality's units read it without StringZilla's kernels.
 - `dense_index.cuh` implements `dense_index.h`: the handle owning one picked variant through its residency's verb table, the ladders that pick it, and every exported verb as one visit over five residencies apiece.
 - `dense_index.cpp` compiles that header with the host compiler for every build, and includes no tower.
-- `dense_kernels.cuh` is what every dense GPU device unit compiles beside the kernels: the C value lookup's device call, the lookup a sharded attend walks through, and the ceiling of the class a pass compiles for.
 - `dense_punned.cuh` is what the dispatch unit and the class units agree on, and includes no tower: the verb table `dense_verbs<residency>` one variant compiles, every entry taking `(index, inputs, outputs, config, executor, ticks)` as C++ composites, the `dense_class_tables<residency, class>` a class unit instantiates, and `punned_dense_index<residency>`, the picked table beside its `void*` index.
 - `dense_specializations.cuh` is the one place dense variants are enumerated: the residency aliases, the static bodies of `specialized_index<indexes>` each table entry points at, and the fold over `dense_dtypes_t` that keeps the variants a class advances.
 - `dense/ram_variants_<class>.cpp`, `dense/nvme_variants_<class>.cpp` and `dense/vram_variants_<class>.{hip,cpp}` are the class units, each one line instantiating `dense_class_tables` for its residency and class.
@@ -91,7 +90,7 @@ Each class unit compiles its variants with the class's own flags into a table of
 - `usearch_dense_nvme_variants` reuses those flags for the classes whose kits a storage walk tells apart, so `alibaba_c930` and the WebAssembly classes take none.
 - A monoversioned build compiles `<modality>/<residency>_variants_monoversioned.cpp` alone in each CPU row, with the flags of every capability the libraries enabled.
 - `usearch_dense_vram_variants_nvidia_<class>` embeds one NVIDIA class's fatbin per dtype, each compiled by NVCC device-only from `dense/vram_kernels_nvidia_<dtype>.cu` for the class's own architecture alone: `sm_80` with its PTX, `sm_89`, `sm_90a`, `sm_100f` and `sm_120f`.
-  The class unit `dense/vram_variants_nvidia_<class>.cpp` holds the host variants, finding each dtype's fatbin in the table `dense_nvidia_<class>_bundles` CMake writes in `dense_dtypes_t` order, and the device units include `dense_kernels.cuh` rather than the specializations, whose CPU metrics would bring NumKong's own kernels into every pass.
+  The class unit `dense/vram_variants_nvidia_<class>.cpp` holds the host variants, finding each dtype's fatbin in the table `dense_nvidia_<class>_bundles` CMake writes in `dense_dtypes_t` order, and the device units include `classes.hpp` for the class's ceiling rather than the specializations, whose CPU metrics would bring NumKong's own kernels into every pass.
   Nothing links `libcuda` or the CUDA runtime: `cuda_api_t::load` opens the driver through entry points it declares itself, once per process at the first VRAM call, and Clang's host-only pass builds the variants.
 - `usearch_dense_vram_variants_amd_<class>` embeds one AMD class's code object per dtype, compiled for its own processors, and the CDNA3 floor for CDNA4 too.
   Its kernels sit in `dense/vram_kernels_amd_<dtype>.hip`, compiled device-only once per class beside the class unit, which names none of them.
@@ -112,7 +111,7 @@ Device discovery loads each class's probe, one empty kernel, so it reads no moda
 ## Executors & Arenas
 
 Scratch belongs to the executor, never to the call.
-Every buffer a verb only works through, imported rows, walk frontiers, tiles, softmax states, comes from where the verb runs: a thread's arena on a CPU, a slot's allocator on NVMe, a stream's staging on a GPU.
+Every buffer a verb only works through, imported rows, walk frontiers, tiles, comes from where the verb runs: a thread's arena on a CPU, a slot's allocator on NVMe, a stream's staging on a GPU.
 The engine running there sizes and reuses it, and the executor rewinds it once per verb.
 A call's arena holds the outputs alone, the results that outlive the call, so neither the C layer nor an argument structure ever stages or allocates on a verb's behalf.
 

@@ -13,7 +13,6 @@
 #include <bit>         // `std::bit_width`, `std::bit_floor`, `std::has_single_bit`
 #include <functional>  // `std::identity` - the single index's resolver
 #include <limits>      // `std::numeric_limits`
-#include <numbers>     // `std::numbers::log2e_v`, `std::numbers::ln2_v` - the base-2 softmax
 #include <span>        // `std::span`
 #include <type_traits> // `std::is_same_v` - the tiles kit a scan streams through
 #include <utility>     // `std::to_underlying` - the connectivity checked
@@ -117,7 +116,7 @@ struct predicate_fold {
     std::size_t breadth;
 
     template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, std::span<dot_result_type_ const>) noexcept {
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_>) noexcept {
         quad<node_id_t> ids;
         quad<scored_node_t> contenders;
         std::size_t count = 0;
@@ -164,11 +163,12 @@ struct predicate_fold {
     }
 };
 
-/** Reads every scored quad - live lanes in kernel order beside their native dots, both valid only
- *  for the call - and answers whether the walk should go on. */
+/** Reads every scored quad - live lanes in kernel order beside their native dots, one row per
+ *  query head and one column per lane, both valid only for the call - and answers whether the walk
+ *  should go on. A walk of one query hands one row. */
 template <typename fold_type_, typename dot_result_type_>
 concept a_fold = requires(fold_type_& fold, std::span<scored_node_t const> scored_nodes,
-                          std::span<dot_result_type_ const> dots) {
+                          nk::matrix_view<dot_result_type_> dots) {
     { fold.absorb(scored_nodes, dots) } noexcept -> std::same_as<walk_demand_t>;
 };
 
@@ -198,7 +198,7 @@ struct multiply_fold {
     std::size_t scored = 0;
 
     template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, std::span<dot_result_type_ const> dots) noexcept {
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_> dots) noexcept {
         with_static_extent<quad_lanes_k>(scored_nodes.size(), [&]<std::size_t extent_>() noexcept {
             std::array<id_type_, extent_> lane_ids;
             std::array<admission_t, extent_> admissions;
@@ -207,7 +207,7 @@ struct multiply_fold {
             for (std::size_t lane = 0; lane != extent_; ++lane) {
                 if (admissions[lane] != admission_t::admit_k) continue;
                 if (written != ids.size())
-                    ids[written] = lane_ids[lane], products[written++] = static_cast<product_type_>(dots[lane]);
+                    ids[written] = lane_ids[lane], products[written++] = static_cast<product_type_>(dots[0, lane]);
                 ++scored;
             }
         });
@@ -215,13 +215,13 @@ struct multiply_fold {
     }
 
     template <typename dot_result_type_>
-    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, std::span<dot_result_type_ const> dots) noexcept
+    walk_demand_t absorb(std::span<scored_node_t const> scored_nodes, nk::matrix_view<dot_result_type_> dots) noexcept
         requires std::same_as<std::remove_cvref_t<predicate_type_>, dummy_predicate_t>
     {
         std::size_t const writable = min_of<std::size_t>(scored_nodes.size(), ids.size() - written);
         for (std::size_t lane = 0; lane != writable; ++lane) {
             ids[written + lane] = resolve(scored_nodes[lane].node_id);
-            products[written + lane] = static_cast<product_type_>(dots[lane]);
+            products[written + lane] = static_cast<product_type_>(dots[0, lane]);
         }
         written += writable;
         scored += scored_nodes.size();
@@ -246,7 +246,7 @@ void ask_contenders(admits_type_& admits, quad<node_id_t> const& nodes, quad<sca
 
 /** The scorer of an exact scan's blocks where no matrix engine multiplies the scalar: a block of
  *  queries stays resident in cache while each stored row of a task scores against four of them a
- *  call, through @c score_step_loop under the kit's target. */
+ *  call, through @c score_step_loop_t under the kit's target. */
 template <a_quads_kit quads_kit_type_>
 struct quads_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
@@ -288,8 +288,8 @@ struct quads_scorer {
     /** Scores @p task against the block into @p step_distances, @b [rows,queries]. */
     void score(nk::matrix_view<scalar_t> task, std::span<norms_t const> row_norms,
                nk::matrix_span<f32_t> step_distances) const noexcept {
-        invoke_under_target_<score_step_loop, quads_kit_type_>(kernel, task, row_norms, queries, query_norms,
-                                                               step_distances);
+        invoke_under_target_<score_step_loop_t, quads_kit_type_>(kernel, task, row_norms, queries, query_norms,
+                                                                 step_distances);
     }
 };
 
@@ -545,162 +545,67 @@ struct indexer_rescoring {
     }
 };
 
-/** One token's query heads as the walk's rescoring and its attention fold in one: a node ranks by
- *  its best head as 1 − maxₕ⟨qₕ, k⟩, and every scored batch folds into each head's running softmax,
- *  in base 2 until @c finish. Head zero navigates the walk; a node without a value row fails
- *  @c status. A node the predicate rejects still ranks, so the walk routes through it, but folds
- *  into no head and resolves no value row. */
-template <typename quads_kit_type_, typename elementwise_kit_type_, typename value_lookup_type_,
-          typename predicate_type_ = dummy_predicate_t>
-struct attention_rescoring {
+/** One token's query heads as the walk's rescoring: a node ranks by its best head's dot, so every
+ *  head's own region is explored, with head zero walking. Every head's dots of the latest batch
+ *  stay in @c head_dots for the fold. */
+template <typename quads_kit_type_>
+struct attend_heads_rescoring {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using vector_view_t = nk::vector_view<scalar_t>;
     using dot_result_t = typename scalar_t::dot_result_t;
     using vector_norms_t = vector_norms<dot_result_t>;
 
     /** The token's heads, one row each. */
-    nk::matrix_view<scalar_t> queries;
+    nk::matrix_view<scalar_t> heads;
 
-    /** Resolves a scored batch to its value rows, as wide as the keys. */
-    value_lookup_type_& value_lookup;
+    /** Every head's dots of the latest batch, one row per head of @c quad_lanes_k columns. */
+    nk::matrix_span<dot_result_t> head_dots;
 
-    /** The factor turning a dot into a logit. */
-    f32_t score_scale;
-
-    /** The heads' attended rows, one per head and packed. */
-    nk::matrix_span<f32_t> outputs;
-
-    /** The heads' running softmax states. */
-    std::span<softmax_state_t> carry;
-
-    /** The first refusal, which every later batch skips on. */
-    status_t& status;
-
-    /** Asked about a scored quad of lookup keys; only the lanes it admits fold. */
-    predicate_type_ predicate = {};
-
-    /** Empties every head's row and running state ahead of the token's first walk. */
-    void clear() const noexcept {
-        std::memset(outputs.data(), 0, outputs.numel() * sizeof(f32_t));
-        for (softmax_state_t& state : carry) state = {std::numeric_limits<f32_t>::lowest(), 0};
+    /** Bytes @c head_dots spans for @p heads_count heads. */
+    static std::size_t head_dots_bytes(std::size_t heads_count) noexcept {
+        return heads_count * quad_lanes_k * sizeof(dot_result_t);
     }
 
-    /** Divides every head's row by its partition and turns its base-2 maximum into a natural-log
-     *  one. */
-    void finish() const noexcept {
-        std::size_t const columns = queries.extent(1);
-        for (std::size_t head = 0; head != carry.size(); ++head) {
-            f32_t const normalizer = carry[head].partition > 0 ? 1 / carry[head].partition : 0, zero = 0;
-            f32_t* const row = outputs.row(head).data();
-            [[maybe_unused]] nk_status_t const scaled = elementwise_kit_type_::scale(row, columns, &normalizer, &zero,
-                                                                                     row, nullptr);
-            assert(scaled == nk_success_k && "The serial tier scales on every CPU");
-            carry[head].maximum_score *= std::numbers::ln2_v<f32_t>;
-        }
+    /** @c head_dots carved from @p staged, as many heads as its @ref head_dots_bytes hold. */
+    static nk::matrix_span<dot_result_t> head_dots_of(bytes_span_t staged) noexcept {
+        return {reinterpret_cast<dot_result_t*>(staged.data()), staged.size() / head_dots_bytes(1), quad_lanes_k};
     }
 
-    /** Folds one scored batch, its value rows resolved by node ID. */
-    void operator()(quad<node_id_t> const& ids, quad<vector_view_t> const& keys, quad<vector_norms_t> const& norms,
-                    scores_result<dot_result_t>& scores, std::size_t count) const noexcept {
-        (*this)(ids, keys, norms, scores, count, std::span<node_id_t const>(ids).first(count));
-    }
-
-    /** Folds one scored batch, its value rows resolved by @p lookup_keys: the rows' own keys, read
-     *  beside the vectors by a walk that holds no key column to resolve node IDs through. */
-    template <typename lookup_key_type_>
     void operator()(quad<node_id_t> const&, quad<vector_view_t> const& keys, quad<vector_norms_t> const& norms,
-                    scores_result<dot_result_t>& scores, std::size_t count,
-                    std::span<lookup_key_type_ const> lookup_keys) const noexcept {
-        if (failed(status)) return;
-        std::size_t const columns = queries.extent(1), head_count = carry.size();
-        quad<std::size_t> folded_lanes;
-        quad<lookup_key_type_> folded_keys;
-        std::size_t const folded = fold_lanes_(lookup_keys.first(count), folded_lanes, folded_keys);
-        quad<vector_view_t> rows;
-        quad<char const*> rows_bytes;
-        with_static_extent<quad_lanes_k>(folded, [&]<std::size_t extent_>() noexcept {
-            value_lookup(std::span<lookup_key_type_ const, extent_>(folded_keys.data(), extent_),
-                         std::span<vector_view_t, extent_>(rows.data(), extent_));
-        });
-        for (std::size_t position = 0; position != folded; ++position) {
-            if (rows[position].size() != columns) {
-                status = status_code_t::shape_mismatch_k;
-                return;
+                    scores_result<dot_result_t>& scores, std::size_t count) const noexcept {
+        for (std::size_t lane = 0; lane != count; ++lane) head_dots[0, lane] = scores.dots[lane];
+        for (std::size_t head = 1; head != heads.extent(0); ++head) {
+            vector_view_t const head_row = heads.row(head).as_vector();
+            // A compensated finalize reads the head's own row sum beside the keys' stored ones.
+            vector_norms_t head_norms {};
+            if constexpr (quads_compensated<quads_kit_type_>) head_norms = dense::norms<quads_kit_type_>(head_row);
+            scores_result<dot_result_t> const head_scores = dense::scores<quads_kit_type_>(nk_kernel_dot_k, head_row,
+                                                                                           head_norms, keys, norms);
+            for (std::size_t lane = 0; lane != count; ++lane) {
+                head_dots[head, lane] = head_scores.dots[lane];
+                scores.dots[lane] = max_of(scores.dots[lane], head_scores.dots[lane]);
             }
-            rows_bytes[position] = rows[position].byte_data();
-        }
-        f32_t const logit_scale = score_scale * std::numbers::log2e_v<f32_t>;
-        for (std::size_t first = 0; first < head_count; first += 8) {
-            std::size_t const group = min_of<std::size_t>(8, head_count - first);
-            // One exp2 tile per scored node across the group's heads; the zeros past them
-            // exponentiate harmlessly.
-            quad<std::array<f32_t, 8>> weights {};
-            std::array<f32_t, 8> corrections {};
-            for (std::size_t head = 0; head != group; ++head) {
-                vector_view_t const head_row = queries.row(first + head).as_vector();
-                // A compensated finalize reads the head's own row sum beside the keys' stored ones.
-                vector_norms_t head_norms {};
-                if constexpr (quads_compensated<quads_kit_type_>)
-                    if (first + head) head_norms = dense::norms<quads_kit_type_>(head_row);
-                scores_result<dot_result_t> const head_scores =
-                    first + head ? dense::scores<quads_kit_type_>(nk_kernel_dot_k, head_row, head_norms, keys, norms)
-                                 : scores;
-                softmax_state_t& state = carry[first + head];
-                f32_t maximum = state.maximum_score;
-                for (std::size_t position = 0; position != folded; ++position) {
-                    weights[position][head] = logit_scale *
-                                              static_cast<f32_t>(head_scores.dots[folded_lanes[position]]);
-                    maximum = max_of(maximum, weights[position][head]);
-                }
-                for (std::size_t lane = 0; lane != count; ++lane)
-                    scores.dots[lane] = max_of(scores.dots[lane], head_scores.dots[lane]);
-                for (std::size_t position = 0; position != folded; ++position) weights[position][head] -= maximum;
-                corrections[head] = state.maximum_score - maximum;
-                state.maximum_score = maximum;
-            }
-            for (std::size_t position = 0; position != folded; ++position)
-                invoke_under_target_<exp2_loop_, elementwise_kit_type_>(std::span(weights[position]));
-            invoke_under_target_<exp2_loop_, elementwise_kit_type_>(std::span(corrections));
-            for (std::size_t head = 0; head != group; ++head) {
-                softmax_state_t& state = carry[first + head];
-                state.partition *= corrections[head];
-                for (std::size_t position = 0; position != folded; ++position)
-                    state.partition += weights[position][head];
-            }
-            values_step<scalar_t, elementwise_kit_type_>(outputs.row(first).data(), group, columns, rows_bytes.data(),
-                                                         weights.data(), corrections, folded);
         }
         for (std::size_t lane = 0; lane != count; ++lane)
             scores.distances[lane] = 1 - static_cast<distance_t>(scores.dots[lane]);
     }
-
-  private:
-
-    /** Every lane folds when nothing filters. */
-    template <typename lookup_key_type_>
-    std::size_t fold_lanes_(std::span<lookup_key_type_ const> lane_keys, quad<std::size_t>& lanes,
-                            quad<lookup_key_type_>& keys) const noexcept
-        requires std::same_as<std::remove_cvref_t<predicate_type_>, dummy_predicate_t>
-    {
-        for (std::size_t lane = 0; lane != lane_keys.size(); ++lane) lanes[lane] = lane, keys[lane] = lane_keys[lane];
-        return lane_keys.size();
-    }
-
-    /** The lanes the predicate admits and their keys, packed in lane order. */
-    template <typename lookup_key_type_>
-    std::size_t fold_lanes_(std::span<lookup_key_type_ const> lane_keys, quad<std::size_t>& lanes,
-                            quad<lookup_key_type_>& keys) const noexcept {
-        std::size_t folded = 0;
-        with_static_extent<quad_lanes_k>(lane_keys.size(), [&]<std::size_t extent_>() noexcept {
-            std::array<admission_t, extent_> admissions;
-            predicate(std::span<lookup_key_type_ const, extent_>(lane_keys.data(), extent_),
-                      std::span<admission_t, extent_>(admissions));
-            for (std::size_t lane = 0; lane != extent_; ++lane)
-                if (admissions[lane] == admission_t::admit_k) lanes[folded] = lane, keys[folded++] = lane_keys[lane];
-        });
-        return folded;
-    }
 };
+
+/** The dots a fold reads beside a scored batch of @p count, whose @p rescoring_type_ - a RAM walk's
+ *  rescoring or an NVMe walk's row - ranks by one query: the walked query's own, one row. */
+template <typename rescoring_type_, typename dot_result_type_>
+nk::matrix_view<dot_result_type_> scored_head_dots(rescoring_type_ const&,
+                                                   scores_result<dot_result_type_> const& scores,
+                                                   std::size_t count) noexcept {
+    return {scores.dots.data(), 1, count};
+}
+
+/** Every head's dots of a scored batch of @p count, one row per head. */
+template <typename quads_kit_type_, typename dot_result_type_>
+nk::matrix_view<dot_result_type_> scored_head_dots(attend_heads_rescoring<quads_kit_type_> const& rescoring,
+                                                   scores_result<dot_result_type_> const&, std::size_t count) noexcept {
+    return rescoring.head_dots[nk::all, nk::range(std::size_t {0}, count), nk::slice];
+}
 
 #pragma endregion Rescorings
 
@@ -904,8 +809,8 @@ struct traversal_context {
     norms_tensor_t staged_norms;
 
     /** One verb's queries in the stored scalar, laid out as @ref staged_rows_bytes counts them,
-     *  then whatever the verb keeps past them: an attended token's rows and states, or a scan's
-     *  packed block. */
+     *  then whatever the verb keeps past them: the head dots of an attended token, or the packed
+     *  block of a scan. */
     bytes_tensor_t staged_queries;
 
     /** The raw dots one task of stored rows scores against a packed block, @b [rows,queries]. */
@@ -1127,7 +1032,7 @@ struct ram_index {
     template <typename, synchronization_t, typename>
     friend struct ram_cursor;
 
-    // The sharded index walks every shard under one token's attention heads, so one running state spans them.
+    // The sharded index drives its shards' private walks, imports and scans.
     template <typename, typename, typename, typename, typename, typename, typename, template <typename> class, typename,
               typename, typename>
     friend struct ram_indexes;
@@ -1332,7 +1237,7 @@ struct ram_index {
     /** Exports up to @p wanted rows stored under @p key into @p vectors in their scalar, and
      *  reports the @b true total under that key - a return above @p wanted means the copy
      *  truncated; zero means absent. Rows at least as wide as the index take its columns and keep
-     *  their tails. */
+     *  their tails as they were. */
     std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted) const noexcept {
         rows_span_t const target {vectors.start, vectors.rows, dimensions(), vectors.stride, vectors.dtype};
         std::size_t total = 0;
@@ -1419,20 +1324,8 @@ struct ram_index {
     /** Optional tuning knobs for @c insert(); zeros mean "derive from connectivity". */
     using insert_config_t = dense::insert_config_t;
 
-    /** Requested capacity for a @c reserve() call. */
-    struct reserve_capacity_t {
-
-        /** Minimal number of entries the index must be able to host. */
-        std::size_t capacity = 0;
-
-        /** Rows the index may ever host, clamped to the ID space; a reservation only lowers it, and
-         *  past it every claim answers @c overflow_k. */
-        std::size_t ceiling = max_node_count_k;
-
-        /** A request for @p entries; the ceiling is set by name only, so no positional field goes
-         *  on it. */
-        reserve_capacity_t(std::size_t entries = 0) noexcept : capacity(entries) {}
-    };
+    /** Requested capacity for a @c reserve() call; a reservation only lowers the ceiling. */
+    using reserve_capacity_t = dense::reserve_capacity_t;
 
     /**
      *  @brief Ensures the index can host at least @p config.capacity entries, growing when
@@ -1566,36 +1459,40 @@ struct ram_index {
 
 #pragma region Insertion
 
-    /** Telemetry of one @c insert() batch; a batch is atomic, so a failed status leaves no
-     *  partial count to report. */
-    struct [[nodiscard]] insert_result_t {
-
-        /** Index size visible after this batch fully published; a rejected batch reports the
-         *  size it left untouched. */
-        std::size_t new_size = 0;
-
-        /** Frontier candidates expanded across all per-node walks of the batch. */
-        std::size_t visited_members = 0;
-
-        /** Total distance computations, with padding lanes of 4-way kernels excluded. */
-        std::size_t computed_distances = 0;
-
-        /** Subset of @c computed_distances spent in insertion-side diversity selection. */
-        std::size_t computed_distances_in_refines = 0;
-
-        /** Subset of @c computed_distances spent re-selecting a full neighbor set while back-linking. */
-        std::size_t computed_distances_in_reverse_refines = 0;
-
-        /** Starvation restarts across the batch - a graph-connectivity health signal. */
-        std::size_t restarts = 0;
-
-        /** Walks a scratch refusal ended early; their nodes published with fewer neighbors. */
-        std::size_t saturated_walks = 0;
-    };
+    /** Telemetry of one @c insert(); a batch is atomic, so a failed status leaves no partial
+     *  count to report. */
+    using insert_result_t = dense::insert_result_t;
 
     /**
-     *  @brief Inserts a batch of @p new_vectors under @p keys, reporting each one's assigned node
-     *      ID.
+     *  @brief Inserts one @p new_row under @p key; the latency form, safe from many threads at
+     *      once, one @p context each.
+     *
+     *  @param[in] key The caller's identity for the row; several rows may share one.
+     *  @param[in] new_row The row, in the index's own dtype & dimensionality.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry, reused across calls.
+     *  @return The row's node in @c first_id, and the batch form's telemetry.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The row's width differs from the dimensions, or the geometry is
+     *    malformed.
+     *  - @c unsupported_layout_k The row is not contiguous.
+     *  - @c unknown_kind_k The dtype's kits cannot finalize the kernel.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded, or the row passes the
+     *    reserved ceiling or the chunk directory.
+     *  - @c contended_k The dispenser is closed by a refine or a load.
+     */
+    expected<insert_result_t> insert(key_t const& key, vector_view_t new_row, insert_config_t config,
+                                     traversal_context_t& context) noexcept {
+        if (new_row.size() != dimensions()) return {{size()}, status_code_t::config_mismatch_k};
+        if (!new_row.is_contiguous()) return {{size()}, status_code_t::unsupported_layout_k};
+        return insert(keys_view_t {&key, std::size_t {1}}, vectors_view_t {new_row.data(), 1u, new_row.size()}, {},
+                      config, context);
+    }
+
+    /**
+     *  @brief Inserts a batch of @p new_rows under @p keys, reporting each one's assigned node ID;
+     *      the batch form, walking every row on @p context.
      *
      *  One compare-exchange dispenses the batch's IDs; every row stores its key and payload, walks
      *  the graph for candidates and is wired, then one watermark turn files the keys and publishes
@@ -1603,31 +1500,29 @@ struct ram_index {
      *  dispensed, this thread must roll forward to publication. @ref dense_ram_index_concurrency
      *
      *  @param[in] keys One key per row; several rows may share one.
-     *  @param[in] new_vectors The batch to insert, one row per vector, in the index's geometry.
-     *  @param[out] assigned_ids Either empty, or one slot per incoming vector receiving its node
-     *      ID. One batch's IDs are contiguous, in the order of its rows.
-     *  @param[in,out] context The calling thread's scratch & telemetry, reused across batches.
+     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one,
+     *      imported as each row is stored.
+     *  @param[out] node_ids Either empty, or one slot per row receiving its node ID. One batch's
+     *      IDs are contiguous from @c first_id, in the order of its rows.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry, reused across batches.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k @p keys or a non-empty @p assigned_ids differs in length from the
-     *    batch.
-     *  - @c config_mismatch_k The rows' width differs from the dimensions, or the geometry is
-     *    malformed.
+     *  - @c config_mismatch_k @p keys or a non-empty @p node_ids differs in length from the batch,
+     *    the rows' width from the dimensions, or the geometry is malformed.
      *  - @c unknown_kind_k The dtype's kits cannot finalize the kernel.
+     *  - @c contended_k The dispenser is closed by a refine or a load.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded, or the batch passes the
      *    reserved ceiling or the chunk directory.
-     *  - @c contended_k The dispenser is closed by a refine or a load.
      */
-    expected<insert_result_t> insert(keys_view_t keys, vectors_view_t new_vectors, node_ids_span_t assigned_ids,
-                                     traversal_context_t& context, insert_config_t config = {}) noexcept {
-
-        std::size_t const incoming_vectors_count = new_vectors.extent(0); // rows, not scalars
-        if (keys.size() != incoming_vectors_count) return {{size()}, status_code_t::config_mismatch_k};
-        if (!incoming_vectors_count) return {{size()}, status_code_t::success_k};
-        bool const report_assigned_ids = assigned_ids.size() != 0;
-        if (report_assigned_ids && assigned_ids.size() != incoming_vectors_count)
-            return {{size()}, status_code_t::config_mismatch_k};
+    expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
+                                     insert_config_t config, traversal_context_t& context) noexcept {
+        std::size_t const rows_count = new_rows.rows;
+        if (keys.size() != rows_count) return {{size()}, status_code_t::config_mismatch_k};
+        if (node_ids.size() && node_ids.size() != rows_count) return {{size()}, status_code_t::config_mismatch_k};
+        // Every row goes into a slot as wide as the geometry, so a wider row would overflow it.
+        if (rows_count && new_rows.columns != dimensions()) return {{size()}, status_code_t::config_mismatch_k};
+        if (!rows_count) return {{size()}, status_code_t::success_k};
 
         // Snapshot the context's running telemetry, to report this batch's share on return.
         std::size_t const visited_members_before = context.visited_members;
@@ -1637,21 +1532,19 @@ struct ram_index {
         std::size_t const restarts_before = context.restarts;
         std::size_t const saturated_walks_before = context.saturated_walks;
 
-        // Every row goes into a slot as wide as the geometry, so a wider row would overflow it.
-        if (new_vectors.extent(1) != dimensions()) return {{size()}, status_code_t::config_mismatch_k};
-
         if (status_t const sized = reserve_traversal(context, config); failed(sized)) return {{size()}, sized};
 
         // From here enough sentinel-filled rows exist for every node, and this thread must roll
         // forward to publishing every ID it claims.
-        auto [batch_claim, status] = claim(incoming_vectors_count);
+        auto [batch_claim, status] = claim(rows_count);
         if (failed(status)) return {{size()}, status};
-        if (status_t const inserted = insert(std::move(batch_claim), keys, new_vectors, assigned_ids, context, config);
-            failed(inserted))
-            return {{size()}, inserted};
+        auto const [first_id, insert_status] = insert(std::move(batch_claim), keys, new_rows, node_ids, config,
+                                                      context);
+        if (failed(insert_status)) return {{size()}, insert_status};
 
         insert_result_t result;
         result.new_size = size();
+        result.first_id = first_id;
         result.visited_members = context.visited_members - visited_members_before;
         result.computed_distances = context.computed_distances - computed_distances_before;
         result.computed_distances_in_refines = context.computed_distances_in_refines - refines_before;
@@ -1754,42 +1647,6 @@ struct ram_index {
             observed = remaining.fetch_add_if_at_least(released, released, std::memory_order_release);
             if (observed >= 0) return;
         }
-    }
-
-    /**
-     *  @brief Inserts against capacity @p claim already obtained and scratch already reserved - the
-     *      half of an insertion that fails only on a closed dispenser, before dispensing any ID, so
-     *      a batch spanning several indexes commits or is refused as a whole. Consumes @p claim
-     *      unless refused; telemetry accrues in @p context.
-     *
-     *  One compare-exchange dispenses the claim's IDs, every row stores its key of @p keys and is
-     *  wired, and one watermark turn files the keys and publishes them together: the turn holder is
-     *  the key map's one writer, so filing takes no read-modify-write.
-     *
-     *  @par Statuses:
-     *  - @c contended_k The dispenser is closed by a refine or a load; the claim's death
-     *    releases its rows.
-     */
-    status_t insert(capacity_claim_t&& claim, keys_view_t keys, vectors_view_t new_vectors,
-                    node_ids_span_t assigned_ids, traversal_context_t& context, insert_config_t config = {}) noexcept {
-        assert(claim.entries() == new_vectors.extent(0) && claim.entries() == keys.size() &&
-               "A claim holds exactly its batch's rows and keys");
-        // An empty range takes no turn: its first ID opens the next range too, which may publish first.
-        if (!claim) return status_code_t::success_k;
-        bool const report_assigned_ids = assigned_ids.size() != 0;
-        rows_view_t const new_rows = new_vectors;
-        auto const [range, dispense_status] = dispense_(std::move(claim));
-        if (failed(dispense_status)) return dispense_status;
-        for (node_id_t const new_node_id : range) {
-            std::size_t const row = new_node_id - range.first;
-            if (report_assigned_ids) assigned_ids[row] = new_node_id;
-            keyed_.assign(new_node_id, keys[row]);
-            wire_(new_node_id, new_rows, row, context, config);
-        }
-        await_turn_(range);
-        keyed_.publish(range);
-        publish_(range);
-        return status_code_t::success_k;
     }
 
 #pragma endregion Insertion
@@ -2849,8 +2706,11 @@ struct ram_index {
      *
      *  Tasks of the current phase are disjoint ranges, so any number of threads may @ref run them
      *  at once; @ref advance is the single-caller barrier between phases and answers whether
-     *  another phase follows. Planning reserves everything the plan keeps and @ref reserve grows a
-     *  context to what a task touches, so neither @ref run, @ref advance nor @ref finish allocates.
+     *  another phase follows. Planning reserves everything the plan keeps but island room past one
+     *  island node per bitset word, which a health check grows when it finds more, as dot graphs
+     *  mostly do, a refused growth ending the round with its status. @ref reserve grows a context
+     *  to what a task touches, so past that growth neither @ref run, @ref advance nor @ref finish
+     *  allocates.
      *  Every entry the opening health check reached both ways stays reached both ways throughout,
      *  so searches run throughout and a round stopped between tasks leaves the graph correct, as
      *  long as no insertion overlaps it.
@@ -4096,7 +3956,12 @@ struct ram_index {
         std::size_t const parts = targets.size();
         if (sources.empty() || targets.empty()) return {std::move(plan), status_code_t::invalid_argument_k};
         for (std::span<ram_index* const> const listed : {sources, targets})
-            if (status_t const refused = listed_refusal(listed); failed(refused)) return {std::move(plan), refused};
+            for (std::size_t position = 0; position != listed.size(); ++position) {
+                std::size_t earlier = 0;
+                while (earlier != position && listed[earlier] != listed[position]) ++earlier;
+                if (!listed[position] || earlier != position)
+                    return {std::move(plan), status_code_t::invalid_argument_k};
+            }
         if (sources.size() > 1 && parts > 1) return {std::move(plan), status_code_t::unsupported_k};
         if (sources.front() != this || parts < 2) return {std::move(plan), status_code_t::config_mismatch_k};
         for (ram_index const* into : targets) {
@@ -4144,38 +4009,64 @@ struct ram_index {
         return plan_reshard(sources, targets, config, size());
     }
 
+    /**
+     *  @brief One @ref plan_reshard driven to its end on the calling thread: its tasks drained in
+     *      order, a phase at a time, on @p context.
+     *
+     *  @par Statuses:
+     *  - Those of @ref plan_reshard.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k @p context cannot fit a task.
+     */
+    expected<refine_report_t> reshard(std::span<ram_index* const> sources, std::span<ram_index* const> targets,
+                                      reshard_config_t config, traversal_context_t& context) noexcept {
+        auto [plan, status] = plan_reshard(sources, targets, config);
+        if (failed(status)) return {{}, status};
+        if (status_t const sized = reserve_traversal(context,
+                                                     insert_config_t {non_zero_expansion_factor(config.refine)});
+            failed(sized))
+            return {{}, sized};
+        if (status_t const sized = plan.reserve(context); failed(sized)) return {{}, sized};
+        do
+            for (typename reshard_plan_t::task_t const task : plan.tasks())
+                if (status_t const ran = plan.run(task, context); failed(ran)) return {{}, ran};
+        while (plan.advance());
+        return plan.finish();
+    }
+
+    /**
+     *  @brief Reachability of the published nodes from as many landmarks as one search draws,
+     *      swept depth by depth on the calling thread: one @ref plan_health drained to its end.
+     *
+     *  Read-only, so concurrent insertions leave fresh nodes uncounted.
+     *
+     *  @par Statuses:
+     *  - @c out_of_memory_k The audit's columns, or its islands' adjacency, cannot be placed.
+     */
+    expected<reachability_t> health() const noexcept {
+        auto [plan, status] = plan_health();
+        if (failed(status)) return {{}, status};
+        do
+            for (typename health_plan_t::task_t const task : plan.tasks()) plan.sweep(task);
+        while (plan.advance_depth());
+        return plan.finish();
+    }
+
 #pragma endregion Refinement
 
 #pragma region Search
 
-    /** Optional tuning knobs for @c search(); zeros mean "derive from connectivity". */
+    /** Optional tuning knobs for every walk; zeros mean "derive from connectivity". */
     using search_config_t = dense::search_config_t;
 
-    /** Telemetry of one @c search() call; matches stay in the caller's context. */
-    struct [[nodiscard]] search_result_t {
-
-        /** Matches left in @c context.results, ascending by distance to the query. */
-        std::size_t count = 0;
-
-        /** Frontier candidates expanded during the walk. */
-        std::size_t visited_members = 0;
-
-        /** Total distance computations, with padding lanes of 4-way kernels excluded. */
-        std::size_t computed_distances = 0;
-
-        /** Starvation restarts - a graph-connectivity health signal. */
-        std::size_t restarts = 0;
-
-        /** One when a scratch refusal ended the walk early, leaving the ranking short. */
-        std::size_t saturated_walks = 0;
-
-        /** Hint keys no shard held a node under. */
-        std::size_t missing_hints = 0;
-    };
+    /** Telemetry of one @c search(), @c multiply() or @c attend(); matches go to the caller's
+     *  outputs. */
+    using search_result_t = dense::search_result_t;
 
     /**
-     *  @brief Finds the nearest published neighbors of @p query_vector - the caller reranks or
-     *      trims the prefix it needs.
+     *  @brief Finds the nearest published neighbors of @p query, ascending by distance, into
+     *      @p node_ids and @p distances; the latency form, safe from many threads at once, one
+     *      @p context each.
      *
      *  Under the default @c concurrent_k contract it is safe to call concurrently with insertions
      *  and other searches: the traversal reads only nodes below the visibility watermark,
@@ -4185,70 +4076,82 @@ struct ram_index {
      *  @c immutable_k - or stronger - the caller marks no mutators and the traversal runs
      *  atomics-free. @ref dense_ram_index_concurrency
      *
-     *  @param[in] query_vector The query, in the index's own dtype & dimensionality.
+     *  @param[in] query The query, in the index's own dtype & dimensionality, walked where it lies.
+     *  @param[out] node_ids The matches' node IDs, the nearest first, then the sentinel; its length
+     *      is the width, which the walk's breadth widens to.
+     *  @param[out] distances The matches' distances, parallel to @p node_ids, or empty to skip.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
-     *  @param[in,out] context The calling thread's scratch & telemetry: the matches end up in
-     *      @c context.results, ascending by distance - the nearest first.
+     *  @param[in,out] context The calling thread's scratch & telemetry.
+     *  @return The matches written in @c count.
      *
      *  @par Statuses:
+     *  - @c config_mismatch_k The query's width differs from the dimensions, or non-empty
+     *    @p distances from @p node_ids in length.
+     *  - @c unsupported_layout_k The query is not contiguous.
      *  - @c unsupported_k @p config names neither a walk nor a scan.
-     *  - @c config_mismatch_k The query's width differs from the index's dimensions.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k A scan's scratch cannot be placed in @p context.
      */
-    expected<search_result_t> search(vector_view_t query_vector, search_config_t config,
+    expected<search_result_t> search(vector_view_t query, std::span<node_id_t> node_ids,
+                                     std::span<distance_t> distances, search_config_t config,
                                      traversal_context_t& context) noexcept {
-        if (config.traversal == traversal_t::scan_k)
-            return scan_if_(query_vector, dummy_predicate_t {}, context, config, static_cast<node_id_t>(size()));
-        return search(query_vector, dummy_fold_t {}, config, context);
+        if (query.size() != dimensions() || (distances.size() && distances.size() != node_ids.size()))
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k)
+            return {{}, status_code_t::unsupported_k};
+        config = widened_(config, node_ids.size());
+        // Landmarks follow the row, never the context's history; a latency walk is row 0.
+        context.random_generator = seeded_stream(1);
+        node_id_t const first_invisible_id = static_cast<node_id_t>(size());
+        auto [found, status] = config.traversal == traversal_t::scan_k
+                                   ? scan_if_(rows_view_t {vectors_view_t {query.data(), 1u, query.size()}},
+                                              dummy_predicate_t {}, context, config, first_invisible_id)
+                                   : walk_(query, dummy_fold_t {}, dummy_rescoring_t {}, context, config,
+                                           first_invisible_id);
+        if (succeeded(status)) found.count = export_results_(context, node_ids, distances);
+        return {found, status};
     }
 
     /**
-     *  @brief Finds the published nodes a lightning indexer scores highest for one query row - the
-     *      @c search contract, with every distance 1 − the node's indexer score.
+     *  @brief Finds the published nodes a lightning indexer scores highest for @p query, every
+     *      distance 1 − the node's indexer score; the latency form, safe from many threads at once,
+     *      one @p context each.
      *
-     *  @param[in] query_vector The row the walk navigates by, conventionally Σₕ wₕ·qₕ.
-     *  @param[in] heads The indexer heads of this one query row.
+     *  @param[in] query The row the walk navigates by, conventionally Σₕ wₕ × qₕ.
+     *  @param[in] indexer The indexer heads of this one query row.
+     *  @param[out] node_ids The matches' node IDs, the highest score first, as @c search writes.
+     *  @param[out] distances The matches' distances, as @c search writes them.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
-     *  @param[in,out] context The calling thread's scratch & telemetry: the matches end up in
-     *      @c context.results, ascending by distance - the highest score first.
+     *  @param[in,out] context The calling thread's scratch & telemetry.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index does not walk by dot.
+     *  - @c config_mismatch_k The index does not walk by dot, the query's width differs from the
+     *    dimensions, or non-empty @p distances from @p node_ids in length.
+     *  - @c unsupported_layout_k The query is not contiguous.
+     *  - @c unsupported_k @p config names a traversal other than a walk.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
      */
-    expected<search_result_t> search(vector_view_t query_vector, indexer_heads<scalar_t> const& heads,
+    expected<search_result_t> search(vector_view_t query, indexer_heads<scalar_t> const& indexer,
+                                     std::span<node_id_t> node_ids, std::span<distance_t> distances,
                                      search_config_t config, traversal_context_t& context) noexcept
         requires a_floating_scalar<scalar_t>
     {
-        if (kernel_ != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        return walk_(query_vector, dummy_fold_t {}, indexer_rescoring<quads_kit_t> {heads}, context, config,
-                     static_cast<node_id_t>(size()));
+        if (kernel_ != nk_kernel_dot_k || query.size() != dimensions() ||
+            (distances.size() && distances.size() != node_ids.size()))
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        context.random_generator = seeded_stream(1);
+        auto [found, status] = walk_(query, dummy_fold_t {}, indexer_rescoring<quads_kit_t> {indexer}, context,
+                                     widened_(config, node_ids.size()), static_cast<node_id_t>(size()));
+        if (succeeded(status)) found.count = export_results_(context, node_ids, distances);
+        return {found, status};
     }
 
     /**
-     *  @brief Walks exactly like @c search while @p fold reads every quad the walk scores - the
-     *      entry point for verbs that reduce a walk to something other than its nearest matches.
-     *
-     *  @param[in] query_vector The query, in the index's own dtype & dimensionality.
-     *  @param[in,out] fold The reader of every scored quad - see @c fold.
-     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
-     *  @param[in,out] context The calling thread's scratch & telemetry: the nearest published
-     *      candidates end up in @c context.results, ascending by distance.
-     *
-     *  @par Statuses:
-     *  - @c unsupported_k @p config names a traversal other than a walk.
-     *  - @c config_mismatch_k The query's width differs from the index's dimensions.
-     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
-     */
-    template <typename fold_type_>
-        requires a_fold<std::remove_cvref_t<fold_type_>, dot_result_t>
-    expected<search_result_t> search(vector_view_t query_vector, fold_type_&& fold, search_config_t config,
-                                     traversal_context_t& context) noexcept {
-        return walk_(query_vector, fold, dummy_rescoring_t {}, context, config, static_cast<node_id_t>(size()));
-    }
-
-    /**
-     *  @brief Finds the nearest published neighbors of @p query_vector that satisfy
-     *      @p predicate - the filtered sibling of @c search, sharing its whole contract.
+     *  @brief Finds the nearest published neighbors of @p query that satisfy @p predicate; the
+     *      latency form, safe from many threads at once, one @p context each.
      *
      *  Non-matching nodes still score and route the walk - filtering navigation itself would strand
      *  it in disconnected islands - but only matching nodes enter the reported candidates, whose
@@ -4258,145 +4161,421 @@ struct ram_index {
      *  admissions buffer, pushing what it admits. Each node is tested at most once per query, so
      *  the exact visited set is the predicate's memoization.
      *
-     *  @param[in] query_vector The query, in the index's own dtype & dimensionality.
+     *  @param[in] query The query, in the index's own dtype & dimensionality.
+     *  @param[out] node_ids The admitted matches' node IDs, as @c search writes them.
+     *  @param[out] distances Their distances, as @c search writes them.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
      *  @param[in] predicate The admission predicate, called with published node IDs only.
-     *  @param[in,out] context The calling thread's scratch & telemetry: the matches end up in
-     *      @c context.results, ascending by distance - the nearest first.
+     *  @param[in,out] context The calling thread's scratch & telemetry.
      *
      *  @par Statuses:
+     *  - @c config_mismatch_k The query's width differs from the dimensions, or non-empty
+     *    @p distances from @p node_ids in length.
+     *  - @c unsupported_layout_k The query is not contiguous.
      *  - @c unsupported_k @p config names neither a walk nor a scan.
-     *  - @c config_mismatch_k The query's width differs from the index's dimensions.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k A scan's scratch cannot be placed in @p context.
      */
     template <typename predicate_type_>
-    expected<search_result_t> search_if(vector_view_t query_vector, search_config_t config, predicate_type_&& predicate,
-                                        traversal_context_t& context) noexcept {
-        if (config.traversal == traversal_t::scan_k) {
-            return scan_if_(query_vector, predicate, context, config, static_cast<node_id_t>(size()));
-        }
-        return walk_if_(query_vector, predicate, context, config, static_cast<node_id_t>(size()));
+    expected<search_result_t> search_if(vector_view_t query, std::span<node_id_t> node_ids,
+                                        std::span<distance_t> distances, search_config_t config,
+                                        predicate_type_&& predicate, traversal_context_t& context) noexcept {
+        if (query.size() != dimensions() || (distances.size() && distances.size() != node_ids.size()))
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k)
+            return {{}, status_code_t::unsupported_k};
+        config = widened_(config, node_ids.size());
+        context.random_generator = seeded_stream(1);
+        node_id_t const first_invisible_id = static_cast<node_id_t>(size());
+        auto [found, status] = config.traversal == traversal_t::scan_k
+                                   ? scan_if_(rows_view_t {vectors_view_t {query.data(), 1u, query.size()}}, predicate,
+                                              context, config, first_invisible_id)
+                                   : walk_if_(query, predicate, context, config, first_invisible_id);
+        if (succeeded(status)) found.count = export_results_(context, node_ids, distances);
+        return {found, status};
     }
 
     /**
-     *  @brief Graph products of one left-hand row: every pair the walk scores, node IDs beside native
-     *      dots, written until the spans fill.
+     *  @brief Finds the nearest published neighbors of every row of @p queries into one row each
+     *      of @p node_ids and @p distances; the batch form, walking every row on @p context.
+     *
+     *  Each row imports into the stored scalar in @p context 's staged queries and walks as the
+     *  latency @c search does, so a warm context allocates nothing.
+     *
+     *  @param[in] queries One query per row, in any scalar NumKong casts into the stored one.
+     *  @param[out] node_ids @b [queries,width] - each row's matches, the nearest first, then the
+     *      sentinel; the width is what every walk's breadth widens to.
+     *  @param[out] distances @b [queries,width] parallel to @p node_ids, or empty to skip them.
+     *  @param[out] counts The matches each row kept, or empty to skip them.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry.
+     *  @param[in] completion Ignored: a CPU finishes every row before it returns.
+     *  @return The matches written across the batch in @c count.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The rows' width differs from the dimensions, or an output disagrees
+     *    with the batch or with @p node_ids.
+     *  - @c unsupported_layout_k An output row is not contiguous.
+     *  - @c unsupported_k @p config names neither a walk nor a scan.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k The staged queries cannot be placed in @p context.
+     */
+    expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                     nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                     search_config_t config, traversal_context_t& context,
+                                     [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
+        return search_if(queries, node_ids, distances, counts, config, dummy_predicate_t {}, context);
+    }
+
+    /**
+     *  @brief Finds the published nodes a lightning indexer scores highest for every row of
+     *      @p queries, each against its own row of @p indexer; the batch form, walking every
+     *      row on @p context.
+     *
+     *  @param[in] queries The batch, as the batch @c search takes it.
+     *  @param[in] indexer The indexer heads of every query row.
+     *  @param[out] node_ids Each row's matches, as the batch @c search writes them.
+     *  @param[out] distances Their distances, as the batch @c search writes them.
+     *  @param[out] counts The matches each row kept, or empty to skip them.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry.
+     *  @param[in] completion Ignored: a CPU finishes every row before it returns.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The index does not walk by dot, the rows' width differs from the
+     *    dimensions, or an output disagrees with the batch or with @p node_ids.
+     *  - @c unsupported_layout_k An output row is not contiguous.
+     *  - @c unsupported_k @p config names a traversal other than a walk.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k The staged queries cannot be placed in @p context.
+     */
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
+                                     nk::matrix_span<node_id_t> node_ids, nk::matrix_span<distance_t> distances,
+                                     std::span<u32_t> counts, search_config_t config, traversal_context_t& context,
+                                     [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept
+        requires a_floating_scalar<scalar_t>
+    {
+        std::size_t const rows_count = queries.rows;
+        if (kernel_ != nk_kernel_dot_k || queries.columns != dimensions() || node_ids.extent(0) != rows_count ||
+            (distances.size() && (distances.extent(0) != rows_count || distances.extent(1) != node_ids.extent(1))) ||
+            (counts.size() && counts.size() != rows_count))
+            return {{}, status_code_t::config_mismatch_k};
+        if (node_ids.stride_bytes(1) != sizeof(node_id_t) ||
+            (distances.size() && distances.stride_bytes(1) != sizeof(distance_t)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        config = widened_(config, node_ids.extent(1));
+        return search_rows_(
+            node_ids, distances, counts, config, context, [&](std::size_t row, node_id_t first_invisible_id) noexcept {
+                return walk_(import_rows_(queries, row, 1, context).row(0).as_vector(), dummy_fold_t {},
+                             indexer_rescoring<quads_kit_t> {indexer.row(row)}, context, config, first_invisible_id);
+            });
+    }
+
+    /**
+     *  @brief Finds the nearest published neighbors of every row of @p queries that satisfy
+     *      @p predicate; the batch form, walking every row on @p context.
+     *
+     *  @param[in] queries The batch, as the batch @c search takes it.
+     *  @param[out] node_ids Each row's admitted matches, as the batch @c search writes them.
+     *  @param[out] distances Their distances, as the batch @c search writes them.
+     *  @param[out] counts The matches each row kept, or empty to skip them.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in] predicate The admission predicate, called with published node IDs only.
+     *  @param[in,out] context The calling thread's scratch & telemetry.
+     *  @param[in] completion Ignored: a CPU finishes every row before it returns.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The rows' width differs from the dimensions, or an output disagrees
+     *    with the batch or with @p node_ids.
+     *  - @c unsupported_layout_k An output row is not contiguous.
+     *  - @c unsupported_k @p config names neither a walk nor a scan.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k The staged queries or a scan's scratch do not fit @p context.
+     */
+    template <typename predicate_type_>
+    expected<search_result_t> search_if(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                        nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                        search_config_t config, predicate_type_&& predicate,
+                                        traversal_context_t& context,
+                                        [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const rows_count = queries.rows;
+        if (queries.columns != dimensions() || node_ids.extent(0) != rows_count ||
+            (distances.size() && (distances.extent(0) != rows_count || distances.extent(1) != node_ids.extent(1))) ||
+            (counts.size() && counts.size() != rows_count))
+            return {{}, status_code_t::config_mismatch_k};
+        if (node_ids.stride_bytes(1) != sizeof(node_id_t) ||
+            (distances.size() && distances.stride_bytes(1) != sizeof(distance_t)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k)
+            return {{}, status_code_t::unsupported_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        config = widened_(config, node_ids.extent(1));
+        if (config.traversal == traversal_t::scan_k)
+            return search_rows_(node_ids, distances, counts, config, context,
+                                [&](std::size_t row, node_id_t first_invisible_id) noexcept {
+                                    return scan_if_(queries.slice(row, 1), predicate, context, config,
+                                                    first_invisible_id);
+                                });
+        if constexpr (std::is_same_v<std::remove_cvref_t<predicate_type_>, dummy_predicate_t>)
+            return search_rows_(node_ids, distances, counts, config, context,
+                                [&](std::size_t row, node_id_t first_invisible_id) noexcept {
+                                    return walk_(import_rows_(queries, row, 1, context).row(0).as_vector(),
+                                                 dummy_fold_t {}, dummy_rescoring_t {}, context, config,
+                                                 first_invisible_id);
+                                });
+        else
+            return search_rows_(node_ids, distances, counts, config, context,
+                                [&](std::size_t row, node_id_t first_invisible_id) noexcept {
+                                    return walk_if_(import_rows_(queries, row, 1, context).row(0).as_vector(),
+                                                    predicate, context, config, first_invisible_id);
+                                });
+    }
+
+    /**
+     *  @brief Keeps the graph products of @p left: every pair the walk scores, node IDs beside
+     *      native dots, written until the spans fill; the latency form, safe from many threads at
+     *      once, one @p context each.
      *
      *  @param[in] left The left-hand row, in the index's own dtype & dimensionality.
-     *  @param[out] node_ids The node ID of each kept pair, in walk order.
+     *  @param[out] node_ids The node ID of each kept pair, in walk order, then the sentinel.
      *  @param[out] products The dot of each kept pair, parallel to @p node_ids.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
      *  @param[in,out] context The calling thread's scratch & telemetry.
-     *  @return The pairs scored in @c count - above the spans' width when they were truncated - or
-     *      @c config_mismatch_k unless the index walks by dot.
+     *  @return The pairs scored in @c count - above the spans' width when they were truncated.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index does not walk by dot, or @p products and @p node_ids
-     *    differ in length.
+     *  - @c config_mismatch_k The index does not walk by dot, the row's width differs from the
+     *    dimensions, or @p products and @p node_ids differ in length.
+     *  - @c unsupported_layout_k The row is not contiguous.
      *  - @c unsupported_k @p config names a traversal other than a walk.
-     *  - @c config_mismatch_k The row's width differs from the index's dimensions.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded.
      */
     expected<search_result_t> multiply(vector_view_t left, std::span<node_id_t> node_ids,
                                        std::span<dot_result_t> products, search_config_t config,
                                        traversal_context_t& context) noexcept {
-        if (kernel_ != nk_kernel_dot_k || products.size() != node_ids.size())
+        if (kernel_ != nk_kernel_dot_k || left.size() != dimensions() || products.size() != node_ids.size())
             return {{}, status_code_t::config_mismatch_k};
+        if (!left.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        context.random_generator = seeded_stream(1);
         multiply_fold<node_id_t, dot_result_t> fold {node_ids, products};
-        auto [walked, status] = search(left, fold, config, context);
+        auto [walked, status] = walk_(left, fold, dummy_rescoring_t {}, context, config,
+                                      static_cast<node_id_t>(size()));
         walked.count = fold.scored;
+        if (succeeded(status))
+            for (std::size_t slot = fold.scored; slot < node_ids.size(); ++slot) node_ids[slot] = node_id_unknown_k;
         return {walked, status};
     }
 
     /**
-     *  @brief Softmax attention of query heads over every node their token's walk scores, folded as Flash
-     *      Attention folds key tiles: the @p head_count heads of one token share one walk.
+     *  @brief Keeps the graph products of every row of @p left in one row each of @p node_ids and
+     *      @p products; the batch form, walking every row on @p context.
      *
-     *  The walk is @c search's own frontier and stopping rule, ranking a node by its best head as
-     *  1 − maxₕ⟨qₕ, k⟩, so every head's own region is explored. Each scored batch meets all the token's
-     *  heads at once: every head rescales its running maximum, partition and accumulator as its maximum rises,
-     *  and each value row is resolved once and added into every head.
-     *
-     *  @param[in] queries Row t · @p head_count + h is head h of token t, in the index's own dtype.
-     *  @param[in] head_count Query heads sharing this key-value head; it must divide the rows.
-     *  @param[in] value_lookup Resolves a scored batch's node IDs to their value rows, as wide as
-     *      the keys and stored like them:
-     *      <tt>void(std::span&lt;node_id_t const&gt;, std::span&lt;vector_view_t&gt;)</tt>, one
-     *      row per ID. A node without a row refuses with @c shape_mismatch_k, since a missing
-     *      row is a wrong softmax.
-     *  @param[in] score_scale The factor turning a dot into a logit.
-     *  @param[out] outputs The attended rows, one per query row, as wide as the keys, packed and
-     *      divided by their partitions.
-     *  @param[out] carry Every query row's softmax state, which merges this walk with other branches.
+     *  @param[in] left The left-hand rows, in any scalar NumKong casts into the stored one.
+     *  @param[out] node_ids @b [rows,width] - each row's kept pairs' node IDs in walk order, the
+     *      sentinel filling the rest of the row.
+     *  @param[out] products @b [rows,width] - their dots, parallel to @p node_ids.
+     *  @param[out] counts The pairs each row scored, above the width when its row was truncated.
      *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
      *  @param[in,out] context The calling thread's scratch & telemetry.
-     *  @return The query rows attended in @c count.
+     *  @param[in] completion Ignored: a CPU finishes every row before it returns.
+     *  @return The pairs scored across the batch in @c count.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The index does not walk by dot.
+     *  - @c config_mismatch_k The index does not walk by dot, the rows' width differs from the
+     *    dimensions, or an output disagrees with the batch or with @p node_ids.
+     *  - @c unsupported_layout_k An output row is not contiguous.
+     *  - @c unsupported_k @p config names a traversal other than a walk.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k The staged queries cannot be placed in @p context.
      */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(vectors_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, nk::matrix_span<f32_t> outputs,
-                                     std::span<softmax_state_t> carry, search_config_t config,
-                                     traversal_context_t& context) noexcept {
-        if (kernel_ != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        std::size_t const rows_count = queries.extent(0), columns = queries.extent(1);
-        if (!head_count || rows_count % head_count) return {{}, status_code_t::shape_mismatch_k};
-        if (outputs.extent(0) != rows_count || outputs.extent(1) != columns || carry.size() != rows_count)
+    expected<search_result_t> multiply(rows_view_t left, nk::matrix_span<node_id_t> node_ids,
+                                       nk::matrix_span<dot_result_t> products, std::span<u32_t> counts,
+                                       search_config_t config, traversal_context_t& context,
+                                       [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const rows_count = left.rows;
+        if (kernel_ != nk_kernel_dot_k || left.columns != dimensions() || node_ids.extent(0) != rows_count ||
+            products.extent(0) != rows_count || products.extent(1) != node_ids.extent(1) || counts.size() != rows_count)
             return {{}, status_code_t::config_mismatch_k};
-        if (!outputs.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
-        status_t status = status_code_t::success_k;
-        search_result_t attended;
-        for (std::size_t first = 0; first != rows_count; first += head_count) {
-            attention_rescoring<quads_kit_t, elementwise_kit_t, value_lookup_type_> const rescoring {
-                queries[nk::range(first, first + head_count), nk::slice],
-                value_lookup,
-                score_scale,
-                outputs[nk::range(first, first + head_count), nk::slice],
-                carry.subspan(first, head_count),
-                status};
-            rescoring.clear();
-            auto const [walked, walked_status] = walk_(rescoring.queries.row(0).as_vector(), dummy_fold_t {}, rescoring,
-                                                       context, config, static_cast<node_id_t>(size()));
-            if (failed(walked_status)) return {attended, walked_status};
-            if (failed(status)) return {attended, status};
-            rescoring.finish();
-            attended.visited_members += walked.visited_members;
-            attended.computed_distances += walked.computed_distances;
-            attended.restarts += walked.restarts;
-            attended.saturated_walks += walked.saturated_walks;
+        if (node_ids.stride_bytes(1) != sizeof(node_id_t) || products.stride_bytes(1) != sizeof(dot_result_t))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        if (status_t const sized = reserve_queues_(context,
+                                                   queue_sizes_(non_zero_expansion_factor(config), connectivity()));
+            failed(sized))
+            return {{}, sized};
+        if (failed(context.reserve_queries(staged_rows_bytes(vector_dtype_k, 1, left.columns))))
+            return {{}, status_code_t::out_of_memory_k};
+        search_result_t result;
+        for (std::size_t row = 0; row != rows_count; ++row) {
+            multiply_fold<node_id_t, dot_result_t> fold {to_span(node_ids.row(row).as_vector()),
+                                                         to_span(products.row(row).as_vector())};
+            context.random_generator = seeded_stream(u64_t(row) + 1);
+            auto const [walked, status] = walk_(import_rows_(left, row, 1, context).row(0).as_vector(), fold,
+                                                dummy_rescoring_t {}, context, config, static_cast<node_id_t>(size()));
+            if (failed(status)) return {result, status};
+            for (std::size_t slot = fold.scored; slot < node_ids.extent(1); ++slot)
+                node_ids[row, slot] = node_id_unknown_k;
+            counts[row] = static_cast<u32_t>(min_of<std::size_t>(fold.scored, (std::numeric_limits<u32_t>::max)()));
+            result.count += fold.scored;
+            result.visited_members += walked.visited_members;
+            result.computed_distances += walked.computed_distances;
+            result.restarts += walked.restarts;
+            result.saturated_walks += walked.saturated_walks;
         }
-        attended.count = rows_count;
-        return {attended, status_code_t::success_k};
+        return {result, status_code_t::success_k};
     }
 
     /**
-     *  @brief The compile-time form of @c search() & @c search_if(): one whole-traversal
-     *      instantiation per @p synchronization_ contract, per fold type and per rescoring type.
+     *  @brief Walks for one token's query @p heads at once into the caller's @p sink, whose fold
+     *      reads every scored batch with each head's dots; the latency form, safe from many threads
+     *      at once, one @p context each.
      *
-     *  A marked contract thus holds no atomics, and @c dummy_fold_t & @c dummy_rescoring_t inline
-     *  away. The walk ends against @p bound once it fills - @c context.results itself for every
-     *  walk but a filtered one.
+     *  The walk is @c search's own frontier and stopping rule from head zero, ranking a node by
+     *  its best head as 1 − maxₕ⟨qₕ, k⟩, so every head's own region is explored. The sink opens
+     *  token zero's fold over its scratch, staged past the heads' dots, and closes it once its
+     *  walk has ended.
+     *
+     *  @param[in] heads The token's query heads, one row each, in the index's own dtype and width.
+     *  @param[in] sink Opens, feeds and closes the token's fold - see @c a_host_attend_sink.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry; the heads' dots and the
+     *      sink's scratch stage in @c context.staged_queries.
+     *
+     *  @code{.cpp}
+     *  struct attend_sink_t {
+     *      struct fold_t {
+     *          std::span<f32_t> maxima, partitions; // per head, from `lowest()` and zero
+     *          walk_demand_t absorb(std::span<scored_node_t const> scored, nk::matrix_view<f32_t> dots) noexcept {
+     *              for (std::size_t head = 0; head != dots.extent(0); ++head)
+     *                  for (std::size_t lane = 0; lane != scored.size(); ++lane) {
+     *                      f32_t const maximum = std::max(maxima[head], dots[head, lane]);
+     *                      partitions[head] = partitions[head] * std::exp(maxima[head] - maximum) +
+     *                                         std::exp(dots[head, lane] - maximum);
+     *                      maxima[head] = maximum; // and add `scored[lane].node_id`'s value row likewise
+     *                  }
+     *              return walk_demand_t::continue_k;
+     *          }
+     *      };
+     *      std::size_t heads;
+     *      std::size_t scratch_bytes(std::size_t heads_count) const noexcept { return 2 * heads_count * 4; }
+     *      fold_t open(std::size_t, bytes_span_t scratch) const noexcept; // carves and resets the spans
+     *      void close(fold_t&, std::size_t token) const noexcept;         // writes the token's rows
+     *  };
+     *  auto const [walked, status] = index.attend(heads, attend_sink_t {heads.extent(0)}, {}, context);
+     *  @endcode
      *
      *  @par Statuses:
+     *  - @c uninitialized_k The index holds no dimensions.
+     *  - @c config_mismatch_k The index does not walk by dot, or the heads' width differs from the
+     *    dimensions.
+     *  - @c unsupported_layout_k A head's values are not contiguous.
      *  - @c unsupported_k @p config names a traversal other than a walk.
-     *  - @c config_mismatch_k The query's width differs from the index's dimensions.
+     *  - @c shape_mismatch_k No heads.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k The heads' dots and the sink's scratch do not fit
+     *    @c context.staged_queries.
      */
-    template <synchronization_t synchronization_, typename fold_type_, typename rescoring_type_>
-        requires a_fold<std::remove_cvref_t<fold_type_>, dot_result_t>
-    expected<search_result_t> search_typed(vector_view_t query_vector, traversal_context_t& context,
-                                           search_config_t config, fold_type_&& fold, results_array_t const& bound,
-                                           rescoring_type_ const& rescoring) noexcept {
-        // Everything strictly below the watermark is published. A mutation-free contract needs no
-        // acquire - the caller's own synchronization already ordered every publication.
-        constexpr std::memory_order watermark_order_k = synchronization_ == synchronization_t::concurrent_k
-                                                            ? std::memory_order_acquire
-                                                            : std::memory_order_relaxed;
-        node_id_t const first_invisible_id = atomic_ref<node_id_t>(last_visible_id_).load(watermark_order_k);
-        return search_below_<synchronization_>(query_vector, context, config, fold, bound, rescoring,
-                                               first_invisible_id, {});
+    template <a_host_attend_sink<dot_result_t> sink_type_>
+    expected<search_result_t> attend(vectors_view_t heads, sink_type_ const& sink, search_config_t config,
+                                     traversal_context_t& context) noexcept {
+        std::size_t const heads_count = heads.extent(0);
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || heads.extent(1) != dimensions())
+            return {{}, status_code_t::config_mismatch_k};
+        if (heads.stride_bytes(1) != static_cast<std::ptrdiff_t>(sizeof(scalar_t)))
+            return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!heads_count) return {{}, status_code_t::shape_mismatch_k};
+        using rescoring_t = attend_heads_rescoring<quads_kit_t>;
+        std::size_t const dots_bytes = arena_allocator<byte_t>::reserved_bytes(
+            rescoring_t::head_dots_bytes(heads_count));
+        std::size_t const scratch_bytes = sink.scratch_bytes(heads_count);
+        if (status_t const reserved = context.reserve_queries(dots_bytes + scratch_bytes); failed(reserved))
+            return {{}, reserved};
+        byte_t* const staged = context.staged_queries.data();
+        rescoring_t const rescoring {heads,
+                                     rescoring_t::head_dots_of({staged, rescoring_t::head_dots_bytes(heads_count)})};
+        context.random_generator = seeded_stream(1);
+        typename sink_type_::fold_t fold = sink.open(0, {staged + dots_bytes, scratch_bytes});
+        auto const walked = walk_(heads.row(0).as_vector(), fold, rescoring, context, config,
+                                  static_cast<node_id_t>(size()));
+        sink.close(fold, 0);
+        return walked;
+    }
+
+    /**
+     *  @brief Walks for every token of @p queries, @p heads_count rows each, into the caller's
+     *      @p sink; the batch form, walking every token on @p context.
+     *
+     *  Each token's heads import into the stored scalar in @p context 's staged queries, its dots
+     *  and the sink's scratch past them, and the sink opens and closes the token's fold around its
+     *  walk, tokens in row order.
+     *
+     *  @param[in] queries The tokens' heads, @p heads_count rows a token, in any scalar NumKong
+     *      casts into the stored one.
+     *  @param[in] heads_count The heads of every token.
+     *  @param[in] sink Opens, feeds and closes every token's fold - see @c a_host_attend_sink.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The calling thread's scratch & telemetry.
+     *  @param[in] completion Ignored: a CPU finishes every token before it returns.
+     *
+     *  @par Statuses:
+     *  - @c uninitialized_k The index holds no dimensions.
+     *  - @c config_mismatch_k The index does not walk by dot, or the rows' width differs from the
+     *    dimensions.
+     *  - @c unsupported_k @p config names a traversal other than a walk.
+     *  - @c shape_mismatch_k No heads, or @p heads_count does not divide the rows.
+     *  - @c overflow_k A queue capacity of @p context wraps when rounded.
+     *  - @c out_of_memory_k A token's heads, their dots and the sink's scratch do not fit
+     *    @c context.staged_queries.
+     */
+    template <a_host_attend_sink<dot_result_t> sink_type_>
+    expected<search_result_t> attend(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
+                                     search_config_t config, traversal_context_t& context,
+                                     [[maybe_unused]] completion_t completion = completion_t::blocking_k) noexcept {
+        std::size_t const rows_count = queries.rows;
+        if (!dimensions()) return {{}, status_code_t::uninitialized_k};
+        if (kernel_ != nk_kernel_dot_k || queries.columns != dimensions())
+            return {{}, status_code_t::config_mismatch_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (!heads_count || rows_count % heads_count) return {{}, status_code_t::shape_mismatch_k};
+        if (!rows_count) return {{}, status_code_t::success_k};
+        using rescoring_t = attend_heads_rescoring<quads_kit_t>;
+        std::size_t const rows_bytes = staged_rows_bytes(vector_dtype_k, heads_count, queries.columns);
+        std::size_t const dots_bytes = arena_allocator<byte_t>::reserved_bytes(
+            rescoring_t::head_dots_bytes(heads_count));
+        std::size_t const scratch_bytes = sink.scratch_bytes(heads_count);
+        if (status_t const sized = reserve_queues_(context,
+                                                   queue_sizes_(non_zero_expansion_factor(config), connectivity()));
+            failed(sized))
+            return {{}, sized};
+        if (status_t const reserved = context.reserve_queries(rows_bytes + dots_bytes + scratch_bytes);
+            failed(reserved))
+            return {{}, reserved};
+        byte_t* const staged = context.staged_queries.data();
+        search_result_t result;
+        for (std::size_t token = 0; token != rows_count / heads_count; ++token) {
+            rescoring_t const rescoring {
+                import_rows_(queries, token * heads_count, heads_count, context),
+                rescoring_t::head_dots_of({staged + rows_bytes, rescoring_t::head_dots_bytes(heads_count)})};
+            context.random_generator = seeded_stream(u64_t(token) + 1);
+            typename sink_type_::fold_t fold = sink.open(token, {staged + rows_bytes + dots_bytes, scratch_bytes});
+            auto const [walked, status] = walk_(rescoring.heads.row(0).as_vector(), fold, rescoring, context, config,
+                                                static_cast<node_id_t>(size()));
+            sink.close(fold, token);
+            if (failed(status)) return {result, status};
+            result.count += walked.count;
+            result.visited_members += walked.visited_members;
+            result.computed_distances += walked.computed_distances;
+            result.restarts += walked.restarts;
+            result.saturated_walks += walked.saturated_walks;
+        }
+        return {result, status_code_t::success_k};
     }
 
 #pragma endregion Search
@@ -4493,7 +4672,7 @@ struct ram_index {
          *  @param[in] task The task to copy, as @ref tasks hands them out.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The task holds no rows, or its rows fall outside the columns.
          */
         status_t save(task_t const& task) noexcept {
@@ -4552,7 +4731,7 @@ struct ram_index {
          *      spends the plan; a refusal leaves it whole, so the missing tasks can still run.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The tasks covered other than every row.
          *  - @c contended_k Under @c concurrent_k, a counter moved during the plan.
          */
@@ -4734,7 +4913,7 @@ struct ram_index {
          *  @param[in] key_of Row @c r of the task's source nodes takes the key <tt>key_of(r)</tt>.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The task holds no rows, its rows fall outside @p columns, or
          *    they are wider than the index's.
          *  - @c config_mismatch_k @p source_range rebases past the plan's rows.
@@ -4813,7 +4992,7 @@ struct ram_index {
          *  @param[in] source_range The ID space the source's rows speak.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The task is empty or uneven, @p source differs in geometry or
          *    norms, or the task reads past its published rows.
          *  - @c config_mismatch_k @p source_range rebases past the plan's rows.
@@ -4863,7 +5042,7 @@ struct ram_index {
          *  whole, so the missing tasks can still run.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k The tasks covered other than every row.
          */
         status_t finish() noexcept {
@@ -5610,6 +5789,43 @@ struct ram_index {
         return atomic_ref<node_id_t const>(last_allocated_id_).load(std::memory_order_acquire);
     }
 
+    /**
+     *  @brief Inserts against capacity @p claim already obtained and scratch already reserved - the
+     *      half of an insertion that fails only on a closed dispenser, before dispensing any ID.
+     *
+     *  A batch spanning several indexes so commits or is refused as a whole. Consumes @p claim
+     *  unless refused; telemetry accrues in @p context. One compare-exchange dispenses the claim's
+     *  IDs, every row stores its key of @p keys and is wired, and one watermark turn files the keys
+     *  and publishes them together: the turn holder is the key map's one writer, so its filing
+     *  takes no read-modify-write at all.
+     *
+     *  @return The first of the claim's IDs.
+     *
+     *  @par Statuses:
+     *  - @c contended_k The dispenser is closed by a refine or a load; the claim's death
+     *    releases its rows.
+     */
+    expected<node_id_t> insert(capacity_claim_t&& claim, keys_view_t keys, rows_view_t new_rows,
+                               node_ids_span_t node_ids, insert_config_t config,
+                               traversal_context_t& context) noexcept {
+        assert(claim.entries() == new_rows.rows && claim.entries() == keys.size() &&
+               "A claim holds exactly its batch's rows and keys");
+        // An empty range takes no turn: its first ID opens the next range, which may publish first.
+        if (!claim) return {node_id_unknown_k, status_code_t::success_k};
+        auto const [range, dispense_status] = dispense_(std::move(claim));
+        if (failed(dispense_status)) return {node_id_unknown_k, dispense_status};
+        for (node_id_t const new_node_id : range) {
+            std::size_t const row = new_node_id - range.first;
+            if (node_ids.size()) node_ids[row] = new_node_id;
+            keyed_.assign(new_node_id, keys[row]);
+            wire_(new_node_id, new_rows, row, context, config);
+        }
+        await_turn_(range);
+        keyed_.publish(range);
+        publish_(range);
+        return {range.first, status_code_t::success_k};
+    }
+
     /** Dispenses one range of IDs for every row @p claim holds with one bounded add, and
      *  consumes the claim; a batch publishes that range whole. Every ID it hands out must be
      *  published, so nothing after it may fail. A closed dispenser answers @c contended_k and
@@ -5902,7 +6118,7 @@ struct ram_index {
 
 #pragma region Search
 
-    /** The body of @c search_typed below the watermark snapshot @p first_invisible_id the caller took:
+    /** The body of @c walk_ below the watermark snapshot @p first_invisible_id the caller took:
      *  the index's own, or one consistent across shards. The @p hinted nodes take landmark slots
      *  ahead of the random draws. */
     template <synchronization_t synchronization_, typename fold_type_, typename rescoring_type_>
@@ -5985,36 +6201,82 @@ struct ram_index {
         return {result, status};
     }
 
-    /** The exact sibling of @c walk_if_: one query against every row below @p first_invisible_id,
-     *  the nearest breadth of rows that @p admits lets in kept in @c context.results. */
+    /** The exact sibling of @c walk_if_: the one row of @p query against every row below
+     *  @p first_invisible_id, keeping the nearest breadth of rows @p admits lets in, in
+     *  @c context.results, as a walk keeps its matches. */
     template <typename admits_type_>
-    expected<search_result_t> scan_if_(vector_view_t query_vector, admits_type_&& admits, traversal_context_t& context,
+    expected<search_result_t> scan_if_(rows_view_t query, admits_type_&& admits, traversal_context_t& context,
                                        search_config_t config, node_id_t first_invisible_id) noexcept {
-        if (query_vector.size() != geometry_.dimensions) return {{}, status_code_t::config_mismatch_k};
         std::size_t const expansion_factor = non_zero_expansion_factor(config);
         if (status_t const sized = reserve_queues_(context, queue_sizes_(expansion_factor, connectivity()));
             failed(sized))
             return {{}, sized};
         context.results.clear();
-        if (first_invisible_id == 0) return {{}, status_code_t::success_k};
-
         std::size_t const computed_distances_before = context.computed_distances;
         auto keep = [&](std::size_t, scored_node_t candidate) noexcept {
             [[maybe_unused]] bool const kept = context.results.insert(std::move(candidate), expansion_factor);
             return context.results.size() == expansion_factor ? context.results.top().distance
                                                               : (std::numeric_limits<distance_t>::max)();
         };
-        // The query scores where it lies, so the staged queries hold only its packs.
-        if (failed(context.reserve_queries(scan_scorer_t::packs_bytes(1, geometry_.dimensions))))
-            return {{}, status_code_t::out_of_memory_k};
-        vectors_view_t const queries {query_vector.data(), 1, query_vector.size()};
-        if (status_t const scanned = scan_queries_(queries, context.staged_queries.data(), admits, keep, context,
-                                                   config.cache_bytes, first_invisible_id);
-            failed(scanned))
+        if (status_t const scanned = scan_(query, admits, keep, context, config, first_invisible_id); failed(scanned))
             return {{}, scanned};
         search_result_t result;
         result.count = context.results.size();
         result.computed_distances = context.computed_distances - computed_distances_before;
+        return {result, status_code_t::success_k};
+    }
+
+    /** @p config with its breadth widened to @p width outputs where it is narrower. */
+    search_config_t widened_(search_config_t config, std::size_t width) const noexcept {
+        config.expansion_factor = static_cast<candidates_count_t>(
+            max_of<std::size_t>(non_zero_expansion_factor(config), width));
+        return config;
+    }
+
+    /** Copies @p context 's matches, the nearest first, into @p node_ids and non-empty
+     *  @p distances, as many as fit, fills the IDs past them with the sentinel, and answers how
+     *  many matches it copied. */
+    static std::size_t export_results_(traversal_context_t const& context, std::span<node_id_t> node_ids,
+                                       std::span<distance_t> distances) noexcept {
+        std::span<scored_node_t const> const matches = to_span(context.results);
+        std::size_t const count = min_of(matches.size(), node_ids.size());
+        for (std::size_t match = 0; match != count; ++match) {
+            node_ids[match] = matches[match].node_id;
+            if (distances.size()) distances[match] = matches[match].distance;
+        }
+        for (std::size_t slot = count; slot != node_ids.size(); ++slot) node_ids[slot] = node_id_unknown_k;
+        return count;
+    }
+
+    /** Runs @p per_row over every row of a batch on @p context, below one watermark snapshot, its
+     *  queues and one staged row reserved once, each row's matches exported into its row of the
+     *  outputs; the first refusal stops the batch, every earlier row's outputs standing. */
+    template <typename per_row_type_>
+    expected<search_result_t> search_rows_(nk::matrix_span<node_id_t> node_ids, nk::matrix_span<distance_t> distances,
+                                           std::span<u32_t> counts, search_config_t config,
+                                           traversal_context_t& context, per_row_type_&& per_row) noexcept {
+        if (status_t const sized = reserve_queues_(context,
+                                                   queue_sizes_(non_zero_expansion_factor(config), connectivity()));
+            failed(sized))
+            return {{}, sized};
+        if (failed(context.reserve_queries(staged_rows_bytes(vector_dtype_k, 1, dimensions()))))
+            return {{}, status_code_t::out_of_memory_k};
+        node_id_t const first_invisible_id = static_cast<node_id_t>(size());
+        search_result_t result;
+        for (std::size_t row = 0; row != node_ids.extent(0); ++row) {
+            context.random_generator = seeded_stream(u64_t(row) + 1);
+            auto const [found, status] = per_row(row, first_invisible_id);
+            if (failed(status)) return {result, status};
+            std::size_t const kept = export_results_(
+                context, to_span(node_ids.row(row).as_vector()),
+                distances.size() ? to_span(distances.row(row).as_vector()) : std::span<distance_t> {});
+            if (counts.size()) counts[row] = static_cast<u32_t>(kept);
+            result.count += kept;
+            result.visited_members += found.visited_members;
+            result.computed_distances += found.computed_distances;
+            result.restarts += found.restarts;
+            result.saturated_walks += found.saturated_walks;
+        }
         return {result, status_code_t::success_k};
     }
 
@@ -6371,7 +6633,7 @@ struct ram_index {
         std::span const scored = std::span(landmarks_scored).first(landmarks_in_batch);
         // Landmarks fold right here, in lane order: they are already visited, so the walk never
         // re-scores them and this is their one chance to be absorbed.
-        if (fold.absorb(scored, std::span<dot_result_t const>(landmark_scores.dots).first(landmarks_in_batch)) ==
+        if (fold.absorb(scored, scored_head_dots(rescoring, landmark_scores, landmarks_in_batch)) ==
             walk_demand_t::sated_k)
             return {walk_step_t::sated_k, status_code_t::success_k};
         settle_fold(fold);
@@ -6573,7 +6835,7 @@ struct ram_index {
                 std::span const scored = std::span(scored_batch).first(gathered_count);
                 // Folding is independent of navigation: a fold reads every scored quad in lane order,
                 // including what the candidates reject, and never decides where the walk routes.
-                if (fold.absorb(scored, std::span<dot_result_t const>(gathered_scores.dots).first(gathered_count)) ==
+                if (fold.absorb(scored, scored_head_dots(rescoring, gathered_scores, gathered_count)) ==
                     walk_demand_t::sated_k)
                     return status_code_t::success_k;
                 network_sort(scored, closer_scored_node_t {});

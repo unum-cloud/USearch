@@ -7,12 +7,29 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 #include "nvme_indexes.hpp"
+#include "verb_shapes.hpp"
 
 #if USEARCH_WITH_LINUX_URING
 #include <sys/resource.h> // `getrlimit`, `RLIMIT_MEMLOCK` - whether the pieces may be pinned at all
 #endif
 
 using namespace unum::usearch;
+
+using nvme_shapes_indexes_t = test::dense::nvme_indexes_for<util::uuid128_t, nk_bf16_k, nk_cap_serial_k,
+                                                            util::blocking_files_queue<fu::standard_yield_t>>;
+using nvme_shapes_index_t = nvme_shapes_indexes_t::index_t;
+static_assert(test::dense::a_dense_shard_searcher<nvme_shapes_index_t, nvme_shapes_index_t::traversal_context_t,
+                                                  nvme_shapes_index_t::executor_t> &&
+                  test::dense::a_dense_shard_multiplier<nvme_shapes_index_t, nvme_shapes_index_t::traversal_context_t,
+                                                        nvme_shapes_index_t::executor_t> &&
+                  test::dense::a_dense_shard_attender<
+                      nvme_shapes_index_t, test::dense_attend_sink<nvme_shapes_index_t::dot_result_t>,
+                      nvme_shapes_index_t::traversal_context_t, nvme_shapes_index_t::executor_t>,
+              "The NVMe part takes every reading verb in the shape every residency shares, batches on its executor");
+static_assert(!test::dense::a_dense_shard_writer<nvme_shapes_index_t>,
+              "The NVMe part is read-only; its rewrites go out of place through the reshard plans");
+static_assert(dense::a_sharded_dense_index<nvme_shapes_indexes_t>,
+              "The NVMe tower takes every sharded reading verb in the shape every residency shares");
 
 #if USEARCH_WITH_LINUX_URING
 

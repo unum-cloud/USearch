@@ -95,20 +95,7 @@ $sparse = DenseMultiply[$index, $typed, {43, $uuid}, $arena];
 Expect["sparse columns follow explicit keys", Normal[$sparse], $rows . Transpose[Reverse[$rows]]]
 Expect["unknown product columns", DenseMultiply[$index, $rows, {43}, $arena][[1]], "invalid-argument"]
 
-$values = DenseValues[$index, {$uuid, 43}, NumericArray[$rows / 8., "Real64"]];
-$attended = DenseAttend[DenseIndexOn[$index, $executor], $typed, $values, $arena,
-    "HeadCount" -> 2, "ScoreScale" -> 0.01];
-$logits = 0.01 ($rows . Transpose[$rows]);
-$weights = Exp[$logits];
-$oracle = MapThread[#1 / #2 &, {$weights . ($rows / 8.), Total /@ $weights}];
-Expect["folded multi-head attention", Max[Abs[Flatten[$attended["Outputs"] - $oracle]]] < 0.00005, True]
-Expect["online softmax maximum", Max[Abs[$attended["Carry"][[All, 1]] - (Max /@ $logits)]] < 0.00005, True]
-Expect["online softmax partition", Max[Abs[$attended["Carry"][[All, 2]] -
-    (Total /@ Exp[Map[# - Max[#] &, $logits]])]] < 0.00005, True]
 Expect["viewed rows are unchanged", Normal[$typed], $rows]
-Expect["duplicate value keys", DenseValues[$index, {43, 43}, $rows][[1]], "invalid-argument"]
-Expect["missing attention value", DenseAttend[$index, $typed,
-    DenseValues[$index, {43}, {Last[$rows]}], $arena][[1]], "shape-mismatch"]
 Expect["single-row queries scored late-interaction style",
     Differences[DenseMaxsim[DenseIndexOn[$index, $executor], $typed, 1, 10, $arena, "ExpansionFactor" -> 0]["Offsets"]],
     {2, 2}]
@@ -154,9 +141,6 @@ Expect["a lone monolith has no manifest to load writable",
     DenseLoadNvme[$checkpoint, "Executor" -> $drives][[1]], "unsupported"]
 Expect["an NVMe view counts through its key table", DenseCount[DenseIndexOn[
     DenseViewNvme[$checkpoint, "Executor" -> $drives, "KeyTableLimit" -> 2^62], $drives], $uuid], 1]
-Expect["a value cache also serves NVMe attention", Max[Abs[Flatten[
-    DenseAttend[$nvme, $typed, $values, $local, "HeadCount" -> 2, "ScoreScale" -> 0.01]["Outputs"] - $oracle]]] < 0.00005,
-    True]
 Expect["the checkpoint metadata", DenseMetadataRead[$checkpoint],
     <|"Metric" -> "inner", "Quantization" -> "bf16", "Dimensions" -> 5,
         "Connectivity" -> DenseDescribe[$index]["Connectivity"]|>]

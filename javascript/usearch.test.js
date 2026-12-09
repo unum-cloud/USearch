@@ -67,11 +67,6 @@ function rows(columns, ...values) {
   return usearch.RowsView.of(new Float32Array(values), columns);
 }
 
-// The bf16 words of values a bf16 holds exactly: the high halves of their float32 bits.
-function bf16Words(values) {
-  return Uint16Array.from(new Uint32Array(Float32Array.from(values).buffer), (bits) => bits >>> 16);
-}
-
 // Whether `verb` ran, rather than answering unsupported as the engine does for the verbs it declares before serving.
 function served(verb) {
   try {
@@ -734,119 +729,6 @@ test("Sparse products against the indexed vectors", async (t) => {
     index.reserve(1);
     index.insert(1n, new Float32Array([1, 0, 0, 0]));
     assert.throws(() => index.multiply(new Float32Array([1, 0, 0, 0]), new Arena()), { code: Status.ConfigMismatch });
-  });
-});
-
-test("Attention folds every key the walk scores", async (t) => {
-  const dimensions = 4;
-  const index = DenseIndex.initRam({ metric: DenseMetric.Inner, dimensions });
-  // Every key, value and query is one a bf16 holds exactly, so the stored vectors are these.
-  const keys = [
-    new Float32Array([1, 0, 0, 0]),
-    new Float32Array([0.5, 0.75, 0, 0]),
-    new Float32Array([0, 1, 0, 0]),
-    new Float32Array([-0.75, 0.5, 0, 0]),
-  ];
-  index.reserve(4);
-  index.insert([0n, 1n, 2n, 3n], RowsView.of(Float32Array.from(keys.flatMap((key) => [...key])), dimensions));
-  const values = [
-    new Float32Array([10, 20, 0, 1]),
-    new Float32Array([30, 40, 1, 0]),
-    new Float32Array([50, 60, 0, 1]),
-    new Float32Array([70, 80, 1, 0]),
-  ];
-  const valueRows = RowsView.of(bf16Words(values.flatMap((value) => [...value])), dimensions, Scalar.BF16);
-  const rowOf = (key) => Number(usearch.integerFromKey(key));
-  // Exact attention of `query` over every key, at the derived scale of one over the root of the width.
-  const attention = (query) => {
-    const logits = keys.map((key) => key.reduce((sum, scalar, position) => sum + scalar * query[position], 0) / 2);
-    const maximum = Math.max(...logits);
-    const weights = logits.map((logit) => Math.exp(logit - maximum));
-    const partition = weights.reduce((sum, weight) => sum + weight, 0);
-    const mixed = values[0].map(
-      (_, column) => weights.reduce((sum, weight, key) => sum + weight * values[key][column], 0) / partition,
-    );
-    return { mixed, maximum, partition };
-  };
-  const queries = [
-    new Float32Array([1, 0, 0, 0]),
-    new Float32Array([0, 1, 0, 0]),
-    new Float32Array([0.5, 0.75, 0, 0]),
-    new Float32Array([-1, 0, 0, 0]),
-  ];
-  const queryRows = RowsView.of(Float32Array.from(queries.flatMap((query) => [...query])), dimensions);
-
-  for (const headCount of [1, 2]) {
-    await t.test(`${headCount} heads per walk weigh every key as exact attention does`, () => {
-      const carry = new Float32Array(queries.length * 2);
-      const stats = new usearch.DenseTraversalStats();
-      const outputs = index.attend(queryRows, valueRows, rowOf, new Arena(), { headCount, carry, stats });
-
-      assert.deepEqual([outputs.rows, outputs.columns, outputs.scalar], [queries.length, dimensions, Scalar.F32]);
-      queries.forEach((query, row) => {
-        const { mixed, maximum, partition } = attention(query);
-        mixed.forEach((scalar, column) => assertAlmostEqual(outputs.data[row * dimensions + column], scalar, 1e-3));
-        assertAlmostEqual(carry[row * 2], maximum, 1e-5);
-        assertAlmostEqual(carry[row * 2 + 1], partition, 1e-5);
-      });
-      assert.equal(typeof stats.computedDistances, "number", "attention reports the walk it paid for");
-    });
-  }
-
-  await t.test("every key the walk scores resolves through the caller's function", () => {
-    const asked = new Set();
-    index.attend(queryRows, valueRows, (key) => (asked.add(rowOf(key)), rowOf(key)), new Arena());
-    assert.deepEqual([...asked].sort(), [0, 1, 2, 3]);
-  });
-
-  await t.test("a key resolving to no row of the values refuses the call", () => {
-    for (const answer of [-1, values.length, 0.5, undefined])
-      assert.throws(() => index.attend(queryRows, valueRows, () => answer, new Arena()), {
-        code: Status.ShapeMismatch,
-      });
-  });
-
-  await t.test("values in another scalar kind refuse the call", () => {
-    const widened = RowsView.of(Float64Array.from(valueRows.data), dimensions);
-    assert.throws(() => index.attend(queryRows, widened, rowOf, new Arena()), { code: Status.ShapeMismatch });
-  });
-
-  await t.test("an exception the resolver throws reaches the uncaught-exception handlers and refuses its key", () => {
-    const reported = [];
-    // The runner's own handler would fail the test, so only this one listens meanwhile.
-    const runners = process.rawListeners("uncaughtException");
-    process.removeAllListeners("uncaughtException");
-    process.on("uncaughtException", (error) => reported.push(error));
-    try {
-      assert.throws(
-        () =>
-          index.attend(
-            queryRows,
-            valueRows,
-            () => {
-              throw new RangeError("no such token");
-            },
-            new Arena(),
-          ),
-        { code: Status.ShapeMismatch },
-      );
-    } finally {
-      process.removeAllListeners("uncaughtException");
-      for (const runner of runners) process.on("uncaughtException", runner);
-    }
-    assert(reported.length > 0 && reported.every((error) => error instanceof RangeError));
-  });
-
-  await t.test("a carry that holds no maximum and partition per query is refused", () => {
-    assert.throws(() => index.attend(queryRows, valueRows, rowOf, new Arena(), { carry: new Float32Array(3) }), {
-      code: Status.ShapeMismatch,
-    });
-  });
-
-  await t.test("the attended rows land in the kind asked for", () => {
-    const outputs = index.attend(queryRows, valueRows, rowOf, new Arena(), { scalar: Scalar.F64 });
-    assert(outputs.data instanceof Float64Array);
-    assertAlmostEqual(outputs.data[0], attention(queries[0]).mixed[0], 1e-3);
   });
 });
 

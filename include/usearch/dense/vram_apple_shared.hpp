@@ -42,11 +42,12 @@ enum metal_metric_t : unsigned int {
 };
 
 /** The buffer slots the kernels take their bindings at: the first seven are common to every walking
- *  kernel, then an insert binds the back-link chains it threads, and a search its outputs, its
- *  indexer heads and its keeps word; a gather binds its listed rows and its outputs, a count sum
- *  the counts, and a split's partition its node parts, proposals, two frontiers, the parts' sizes
- *  and round counts and the placed counts. A health check and a round bind the round's counters and
- *  the check's columns, then the islands' columns, or the round's columns, which alias them. */
+ *  kernel, then an insert binds the back-link chains it threads, a search its outputs, its indexer
+ *  heads and its keeps word, and an attend its sink's bytes and the buffer the sink names; a gather
+ *  binds its listed rows and its outputs, a count sum the counts, and a split's partition its node
+ *  parts, proposals, two frontiers, the parts' sizes and round counts and the placed counts. A
+ *  health check and a round bind the round's counters and the check's columns, then the islands'
+ *  columns, or the round's columns, which alias them. */
 enum metal_buffer_index_t : unsigned int {
     metal_arguments_buffer_k = 0,
     metal_vectors_buffer_k = 1,
@@ -68,6 +69,9 @@ enum metal_buffer_index_t : unsigned int {
     metal_heads_buffer_k = 11,
     metal_weights_buffer_k = 12,
     metal_keeps_buffer_k = 13,
+
+    metal_attend_sink_buffer_k = 7,
+    metal_attend_memory_buffer_k = 8,
 
     metal_gathered_rows_buffer_k = 7,
     metal_gathered_outputs_buffer_k = 8,
@@ -155,7 +159,8 @@ enum metal_round_staging_t : unsigned int {
     metal_round_staged_bytes_k = metal_threadgroup_bytes_k - 4096,
 };
 
-/** Every scalar a launch passes, bound at @c metal_arguments_buffer_k. */
+/** Every scalar a launch passes, bound at @c metal_arguments_buffer_k; an attend's scratch, its
+ *  @c attend_scratch_bytes, closes each walk's slice. */
 struct metal_arguments_t {
     unsigned int row_fragments, lanes_per_row, steps_per_row, connectivity;
     unsigned int metric, has_norms, first_id, end_id;
@@ -164,7 +169,7 @@ struct metal_arguments_t {
     unsigned int heads_count, row_fragments_magic, expansion, tail_entries;
     unsigned int round, concurrent_walks, filling_nodes, packed_bytes;
     unsigned int part_capacity, depth, islands, pass;
-    unsigned int runs_count, neighborhoods;
+    unsigned int runs_count, neighborhoods, attend_scratch_bytes;
 };
 
 } // namespace unum::usearch::dense

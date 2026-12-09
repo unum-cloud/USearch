@@ -8,8 +8,10 @@
 
 #include <cstring> // `std::memcmp` - keys compare by their bytes, whatever their type
 
-#include <limits> // `std::numeric_limits` - the reducer's hit ceiling & unscored rows
-#include <span>   // `std::span` - the reducer's rankings & outputs
+#include <concepts>    // `std::same_as` - the attend sinks' and the sharded indexes' verb shapes
+#include <limits>      // `std::numeric_limits` - the reducer's hit ceiling & unscored rows
+#include <span>        // `std::span` - the reducer's rankings & outputs
+#include <type_traits> // `std::is_trivially_copyable_v` - an attend sink travels as bytes
 
 #include <numkong/tensor.hpp> // `nk::matrix_view` - the indexer heads
 
@@ -27,6 +29,10 @@ using node_id_t = u32_t;
 /** Reserved all-ones value, never a valid node ID within a shard; the lock & empty-slot sentinel
  *  of every dense neighbor list. */
 inline constexpr node_id_t node_id_unknown_k = node_id_limits<node_id_t>::unknown_k;
+
+/** Rows one dense shard may ever host: the 32-bit ID space less the sentinel, which also marks a
+ *  closed claim word, so no count reaches it. */
+inline constexpr std::size_t node_capacity_k = std::size_t {node_id_unknown_k} - 1;
 
 /** The form every dense tower names its entries by. */
 using shard_node_t = shard_node<node_id_t>;
@@ -66,7 +72,7 @@ enum class vram_dense_kernel_t : u32_t {
     /** A walk keeping every scored pair, rather than ranked matches. */
     multiply_k,
 
-    /** A walk folding the values of the rows it attends to, per head. */
+    /** A walk handing every batch it scores, with each query head's dots, to the caller's sink. */
     attend_k,
 
     /** Re-selects each row of a fold bin's shard from its members and its cross results, or merges
@@ -75,9 +81,6 @@ enum class vram_dense_kernel_t : u32_t {
 
     /** Rebuilds the norms column from the stored vectors. */
     derive_norms_k,
-
-    /** Merges the attended rows of several shards' walks by the flash rule. */
-    merge_attention_k,
 
     /** Ranks a walk's matches into the queries' rankings. */
     resolve_matches_k,
@@ -185,11 +188,87 @@ struct geometry_t {
 /** The breadth every graph engine counts its candidates in. */
 using candidates_count_t = u32_t;
 
+/** Requested capacity for a @c reserve() call, on every residency that writes. */
+struct reserve_capacity_t {
+
+    /** Entries the index must be able to host. */
+    std::size_t capacity = 0;
+
+    /** Rows the index may ever host, clamped to @ref node_capacity_k; past it every claim answers
+     *  @c overflow_k. A RAM reservation only lowers it, a GPU's first growth fixes it. */
+    std::size_t ceiling = node_capacity_k;
+
+    /** A request for @p entries; the ceiling is set by name only, so no positional field binds to
+     *  it. */
+    reserve_capacity_t(std::size_t entries = 0) noexcept : capacity(entries) {}
+};
+
 /** Optional tuning knobs for an insertion's walks; zeros mean "derive from connectivity". */
 struct insert_config_t {
 
-    /** How many candidates a walk keeps during wiring; defaults to twice the connectivity. */
+    /** How many candidates a walk keeps during wiring; zero takes twice the connectivity on a CPU
+     *  and @ref vram_insert_expansion on a GPU, whose walks round it up to their register rungs. */
     candidates_count_t expansion_factor = 0;
+};
+
+/** Telemetry of one @c insert() batch on every residency that writes; a batch is atomic, so a
+ *  failed status leaves no partial count to report. */
+struct [[nodiscard]] insert_result_t {
+
+    /** Index size visible after this batch fully published; a rejected batch reports the size it
+     *  left untouched. */
+    std::size_t new_size = 0;
+
+    /** The first of the batch's contiguous IDs, @b [first_id,first_id+rows) in the order of its
+     *  rows. */
+    node_id_t first_id = node_id_unknown_k;
+
+    /** Frontier candidates expanded across all per-node walks of the batch. */
+    std::size_t visited_members = 0;
+
+    /** Total distance computations, with padding lanes excluded. */
+    std::size_t computed_distances = 0;
+
+    /** Subset of @c computed_distances spent in insertion-side diversity selection; zero on a GPU,
+     *  which folds it into @c computed_distances. */
+    std::size_t computed_distances_in_refines = 0;
+
+    /** Subset of @c computed_distances spent re-selecting a full neighbor set while back-linking;
+     *  zero on a GPU, which folds it the same way. */
+    std::size_t computed_distances_in_reverse_refines = 0;
+
+    /** Starvation restarts across the batch - a graph-connectivity health signal. */
+    std::size_t restarts = 0;
+
+    /** Walks a scratch refusal ended early, their nodes short of neighbors - CPU-only. */
+    std::size_t saturated_walks = 0;
+
+    /** Appended nodes no back-link reached, past what one re-selection weighs - GPU-only. */
+    std::size_t unlinked_neighbors = 0;
+
+    /** Frontier tails compacted to what can still rank - GPU-only. */
+    std::size_t tail_compactions = 0;
+
+    /** Entries tied at that radius a compacted tail still could not fit - GPU-only. */
+    std::size_t tail_dropped = 0;
+
+    /** Visited-set claims that ran out of probes and re-scored - GPU-only. */
+    std::size_t visited_saturations = 0;
+
+    /** Folds another shard's or launch's spend in; the IDs and the size stay this batch's. */
+    insert_result_t& operator+=(insert_result_t const& other) noexcept {
+        visited_members += other.visited_members;
+        computed_distances += other.computed_distances;
+        computed_distances_in_refines += other.computed_distances_in_refines;
+        computed_distances_in_reverse_refines += other.computed_distances_in_reverse_refines;
+        restarts += other.restarts;
+        saturated_walks += other.saturated_walks;
+        unlinked_neighbors += other.unlinked_neighbors;
+        tail_compactions += other.tail_compactions;
+        tail_dropped += other.tail_dropped;
+        visited_saturations += other.visited_saturations;
+        return *this;
+    }
 };
 
 /** Optional tuning knobs for a refinement's re-selection walks; zeros mean "derive from
@@ -244,25 +323,91 @@ struct [[nodiscard]] reshard_report_t {
     refine_report_t graph;
 };
 
-/** Optional tuning knobs for every ranking walk; zeros mean "derive from connectivity". */
+/** Optional tuning knobs for every ranking walk on every residency; zeros mean "derive from
+ *  connectivity". */
 struct search_config_t {
 
-    /** How many candidates a walk keeps; defaults to twice the connectivity. Raise it to trade
-     *  latency for recall - the caller reranks anyway. */
+    /** How many candidates a walk keeps; defaults to twice the connectivity, and widens to the
+     *  outputs' width where it is narrower. Raise it to trade latency for recall, which the
+     *  caller reranks anyway. */
     candidates_count_t expansion_factor = 0;
 
-    /** Reader contract; @c immutable_k - or stronger - drops every atomic in the traversal when
-     *  the caller certifies no concurrent mutators. */
+    /** Reader contract; @c immutable_k - or stronger - drops every atomic in a RAM traversal when
+     *  the caller certifies no concurrent mutators. NVMe is immutable and GPU walks are
+     *  insert-safe by protocol, so both ignore it. */
     synchronization_t synchronization = synchronization_t::concurrent_k;
 
     /** How entries are reached; @c scan_k scores every published entry exactly, keeping the
-     *  breadth's nearest. */
+     *  breadth's nearest, and AMD and Apple refuse it with @c unsupported_k. */
     traversal_t traversal = traversal_t::walk_k;
 
     /** Bytes of cache each core keeps to itself: a RAM scan streams its rows in blocks that stay
-     *  there while every pack of its queries scores them. A sharded index takes zero as its
-     *  executor's cache per core, a mono-index streams every chunk whole; ignored elsewhere. */
+     *  there while every pack of its queries scores them, an NVMe scan scores each run against
+     *  blocks of its queries kept there. Zero takes a sharded RAM executor's cache per core,
+     *  streams every chunk whole on a RAM mono-index, and scores every query as one on NVMe;
+     *  every GPU ignores the field. */
     std::size_t cache_bytes = 0;
+};
+
+/** Telemetry of one @c search(), @c multiply() or @c attend() on every residency but NVMe, whose
+ *  own result leads with the same fields; matches go to the caller's outputs. */
+struct [[nodiscard]] search_result_t {
+
+    /** Matches written across the batch, or what the verb counts instead; zero on a GPU until a
+     *  deferred call drains. */
+    std::size_t count = 0;
+
+    /** Frontier candidates expanded. */
+    std::size_t visited_members = 0;
+
+    /** Total distance computations, with padding lanes excluded. */
+    std::size_t computed_distances = 0;
+
+    /** Starvation restarts - a graph-connectivity health signal. */
+    std::size_t restarts = 0;
+
+    /** Walks a scratch refusal ended early, their rankings short - CPU-only. */
+    std::size_t saturated_walks = 0;
+
+    /** Hint keys no shard held a node under. */
+    std::size_t missing_hints = 0;
+
+    /** Frontier tails compacted to what can still rank - GPU-only. */
+    std::size_t tail_compactions = 0;
+
+    /** Entries tied at that radius a compacted tail still could not fit - GPU-only. */
+    std::size_t tail_dropped = 0;
+
+    /** Visited-set claims that ran out of probes and re-scored - GPU-only. */
+    std::size_t visited_saturations = 0;
+
+    /** Folds another window's, shard's or launch's spend in. */
+    search_result_t& operator+=(search_result_t const& other) noexcept {
+        count += other.count;
+        visited_members += other.visited_members;
+        computed_distances += other.computed_distances;
+        restarts += other.restarts;
+        saturated_walks += other.saturated_walks;
+        missing_hints += other.missing_hints;
+        tail_compactions += other.tail_compactions;
+        tail_dropped += other.tail_dropped;
+        visited_saturations += other.visited_saturations;
+        return *this;
+    }
+};
+
+/** What a residency whose towers keep their own walk state takes where RAM takes the caller's
+ *  contexts. */
+struct no_traversals_t {};
+
+/** A MaxSim's knobs: its walks', and how many keys each query keeps. */
+struct maxsim_config_t {
+
+    /** The knobs of every walk the MaxSim runs. */
+    search_config_t search {};
+
+    /** Keys each query keeps; zero keeps every key it scored. */
+    std::size_t wanted = 0;
 };
 
 /** Where a ranking writes: up to as many keys and scores per query as the matrices are wide, and
@@ -291,21 +436,41 @@ std::span<key_type_ const> hints_of(ranked_hints_view<key_type_> const& hints, s
     return to_span(hints.keys.row(query).as_vector()).first(hints.counts[query]);
 }
 
+/** Bytes of the sink an @c attend passes to its GPU kernels. */
+inline constexpr std::size_t vram_attend_sink_capacity_k = 64;
+
 /**
- *  @brief Why @p hints cannot seed @p queries queries.
+ *  @brief What a caller folds a GPU @c attend walk into: bytes the kernels take by value, and the
+ *      warp scratch it asks for past the heads' dots.
  *
- *  @par Statuses:
- *  - @c config_mismatch_k Non-empty @p hints hold other than one row per query.
- *  - @c shape_mismatch_k A query counts more keys than the hints are wide.
+ *  On the device it answers @c open with its @c fold_t over a token, the keys' storage, its scratch
+ *  and the lane, the keys' kit and warp as template arguments; the fold's @c absorb takes the
+ *  scored nodes of every batch the walk scores, each with its ID and distance, and each head's
+ *  dots, @b [heads,lanes], and answers a @c walk_demand_t; @c close ends the token. Both take the
+ *  warp as their template argument too, so a sink's device bodies stay templates a host compiler
+ *  parses. Its type spells itself into the CUDA and HIP attend kernels' names through an
+ *  @c append_itanium_argument overload beside it; an Apple sink brings its MSL instead, see
+ *  @c a_metal_attend_sink.
  */
-template <typename key_type_>
-status_t hints_refusal(ranked_hints_view<key_type_> const& hints, std::size_t queries) noexcept {
-    if (hints.counts.empty()) return status_code_t::success_k;
-    if (hints.counts.size() != queries || hints.keys.extent(0) != queries) return status_code_t::config_mismatch_k;
-    for (std::size_t const count : hints.counts)
-        if (count > hints.keys.extent(1)) return status_code_t::shape_mismatch_k;
-    return status_code_t::success_k;
-}
+template <typename sink_type_>
+concept an_attend_sink = std::is_trivially_copyable_v<sink_type_> &&
+                         sizeof(sink_type_) <= vram_attend_sink_capacity_k &&
+                         requires(sink_type_ const& sink, std::size_t heads_count) {
+                             { sink.scratch_bytes(heads_count) } noexcept -> std::same_as<std::size_t>;
+                         };
+
+/** What a RAM or NVMe @c attend folds into: a sink whose host @c open answers the token's fold
+ *  over its scratch, whose fold absorbs every scored batch with each head's dots,
+ *  @b [heads,lanes], and whose @c close ends the token. */
+template <typename sink_type_, typename dot_result_type_>
+concept a_host_attend_sink = an_attend_sink<sink_type_> &&
+                             requires(sink_type_ const& sink, std::size_t token, bytes_span_t scratch,
+                                      typename sink_type_::fold_t& fold, std::span<scored_node_t const> scored,
+                                      nk::matrix_view<dot_result_type_> dots) {
+                                 { sink.open(token, scratch) } noexcept -> std::same_as<typename sink_type_::fold_t>;
+                                 { fold.absorb(scored, dots) } noexcept -> std::same_as<walk_demand_t>;
+                                 { sink.close(fold, token) } noexcept;
+                             };
 
 /**
  *  @brief Where a product or MaxSim writes, in host or device memory: each query's keys and
@@ -362,17 +527,6 @@ struct products_tape {
             std::memmove(scores.data() + start, scores.data() + staged, kept * sizeof(score_type_));
         }
     }
-};
-
-/** The online-softmax carry of one attended row, in natural-log units - the C++ face of
- *  @c usearch_dense_softmax_state_t. */
-struct softmax_state_t {
-
-    /** Largest logit seen so far. */
-    f32_t maximum_score;
-
-    /** Sum of exponentials taken against that maximum. */
-    f32_t partition;
 };
 
 /** Fixed 32-byte descriptor fronting every serialized dense index payload - volatile in-RAM
@@ -458,31 +612,10 @@ expected<search_result_type_> for_each_window(std::size_t rows, std::size_t wind
     search_result_type_ total;
     for (std::size_t first = 0; first < rows; first += window_rows) {
         auto const [searched, status] = window(first, min_of(window_rows, rows - first));
-        total.count += searched.count;
-        total.visited_members += searched.visited_members;
-        total.computed_distances += searched.computed_distances;
-        total.restarts += searched.restarts;
-        total.tail_compactions += searched.tail_compactions;
-        total.tail_dropped += searched.tail_dropped;
-        total.visited_saturations += searched.visited_saturations;
+        total += searched;
         if (failed(status)) return {total, status};
     }
     return {total, status_code_t::success_k};
-}
-
-/**
- *  Why @p span cannot take @p rows copied rows of @p columns values each, packed within a row; rows
- *  may stride past @p columns, and wider rows keep their tails.
- *
- *  @par Statuses:
- *  - @c config_mismatch_k The span's rows are not @p rows, or are narrower than @p columns.
- *  - @c unsupported_layout_k The values of a row are not packed.
- */
-template <typename value_type_>
-status_t rows_refusal(std::size_t rows, nk::matrix_span<value_type_> span, std::size_t columns) noexcept {
-    if (span.extent(0) != rows || (rows && span.extent(1) < columns)) return status_code_t::config_mismatch_k;
-    if (rows && span.stride_bytes(1) != sizeof(value_type_)) return status_code_t::unsupported_layout_k;
-    return status_code_t::success_k;
 }
 
 /** Whether @p first and @p second walk by one kernel over one geometry, as two shards of a sharded
@@ -740,20 +873,79 @@ class maxsim_reducer {
 };
 
 /**
- *  @brief Why @p keys and @p scores cannot hold @p queries rankings in contiguous rows.
+ *  @brief A sharded dense index whose reading verbs take the one order every residency shares:
+ *      inputs, outputs, config, predicate, executor, traversals, hints.
  *
- *  @par Statuses:
- *  - @c config_mismatch_k The row counts are not @p queries, or the widths differ.
- *  - @c unsupported_layout_k A row of keys or scores is not contiguous.
+ *  Only the runners' types differ by residency: @c row_executor_t runs one query, @c executor_t
+ *  with @c traversals_t a batch. Every residency writes products and MaxSim scores as @c f64_t.
  */
-template <typename key_type_, typename score_type_>
-status_t rankings_refusal(std::size_t queries, nk::matrix_span<key_type_> keys,
-                          nk::matrix_span<score_type_> scores) noexcept {
-    if (keys.extent(0) != queries || scores.extent(0) != queries || scores.extent(1) != keys.extent(1))
-        return status_code_t::config_mismatch_k;
-    if (keys.stride_bytes(1) != sizeof(key_type_) || scores.stride_bytes(1) != sizeof(score_type_))
-        return status_code_t::unsupported_layout_k;
-    return status_code_t::success_k;
-}
+template <typename indexes_type_>
+concept a_sharded_dense_index =
+    std::same_as<typename indexes_type_::search_config_t, search_config_t> &&
+    requires(indexes_type_& indexes, indexes_type_ const& immutable_indexes,
+             typename indexes_type_::vector_view_t query, std::span<typename indexes_type_::key_t> nearest_keys,
+             std::span<distance_t> nearest_distances, rows_view_t queries,
+             ranked_matches_span<typename indexes_type_::key_t, distance_t> matches,
+             products_tape<typename indexes_type_::key_t, f64_t> products, std::span<std::size_t> scored,
+             std::span<std::size_t const> query_offsets, search_config_t config, maxsim_config_t maxsim_config,
+             typename indexes_type_::row_executor_t& row_executor, typename indexes_type_::executor_t& executor,
+             typename indexes_type_::traversals_t traversals, ranked_hints_view<typename indexes_type_::key_t> hints,
+             typename indexes_type_::key_t const& key, std::span<typename indexes_type_::key_t const> keys,
+             rows_span_t rows, std::span<std::size_t> entries, std::size_t wanted) {
+        {
+            indexes.search(query, nearest_keys, nearest_distances, config, row_executor)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.search(queries, matches, config, executor, traversals, hints)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.search(queries, matches, config, executor, traversals)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.search_if(queries, matches, config, dummy_predicate_t {}, executor, traversals, hints)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.multiply(queries, products, scored, config, executor, traversals)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.multiply_if(queries, products, scored, config, dummy_predicate_t {}, executor, traversals)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.maxsim(queries, query_offsets, products, scored, maxsim_config, executor, traversals, hints)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.maxsim(queries, query_offsets, products, scored, maxsim_config, executor, traversals)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        {
+            indexes.maxsim_if(queries, query_offsets, products, scored, maxsim_config, dummy_predicate_t {}, executor,
+                              traversals, hints)
+        } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+        { immutable_indexes.get(key, rows, wanted, executor) } noexcept -> std::same_as<std::size_t>;
+        { immutable_indexes.get(keys, rows, entries, wanted, executor) } noexcept -> std::same_as<status_t>;
+        {
+            immutable_indexes.health(executor)
+        } noexcept -> std::same_as<expected<typename indexes_type_::reachability_t>>;
+        requires !a_floating_scalar<typename indexes_type_::scalar_t> ||
+                     requires(indexer_heads<typename indexes_type_::scalar_t> const& heads) {
+                         {
+                             indexes.search(queries, heads, matches, config, executor, traversals)
+                         } noexcept -> std::same_as<expected<typename indexes_type_::search_result_t>>;
+                     };
+    };
+
+/** A sharded dense index that also takes writes, in the same order: inputs, config, runner. */
+template <typename indexes_type_>
+concept a_writable_sharded_dense_index =
+    a_sharded_dense_index<indexes_type_> && std::same_as<typename indexes_type_::insert_config_t, insert_config_t> &&
+    std::same_as<typename indexes_type_::insert_result_t, insert_result_t> &&
+    std::same_as<typename indexes_type_::reserve_capacity_t, reserve_capacity_t> &&
+    requires(indexes_type_& indexes, typename indexes_type_::key_t const& key,
+             typename indexes_type_::vector_view_t row, std::span<typename indexes_type_::key_t const> keys,
+             rows_view_t rows, insert_config_t config, reserve_capacity_t capacity,
+             typename indexes_type_::row_executor_t& row_executor, typename indexes_type_::executor_t& executor) {
+        { indexes.insert(key, row, config, row_executor) } noexcept -> std::same_as<expected<insert_result_t>>;
+        { indexes.insert(keys, rows, config, executor) } noexcept -> std::same_as<expected<insert_result_t>>;
+        { indexes.reserve(capacity) } noexcept -> std::same_as<expected<std::size_t>>;
+    };
 
 } // namespace unum::usearch::dense

@@ -126,6 +126,13 @@ struct metal_warp_t {
  *  half a scored node holds, and the hosts refuse wider ones on Apple. */
 constant constexpr uint metal_unknown_k = ~0u;
 
+/** A fold's answer to each batch a walk scores, the MSL twin of the host's @c walk_demand_t: keep
+ *  walking, or end the walk now with what the fold holds. */
+enum class walk_demand_t : bool {
+    continue_k,
+    sated_k,
+};
+
 /** The empty slot, every bit of a scored node set, and the bit marking a node expanded. */
 constant constexpr ulong metal_sentinel_k = ~0ul;
 constant constexpr ulong metal_expanded_bit_k = 1ul << 32;
@@ -314,7 +321,7 @@ struct metal_sorted_candidates {
 
 /** An ascending span of scored nodes holding at most @c capacity, the CUDA re-selection's
  *  @c vram_sorted_buffer. */
-struct metal_sorted_buffer {
+struct metal_sorted_buffer_t {
     device ulong* entries;
     uint size, capacity;
 
@@ -366,7 +373,7 @@ inline uint metal_lanes_in_bin(uint own, thread uint const* high, uint high_bits
  *  the simdgroup's slice, refilled from the tail when the front drains, retiring after
  *  @c expansion_target expansions, and ranking everything it kept at the end, a front's width a
  *  round at a time. */
-struct metal_arena_frontier {
+struct metal_arena_frontier_t {
     metal_sorted_candidates<2> front;
     device ulong* tail;
     uint tail_size, tail_capacity;
@@ -564,7 +571,7 @@ struct metal_frontier_of {
 };
 template <>
 struct metal_frontier_of<0> {
-    using type = metal_arena_frontier;
+    using type = metal_arena_frontier_t;
 };
 
 #pragma endregion Frontiers

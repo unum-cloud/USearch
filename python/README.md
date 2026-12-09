@@ -102,7 +102,7 @@ A deferred call on a pool of several threads runs on its thread 0, so polling `s
 
 The index and its receivers never change after they are made, so threads share them freely, and the extension declares `Py_MOD_GIL_NOT_USED` for free-threaded builds.
 Searches never write to the graph, so any number may overlap with insertions, while saving needs a mutation-free window.
-An exception escaping a `progress`, `predicate` or `row_of` callback goes to `sys.unraisablehook`, and the callback answers cancel, or rejects its key.
+An exception escaping a `progress` or `predicate` callback goes to `sys.unraisablehook`, and the callback answers cancel, or rejects its key.
 
 ## Arenas
 
@@ -123,7 +123,7 @@ for key, _ in index.search(query, 10)[0]:  # The matches own their memory
     rerank(np.array(index.get(key, fetched)))  # A copy, so the next `get` may rewind
 ```
 
-`search` answers a `usearch.Matches`, `get` and `attend` a `usearch.DenseVectors`, a cursor's batches a `usearch.DenseBatch`, `multiply` and `maxsim` a `usearch.DenseProducts`, and `save_buffer` a `usearch.Monolith`.
+`search` answers a `usearch.Matches`, `get` a `usearch.DenseVectors`, a cursor's batches a `usearch.DenseBatch`, `multiply` and `maxsim` a `usearch.DenseProducts`, and `save_buffer` a `usearch.Monolith`.
 
 ## Keys
 
@@ -218,7 +218,7 @@ A view maps the file, so opening costs the headers alone, and every mutating ver
 
 Inputs arrive through DLPack first, then PEP 3118 and `__array_interface__`, so a PyTorch, JAX or CuPy tensor needs no round-trip through NumPy, on the host or on its GPU.
 Only the row stride may vary, and a `dtype=` names the scalar type a buffer cannot spell, such as `Scalar.BF16` over raw bytes.
-In `get` and `attend`, an `outputs_dtype=` names the scalar type the verb exports as, converted from storage.
+In `get`, an `outputs_dtype=` names the scalar type the verb exports as, converted from storage.
 
 ### Search
 
@@ -319,7 +319,7 @@ The `Sample` holds `keys`, `entry_ordinals`, `parents` and `coordinates`, and a 
 ### Sparse Multiplication
 
 `multiply` reports __every__ pair the traversal scored rather than only the nearest: an approximate A × Bᵀ, dense in and sparse out, each product exact.
-It needs an inner-product index, as `maxsim` and `attend` do, and the pairs come back ragged, with Apache Arrow offsets around them:
+It needs an inner-product index, as `maxsim` does, and the pairs come back ragged, with Apache Arrow offsets around them:
 
 ```python
 inner = DenseIndex.init_ram(dimensions=256, metric=DenseMetric.INNER)
@@ -340,22 +340,6 @@ It answers the ragged run `multiply` does, one run of documents per query, large
 tokens = DenseIndex.init_ram(dimensions=128, metric=DenseMetric.INNER, values_per_key=32)
 documents = tokens.on(pool).maxsim(query_tokens, 32, 10)  # 32 token rows per query, up to 10 documents
 ```
-
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key the walk scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut.
-The index holds one layer's keys for one key-value head, `row_of` names the row of `values` each scored key reads, and with `head_count=8`, query row `t * 8 + h` is head `h` of token `t`.
-
-```python
-carry = np.zeros((len(queries), 2), dtype=np.float32)
-row_of = {key: row for row, key in enumerate(context_keys)}.get  # a scored Key in, its row of `values` out
-outputs = inner.on(pool).attend(
-    queries, values, row_of, head_count=8, values_dtype=Scalar.BF16, outputs_dtype=Scalar.BF16, carry=carry
-)
-```
-
-A `row_of` answering `None` raises `ShapeMismatchError`, and it runs under the GIL, while a VRAM arena, whose walk no Python callable can join, raises `DeviceError`.
-The `carry` rows hold each query's largest logit and partition, so this branch recombines with another over the same queries, such as attention sinks or a dense recent window.
 
 ### Introspection
 

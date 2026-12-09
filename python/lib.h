@@ -62,7 +62,7 @@
 #include <stdarg.h>    // `va_list` - the cause-preserving raise
 #include <stdatomic.h> // `atomic_load_explicit`, `atomic_compare_exchange_strong`
 #include <stddef.h>    // `size_t`
-#include <stdint.h>    // `uint8_t`, `uint64_t`, `PTRDIFF_MAX`
+#include <stdint.h>    // `uint8_t`, `uint64_t`
 #include <string.h>    // `memcpy`, `memset`
 
 #include "usearch/arrow.h"
@@ -401,7 +401,6 @@ typedef struct usearch_py_holds_t {
     PyObject* stats;
     PyObject* plan;
     PyObject* predicate;
-    PyObject* row_of;
     PyObject* path;
     PyObject* sources;
     PyObject* targets;
@@ -565,17 +564,6 @@ size_t usearch_py_scalar_row_bytes(usearch_scalar_t kind, size_t columns);
 char const* usearch_py_scalar_buffer_format(usearch_scalar_t kind);
 
 /**
- *  @brief Bytes a @p rows × @p columns matrix of @p unit -byte cells occupies.
- *
- *  Every ranked output goes through here: @c wanted is an arbitrary caller-supplied count, and
- *  the product silently wraps at a size that would then under-allocate the arena the engine
- *  writes into.
- *
- *  @return 0 on success, -1 with an exception set when the extent does not fit a @c Py_ssize_t .
- */
-int usearch_py_matrix_bytes(size_t rows, size_t columns, size_t unit, Py_ssize_t* bytes);
-
-/**
  *  @brief Reads a @c Scalar member, or NULL or @c None to mean "not stated".
  *  @return 0 on success, -1 with an exception set otherwise.
  */
@@ -605,18 +593,6 @@ int usearch_py_matrix_from_object(PyObject* object, usearch_executor_t executor,
 /** Orders the calls of @p executor after a foreign producer, its @p event or its @p stream, then
  *  waits for it from the host, as the host may read what it writes; 0, or -1 raising. */
 int usearch_py_executor_follow_and_drain(usearch_executor_t executor, void* event, void* stream);
-
-/**
- *  @brief Views a writable contiguous byte run of exactly @p bytes for state the caller passes a
- *      verb, such as attention's carry.
- *
- *  The state is a byte run rather than a matrix, so this validates the total extent instead of the
- *  shape.
- *
- *  @return 0 on success, -1 with an exception set otherwise.
- */
-int usearch_py_output_from_object(PyObject* object, char const* field, Py_ssize_t bytes,
-                                  usearch_py_buffer_backing_t* backing, void** data);
 
 /** Releases whatever @c usearch_py_matrix_from_object acquired; a zeroed backing is a no-op. */
 void usearch_py_buffer_release(usearch_py_buffer_backing_t* backing);

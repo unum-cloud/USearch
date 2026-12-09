@@ -25,10 +25,10 @@
  */
 #pragma once
 
-#include <chrono> // `std::chrono::steady_clock`
-#include <memory> // `std::unique_ptr`
+#include <chrono>  // `std::chrono::steady_clock`
+#include <memory>  // `std::unique_ptr`
 #include <utility> // `std::to_underlying` - a status code printed
-#include <vector> // `std::vector`
+#include <vector>  // `std::vector`
 
 #include <fmt/format.h>
 
@@ -82,6 +82,9 @@ struct bench_context {
 
     /** One graph-walking context per executor thread, built by that thread on its own domain. */
     std::vector<std::unique_ptr<traversal_t>> traversals;
+
+    /** One ranking's node IDs per executor thread, written by a search, then mapped to rows. */
+    std::vector<std::vector<node_id_t>> nearest_ids;
 
     /** Per-thread telemetry sums, padded apart to stay contention-free. */
     std::vector<telemetry_lane_t> lanes;
@@ -163,6 +166,7 @@ bool prepare(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& executo
             return false;
         }
     bench.lanes.resize(threads);
+    bench.nearest_ids.assign(threads, std::vector<node_id_t>(bench.settings.top_k.value));
     return true;
 }
 
@@ -174,7 +178,6 @@ bool run_insertion(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& e
     using bench_t = typename streamed_dataset_type_::bench_t;
     using candidates_count_t = typename bench_t::candidates_count_t;
     using vector_view_t = typename bench_t::vector_view_t;
-    using vectors_view_t = typename bench_t::vectors_view_t;
     auto& bench = streamed.bench;
     std::size_t const rows = streamed.vectors.extent(0);
     std::size_t const inserted_rows = rows - bench.settings.skip_vectors.value;
@@ -196,11 +199,8 @@ bool run_insertion(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& e
             if constexpr (streamed_dataset_type_::zero_copy_k) vector = streamed.vectors.row(row).as_vector();
             else vector = streamed.stage(streamed.vectors.row(row).as_vector(), thread, task);
 
-            node_id_t local_id = 0;
             typename index_t::key_t const key = uuid_of(bench.settings.first_vector.value + row);
-            vectors_view_t const one_row {vector.data(), 1, streamed.vectors.extent(1)};
-            auto const [result, status] = bench.index->insert(
-                {&key, std::size_t {1}}, one_row, {&local_id, std::size_t {1}}, *bench.traversals[thread], config);
+            auto const [result, status] = bench.index->insert(key, vector, config, *bench.traversals[thread]);
             if (failed(status)) {
                 standard_atomic_ref<std::size_t>(bench.results.failed_tasks).fetch_add(1, std::memory_order_relaxed);
                 return;
@@ -213,7 +213,7 @@ bool run_insertion(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& e
             lane.computed_distances_in_reverse_refines += result.computed_distances_in_reverse_refines;
             lane.restarts += result.restarts;
             lane.saturated_walks += result.saturated_walks;
-            streamed.id_to_row[local_id] = bench.settings.first_vector.value + row;
+            streamed.id_to_row[result.first_id] = bench.settings.first_vector.value + row;
         });
     double const seconds = stdc::duration<double>(steady_clock_t::now() - started).count();
 
@@ -385,13 +385,14 @@ bool run_search(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& exec
 
             // The index stores no keys, so matches leave through the ID → row map.
             typename bench_t::traversal_t& traversal = *bench.traversals[thread];
-            std::span<u64_t> const rows_span {merged_rows, bench.settings.top_k.value};
+            std::span<node_id_t> const node_ids {bench.nearest_ids[thread]};
             std::span<distance_t> const distances_span {merged_distances, bench.settings.top_k.value};
             auto search = [&]() noexcept {
                 if constexpr (!nk::is_integral_dtype<typename index_t::scalar_t>())
                     if (heads.engaged())
-                        return bench.index->search(query_vector, heads.rows(query, 1), config, traversal);
-                return bench.index->search(query_vector, config, traversal);
+                        return bench.index->search(query_vector, heads.rows(query, 1), node_ids, distances_span, config,
+                                                   traversal);
+                return bench.index->search(query_vector, node_ids, distances_span, config, traversal);
             };
             auto query_started = steady_clock_t::now();
             auto const [result, status] = search();
@@ -403,11 +404,11 @@ bool run_search(streamed_dataset_type_& streamed, ram_executor<fu::pool_t>& exec
             lane.computed_distances += result.computed_distances;
             lane.restarts += result.restarts;
             lane.saturated_walks += result.saturated_walks;
-            std::size_t const merged_count = merge_search_results(to_span(traversal.results), streamed.id_to_row.data(),
-                                                                  rows_span, distances_span, std::size_t {0});
             bench.results.latencies_us[query] =
                 stdc::duration<float, std::micro>(steady_clock_t::now() - query_started).count();
-            bench.results.hit_counts[query] = static_cast<u32_t>(merged_count);
+            for (std::size_t match = 0; match != result.count; ++match)
+                merged_rows[match] = streamed.id_to_row[node_ids[match]];
+            bench.results.hit_counts[query] = static_cast<u32_t>(result.count);
         });
     double const seconds = stdc::duration<double>(steady_clock_t::now() - started).count();
 

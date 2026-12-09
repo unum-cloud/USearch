@@ -33,7 +33,6 @@ from base import (
     SETTINGS,
     SPATIAL_METRICS,
     bf16_rounded,
-    bf16_words,
     build_index,
     distance_tolerances,
     init_ram_or_skip,
@@ -1630,78 +1629,6 @@ def test_multiply_refuses_a_predicate(executor, seed: int):
     index, vectors = build_index(16, 8, executor, metric=DenseMetric.INNER, seed=seed)
     with pytest.raises(TypeError):
         index.on(executor).multiply(vectors[:1], 4, Arena(), predicate=lambda key: True)
-
-
-@pytest.mark.parametrize("head_count", [1, 2])
-def test_attention_is_exact_over_every_key(executor, head_count: int, seed: int):
-    """A graph this small walks every key, so each head's output and carry are exact attention's."""
-    dimensions, context, tokens = 16, 32, 3
-    index, keys_matrix = build_index(context, dimensions, executor, metric=DenseMetric.INNER, seed=seed)
-    values = random_vectors(context, dimensions, seed=stream_key(seed, "values"))
-    queries = random_vectors(tokens * head_count, dimensions, seed=stream_key(seed, "queries"))
-    carry = np.zeros((len(queries), 2), dtype=np.float32)
-    outputs = index.on(executor).attend(
-        queries,
-        bf16_words(values),
-        int,
-        Arena(executor),
-        head_count=head_count,
-        expansion_factor=2 * context,
-        values_dtype=Scalar.BF16,
-        outputs_dtype=Scalar.F32,
-        carry=carry,
-    )
-
-    logits = queries @ keys_matrix.T / np.sqrt(dimensions)
-    weights = np.exp(logits - logits.max(axis=1, keepdims=True))
-    expected = weights @ bf16_rounded(values) / weights.sum(axis=1, keepdims=True)
-    np.testing.assert_allclose(np.asarray(outputs), expected, rtol=BF16_EPSILON, atol=BF16_EPSILON)
-    np.testing.assert_allclose(carry[:, 0], logits.max(axis=1), rtol=BF16_EPSILON, atol=BF16_EPSILON)
-    np.testing.assert_allclose(carry[:, 1], weights.sum(axis=1), rtol=BF16_EPSILON)
-
-
-def test_attend_writes_into_the_arena(executor, seed: int):
-    """The attended rows view the arena they were handed, so a decode loop reusing one allocates once."""
-    index, keys_matrix = build_index(16, 8, executor, metric=DenseMetric.INNER, seed=seed)
-    arena = Arena(executor)
-    attended = index.on(executor).attend(
-        keys_matrix[:2], bf16_words(keys_matrix), int, arena, values_dtype=Scalar.BF16, outputs_dtype=Scalar.F32
-    )
-    assert isinstance(attended, DenseVectors)
-    assert np.any(np.asarray(attended) != 0)
-
-
-def test_attend_refuses_a_missing_value_row(executor, unraisable, seed: int):
-    """A missing row is a wrong softmax rather than a smaller one, and a lookup that raises misses its row."""
-    index, keys_matrix = build_index(8, 8, executor, metric=DenseMetric.INNER, seed=seed)
-    values = bf16_words(keys_matrix)
-    with pytest.raises(ShapeMismatchError):
-        index.on(executor).attend(keys_matrix[:1], values, lambda key: None, Arena(), values_dtype=Scalar.BF16)
-    with pytest.raises(ShapeMismatchError):
-        index.on(executor).attend(keys_matrix[:1], values[:4], int, Arena(), values_dtype=Scalar.BF16)
-    with pytest.raises(ShapeMismatchError):
-        index.on(executor).attend(keys_matrix[:1], keys_matrix, int, Arena())
-    with pytest.raises(ShapeMismatchError):
-        index.on(executor).attend(keys_matrix[:1], values, lambda key: 1 / 0, Arena(), values_dtype=Scalar.BF16)
-    assert unraisable
-    assert all(isinstance(reported.exc_value, ZeroDivisionError) for reported in unraisable)
-
-
-def test_attend_refuses_a_half_width_carry(executor, seed: int):
-    """A maximum alone is a number nothing can rescale, so the pair is sized exactly."""
-    index, keys_matrix = build_index(8, 8, executor, metric=DenseMetric.INNER, seed=seed)
-    values = bf16_words(keys_matrix)
-    with pytest.raises(ValueError):
-        index.on(executor).attend(
-            keys_matrix[:1], values, int, Arena(), values_dtype=Scalar.BF16, carry=np.zeros(1, np.float32)
-        )
-
-
-def test_attend_refuses_a_distance_kind(executor, seed: int):
-    """A softmax weighs logits, which only the inner-product kinds score."""
-    index, keys_matrix = build_index(8, 8, executor, metric=DenseMetric.ANGULAR, seed=seed)
-    with pytest.raises(ConfigMismatchError):
-        index.on(executor).attend(keys_matrix[:1], bf16_words(keys_matrix), int, Arena(), values_dtype=Scalar.BF16)
 
 
 # endregion Linear Algebra

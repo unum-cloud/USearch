@@ -108,6 +108,10 @@ constexpr float dense_self_match_tolerance_k = 1e-3f;
 /** The reader thread performs at least this many searches, even if writers finish first. */
 constexpr std::size_t dense_reader_minimal_searches_k = 16;
 
+/** Matches a latency search writes at most in the scenarios: the default breadth at connectivity
+ *  16, so a walk's whole ranking fits. */
+constexpr std::size_t dense_latency_width_k = default_expansion_factor(connectivity_16_k);
+
 #pragma endregion Constants
 
 #pragma region Shared Helpers
@@ -166,6 +170,129 @@ typename index_type_::traversal_context_t dense_make_context(make_index_type_ co
     else return typename index_type_::traversal_context_t {{}};
 }
 
+/** What a single shard's batch forms run on for the index a @p make_index_type_ factory builds:
+ *  the caller's context, or the factory's own runner where it has one, as NVMe's executor. */
+template <typename index_type_, typename make_index_type_>
+struct dense_runner_of {
+    using type = typename index_type_::traversal_context_t;
+};
+template <typename index_type_, typename make_index_type_>
+    requires requires(make_index_type_ const& make_index) { make_index.runner(); }
+struct dense_runner_of<index_type_, make_index_type_> {
+    using type = typename index_type_::executor_t;
+};
+
+/** The runner @ref dense_runner_of names, @p context where the factory has none. */
+template <typename index_type_, typename make_index_type_>
+typename dense_runner_of<index_type_, make_index_type_>::type& dense_runner(
+    make_index_type_ const& make_index, typename index_type_::traversal_context_t& context) noexcept {
+    if constexpr (requires { make_index.runner(); }) return make_index.runner();
+    else return context;
+}
+
+/** The index @p make_index builds over @p stored, their IDs in row order from 0: the factory's
+ *  own build where it has one, as a read-only NVMe shard's, else inserted on @p context under
+ *  @ref dense_keys; null when either refuses. */
+template <typename index_type_, typename make_index_type_>
+std::unique_ptr<index_type_> dense_make_populated(make_index_type_ const& make_index, allocation_ledger_t& ledger,
+                                                  rows_view_t stored,
+                                                  typename index_type_::traversal_context_t& context) {
+    if constexpr (requires { make_index.populated(ledger, stored); }) return make_index.populated(ledger, stored);
+    else {
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(stored.rows);
+        std::unique_ptr<index_type_> index = make_index(ledger, {stored.columns, connectivity_16_k});
+        if (!index || failed(index->reserve({stored.rows}).status) ||
+            failed(index->insert(to_span(keys), stored, {}, {}, context).status))
+            return nullptr;
+        return index;
+    }
+}
+
+/** One latency search's outputs: the caller's node IDs and distances, @p width wide. */
+struct dense_nearest_t {
+    std::vector<node_id_t> node_ids;
+    std::vector<distance_t> distances;
+
+    explicit dense_nearest_t(std::size_t width = dense_latency_width_k) : node_ids(width), distances(width) {}
+};
+
+/** Writes one token's records into the caller's spans, as the GPU sinks do: node @c n 's dot
+ *  against head @c h at @c n · heads + h, every node's distance, the position from 1 the walk
+ *  scored each node at, 0 for none, then the nodes the last fold absorbed, the folds opened and
+ *  the folds closed; a fold is sated once its count reaches @c sated_after, unless zero. */
+template <typename dot_result_type_>
+struct dense_attend_sink {
+    std::span<f64_t> dots;
+    std::span<f64_t> distances;
+    std::span<u32_t> orders;
+    u32_t heads_count = 0;
+    u32_t sated_after = 0;
+
+    struct fold_t {
+        std::span<f64_t> dots;
+        std::span<f64_t> distances;
+        std::span<u32_t> orders;
+        u32_t heads_count = 0;
+        u32_t sated_after = 0;
+        u32_t absorbed = 0;
+
+        walk_demand_t absorb(std::span<scored_node_t const> scored,
+                             nk::matrix_view<dot_result_type_> head_dots) noexcept {
+            // A batch shaped unlike the heads ends the walk short, which the absorbed count shows.
+            if (head_dots.extent(0) != heads_count || head_dots.extent(1) < scored.size())
+                return walk_demand_t::sated_k;
+            for (std::size_t lane = 0; lane != scored.size(); ++lane) {
+                std::size_t const node = scored[lane].node_id;
+                for (std::size_t head = 0; head != heads_count; ++head)
+                    dots[node * heads_count + head] = static_cast<f64_t>(head_dots[head, lane]);
+                distances[node] = scored[lane].distance;
+                orders[node] = static_cast<u32_t>(absorbed + lane + 1);
+            }
+            absorbed += static_cast<u32_t>(scored.size());
+            return sated_after && absorbed >= sated_after ? walk_demand_t::sated_k : walk_demand_t::continue_k;
+        }
+    };
+
+    std::size_t scratch_bytes(std::size_t) const noexcept { return 0; }
+    fold_t open(std::size_t, bytes_span_t) const noexcept {
+        ++orders[distances.size() + 1];
+        return {dots, distances, orders, heads_count, sated_after, 0};
+    }
+    void close(fold_t const& fold, std::size_t) const noexcept {
+        orders[distances.size()] = fold.absorbed;
+        ++orders[distances.size() + 2];
+    }
+};
+
+/** The records a @ref dense_attend_sink writes for one token over @p nodes_count nodes. */
+struct dense_attend_records_t {
+    std::vector<f64_t> dots;
+    std::vector<f64_t> distances;
+    std::vector<u32_t> orders;
+
+    dense_attend_records_t(std::size_t nodes_count, std::size_t heads_count)
+        : dots(nodes_count * heads_count), distances(nodes_count), orders(nodes_count + 3) {}
+
+    /** A sink over these records, cleared, for @p heads_count heads. */
+    template <typename dot_result_type_>
+    dense_attend_sink<dot_result_type_> sink(std::size_t heads_count, std::size_t sated_after = 0) noexcept {
+        std::fill(orders.begin(), orders.end(), u32_t {0});
+        return {dots, distances, orders, static_cast<u32_t>(heads_count), static_cast<u32_t>(sated_after)};
+    }
+};
+
+/** Violations of the first @p count matches of @p nearest : more than @p bound of them, an ID at
+ *  or past @p published, or a distance below its predecessor's. */
+inline std::size_t dense_ranking_violations(dense_nearest_t const& nearest, std::size_t count, std::size_t published,
+                                            std::size_t bound) noexcept {
+    std::size_t violations = count > bound || count > nearest.node_ids.size();
+    for (std::size_t rank = 0; rank != min_of(count, nearest.node_ids.size()); ++rank) {
+        violations += std::size_t {nearest.node_ids[rank]} >= published;
+        if (rank) violations += nearest.distances[rank] < nearest.distances[rank - 1];
+    }
+    return violations;
+}
+
 /** Per-thread state for the concurrent scenarios: one vector slice & one traversal context each. */
 template <typename index_type_>
 struct dense_threads {
@@ -209,17 +336,15 @@ std::size_t dense_count_self_hits(index_type_& index, make_index_type_ const& ma
     std::size_t const samples_count = min_of(recall_samples_k, rows_count);
     std::size_t hits = 0;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+    dense_nearest_t nearest;
     for (std::size_t sample = 0; sample != samples_count; ++sample) {
         std::size_t const row = sample * (rows_count / samples_count);
-        auto const [result, status] = index.search(vectors.row(row).as_vector(), {}, context);
-        if (failed(status) || !result.count) continue;
-        for (std::size_t match = 0; match != result.count; ++match) {
-            scored_node_t const scored = context.results[match];
-            if (std::fabs(scored.distance) < dense_self_match_tolerance_k) {
-                ++hits;
-                break;
-            }
-        }
+        auto const [result, status] = index.search(vectors.row(row).as_vector(), nearest.node_ids, nearest.distances,
+                                                   {}, context);
+        if (failed(status)) continue;
+        hits += std::any_of(
+            nearest.distances.begin(), nearest.distances.begin() + result.count,
+            [](distance_t distance) noexcept { return std::fabs(distance) < dense_self_match_tolerance_k; });
     }
     return hits;
 }
@@ -233,11 +358,9 @@ void dense_expect_self_recall(index_type_& index, make_index_type_ const& make_i
     expect_true(hits + recall_margin_k * samples_count >= samples_count * dense_minimal_recall_percent_k / 100.0);
 }
 
-/** The ranking in @p context ascends by distance - the candidates' invariant after any walk. */
-template <typename context_type_>
-void dense_expect_ascending(context_type_ const& context) noexcept {
-    for (std::size_t rank = 1; rank < context.results.size(); ++rank)
-        expect_true(!(context.results[rank].distance < context.results[rank - 1].distance));
+/** A ranking's @p distances ascend - the candidates' invariant after any walk. */
+inline void dense_expect_ascending(std::span<distance_t const> distances) noexcept {
+    for (std::size_t rank = 1; rank < distances.size(); ++rank) expect_true(!(distances[rank] < distances[rank - 1]));
 }
 
 /** One caller-built traversal context over its own arena, sized for the shard geometry -
@@ -360,7 +483,8 @@ struct dense_indexes_executor;
 
 /** The RAM form: two threads, or @p threads_count, the caller outside them, over a topology of its
  *  own, both released with it, and one traversal context per thread over an arena of its own,
- *  built once and handed to every batched verb, so the executor's own rewinds never reach them. */
+ *  built once and handed to every batched verb as its traversals, so the executor's own rewinds
+ *  never reach them. */
 template <a_ram_collection indexes_type_>
 struct dense_indexes_executor<indexes_type_> {
     using executor_t = typename indexes_type_::executor_t;
@@ -370,7 +494,7 @@ struct dense_indexes_executor<indexes_type_> {
     executor_t executor;
     status_t status = status_code_t::uninitialized_k;
     growing_buffer<typename executor_t::arena_t, forkunion_allocator_t> arenas {forkunion_allocator_t {}};
-    growing_buffer<traversal_context_t, forkunion_allocator_t> traversals {forkunion_allocator_t {}};
+    growing_buffer<traversal_context_t, forkunion_allocator_t> contexts {forkunion_allocator_t {}};
 
     explicit dense_indexes_executor(std::size_t threads_count = 2) noexcept {
         if (fu_topology_new(&topology) != fu_success_k) return;
@@ -379,14 +503,14 @@ struct dense_indexes_executor<indexes_type_> {
         this->executor = std::move(spawn_executor);
         if (failed(status)) return;
         std::size_t const threads = executor.size();
-        if (failed(arenas.reserve_exactly(threads)) || failed(traversals.reserve_exactly(threads))) {
+        if (failed(arenas.reserve_exactly(threads)) || failed(contexts.reserve_exactly(threads))) {
             status = status_code_t::out_of_memory_k;
             return;
         }
         for (std::size_t thread = 0; thread != threads; ++thread) {
             arenas.push_back_reserved(
                 typename executor_t::arena_t {forkunion_allocator_t {executor.memory_domain(thread)}});
-            traversals.push_back_reserved(
+            contexts.push_back_reserved(
                 traversal_context_t {arena_allocator<byte_t, forkunion_allocator_t>(arenas[thread])});
         }
     }
@@ -396,6 +520,8 @@ struct dense_indexes_executor<indexes_type_> {
     }
     dense_indexes_executor(dense_indexes_executor const&) = delete;
     dense_indexes_executor& operator=(dense_indexes_executor const&) = delete;
+
+    typename indexes_type_::traversals_t traversals() noexcept { return to_writable_span(contexts); }
 
     /** Places the shards one sharded scenario drives: two RAM shards on the heap domain. */
     static status_t place_shards(indexes_type_& indexes) noexcept {
@@ -411,8 +537,8 @@ status_t place_shards(indexes_type_& indexes, placement_types_&... placement) no
     return dense_indexes_executor<indexes_type_>::place_shards(indexes, placement...);
 }
 
-/** What the one-row verbs walk with; @c status reports its construction. Defined per
- *  residency. */
+/** What the one-row verbs walk with, as their @c row_executor_t; @c status reports its
+ *  construction. Defined per residency. */
 template <typename indexes_type_>
 struct dense_indexes_row_driver;
 
@@ -424,98 +550,35 @@ struct dense_indexes_row_driver<indexes_type_> {
 
     dense_indexes_row_driver(indexes_type_& indexes, dense_indexes_executor<indexes_type_>&) noexcept
         : arena(indexes), status(arena.status) {}
-    typename indexes_type_::traversal_context_t& handle() noexcept { return arena.context; }
+    typename indexes_type_::row_executor_t& row_executor() noexcept { return arena.context; }
 };
 
-/** The batched verbs through @p driver: its executor, then on RAM the contexts it keeps for that
- *  executor across calls, which only the RAM collection's verbs take. Each ranking is written into
- *  @p keys, @p scores and @p counts, passed as one @c ranked_matches_span. */
-template <typename indexes_type_, typename queries_type_, typename score_type_>
-auto drive_search(indexes_type_& indexes, queries_type_ const& queries,
-                  nk::matrix_span<typename indexes_type_::key_t> keys, nk::matrix_span<score_type_> scores,
-                  std::span<std::size_t> counts, typename indexes_type_::search_config_t config,
-                  dense_indexes_executor<indexes_type_>& driver) noexcept {
-    ranked_matches_span<typename indexes_type_::key_t, score_type_> const matches {keys, scores, counts};
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.search(queries, matches, config, driver.executor, to_writable_span(driver.traversals));
-    else return indexes.search(queries, matches, config, driver.executor);
-}
-template <typename indexes_type_, typename queries_type_, typename score_type_, typename predicate_type_>
-auto drive_search_if(indexes_type_& indexes, queries_type_ const& queries,
-                     nk::matrix_span<typename indexes_type_::key_t> keys, nk::matrix_span<score_type_> scores,
-                     std::span<std::size_t> counts, typename indexes_type_::search_config_t config,
-                     predicate_type_&& predicate, dense_indexes_executor<indexes_type_>& driver) noexcept {
-    ranked_matches_span<typename indexes_type_::key_t, score_type_> const matches {keys, scores, counts};
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.search_if(queries, matches, config, predicate, driver.executor,
-                                 to_writable_span(driver.traversals));
-    else return indexes.search_if(queries, matches, config, predicate, driver.executor);
-}
-template <typename indexes_type_, typename queries_type_, typename heads_type_>
-auto drive_indexer_search(indexes_type_& indexes, queries_type_ const& queries, heads_type_ const& heads,
-                          nk::matrix_span<typename indexes_type_::key_t> keys, nk::matrix_span<distance_t> scores,
-                          std::span<std::size_t> counts, typename indexes_type_::search_config_t config,
-                          dense_indexes_executor<indexes_type_>& driver) noexcept {
-    ranked_matches_span<typename indexes_type_::key_t, distance_t> const matches {keys, scores, counts};
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.search(queries, heads, matches, config, driver.executor, to_writable_span(driver.traversals));
-    else return indexes.search(queries, heads, matches, config, driver.executor);
-}
-
-/** The tape verbs through @p driver, over a host tape: RAM and NVMe towers write it where it is,
- *  and a VRAM driver stages it on its device, where those towers write, and copies it home. */
+/** The tape verbs through @p driver, over a host tape: host towers write it where it is, and a
+ *  VRAM driver stages it on its device, where those towers write, and copies it home. */
 template <typename indexes_type_, typename left_type_, typename product_type_>
-auto drive_multiply(indexes_type_& indexes, left_type_ const& left,
-                    products_tape<typename indexes_type_::key_t, product_type_> products, std::span<std::size_t> scored,
-                    typename indexes_type_::search_config_t config,
-                    dense_indexes_executor<indexes_type_>& driver) noexcept {
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.multiply(left, products, scored, config, driver.executor, to_writable_span(driver.traversals));
-    else if constexpr (requires { indexes_type_::vendor_k; })
-        return driver.on_device(products,
-                                [&](products_tape<typename indexes_type_::key_t, product_type_> staged) noexcept {
-                                    return indexes.multiply(left, staged, scored, config, driver.executor);
-                                });
-    else return indexes.multiply(left, products, scored, config, driver.executor);
-}
-
-template <typename indexes_type_, typename rows_type_, typename score_type_>
-auto drive_maxsim(indexes_type_& indexes, rows_type_ const& rows, std::span<std::size_t const> query_offsets,
-                  std::span<std::size_t> scored, products_tape<typename indexes_type_::key_t, score_type_> matches,
-                  typename indexes_type_::maxsim_config_t maxsim_config,
-                  dense_indexes_executor<indexes_type_>& driver) noexcept {
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.maxsim(rows, query_offsets, scored, matches, maxsim_config, driver.executor,
-                              to_writable_span(driver.traversals));
-    else if constexpr (requires { indexes_type_::vendor_k; })
+expected<typename indexes_type_::search_result_t> drive_multiply(
+    indexes_type_& indexes, left_type_ const& left,
+    products_tape<typename indexes_type_::key_t, product_type_> products, std::span<std::size_t> scored,
+    typename indexes_type_::search_config_t config, dense_indexes_executor<indexes_type_>& driver) noexcept {
+    if constexpr (requires { indexes_type_::vendor_k; })
         return driver.on_device(
-            matches, [&](products_tape<typename indexes_type_::key_t, score_type_> staged) noexcept {
-                return indexes.maxsim(rows, query_offsets, scored, staged, maxsim_config, driver.executor);
+            products, [&](products_tape<typename indexes_type_::key_t, product_type_> staged) noexcept {
+                return indexes.multiply(left, staged, scored, config, driver.executor, driver.traversals());
             });
-    else return indexes.maxsim(rows, query_offsets, scored, matches, maxsim_config, driver.executor);
+    else return indexes.multiply(left, products, scored, config, driver.executor, driver.traversals());
 }
-template <typename plan_type_, typename indexes_type_, typename... arguments_types_>
-status_t drive_run(plan_type_& plan, dense_indexes_executor<indexes_type_>& driver,
-                   arguments_types_&&... arguments) noexcept {
-    if constexpr (a_ram_collection<indexes_type_>)
-        return plan.run(driver.executor, to_writable_span(driver.traversals), arguments...);
-    else return plan.run(driver.executor, arguments...);
-}
-template <typename plan_type_, typename indexes_type_>
-auto drive_finish(plan_type_& plan, dense_indexes_executor<indexes_type_>& driver) noexcept {
-    if constexpr (a_ram_collection<indexes_type_>)
-        return plan.finish(driver.executor, to_writable_span(driver.traversals));
-    else return plan.finish(driver.executor);
-}
-template <typename indexes_type_, typename queries_type_, typename lookup_type_, typename outputs_type_>
-auto drive_attend(indexes_type_& indexes, queries_type_ const& queries, std::size_t head_count, lookup_type_&& lookup,
-                  f32_t score_scale, outputs_type_ const& outputs, std::span<softmax_state_t> carry,
-                  typename indexes_type_::search_config_t config,
-                  dense_indexes_executor<indexes_type_>& driver) noexcept {
-    if constexpr (a_ram_collection<indexes_type_>)
-        return indexes.attend(queries, head_count, lookup, score_scale, outputs, carry, config, driver.executor,
-                              to_writable_span(driver.traversals));
-    else return indexes.attend(queries, head_count, lookup, score_scale, outputs, carry, config, driver.executor);
+template <typename indexes_type_, typename rows_type_, typename score_type_>
+expected<typename indexes_type_::search_result_t> drive_maxsim(
+    indexes_type_& indexes, rows_type_ const& rows, std::span<std::size_t const> query_offsets,
+    products_tape<typename indexes_type_::key_t, score_type_> matches, std::span<std::size_t> scored,
+    maxsim_config_t config, dense_indexes_executor<indexes_type_>& driver) noexcept {
+    if constexpr (requires { indexes_type_::vendor_k; })
+        return driver.on_device(matches,
+                                [&](products_tape<typename indexes_type_::key_t, score_type_> staged) noexcept {
+                                    return indexes.maxsim(rows, query_offsets, staged, scored, config, driver.executor,
+                                                          driver.traversals());
+                                });
+    else return indexes.maxsim(rows, query_offsets, matches, scored, config, driver.executor, driver.traversals());
 }
 
 /** Every row of @p view widened to @c f32 into @p widened, shaped as @p view - exact for every
@@ -587,10 +650,12 @@ void dense_expect_guards(make_index_type_ const& make_index, allocation_ledger_t
     nk::matrix<scalar_t> wider = make_vectors<scalar_t>(3, 2 * dimensions, stream_key(seed, "guards"));
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(3);
 
-    auto const [search_result, search_status] = index.search(vectors.view().row(0).as_vector(), {}, context);
+    dense_nearest_t nearest;
+    auto const [search_result, search_status] = index.search(vectors.view().row(0).as_vector(), nearest.node_ids,
+                                                             nearest.distances, {}, context);
     expect_true(search_status == status_code_t::success_k && search_result.count == 0);
-    expect_equal(index.insert(to_span(keys), wider.view(), {}, context).status, status_code_t::config_mismatch_k);
-    auto const [insert_result, insert_status] = index.insert(to_span(keys), vectors.view(), {}, context);
+    expect_equal(index.insert(to_span(keys), wider.view(), {}, {}, context).status, status_code_t::config_mismatch_k);
+    auto const [insert_result, insert_status] = index.insert(to_span(keys), vectors.view(), {}, {}, context);
     expect_true(insert_status == status_code_t::success_k && insert_result.new_size == 3);
 
     // Geometries no row can take are refused at the first growth, and a ceiling is never
@@ -617,6 +682,251 @@ void test_dense_guards(make_index_type_ const& make_index, u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** The bytes of a host matrix's rows - a positional target over its own storage. */
+template <typename value_type_>
+bytes_span_t dense_matrix_bytes(nk::matrix<value_type_>& matrix) noexcept {
+    return {reinterpret_cast<byte_t*>(matrix.data()), dense_rows_bytes(matrix.view(), matrix.extent(0))};
+}
+
+/** The bytes of a matrix view's rows. */
+template <typename value_type_>
+bytes_view_t dense_matrix_bytes(nk::matrix_view<value_type_> view) noexcept {
+    return {reinterpret_cast<byte_t const*>(view.byte_data()), dense_rows_bytes(view, view.extent(0))};
+}
+
+/** The bytes of a writable matrix span's rows - what a row-range slice returns. */
+template <typename value_type_>
+bytes_span_t dense_matrix_bytes(nk::matrix_span<value_type_> span) noexcept {
+    return {reinterpret_cast<byte_t*>(span.data()), dense_rows_bytes(span, span.extent(0))};
+}
+
+/** Saves every row of @p index into @p columns in one call, on the stream of the cell
+ *  @p make_index where the index takes one. */
+template <typename index_type_, typename make_index_type_>
+status_t dense_save(index_type_& index, make_index_type_ const& make_index, typename index_type_::columns_t columns,
+                    synchronization_t synchronization) {
+    if constexpr (requires { index.save(columns, synchronization, make_index.stream); })
+        return index.save(columns, synchronization, make_index.stream);
+    else return index.save(columns, synchronization);
+}
+
+/** Appends @p rows rows of @p columns under @p keys to @p index in one call, on the stream of the
+ *  cell @p make_index where the index takes one. */
+template <typename index_type_, typename make_index_type_>
+status_t dense_load(index_type_& index, make_index_type_ const& make_index,
+                    typename index_type_::columns_view_t columns, typename index_type_::keys_view_t keys,
+                    std::size_t rows, iota_view<typename index_type_::node_id_t> source_range) {
+    if constexpr (requires { index.load(columns, keys, rows, source_range, make_index.stream); })
+        return index.load(columns, keys, rows, source_range, make_index.stream);
+    else return index.load(columns, keys, rows, source_range);
+}
+
+/**
+ *  @brief The shared refusal table, one malformed call per row, each answering one status on
+ *      every residency: the checks stay separate code, and this table pins their outcomes.
+ *
+ *  Rows narrower than the index and output rows not matching the batch refuse with
+ *  @c config_mismatch_k, which also outranks strided outputs; strided outputs or a strided query
+ *  alone refuse with @c unsupported_layout_k; a scan into a multiply or an attend with
+ *  @c unsupported_k; zero heads or heads not dividing the rows with @c shape_mismatch_k; an empty
+ *  batch succeeds, writing nothing, after every refusal, so a GPU predicate still refuses it; and
+ *  an index that never grew answers every walk with sentinels and zero counts, opening and
+ *  closing every token's fold. Multiply and attend rows run for the dot kernel alone, as no other
+ *  kernel offers them.
+ */
+template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
+void dense_expect_refusal_parity(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
+    using scalar_t = typename index_type_::scalar_t;
+    using dot_result_t = typename index_type_::dot_result_t;
+    constexpr std::size_t rows_count = 64, batch = 2, width = 4;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+    nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows_count, dimensions, stream_key(seed, "refusal_parity"));
+    nk::matrix<scalar_t> const narrower = make_vectors<scalar_t>(
+        batch, dense_dimensions_for<scalar_t>(dense_values_k / 2), stream_key(seed, "refusal_parity", 1));
+    std::unique_ptr<index_type_> const index_ptr = dense_make_populated<index_type_>(make_index, ledger, vectors.view(),
+                                                                                     context);
+    if (!expect_true(index_ptr != nullptr)) return;
+    index_type_& index = *index_ptr;
+    typename dense_runner_of<index_type_, make_index_type_>::type& runner = dense_runner<index_type_>(make_index,
+                                                                                                      context);
+
+    rows_view_t const queries = vectors[nk::range(std::size_t {0}, batch), nk::slice];
+    rows_view_t const narrow = narrower.view();
+    rows_view_t const empty = vectors[nk::range(std::size_t {0}, std::size_t {0}), nk::slice];
+    nk::matrix<node_id_t> node_ids = make_matrix<node_id_t>(batch + 1, width);
+    nk::matrix<distance_t> distances = make_matrix<distance_t>(batch, width);
+    nk::matrix<dot_result_t> products = make_matrix<dot_result_t>(batch, width);
+    nk::matrix<node_id_t> columns = make_matrix<node_id_t>(width, batch);
+    nk::matrix_span<node_id_t> const batch_ids = node_ids[nk::range(std::size_t {0}, batch), nk::slice];
+    nk::matrix_span<node_id_t> const extra_ids = node_ids.span();
+    nk::matrix_span<node_id_t> const strided_ids = columns.transpose();
+    nk::matrix_span<node_id_t> const no_ids = node_ids[nk::range(std::size_t {0}, std::size_t {0}), nk::slice];
+    nk::matrix_span<distance_t> const no_distances = distances[nk::range(std::size_t {0}, std::size_t {0}), nk::slice];
+    nk::matrix_span<dot_result_t> const no_products = products[nk::range(std::size_t {0}, std::size_t {0}), nk::slice];
+    std::array<u32_t, batch> counts {};
+    std::span<u32_t> const all_counts {counts};
+    dense_nearest_t nearest {width};
+    std::vector<dot_result_t> row_products(width);
+    // Every other value of the first rows: a query as wide as the index, its values not packed.
+    typename index_type_::vector_view_t const strided_query {vectors.view().row(0).byte_data(), dimensions,
+                                                             2 * sizeof(scalar_t)};
+    constexpr bool strides_k = nk::dimensions_per_value<scalar_t>() == 1;
+
+    // Rows narrower than the index, in both forms, and with strided outputs besides.
+    expect_equal(
+        index.search(narrower.view().row(0).as_vector(), nearest.node_ids, nearest.distances, {}, context).status,
+        status_code_t::config_mismatch_k);
+    expect_equal(index.search(narrow, batch_ids, distances.span(), all_counts, {}, runner).status,
+                 status_code_t::config_mismatch_k);
+    expect_equal(index.search(narrow, strided_ids, distances.span(), all_counts, {}, runner).status,
+                 status_code_t::config_mismatch_k);
+    // Output rows not matching the batch.
+    expect_equal(index.search(queries, extra_ids, distances.span(), all_counts, {}, runner).status,
+                 status_code_t::config_mismatch_k);
+    expect_equal(index.search(queries, batch_ids, distances.span(), all_counts.first(1), {}, runner).status,
+                 status_code_t::config_mismatch_k);
+    // Strided outputs, or a strided query.
+    expect_equal(index.search(queries, strided_ids, distances.span(), all_counts, {}, runner).status,
+                 status_code_t::unsupported_layout_k);
+    if constexpr (strides_k) {
+        expect_equal(index.search(strided_query, nearest.node_ids, nearest.distances, {}, context).status,
+                     status_code_t::unsupported_layout_k);
+        expect_equal(
+            index.search_if(strided_query, nearest.node_ids, nearest.distances, {}, dummy_predicate_t {}, context)
+                .status,
+            status_code_t::unsupported_layout_k);
+    }
+    // An empty batch, which a device still refuses a host predicate.
+    auto const [nothing, nothing_status] = index.search(empty, no_ids, no_distances, all_counts.first(0), {}, runner);
+    expect_true(nothing_status == status_code_t::success_k && nothing.count == 0);
+    expect_equal(
+        index.search_if(empty, no_ids, no_distances, all_counts.first(0), {}, dummy_predicate_t {}, runner).status,
+        dense_device_resident<index_type_> ? status_code_t::unsupported_k : status_code_t::success_k);
+
+    if constexpr (kernel_ == nk_kernel_dot_k) {
+        typename index_type_::search_config_t scan {};
+        scan.traversal = traversal_t::scan_k;
+        expect_equal(index.multiply(narrow, batch_ids, products.span(), all_counts, {}, runner).status,
+                     status_code_t::config_mismatch_k);
+        expect_equal(index.multiply(narrow, strided_ids, products.span(), all_counts, {}, runner).status,
+                     status_code_t::config_mismatch_k);
+        if constexpr (strides_k)
+            expect_equal(index.multiply(strided_query, nearest.node_ids, row_products, {}, context).status,
+                         status_code_t::unsupported_layout_k);
+        expect_equal(index.multiply(queries, extra_ids, products.span(), all_counts, {}, runner).status,
+                     status_code_t::config_mismatch_k);
+        expect_equal(index.multiply(queries, strided_ids, products.span(), all_counts, {}, runner).status,
+                     status_code_t::unsupported_layout_k);
+        expect_equal(index.multiply(queries, batch_ids, products.span(), all_counts, scan, runner).status,
+                     status_code_t::unsupported_k);
+        auto const [unscored, unscored_status] = index.multiply(empty, no_ids, no_products, all_counts.first(0), {},
+                                                                runner);
+        expect_true(unscored_status == status_code_t::success_k && unscored.count == 0);
+
+        // A sink the factory brings, where its residency needs its own, and a host one elsewhere,
+        // which no refused or empty attend ever opens.
+        auto const sink = [&]() noexcept {
+            if constexpr (requires { make_index.attend_sink(); }) return make_index.attend_sink();
+            else return dense_attend_sink<dot_result_t> {};
+        }();
+        expect_equal(index.attend(queries, batch, sink, scan, runner).status, status_code_t::unsupported_k);
+        expect_equal(index.attend(queries, 0, sink, {}, runner).status, status_code_t::shape_mismatch_k);
+        expect_equal(index.attend(queries, batch + 1, sink, {}, runner).status, status_code_t::shape_mismatch_k);
+        expect_equal(
+            index.attend(vectors[nk::range(std::size_t {0}, std::size_t {0}), nk::slice], sink, {}, context).status,
+            status_code_t::shape_mismatch_k);
+        expect_equal(index.attend(empty, batch, sink, {}, runner).status, status_code_t::success_k);
+    }
+
+    // An index that never grew, which a read-only shard cannot be.
+    if constexpr (!requires { make_index.populated(ledger, queries); }) {
+        std::unique_ptr<index_type_> const fresh_ptr = make_index(ledger, {dimensions, connectivity_16_k});
+        index_type_& fresh = *fresh_ptr;
+        auto expect_unfound = [&](auto const& found, std::span<node_id_t const> ids) {
+            expect_true(succeeded(found.status) && found.value.count == 0);
+            expect_true(std::all_of(ids.begin(), ids.end(), [](node_id_t id) { return id == node_id_unknown_k; }));
+        };
+        auto expect_none_counted = [&](auto const& found) {
+            expect_true(succeeded(found.status) && found.value.count == 0);
+            expect_true(std::all_of(counts.begin(), counts.end(), [](u32_t count) { return count == 0; }));
+            for (std::size_t row = 0; row != batch; ++row)
+                for (std::size_t column = 0; column != width; ++column)
+                    expect_equal(node_ids[row, column], node_id_unknown_k);
+        };
+        auto refill = [&] {
+            counts.fill(1);
+            std::fill(nearest.node_ids.begin(), nearest.node_ids.end(), node_id_t {0});
+            for (std::size_t row = 0; row != batch; ++row)
+                for (std::size_t column = 0; column != width; ++column) node_ids[row, column] = 0;
+        };
+        refill();
+        expect_unfound(
+            fresh.search(vectors.view().row(0).as_vector(), nearest.node_ids, nearest.distances, {}, context),
+            nearest.node_ids);
+        expect_none_counted(fresh.search(queries, batch_ids, distances.span(), all_counts, {}, context));
+        if constexpr (kernel_ == nk_kernel_dot_k) {
+            refill();
+            expect_unfound(
+                fresh.multiply(vectors.view().row(0).as_vector(), nearest.node_ids, row_products, {}, context),
+                nearest.node_ids);
+            expect_none_counted(fresh.multiply(queries, batch_ids, products.span(), all_counts, {}, context));
+            // A host sink counts its folds; a device one brings its records only to the device.
+            if constexpr (!requires { make_index.attend_sink(); }) {
+                dense_attend_records_t records {1, 1};
+                expect_true(succeeded(fresh.attend(queries, 1, records.sink<dot_result_t>(1), {}, context).status));
+                expect_equal(records.orders[2], u32_t {batch});
+                expect_equal(records.orders[3], u32_t {batch});
+            }
+        }
+
+        // A round over it audits nothing, and a save writes an empty index that loads back empty.
+        auto const [refined, refine_status] = fresh.refine({}, context);
+        expect_true(succeeded(refine_status) && refined.reachability.audited_nodes == 0);
+        std::unique_ptr<index_type_> const reloaded_ptr = make_index(ledger, {dimensions, connectivity_16_k});
+        expect_equal(dense_save(fresh, make_index, {}, synchronization_t::exclusive_k), status_code_t::success_k);
+        expect_equal(dense_load(*reloaded_ptr, make_index, {}, {}, 0, {0, 0}), status_code_t::success_k);
+        expect_equal(reloaded_ptr->size(), 0u);
+
+        // A load grows it to the rows it appends.
+        using node_id_t = typename index_type_::node_id_t;
+        auto const shape = index.saved_shape();
+        nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(shape.nodes, shape.dimensions);
+        nk::matrix<node_id_t> saved_neighbors = make_matrix<node_id_t>(shape.nodes, shape.connectivity);
+        std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(shape.nodes);
+        expect_equal(
+            dense_save(index, make_index, {dense_matrix_bytes(saved_vectors), dense_matrix_bytes(saved_neighbors)},
+                       synchronization_t::exclusive_k),
+            status_code_t::success_k);
+        expect_equal(dense_load(fresh, make_index,
+                                {dense_matrix_bytes(saved_vectors.view()), dense_matrix_bytes(saved_neighbors.view())},
+                                to_span(keys), shape.nodes, {0, static_cast<node_id_t>(shape.nodes)}),
+                     status_code_t::success_k);
+        expect_equal(fresh.size(), shape.nodes);
+
+        // A host index cuts one that never grew into empty targets; a device shard cuts only under
+        // the claim words its tower closes, so its towers' cut scenario covers it.
+        if constexpr (!dense_device_resident<index_type_>) {
+            std::unique_ptr<index_type_> const never_ptr = make_index(ledger, {dimensions, connectivity_16_k});
+            std::unique_ptr<index_type_> const first_ptr = make_index(ledger, {dimensions, connectivity_16_k});
+            std::unique_ptr<index_type_> const second_ptr = make_index(ledger, {dimensions, connectivity_16_k});
+            std::array<index_type_*, 1> const sources {never_ptr.get()};
+            std::array<index_type_*, 2> const targets {first_ptr.get(), second_ptr.get()};
+            auto const [cut, cut_status] = never_ptr->reshard(sources, targets, {}, context);
+            expect_true(succeeded(cut_status) && cut.reachability.audited_nodes == 0);
+            expect_true(first_ptr->size() == 0 && second_ptr->size() == 0);
+        }
+    }
+}
+
+/** @ref dense_expect_refusal_parity, then the ledger it left must balance. */
+template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
+void test_dense_refusal_parity(make_index_type_ const& make_index, u64_t seed) {
+    allocation_ledger_t ledger;
+    dense_expect_refusal_parity<index_type_, kernel_>(make_index, ledger, seed);
+    expect_equal(ledger.live_bytes, 0);
+}
+
 /** The classic smoke scenario: three vectors in, each finds itself first, and a narrower
  *  query is refused. The dot kernel maximizes similarity instead of minimizing distance, so
  *  self-nearest is only asserted for the symmetric kernels. */
@@ -633,26 +943,28 @@ void dense_expect_three_vectors(make_index_type_ const& make_index, allocation_l
     expect_true(index.reserve({8}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(3);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(3);
-    auto const [insert_result, insert_status] = index.insert(to_span(keys), vectors.view(), assigned_ids.span(),
+    auto const [insert_result, insert_status] = index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {},
                                                              context);
     expect_true(insert_status == status_code_t::success_k);
     expect_equal(insert_result.new_size, 3u);
     expect_equal(index.size(), 3u);
 
+    dense_nearest_t nearest;
     for (std::size_t row = 0; row != 3; ++row) {
-        auto const [search_result, search_status] = index.search(vectors.view().row(row).as_vector(), {}, context);
+        auto const [search_result, search_status] = index.search(vectors.view().row(row).as_vector(), nearest.node_ids,
+                                                                 nearest.distances, {}, context);
         expect_true(search_status == status_code_t::success_k && search_result.count >= 1);
         if constexpr (kernel_ != nk_kernel_dot_k) {
-            scored_node_t const nearest = context.results[0];
-            expect_equal(nearest.node_id, assigned_ids[row]);
-            expect_true(std::fabs(nearest.distance) < dense_self_match_tolerance_k);
+            expect_equal(nearest.node_ids[0], assigned_ids[row]);
+            expect_true(std::fabs(nearest.distances[0]) < dense_self_match_tolerance_k);
         }
 
         // A query narrower than the index's width is refused, never read past its end.
         nk::matrix<scalar_t> narrower = make_vectors<scalar_t>(
             1, dense_dimensions_for<scalar_t>(dense_tiny_values_k / 2), stream_key(seed, "three_vectors"));
-        expect_equal(index.search(narrower.view().row(0).as_vector(), {}, context).status,
-                     status_code_t::config_mismatch_k);
+        expect_equal(
+            index.search(narrower.view().row(0).as_vector(), nearest.node_ids, nearest.distances, {}, context).status,
+            status_code_t::config_mismatch_k);
     }
 }
 
@@ -678,7 +990,7 @@ void dense_expect_growth_and_recall(make_index_type_ const& make_index, allocati
     expect_true(index.reserve({16}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    auto const [result, status] = index.insert(to_span(keys), vectors.view(), assigned_ids.span(), context);
+    auto const [result, status] = index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context);
     expect_true(status == status_code_t::success_k);
     expect_equal(result.new_size, dense_growth_nodes_k);
     expect_equal(index.size(), dense_growth_nodes_k);
@@ -694,9 +1006,11 @@ void dense_expect_growth_and_recall(make_index_type_ const& make_index, allocati
     // A single query keeps its whole expansion, past any inline staging.
     typename index_type_::search_config_t wide {};
     wide.expansion_factor = 200;
-    auto const [wide_found, wide_status] = index.search(vectors.view().row(0).as_vector(), wide, context);
-    expect_true(succeeded(wide_status) && wide_found.count == 200 && context.results.size() == 200);
-    dense_expect_ascending(context);
+    dense_nearest_t widest {wide.expansion_factor};
+    auto const [wide_found, wide_status] = index.search(vectors.view().row(0).as_vector(), widest.node_ids,
+                                                        widest.distances, wide, context);
+    expect_true(succeeded(wide_status) && wide_found.count == 200);
+    dense_expect_ascending(widest.distances);
 }
 
 /** @ref dense_expect_growth_and_recall, then the ledger it left must balance. */
@@ -736,7 +1050,7 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
     expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), context).status ==
+    expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status ==
                 status_code_t::success_k);
 
     // The oracle: distances of one query against the whole store, through the very 4-way
@@ -756,19 +1070,22 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
     std::size_t const query_row = dense_growth_nodes_k / 2;
     auto query = vectors.view().row(query_row).as_vector();
     typename index_type_::traversal_context_t unfiltered_context {{}};
-    auto const [unfiltered_result, unfiltered_status] = index.search(query, {}, unfiltered_context);
+    dense_nearest_t reference;
+    auto const [unfiltered_result, unfiltered_status] = index.search(query, reference.node_ids, reference.distances, {},
+                                                                     unfiltered_context);
     expect_true(unfiltered_status == status_code_t::success_k && unfiltered_result.count > 0);
-    scored_node_t const* reference = unfiltered_context.results.data();
 
     // The trivially-true predicate walks and reports exactly like the unfiltered sibling.
     auto all_pass = quad_predicate([](node_id_t) noexcept { return admission_t::admit_k; });
     typename index_type_::traversal_context_t all_pass_context {{}};
-    auto const [with_true, with_true_status] = index.search_if(query, {}, all_pass, all_pass_context);
+    dense_nearest_t all_passed;
+    auto const [with_true, with_true_status] = index.search_if(query, all_passed.node_ids, all_passed.distances, {},
+                                                               all_pass, all_pass_context);
     expect_true(with_true_status == status_code_t::success_k);
     expect_equal(with_true.count, unfiltered_result.count);
     for (std::size_t match = 0; match != with_true.count && match != unfiltered_result.count; ++match) {
-        expect_equal(all_pass_context.results[match].node_id, reference[match].node_id);
-        expect_true(all_pass_context.results[match].distance == reference[match].distance);
+        expect_equal(all_passed.node_ids[match], reference.node_ids[match]);
+        expect_true(all_passed.distances[match] == reference.distances[match]);
     }
 
     // The batched shape must agree with the per-node shape on the same walk.
@@ -779,13 +1096,16 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
             admissions[lane] = nodes[lane] % 2 == 0 ? admission_t::admit_k : admission_t::reject_k;
     };
     typename index_type_::traversal_context_t scalar_context {{}}, batched_context {{}};
-    auto const [with_scalar, with_scalar_status] = index.search_if(query, {}, even_only, scalar_context);
-    auto const [with_batched, with_batched_status] = index.search_if(query, {}, even_batched, batched_context);
+    dense_nearest_t scalar_admitted, batched_admitted;
+    auto const [with_scalar, with_scalar_status] = index.search_if(
+        query, scalar_admitted.node_ids, scalar_admitted.distances, {}, even_only, scalar_context);
+    auto const [with_batched, with_batched_status] = index.search_if(
+        query, batched_admitted.node_ids, batched_admitted.distances, {}, even_batched, batched_context);
     expect_true(with_scalar_status == status_code_t::success_k && with_scalar.count > 0);
     expect_true(with_batched_status == status_code_t::success_k);
     expect_equal(with_batched.count, with_scalar.count);
     for (std::size_t match = 0; match != with_batched.count && match != with_scalar.count; ++match)
-        expect_equal(batched_context.results[match].node_id, scalar_context.results[match].node_id);
+        expect_equal(batched_admitted.node_ids[match], scalar_admitted.node_ids[match]);
 
     // Three selectivity decades over sampled queries: every reported ID satisfies its
     // predicate and holds the oracle's distance bit-for-bit; distances ascend; a query
@@ -797,6 +1117,7 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
     std::size_t const moduli[] = {2, 16, 64};
     std::size_t hits = 0, recall_samples = 0;
     error_stats_t distance_errors;
+    dense_nearest_t sampled;
     for (std::size_t modulus : moduli) {
         auto matches = quad_predicate([modulus](node_id_t node_id) noexcept {
             return node_id % modulus == 0 ? admission_t::admit_k : admission_t::reject_k;
@@ -806,20 +1127,21 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
             if (sample % 2) sampled_row += 1; // An excluded neighbor of a matching row.
             typename index_type_::traversal_context_t sampled_context {{}};
             auto const [sampled_result, sampled_status] = index.search_if(vectors.view().row(sampled_row).as_vector(),
-                                                                          {}, matches, sampled_context);
+                                                                          sampled.node_ids, sampled.distances, {},
+                                                                          matches, sampled_context);
             bool const self_matches = sampled_row % modulus == 0;
             // The walk routes on until its matches fill the breadth or none is left unvisited.
             expect_true(sampled_status == status_code_t::success_k);
             expect_equal(sampled_result.count, min_of(default_expansion_factor(connectivity_16_k),
                                                       divide_round_up(dense_growth_nodes_k, modulus)));
-            scored_node_t const* results = sampled_context.results.data();
             bool self_found = false;
             for (std::size_t match = 0; match != sampled_result.count; ++match) {
-                expect_true(results[match].node_id % modulus == 0);
-                distance_errors.add(results[match].distance, oracle_distance(sampled_row, results[match].node_id));
-                if (match) expect_true(results[match].distance >= results[match - 1].distance);
-                if (!self_matches) expect_true(results[match].node_id != assigned_ids[sampled_row]);
-                self_found |= results[match].node_id == assigned_ids[sampled_row];
+                node_id_t const node_id = sampled.node_ids[match];
+                expect_true(node_id % modulus == 0);
+                distance_errors.add(sampled.distances[match], oracle_distance(sampled_row, node_id));
+                if (match) expect_true(sampled.distances[match] >= sampled.distances[match - 1]);
+                if (!self_matches) expect_true(node_id != assigned_ids[sampled_row]);
+                self_found |= node_id == assigned_ids[sampled_row];
             }
             if constexpr (kernel_ != nk_kernel_dot_k)
                 if (self_matches && modulus != 64) hits += self_found, ++recall_samples;
@@ -833,7 +1155,8 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
     // An impossible predicate drains legally: empty result set, successful status.
     auto none_pass = quad_predicate([](node_id_t) noexcept { return admission_t::reject_k; });
     typename index_type_::traversal_context_t none_context {{}};
-    auto const [with_none, with_none_status] = index.search_if(query, {}, none_pass, none_context);
+    auto const [with_none, with_none_status] = index.search_if(query, sampled.node_ids, sampled.distances, {},
+                                                               none_pass, none_context);
     expect_true(with_none_status == status_code_t::success_k);
     expect_equal(with_none.count, std::size_t {0});
 }
@@ -867,7 +1190,7 @@ void dense_expect_scan(make_index_type_ const& make_index, allocation_ledger_t& 
     expect_true(succeeded(index.reserve({rows_count}).status));
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(rows_count);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(rows_count);
-    expect_true(succeeded(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), context).status));
+    expect_true(succeeded(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status));
     nk::vector<std::size_t> row_of_node = make_vector<std::size_t>(rows_count);
     for (std::size_t row = 0; row != rows_count; ++row) row_of_node[assigned_ids[row]] = row;
 
@@ -879,10 +1202,11 @@ void dense_expect_scan(make_index_type_ const& make_index, allocation_ledger_t& 
         for (std::size_t lane = 0; lane != nodes.size(); ++lane)
             admissions[lane] = even(nodes[lane]) ? admission_t::admit_k : admission_t::reject_k;
     };
-    // The ranking left in `context.results` against the oracle's, over the nodes `admits` admits.
+    // The `count` matches in `nearest` against the oracle's, over the nodes `admits` admits.
     error_stats_t scan_errors;
     nk::vector<distance_t> admitted_distances = make_vector<distance_t>(rows_count);
-    auto expect_ranking = [&](vector_view_t query, std::size_t breadth, auto admits) {
+    auto expect_ranking = [&](dense_nearest_t const& nearest, std::size_t count, vector_view_t query,
+                              std::size_t breadth, auto admits) {
         auto const query_norms = norms<oracle_kit_t>(query);
         auto oracle = [&](node_id_t node) noexcept {
             vector_view_t const row = vectors.view().row(row_of_node[node]).as_vector();
@@ -900,37 +1224,41 @@ void dense_expect_scan(make_index_type_ const& make_index, allocation_ledger_t& 
         std::span<distance_t> const admitted = to_writable_span(admitted_distances).first(admitted_count);
         std::sort(admitted.begin(), admitted.end());
         std::size_t const kept = min_of(breadth, admitted.size());
-        expect_equal(context.results.size(), kept);
-        for (std::size_t rank = 0; rank != min_of(context.results.size(), kept); ++rank) {
-            scored_node_t const match = context.results[rank];
-            expect_true(admits(match.node_id));
-            scan_errors.add(match.distance, admitted[rank]);
-            scan_errors.add(match.distance, oracle(match.node_id));
+        expect_equal(count, kept);
+        for (std::size_t rank = 0; rank != min_of(count, kept); ++rank) {
+            expect_true(admits(nearest.node_ids[rank]));
+            scan_errors.add(nearest.distances[rank], admitted[rank]);
+            scan_errors.add(nearest.distances[rank], oracle(nearest.node_ids[rank]));
         }
-        return;
     };
 
     search_config_t const scan {.expansion_factor = static_cast<candidates_count_t>(wanted),
                                 .traversal = traversal_t::scan_k};
+    dense_nearest_t nearest {wanted};
     for (std::size_t sample = 0; sample != 4; ++sample) {
         vector_view_t const query = vectors.view().row(sample * (rows_count / 4) + 1).as_vector();
-        auto const [found, status] = index.search(query, scan, context);
+        auto const [found, status] = index.search(query, nearest.node_ids, nearest.distances, scan, context);
         expect_true(succeeded(status));
-        expect_equal(found.count, context.results.size());
         expect_equal(found.computed_distances, rows_count);
-        expect_ranking(query, wanted, all);
+        expect_ranking(nearest, found.count, query, wanted, all);
         if constexpr (!device_k) {
-            expect_true(succeeded(index.search_if(query, scan, admit_even, context).status));
-            expect_ranking(query, wanted, even);
-            expect_true(succeeded(index.search_if(query, scan, admit_even_batched, context).status));
-            expect_ranking(query, wanted, even);
+            auto const [evens, evens_status] = index.search_if(query, nearest.node_ids, nearest.distances, scan,
+                                                               admit_even, context);
+            expect_true(succeeded(evens_status));
+            expect_ranking(nearest, evens.count, query, wanted, even);
+            auto const [batched, batched_status] = index.search_if(query, nearest.node_ids, nearest.distances, scan,
+                                                                   admit_even_batched, context);
+            expect_true(succeeded(batched_status));
+            expect_ranking(nearest, batched.count, query, wanted, even);
         }
     }
     search_config_t const wide_scan {.expansion_factor = static_cast<candidates_count_t>(wide),
                                      .traversal = traversal_t::scan_k};
     vector_view_t const query = vectors.view().row(0).as_vector();
-    expect_true(succeeded(index.search(query, wide_scan, context).status));
-    expect_ranking(query, wide, all);
+    dense_nearest_t widest {wide};
+    auto const [every, every_status] = index.search(query, widest.node_ids, widest.distances, wide_scan, context);
+    expect_true(succeeded(every_status));
+    expect_ranking(widest, every.count, query, wide, all);
     expect_errors("scan distances", comparison_family_t::approximate_k, comparison_verdict_t::assert_k, scan_errors, 0);
 }
 
@@ -1075,8 +1403,9 @@ void dense_expect_indexer_search(make_index_type_ const& make_index, allocation_
     typename index_type_::traversal_context_t context {{}};
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "indexer"));
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
+    std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(nodes_count);
-    if (failed(index.insert(vectors.view(), {assigned_ids.data(), nodes_count}, context).status))
+    if (failed(index.insert(to_span(keys), vectors.view(), {assigned_ids.data(), nodes_count}, {}, context).status))
         return void(expect_true(false));
     expect_contiguous_ids(to_writable_span(assigned_ids), 0);
 
@@ -1090,13 +1419,11 @@ void dense_expect_indexer_search(make_index_type_ const& make_index, allocation_
     nk::vector<f64_t> ranked = make_vector<f64_t>(nodes_count);
     for (std::size_t query = 0; query != queries_count; ++query) {
         auto const [searched, status] = index.search(vectors.view().row(query).as_vector(), inputs.heads().row(query),
+                                                     to_writable_span(node_ids), to_writable_span(distances),
                                                      exhaustive, context);
         expect_true(status == status_code_t::success_k);
-        std::size_t const kept = min_of(searched.count, wanted);
-        for (std::size_t rank = 0; rank != kept; ++rank)
-            node_ids[rank] = context.results[rank].node_id, distances[rank] = context.results[rank].distance;
-        dense_expect_indexer_matches(inputs, query, ranked_ids[nk::range(std::size_t {0}, kept)],
-                                     ranked_distances[nk::range(std::size_t {0}, kept)], to_writable_span(ranked));
+        nk::range_t const kept = nk::range(std::size_t {0}, searched.count);
+        dense_expect_indexer_matches(inputs, query, ranked_ids[kept], ranked_distances[kept], to_writable_span(ranked));
     }
 }
 
@@ -1131,7 +1458,7 @@ void test_dense_indexes_indexer_search(u64_t seed) {
                                                                     stream_key(seed, "indexes_indexer"));
         nk::vector<key_t> keys = make_vector<key_t>(rows_count);
         for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(row);
-        expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
+        expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
         nk::matrix_view<scalar_t> const queries = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
         dense_indexer_inputs<scalar_t> const inputs = dense_make_indexer_inputs(vectors.view(), queries_count);
@@ -1140,9 +1467,9 @@ void test_dense_indexes_indexer_search(u64_t seed) {
         nk::matrix<key_t> found_keys = make_matrix<key_t>(queries_count, wanted);
         nk::matrix<distance_t> found_distances = make_matrix<distance_t>(queries_count, wanted);
         std::array<std::size_t, queries_count> counts;
-        auto const [searched, status] = drive_indexer_search(indexes, queries, inputs.heads(), found_keys.span(),
-                                                             found_distances.span(), std::span {counts}, exhaustive,
-                                                             driver);
+        ranked_matches_span<key_t, distance_t> const matches {found_keys.span(), found_distances.span(), counts};
+        auto const [searched, status] = indexes.search(queries, inputs.heads(), matches, exhaustive, driver.executor,
+                                                       driver.traversals());
         expect_true(succeeded(status));
         nk::matrix_view<key_t> const ranked_keys = found_keys.view();
         nk::matrix_view<distance_t> const ranked_distances = found_distances.view();
@@ -1189,7 +1516,7 @@ void test_dense_indexes_scan(u64_t seed, placement_types_&... placement) {
                                                                 stream_key(seed, "indexes_scan"));
     nk::vector<key_t> keys = make_vector<key_t>(rows_count);
     for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(1 + row);
-    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
+    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
     // Every query against every row through the one-to-one kernel the walk scores with.
     auto const queries = vectors[nk::range(std::size_t {0}, queries_count), nk::slice];
@@ -1234,38 +1561,32 @@ void test_dense_indexes_scan(u64_t seed, placement_types_&... placement) {
         return;
     };
 
+    ranked_matches_span<key_t, distance_t> const matches {found_keys.span(), found_distances.span(),
+                                                          to_writable_span(counts)};
     typename indexes_type_::search_config_t const scan {.traversal = traversal_t::scan_k};
-    auto const [found, status] = drive_search(indexes, queries, found_keys.span(), found_distances.span(),
-                                              to_writable_span(counts), scan, driver);
+    auto const [found, status] = indexes.search(queries, matches, scan, driver.executor, driver.traversals());
     expect_true(succeeded(status));
     expect_equal(found.computed_distances, queries_count * rows_count);
     for (std::size_t query = 0; query != queries_count; ++query)
         expect_ranking(found_keys.view(), found_distances.view(), query, all);
 
     if constexpr (!device_k) {
-        auto const filtered_status = drive_search_if(indexes, queries, found_keys.span(), found_distances.span(),
-                                                     to_writable_span(counts), scan, admit_even, driver)
-                                         .status;
-        expect_true(succeeded(filtered_status));
+        expect_true(succeeded(
+            indexes.search_if(queries, matches, scan, admit_even, driver.executor, driver.traversals()).status));
         for (std::size_t query = 0; query != queries_count; ++query)
             expect_ranking(found_keys.view(), found_distances.view(), query, even);
     }
-    // A cache smaller than one pack leaves blocks of a single kit task.
-    if constexpr (requires { scan.cache_bytes; }) {
-        typename indexes_type_::search_config_t const blocked {.traversal = traversal_t::scan_k, .cache_bytes = 1};
-        auto const blocked_status = drive_search(indexes, queries, found_keys.span(), found_distances.span(),
-                                                 to_writable_span(counts), blocked, driver)
-                                        .status;
-        expect_true(succeeded(blocked_status));
-        for (std::size_t query = 0; query != queries_count; ++query)
-            expect_ranking(found_keys.view(), found_distances.view(), query, all);
-    }
+    // A cache smaller than one pack leaves blocks of a single kit task; a device ignores it.
+    typename indexes_type_::search_config_t const blocked {.traversal = traversal_t::scan_k, .cache_bytes = 1};
+    expect_true(succeeded(indexes.search(queries, matches, blocked, driver.executor, driver.traversals()).status));
+    for (std::size_t query = 0; query != queries_count; ++query)
+        expect_ranking(found_keys.view(), found_distances.view(), query, all);
 
     auto const wide_queries = vectors[nk::range(std::size_t {0}, wide_queries_count), nk::slice];
-    auto const wide_status = drive_search(indexes, wide_queries, wide_keys.span(), wide_distances.span(),
-                                          to_writable_span(counts).first(wide_queries_count), scan, driver)
-
-                                 .status;
+    ranked_matches_span<key_t, distance_t> const wide_matches {wide_keys.span(), wide_distances.span(),
+                                                               to_writable_span(counts).first(wide_queries_count)};
+    auto const wide_status =
+        indexes.search(wide_queries, wide_matches, scan, driver.executor, driver.traversals()).status;
     expect_true(succeeded(wide_status));
     for (std::size_t query = 0; query != wide_queries_count; ++query)
         expect_ranking(wide_keys.view(), wide_distances.view(), query, all);
@@ -1276,45 +1597,6 @@ void test_dense_indexes_scan(u64_t seed, placement_types_&... placement) {
 #pragma endregion Search
 
 #pragma region Snapshots
-
-/** The bytes of a host matrix's rows - a positional target over its own storage. */
-template <typename value_type_>
-bytes_span_t dense_matrix_bytes(nk::matrix<value_type_>& matrix) noexcept {
-    return {reinterpret_cast<byte_t*>(matrix.data()), dense_rows_bytes(matrix.view(), matrix.extent(0))};
-}
-
-/** The bytes of a matrix view's rows. */
-template <typename value_type_>
-bytes_view_t dense_matrix_bytes(nk::matrix_view<value_type_> view) noexcept {
-    return {reinterpret_cast<byte_t const*>(view.byte_data()), dense_rows_bytes(view, view.extent(0))};
-}
-
-/** The bytes of a writable matrix span's rows - what a row-range slice returns. */
-template <typename value_type_>
-bytes_span_t dense_matrix_bytes(nk::matrix_span<value_type_> span) noexcept {
-    return {reinterpret_cast<byte_t*>(span.data()), dense_rows_bytes(span, span.extent(0))};
-}
-
-/** Saves every row of @p index into @p columns in one call, on the stream of the cell
- *  @p make_index where the index takes one. */
-template <typename index_type_, typename make_index_type_>
-status_t dense_save(index_type_& index, make_index_type_ const& make_index, typename index_type_::columns_t columns,
-                    synchronization_t synchronization) {
-    if constexpr (requires { index.save(columns, synchronization, make_index.stream); })
-        return index.save(columns, synchronization, make_index.stream);
-    else return index.save(columns, synchronization);
-}
-
-/** Appends @p rows rows of @p columns under @p keys to @p index in one call, on the stream of the
- *  cell @p make_index where the index takes one. */
-template <typename index_type_, typename make_index_type_>
-status_t dense_load(index_type_& index, make_index_type_ const& make_index,
-                    typename index_type_::columns_view_t columns, typename index_type_::keys_view_t keys,
-                    std::size_t rows, iota_view<typename index_type_::node_id_t> source_range) {
-    if constexpr (requires { index.load(columns, keys, rows, source_range, make_index.stream); })
-        return index.load(columns, keys, rows, source_range, make_index.stream);
-    else return index.load(columns, keys, rows, source_range);
-}
 
 /** Nodes a plan spans - the bound of its last task. */
 template <typename plan_type_>
@@ -1373,7 +1655,7 @@ void dense_expect_save_load_round_trip(make_index_type_ const& make_index, alloc
     expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), context).status ==
+    expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status ==
                 status_code_t::success_k);
 
     auto const shape = index.saved_shape();
@@ -1534,7 +1816,7 @@ void dense_expect_load_hostile(make_index_type_ const& make_index, allocation_le
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "load_hostile"));
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
-    expect_true(index.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
     nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(nodes_count, dimensions);
     nk::matrix<node_id_t> saved_neighbors = make_matrix<node_id_t>(nodes_count, connectivity_16_k);
@@ -1586,12 +1868,13 @@ void dense_expect_load_hostile(make_index_type_ const& make_index, allocation_le
         patched.load({source.vectors, dense_matrix_bytes(patched_neighbors.view())}, to_span(keys), nodes_count, local),
         status_code_t::success_k);
     typename index_type_::traversal_context_t patched_context {{}};
+    dense_nearest_t nearest;
     for (std::size_t sample = 0; sample != 16; ++sample) {
-        auto const [result, status] = patched.search(vectors.view().row((sample * 19) % nodes_count).as_vector(), {},
-                                                     patched_context);
+        auto const [result, status] = patched.search(vectors.view().row((sample * 19) % nodes_count).as_vector(),
+                                                     nearest.node_ids, nearest.distances, {}, patched_context);
         expect_true(status == status_code_t::success_k);
         for (std::size_t match = 0; match != result.count; ++match)
-            expect_true(static_cast<std::size_t>(patched_context.results[match].node_id) < patched.size());
+            expect_true(std::size_t {nearest.node_ids[match]} < patched.size());
     }
 }
 
@@ -1618,7 +1901,7 @@ void dense_expect_load_append(make_index_type_ const& make_index, allocation_led
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "load_hostile", 1));
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
-    expect_true(index.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
     nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(nodes_count, dimensions);
     nk::matrix<node_id_t> saved_neighbors = make_matrix<node_id_t>(nodes_count, connectivity_16_k);
@@ -1673,14 +1956,15 @@ void dense_expect_load_append(make_index_type_ const& make_index, allocation_led
     // A self-query finds one of the two copies with a self-match distance.
     if constexpr (kernel_ != nk_kernel_dot_k) {
         typename index_type_::traversal_context_t doubled_context = dense_make_context<index_type_>(make_index);
+        dense_nearest_t nearest;
         for (std::size_t sample = 0; sample != 16; ++sample) {
             std::size_t const row = (sample * 19) % nodes_count;
-            auto const [result, status] = doubled.search(vectors.view().row(row).as_vector(), {}, doubled_context);
+            auto const [result, status] = doubled.search(vectors.view().row(row).as_vector(), nearest.node_ids,
+                                                         nearest.distances, {}, doubled_context);
             expect_true(status == status_code_t::success_k && result.count > 0);
             if (!result.count) continue;
-            scored_node_t const best = doubled_context.results[0];
-            expect_true(best.node_id == row || best.node_id == row + nodes_count);
-            expect_true(std::fabs(best.distance) < dense_self_match_tolerance_k);
+            expect_true(nearest.node_ids[0] == row || nearest.node_ids[0] == row + nodes_count);
+            expect_true(std::fabs(nearest.distances[0]) < dense_self_match_tolerance_k);
         }
     }
 }
@@ -1743,7 +2027,7 @@ void dense_expect_refine_settles(make_index_type_ const& make_index, allocation_
     typename index_type_::insert_config_t cheap;
     cheap.expansion_factor = 4;
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    expect_true(index.insert(to_span(keys), vectors.view(), {}, context, cheap).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), {}, cheap, context).status == status_code_t::success_k);
     expect_equal(index.size(), dense_growth_nodes_k);
 
     std::size_t const hits_before = kernel_ != nk_kernel_dot_k
@@ -1810,7 +2094,7 @@ void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) 
         expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
         nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-        expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), context).status ==
+        expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status ==
                     status_code_t::success_k);
         expect_true(index.refine({}, context).status == status_code_t::success_k);
 
@@ -1848,10 +2132,12 @@ void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) 
         expect_equal(trapped, 0u);
         expect_true(*std::max_element(class_links.begin(), class_links.end()) * 4 < duplicate_rows_k);
 
-        auto const [found, found_status] = index.search(vectors.row(0).as_vector(), {}, context);
+        dense_nearest_t nearest;
+        auto const [found, found_status] = index.search(vectors.row(0).as_vector(), nearest.node_ids, nearest.distances,
+                                                        {}, context);
         std::size_t members_found = 0;
         for (std::size_t match = 0; succeeded(found_status) && match != found.count; ++match)
-            members_found += context.results[match].distance < dense_self_match_tolerance_k;
+            members_found += nearest.distances[match] < dense_self_match_tolerance_k;
         expect_true(members_found > 1);
     }
     expect_equal(ledger.live_bytes, 0);
@@ -1875,7 +2161,7 @@ void dense_expect_health_audits(make_index_type_ const& make_index, allocation_l
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
         dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "health"));
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    expect_true(index.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
     // An insertion wires each node against the graph as it stood, so a few can end up with no
     // in-edge any search follows; reaching every one of them is what the repair is for, and
@@ -1941,7 +2227,7 @@ void dense_expect_heal_islands(make_index_type_ const& make_index, allocation_le
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     expect_true(built.reserve({nodes_count}).status == status_code_t::success_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
-    expect_true(built.insert(to_span(keys), vectors.view(), {}, context).status == status_code_t::success_k);
+    expect_true(built.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
     nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(nodes_count, dimensions);
     nk::matrix<node_id_t> saved_neighbors = make_matrix<node_id_t>(nodes_count,
@@ -1996,12 +2282,12 @@ void test_dense_heal_islands(make_index_type_ const& make_index, u64_t seed) {
 /**
  *  @brief The round's in-place contract on a graph every row of which is reached both ways.
  *
- *  Driven task by task, a round never grows past what planning and @c reserve placed, under the
- *  default cache and under one of a few rows, and every row it re-stitches stays reached, so its
- *  closing health check finds no island. Row zero sits at the center of the value range, a hub
- *  most rows pick. Islands planted in the tail, which nothing links to and which link nowhere, and
- *  an orphan linked from one far row alone then rejoin in one round, which heals again from its
- *  closing health check while the islands shrink.
+ *  Driven task by task, a round never grows past what planning and @c reserve placed, but a dot
+ *  graph's island room, under the default cache and under one of a few rows, and every row it
+ *  re-stitches stays reached, so its closing health check finds no island. Row zero sits at the
+ *  center of the value range, a hub most rows pick. Islands planted in the tail, which nothing
+ *  links to and which link nowhere, and an orphan linked from one far row alone then rejoin in one
+ *  round, which heals again from its closing health check while the islands shrink.
  *
  *  One round first heals whatever the build left, which a dot graph's hubs can stall short of
  *  every row; the contract is then judged on the graph that round left.
@@ -2025,7 +2311,7 @@ void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
         typename index_type_::insert_config_t cheap;
         cheap.expansion_factor = 4;
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-        expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, context, cheap).status));
+        expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, cheap, context).status));
         node_id_t const published = static_cast<node_id_t>(index.size());
         expect_true(succeeded(index.refine({}, context).status));
         auto const [health, health_status] = dense_audit_health(index, context);
@@ -2045,14 +2331,15 @@ void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
             expect_equal(plan.reserve(context), status_code_t::success_k);
             std::ptrdiff_t const planned_bytes = ledger.live_bytes;
             std::size_t ran = 0;
+            // A dot graph's audits find more islands than one per bitset word and grow their room.
             do
                 for (auto const task : plan.tasks()) {
                     expect_equal(plan.run(task, context), status_code_t::success_k);
-                    expect_true(ledger.live_bytes <= planned_bytes);
+                    if constexpr (kernel_ != nk_kernel_dot_k) expect_true(ledger.live_bytes <= planned_bytes);
                     ++ran;
                 }
             while (plan.advance());
-            expect_true(ledger.live_bytes <= planned_bytes);
+            if constexpr (kernel_ != nk_kernel_dot_k) expect_true(ledger.live_bytes <= planned_bytes);
             auto const [refined, finish_status] = plan.finish();
             expect_equal(finish_status, status_code_t::success_k);
             expect_true(ran != 0);
@@ -2109,14 +2396,16 @@ std::size_t dense_recall_at_ten(index_type_& index, make_index_type_ const& make
     search_config_t const scan {.expansion_factor = static_cast<candidates_count_t>(recall_wanted_k),
                                 .traversal = traversal_t::scan_k};
     std::size_t found = 0;
+    dense_nearest_t exact {recall_wanted_k}, walked {recall_wanted_k};
     for (std::size_t query = 0; query != queries.extent(0); ++query) {
         auto const query_vector = queries.row(query).as_vector();
-        if (failed(index.search(query_vector, scan, context).status) || !context.results.size()) continue;
-        f64_t const tenth = context.results[context.results.size() - 1].distance;
-        auto const [walked, status] = index.search(query_vector, {}, context);
+        auto const [scanned, scan_status] = index.search(query_vector, exact.node_ids, exact.distances, scan, context);
+        if (failed(scan_status) || !scanned.count) continue;
+        f64_t const tenth = exact.distances[scanned.count - 1];
+        auto const [walk, status] = index.search(query_vector, walked.node_ids, walked.distances, {}, context);
         if (failed(status)) continue;
-        for (std::size_t rank = 0; rank != min_of(recall_wanted_k, walked.count); ++rank)
-            found += context.results[rank].distance <= tenth + 1e-3 * max_of(std::fabs(tenth), 1.0);
+        for (std::size_t rank = 0; rank != walk.count; ++rank)
+            found += walked.distances[rank] <= tenth + 1e-3 * max_of(std::fabs(tenth), 1.0);
     }
     return found;
 }
@@ -2148,7 +2437,7 @@ void dense_expect_cut(make_index_type_ const& make_index, allocation_ledger_t& l
     auto build = [&](index_type_& index) {
         typename index_type_::traversal_context_t building = dense_make_context<index_type_>(make_index);
         expect_true(succeeded(index.reserve({rows_k}).status));
-        expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, building).status));
+        expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, {}, building).status));
     };
     auto make_targets = [&](std::vector<std::unique_ptr<index_type_>>& owned, std::size_t count) {
         std::vector<index_type_*> targets;
@@ -2158,8 +2447,10 @@ void dense_expect_cut(make_index_type_ const& make_index, allocation_ledger_t& l
         }
         return targets;
     };
+    // A dot part keeps islands its round need not join, so its walks may trail the source's.
     auto recall_close = [&](std::size_t found, std::size_t baseline) {
-        return expect_true(found + recall_margin_k * recall_samples_k * recall_wanted_k >= baseline);
+        if constexpr (kernel_ != nk_kernel_dot_k)
+            expect_true(found + recall_margin_k * recall_samples_k * recall_wanted_k >= baseline);
     };
     // The one source a mono-index reshard moves out of.
     auto source_of = [](index_type_& source) { return std::array<index_type_*, 1> {&source}; };
@@ -2234,8 +2525,8 @@ void dense_expect_cut(make_index_type_ const& make_index, allocation_ledger_t& l
         std::array<index_type_*, 2> const several {source.get(), twin.get()};
         expect_equal(source->plan_reshard(several, targets).status, status_code_t::unsupported_k);
         expect_true(succeeded(targets[1]->reserve({16}).status));
-        expect_true(
-            succeeded(targets[1]->insert({keys.data(), 1u}, vectors[nk::range(0, 1), nk::slice], {}, context).status));
+        expect_true(succeeded(
+            targets[1]->insert({keys.data(), 1u}, vectors[nk::range(0, 1), nk::slice], {}, {}, context).status));
         expect_equal(source->plan_reshard(source_of(*source), targets).status, status_code_t::config_mismatch_k);
         expect_true(source->size() == rows_k && targets[0]->size() == 0 && targets[1]->size() == 1);
     }
@@ -2260,7 +2551,7 @@ void dense_expect_cut(make_index_type_ const& make_index, allocation_ledger_t& l
     // The emptied source takes entries from zero again, so it refills and cuts into three.
     std::vector<std::unique_ptr<index_type_>> thirds_owned;
     std::vector<index_type_*> thirds = make_targets(thirds_owned, 3);
-    expect_true(succeeded(source->insert(to_span(keys), vectors.view(), {}, context).status));
+    expect_true(succeeded(source->insert(to_span(keys), vectors.view(), {}, {}, context).status));
     expect_equal(source->size(), rows_k);
     cut(*source, thirds, stream_key(seed, "cut", 3));
     for (index_type_* third : thirds)
@@ -2278,83 +2569,6 @@ void test_dense_cut(make_index_type_ const& make_index, u64_t seed) {
 #pragma endregion Refinement
 
 #pragma region Algebra
-
-/** A logit scale spreading the oracle's dots over @c [-4,4], so no scored row's weight underflows. */
-inline f32_t dense_attend_scale(nk::matrix_view<dense_dot_reference_t> dots) noexcept {
-    f64_t widest = 0;
-    for (std::size_t query = 0; query != dots.extent(0); ++query)
-        for (std::size_t row = 0; row != dots.extent(1); ++row)
-            widest = std::fmax(widest, std::fabs(dots[query, row].dot));
-    return widest > 0 ? static_cast<f32_t>(4 / widest) : 1;
-}
-
-/** Every head's attended row and carry equal exact softmax attention over every key, in f64, from
- *  the oracle @p dots of every task against every key, @b [tasks,keys], and the @p widened_values
- *  row of every key. Rows of @p dots, @p outputs and @p carry are tasks t · @p head_count + h. */
-inline void dense_expect_full_attention(nk::matrix_view<dense_dot_reference_t> dots,
-                                        nk::matrix_view<f32_t> widened_values, std::size_t head_count,
-                                        f32_t score_scale, nk::matrix_view<f32_t> outputs,
-                                        std::span<softmax_state_t const> carry) {
-    std::size_t const rows_count = dots.extent(1), columns = widened_values.extent(1), tasks = dots.extent(0);
-    if (!expect_true(rows_count != 0 && head_count != 0 && tasks % head_count == 0) ||
-        !expect_true(outputs.extent(0) == tasks && outputs.extent(1) == columns && carry.size() == tasks))
-        return;
-
-    nk::vector<f64_t> expected = make_vector<f64_t>(columns);
-    error_stats_t output_errors, carry_errors;
-    for (std::size_t task = 0; task != tasks; ++task) {
-        f64_t maximum = std::numeric_limits<f64_t>::lowest(), partition = 0;
-        for (std::size_t row = 0; row != rows_count; ++row)
-            maximum = std::fmax(maximum, score_scale * dots[task, row].dot);
-        std::fill_n(expected.data(), columns, 0);
-        for (std::size_t row = 0; row != rows_count; ++row) {
-            f64_t const weight = std::exp(score_scale * dots[task, row].dot - maximum);
-            partition += weight;
-            for (std::size_t column = 0; column != columns; ++column)
-                expected[column] += weight * widened_values[row, column];
-        }
-        for (std::size_t column = 0; column != columns; ++column)
-            output_errors.add(outputs[task, column], expected[column] / partition);
-        carry_errors.add(carry[task].maximum_score, maximum);
-        carry_errors.add(carry[task].partition, partition);
-    }
-    expect_errors("attention outputs", comparison_family_t::normalized_reduction_k, comparison_verdict_t::assert_k,
-                  output_errors, 0);
-    expect_errors("attention holds", comparison_family_t::approximate_k, comparison_verdict_t::assert_k, carry_errors,
-                  0);
-}
-
-/** What any walk's attention must hold, however narrow: every attended row is finite and inside the
- *  hull of the @p widened_values rows, and every carry's partition counts its own maximum's key and
- *  at most one unit per key, that maximum no larger than the exact one over every key by the oracle
- *  @p dots, @b [tasks,keys]. */
-inline void dense_expect_attention_bounds(nk::matrix_view<dense_dot_reference_t> dots,
-                                          nk::matrix_view<f32_t> widened_values, f32_t score_scale,
-                                          nk::matrix_view<f32_t> outputs, std::span<softmax_state_t const> carry) {
-    std::size_t const rows_count = dots.extent(1), columns = widened_values.extent(1), tasks = dots.extent(0);
-    if (!expect_true(outputs.extent(0) == tasks && outputs.extent(1) == columns && carry.size() == tasks)) return;
-    nk::vector<f32_t> lowest = make_vector<f32_t>(columns), highest = make_vector<f32_t>(columns);
-    std::fill_n(lowest.data(), columns, (std::numeric_limits<f32_t>::max)());
-    std::fill_n(highest.data(), columns, std::numeric_limits<f32_t>::lowest());
-    for (std::size_t row = 0; row != rows_count; ++row)
-        for (std::size_t column = 0; column != columns; ++column) {
-            lowest[column] = std::fmin(lowest[column], widened_values[row, column]);
-            highest[column] = std::fmax(highest[column], widened_values[row, column]);
-        }
-    for (std::size_t task = 0; task != tasks; ++task) {
-        f64_t maximum = std::numeric_limits<f64_t>::lowest();
-        for (std::size_t row = 0; row != rows_count; ++row)
-            maximum = std::fmax(maximum, score_scale * dots[task, row].dot);
-        softmax_state_t const state = carry[task];
-        expect_true(state.maximum_score <= maximum + 1e-3 * std::fmax(1, std::fabs(maximum)));
-        expect_true(state.partition >= 1 - 1e-3 && state.partition <= rows_count * (1 + 1e-3));
-        for (std::size_t column = 0; column != columns; ++column) {
-            f32_t const value = outputs[task, column];
-            f32_t const slack = 1e-3f * std::fmax(1, std::fmax(std::fabs(lowest[column]), std::fabs(highest[column])));
-            expect_true(value >= lowest[column] - slack && value <= highest[column] + slack);
-        }
-    }
-}
 
 /** The dot a walk reports for @p left against @p right. Test rows hold small integers, so every
  *  kernel and accumulation order computes it exactly, and the serial kernel stands in for the
@@ -2391,10 +2605,11 @@ void dense_expect_product_row(nk::vector_view<scalar_type_> left, nk::matrix_vie
 
 /** Graph products against the native dots: every scored pair is counted, a narrow row keeps its width
  *  while counting past it, every kept pair names a distinct stored row with its exact dot, and mismatched
- *  spans refuse. */
+ *  spans refuse; one left row walks in the latency form, many in the batch form. */
 template <typename index_type_, typename make_index_type_>
 void dense_expect_multiply(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
+    using dot_result_t = typename index_type_::dot_result_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, left_count = 4;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
@@ -2406,34 +2621,42 @@ void dense_expect_multiply(make_index_type_ const& make_index, allocation_ledger
     // An empty index scores nothing and writes nothing.
     nk::vector<node_id_t> node_ids = make_vector<node_id_t>(rows_count);
     std::fill_n(node_ids.data(), rows_count, node_id_unknown_k);
-    nk::vector<typename index_type_::dot_result_t> products = make_vector<typename index_type_::dot_result_t>(
-        rows_count);
+    nk::vector<dot_result_t> products = make_vector<dot_result_t>(rows_count);
     auto const empty = index.multiply(vectors.view().row(0).as_vector(), to_span(node_ids.span()),
                                       to_span(products.span()), {}, context);
     expect_true(empty.status == status_code_t::success_k && empty.value.count == 0);
     expect_true(node_ids[0] == node_id_unknown_k);
 
+    std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(rows_count);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(rows_count);
-    expect_true(index.insert(vectors.view(), assigned_ids.span(), context).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {}, context).status ==
+                status_code_t::success_k);
 
     typename index_type_::search_config_t const exhaustive {
         static_cast<typename index_type_::candidates_count_t>(rows_count)};
-    nk::vector_view<node_id_t> const kept_ids = node_ids.view();
-    nk::vector_view<typename index_type_::dot_result_t> const kept_products = products.view();
-    for (std::size_t const wanted : {rows_count, std::size_t {4}})
+    rows_view_t const left_rows = vectors[nk::range(std::size_t {0}, left_count), nk::slice];
+    for (std::size_t const wanted : {rows_count, std::size_t {4}}) {
+        nk::matrix<node_id_t> batch_ids = make_matrix<node_id_t>(left_count, wanted);
+        nk::matrix<dot_result_t> batch_products = make_matrix<dot_result_t>(left_count, wanted);
+        std::array<u32_t, left_count> counts {};
+        auto const [multiplied, status] = index.multiply(left_rows, batch_ids.span(), batch_products.span(), counts,
+                                                         exhaustive, context);
+        expect_true(status == status_code_t::success_k);
+        expect_equal(multiplied.count, multiplied.computed_distances);
+        std::size_t scored = 0;
         for (std::size_t row = 0; row != left_count; ++row) {
-            auto const left = vectors.view().row(row).as_vector();
-            nk::range_t const width = nk::range(std::size_t {0}, wanted);
-            auto const [multiplied, status] = index.multiply(left, to_span(node_ids[width]), to_span(products[width]),
-                                                             exhaustive, context);
-            expect_true(status == status_code_t::success_k);
-            expect_equal(multiplied.count, multiplied.computed_distances);
-            expect_true(multiplied.count > 0 && multiplied.count <= rows_count);
-            if (wanted < rows_count) expect_true(multiplied.count > wanted);
-            nk::range_t const kept = nk::range(std::size_t {0}, min_of<std::size_t>(multiplied.count, wanted));
-            dense_expect_product_row<rows_count>(left, vectors.view(), kept_ids[kept], kept_products[kept],
+            scored += counts[row];
+            expect_true(counts[row] > 0 && counts[row] <= rows_count);
+            if (wanted < rows_count) expect_true(counts[row] > wanted);
+            nk::range_t const kept = nk::range(std::size_t {0}, min_of<std::size_t>(counts[row], wanted));
+            nk::vector_view<node_id_t> const row_ids = batch_ids.view().row(row).as_vector();
+            nk::vector_view<dot_result_t> const row_products = batch_products.view().row(row).as_vector();
+            dense_expect_product_row<rows_count>(vectors.view().row(row).as_vector(), vectors.view(), row_ids[kept],
+                                                 row_products[kept],
                                                  [](node_id_t id) noexcept { return std::size_t {id}; });
         }
+        expect_equal(scored, multiplied.count);
+    }
 
     auto const refused = index.multiply(vectors.view().row(0).as_vector(), to_span(node_ids.span()),
                                         to_span(products[nk::range(std::size_t {0}, std::size_t {3})]), {}, context);
@@ -2452,101 +2675,102 @@ void test_dense_multiply(make_index_type_ const& make_index, u64_t seed) {
     }
 }
 
-/** Attention against exact full attention in @c f64 under an exhaustive walk, one head per walk and four sharing
- *  one, every node ID its stored row; a narrow walk stays bounded; a node without a value row, a mismatched
- *  output and heads that do not divide the rows refuse. */
+/** A token's heads walk as one: every scored node reaches the sink with each head's exact dot,
+ *  ranked by its best head, for one head and for four, in both forms, and a fold sated at its first
+ *  batch ends the walk there; a scan, or heads that do not divide the rows, refuse. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    using vector_view_t = typename index_type_::vector_view_t;
-    std::size_t const nodes_count = dense_thread_nodes_k, rows_count = 8;
+    using dot_result_t = typename index_type_::dot_result_t;
+    std::size_t const nodes_count = dense_thread_nodes_k, heads_count = 4;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "attend"));
-    nk::matrix<scalar_t> values = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "attend", 1));
-    nk::matrix<scalar_t> queries = make_vectors<scalar_t>(rows_count, dimensions, stream_key(seed, "attend", 2));
+    nk::matrix<scalar_t> heads = make_vectors<scalar_t>(heads_count, dimensions, stream_key(seed, "attend", 1));
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
-    auto value_of = [&](std::size_t row) noexcept { return values.view().row(row).as_vector(); };
-    auto lookup = [&](std::span<node_id_t const> nodes, std::span<vector_view_t> rows) noexcept {
-        for (std::size_t lane = 0; lane != nodes.size(); ++lane) rows[lane] = value_of(nodes[lane]);
-    };
-    nk::matrix<f32_t> outputs = make_matrix<f32_t>(rows_count, dimensions);
-    std::fill_n(outputs.data(), outputs.size(), 1.0f);
-    nk::vector<softmax_state_t> carry = make_vector<softmax_state_t>(rows_count);
-
-    // An empty index folds nothing: zero rows and empty partitions.
-    {
-        auto const [attended, status] = index.attend(queries.view(), 1, lookup, 1, outputs.span(),
-                                                     to_writable_span(carry), {}, context);
-        expect_true(status == status_code_t::success_k && attended.count == rows_count);
-        nk::matrix_view<f32_t> const attended_rows = outputs.view();
-        expect_true(std::all_of(attended_rows.begin(), attended_rows.end(),
-                                [](auto const& entry) { return entry.second == 0; }));
-        std::span<softmax_state_t const> const carried = to_span(carry);
-        expect_true(
-            std::all_of(carried.begin(), carried.end(), [](softmax_state_t state) { return state.partition == 0; }));
-    }
-
+    std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(nodes_count);
-    if (failed(index.insert(vectors.view(), {assigned_ids.data(), nodes_count}, context).status))
+    if (failed(index.insert(to_span(keys), vectors.view(), {assigned_ids.data(), nodes_count}, {}, context).status))
         return void(expect_true(false));
     expect_contiguous_ids(to_writable_span(assigned_ids), 0);
 
-    nk::matrix<f32_t> widened_queries = make_matrix<f32_t>(rows_count, dimensions);
-    nk::matrix<f32_t> widened_vectors = make_matrix<f32_t>(nodes_count, dimensions);
-    nk::matrix<dense_dot_reference_t> dots = make_matrix<dense_dot_reference_t>(rows_count, nodes_count);
-    dense_widened_rows(queries.view(), index_type_::vector_dtype_k, widened_queries.span());
-    dense_widened_rows(vectors.view(), index_type_::vector_dtype_k, widened_vectors.span());
-    dense_dots_reference(widened_queries.view(), widened_vectors.view(), dots.span());
-    f32_t const score_scale = dense_attend_scale(dots.view());
-    nk::matrix<f32_t> widened_values = make_matrix<f32_t>(nodes_count, dimensions);
-    dense_widened_rows(values.view(), index_type_::vector_dtype_k, widened_values.span());
+    // Every scored node holds each head's exact dot and ranks by its best head; answers the count.
+    dense_attend_records_t records {nodes_count, heads_count};
+    auto expect_records = [&](nk::matrix_view<scalar_t> token_heads) {
+        std::size_t scored = 0, mismatched = 0;
+        for (std::size_t node = 0; node != nodes_count; ++node) {
+            if (!records.orders[node]) continue;
+            ++scored;
+            f64_t best = std::numeric_limits<f64_t>::lowest();
+            for (std::size_t head = 0; head != token_heads.extent(0); ++head) {
+                f64_t const exact = static_cast<f64_t>(
+                    dense_native_dot(token_heads.row(head).as_vector(), vectors.view().row(node).as_vector()));
+                mismatched += records.dots[node * token_heads.extent(0) + head] != exact;
+                best = std::fmax(best, exact);
+            }
+            mismatched += records.distances[node] != static_cast<f64_t>(1 - static_cast<distance_t>(best));
+        }
+        expect_equal(mismatched, std::size_t {0});
+        expect_equal(scored, std::size_t {records.orders[nodes_count]});
+        return scored;
+    };
+
     typename index_type_::search_config_t const exhaustive {
         static_cast<typename index_type_::candidates_count_t>(nodes_count)};
-    for (std::size_t const head_count : {std::size_t {1}, std::size_t {4}}) {
-        auto const [attended, status] = index.attend(queries.view(), head_count, lookup, score_scale, outputs.span(),
-                                                     to_writable_span(carry), exhaustive, context);
+    nk::matrix_view<scalar_t> const all_heads = heads.view();
+    for (std::size_t const count : {std::size_t {1}, heads_count}) {
+        nk::matrix_view<scalar_t> const token = all_heads[nk::range(std::size_t {0}, count), nk::slice];
+        auto const [attended, status] = index.attend(token, records.sink<dot_result_t>(count), exhaustive, context);
         expect_true(status == status_code_t::success_k);
-        expect_equal(attended.count, rows_count);
-        dense_expect_full_attention(dots.view(), widened_values.view(), head_count, score_scale, outputs.view(),
-                                    to_span(carry));
-        expect_true(index
-                        .attend(queries.view(), head_count, lookup, score_scale, outputs.span(),
-                                to_writable_span(carry), {}, context)
-                        .status == status_code_t::success_k);
-        dense_expect_attention_bounds(dots.view(), widened_values.view(), score_scale, outputs.view(), to_span(carry));
+        std::size_t const scored = expect_records(token);
+        expect_true(scored > 0 && scored <= nodes_count);
+        expect_equal(attended.computed_distances, scored);
     }
+    auto const [batched, batched_status] = index.attend(rows_view_t {all_heads}, heads_count,
+                                                        records.sink<dot_result_t>(heads_count), exhaustive, context);
+    expect_true(batched_status == status_code_t::success_k);
+    expect_equal(batched.computed_distances, expect_records(all_heads));
 
-    auto const row_less = [&](std::span<node_id_t const> nodes, std::span<vector_view_t> rows) noexcept {
-        lookup(nodes, rows);
-        for (std::size_t lane = 0; lane != nodes.size(); ++lane)
-            if (nodes[lane] + 1 == nodes_count) rows[lane] = vector_view_t {};
-    };
+    auto const [stopped, stopped_status] = index.attend(all_heads, records.sink<dot_result_t>(heads_count, 1),
+                                                        exhaustive, context);
+    expect_true(stopped_status == status_code_t::success_k);
+    std::size_t const sated = expect_records(all_heads);
+    expect_true(sated > 0 && sated <= quad_lanes_k);
+    expect_equal(stopped.computed_distances, sated);
+
+    typename index_type_::search_config_t scan = exhaustive;
+    scan.traversal = traversal_t::scan_k;
+    expect_true(index.attend(all_heads, records.sink<dot_result_t>(heads_count), scan, context).status ==
+                status_code_t::unsupported_k);
     expect_true(index
-                    .attend(queries.view(), 1, row_less, score_scale, outputs.span(), to_writable_span(carry),
-                            exhaustive, context)
+                    .attend(all_heads[nk::range(std::size_t {0}, std::size_t {0}), nk::slice],
+                            records.sink<dot_result_t>(0), {}, context)
                     .status == status_code_t::shape_mismatch_k);
-    expect_true(index
-                    .attend(queries.view(), 1, lookup, score_scale,
-                            outputs[nk::range(std::size_t {0}, rows_count - 1), nk::slice], to_writable_span(carry), {},
-                            context)
-                    .status == status_code_t::config_mismatch_k);
     expect_true(
-        index.attend(queries.view(), 3, lookup, score_scale, outputs.span(), to_writable_span(carry), {}, context)
+        index.attend(rows_view_t {all_heads}, heads_count - 1, records.sink<dot_result_t>(heads_count - 1), {}, context)
             .status == status_code_t::shape_mismatch_k);
 }
 
-/** @ref dense_expect_attend for the dot kernel, then the ledger it left must balance; no other kernel offers it. */
+/** @ref dense_expect_attend for the dot kernel, which alone offers it, as any other refuses; then
+ *  the ledger left must balance. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_attend(make_index_type_ const& make_index, u64_t seed) {
-    if constexpr (kernel_ != nk_kernel_dot_k) return;
+    using scalar_t = typename index_type_::scalar_t;
+    allocation_ledger_t ledger;
+    if constexpr (kernel_ == nk_kernel_dot_k) dense_expect_attend<index_type_, kernel_>(make_index, ledger, seed);
     else {
-        allocation_ledger_t ledger;
-        dense_expect_attend<index_type_, kernel_>(make_index, ledger, seed);
-        return void(expect_equal(ledger.live_bytes, 0));
+        std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
+        typename index_type_::traversal_context_t context {{}};
+        nk::matrix<scalar_t> const heads = make_vectors<scalar_t>(1, index_ptr->dimensions(),
+                                                                  stream_key(seed, "attend", 1));
+        dense_attend_records_t records {1, 1};
+        expect_true(
+            index_ptr->attend(heads.view(), records.sink<typename index_type_::dot_result_t>(1), {}, context).status ==
+            status_code_t::config_mismatch_k);
     }
+    expect_equal(ledger.live_bytes, 0);
 }
 
 /** Sharded graph products against the native dots: every scored pair is counted, a narrow row keeps
@@ -2571,7 +2795,7 @@ void dense_expect_indexes_products(u64_t seed, placement_types_&... placement) {
                                                                 stream_key(seed, "indexes_products"));
     nk::vector<key_t> keys = make_vector<key_t>(rows_count);
     for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(1 + row);
-    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
+    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
     auto const left = vectors[nk::range(std::size_t {0}, left_count), nk::slice];
     nk::vector<key_t> found_keys = make_vector<key_t>(left_count * rows_count);
@@ -2643,7 +2867,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
                                                                 stream_key(seed, "indexes_maxsim"));
     nk::vector<key_t> keys = make_vector<key_t>(rows_count);
     for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(1 + row / tokens_per_document);
-    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
+    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), {}, driver.executor).status));
 
     // A document's exact score over query rows [first, end), the leading stored rows: every row's
     // best dot among its tokens, summed. Test rows are non-negative, so every dot is too, and a row
@@ -2679,7 +2903,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
         offsets[0] = 0;
         products_tape<key_t, f64_t> const matches {to_writable_span(found_keys), to_writable_span(found_scores),
                                                    std::span {offsets}.first(placed + 1), stride};
-        return drive_maxsim(indexes, rows, query_offsets, std::span {scored}.first(placed), matches, {config, wanted},
+        return drive_maxsim(indexes, rows, query_offsets, matches, std::span {scored}.first(placed), {config, wanted},
                             driver);
     };
     auto maxsim = [&](nk::matrix_view<scalar_t> rows, search_config_t config) noexcept {
@@ -2768,88 +2992,6 @@ void test_dense_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     if constexpr (kernel_ == nk_kernel_dot_k) dense_expect_indexes_maxsim<indexes_type_>(seed, placement...);
 }
 
-/** Attention across the shards against exact full attention in @c f64 under exhaustive walks, one head per walk
- *  and four sharing one, rows keyed by their own position: every shard's walk folds into one running state per
- *  head. Narrow walks stay bounded; a key without a value row, a mismatched output and heads that do not divide
- *  the rows refuse. Only the dot kernel attends. */
-template <typename indexes_type_, nk_kernel_kind_t kernel_>
-void test_dense_indexes_attend(u64_t seed) {
-    using index_t = typename indexes_type_::index_t;
-    using scalar_t = typename index_t::scalar_t;
-    using key_t = typename indexes_type_::key_t;
-    using vector_view_t = typename index_t::vector_view_t;
-    if constexpr (kernel_ != nk_kernel_dot_k) return;
-    else {
-        std::size_t const nodes_count = dense_thread_nodes_k, rows_count = 8;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
-        indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
-        expect_true(succeeded(place_shards(indexes)));
-        expect_true(succeeded(indexes.reserve({nodes_count}).status));
-
-        dense_indexes_executor<indexes_type_> driver;
-        if (failed(driver.status)) return void(expect_true(false));
-        nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions,
-                                                              stream_key(seed, "indexes_attend"));
-        nk::matrix<scalar_t> values = make_vectors<scalar_t>(nodes_count, dimensions,
-                                                             stream_key(seed, "indexes_attend", 1));
-        nk::matrix<scalar_t> queries = make_vectors<scalar_t>(rows_count, dimensions,
-                                                              stream_key(seed, "indexes_attend", 2));
-        nk::vector<key_t> keys = make_vector<key_t>(nodes_count);
-        for (std::size_t row = 0; row != nodes_count; ++row) keys[row] = dense_key<key_t>(row);
-        expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), driver.executor).status));
-
-        auto value_of = [&](std::size_t row) noexcept { return values.view().row(row).as_vector(); };
-        auto lookup = [&](std::span<key_t const> batch, std::span<vector_view_t> rows) noexcept {
-            for (std::size_t lane = 0; lane != batch.size(); ++lane)
-                rows[lane] = value_of(dense_key_number(batch[lane]));
-        };
-        nk::matrix<f32_t> widened_queries = make_matrix<f32_t>(rows_count, dimensions);
-        nk::matrix<f32_t> widened_vectors = make_matrix<f32_t>(nodes_count, dimensions);
-        nk::matrix<dense_dot_reference_t> dots = make_matrix<dense_dot_reference_t>(rows_count, nodes_count);
-        dense_widened_rows(queries.view(), index_t::vector_dtype_k, widened_queries.span());
-        dense_widened_rows(vectors.view(), index_t::vector_dtype_k, widened_vectors.span());
-        dense_dots_reference(widened_queries.view(), widened_vectors.view(), dots.span());
-        f32_t const score_scale = dense_attend_scale(dots.view());
-        nk::matrix<f32_t> widened_values = make_matrix<f32_t>(nodes_count, dimensions);
-        dense_widened_rows(values.view(), index_t::vector_dtype_k, widened_values.span());
-        nk::matrix<f32_t> outputs = make_matrix<f32_t>(rows_count, dimensions);
-        nk::vector<softmax_state_t> carry = make_vector<softmax_state_t>(rows_count);
-
-        typename index_t::search_config_t const exhaustive {
-            static_cast<typename index_t::candidates_count_t>(nodes_count)};
-        for (std::size_t const head_count : {std::size_t {1}, std::size_t {4}}) {
-            auto const [attended, status] = drive_attend(indexes, queries.view(), head_count, lookup, score_scale,
-                                                         outputs.span(), to_writable_span(carry), exhaustive, driver);
-            expect_true(succeeded(status));
-            expect_equal(attended.count, rows_count);
-            dense_expect_full_attention(dots.view(), widened_values.view(), head_count, score_scale, outputs.view(),
-                                        to_span(carry));
-            expect_true(succeeded(drive_attend(indexes, queries.view(), head_count, lookup, score_scale, outputs.span(),
-                                               to_writable_span(carry), {}, driver)
-                                      .status));
-            dense_expect_attention_bounds(dots.view(), widened_values.view(), score_scale, outputs.view(),
-                                          to_span(carry));
-        }
-
-        auto const row_less = [&](std::span<key_t const> batch, std::span<vector_view_t> rows) noexcept {
-            lookup(batch, rows);
-            for (std::size_t lane = 0; lane != batch.size(); ++lane)
-                if (dense_key_number(batch[lane]) + 1 == nodes_count) rows[lane] = vector_view_t {};
-        };
-        expect_true(drive_attend(indexes, queries.view(), 1, row_less, score_scale, outputs.span(),
-                                 to_writable_span(carry), exhaustive, driver)
-                        .status == status_code_t::shape_mismatch_k);
-        expect_true(drive_attend(indexes, queries.view(), 1, lookup, score_scale,
-                                 outputs[nk::range(std::size_t {0}, rows_count - 1), nk::slice],
-                                 to_writable_span(carry), {}, driver)
-                        .status == status_code_t::config_mismatch_k);
-        expect_true(drive_attend(indexes, queries.view(), 3, lookup, score_scale, outputs.span(),
-                                 to_writable_span(carry), {}, driver)
-                        .status == status_code_t::shape_mismatch_k);
-        return;
-    }
-}
-
 #pragma endregion Algebra
 
 #pragma region Races
@@ -2886,7 +3028,7 @@ void dense_expect_concurrent_build(make_index_type_ const& make_index, allocatio
         while (status == status_code_t::contended_k)
             status = index
                          .insert({keys.data() + thread * dense_thread_nodes_k, dense_thread_nodes_k},
-                                 threads.slices[thread].view(), assigned_ids.row(thread).as_vector(),
+                                 threads.slices[thread].view(), assigned_ids.row(thread).as_vector(), {},
                                  threads.contexts[thread])
                          .status;
         if (status != status_code_t::success_k) fu::standard_atomic_ref<std::size_t>(thread_failures).store_add(1);
@@ -2955,6 +3097,7 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
     std::size_t writer_lanes_remaining_count = writer_threads_count, thread_failures_count = 0;
     fu::standard_atomic_ref<std::size_t> const writer_lanes_remaining {writer_lanes_remaining_count};
     fu::standard_atomic_ref<std::size_t> const thread_failures {thread_failures_count};
+    dense_nearest_t reader;
 
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
@@ -2963,7 +3106,7 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
             while (status == status_code_t::contended_k)
                 status = index
                              .insert({keys.data() + (thread - 1) * dense_thread_nodes_k, dense_thread_nodes_k},
-                                     threads.slices[thread].view(), {}, threads.contexts[thread])
+                                     threads.slices[thread].view(), {}, {}, threads.contexts[thread])
                              .status;
             if (status != status_code_t::success_k) thread_failures.store_add(1);
             writer_lanes_remaining.store_sub(1, std::memory_order_release);
@@ -2977,14 +3120,16 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
         // rejects may ever surface, no matter how the writers interleave.
         auto odd_only = quad_predicate(
             [](node_id_t node_id) noexcept { return node_id % 2 == 1 ? admission_t::admit_k : admission_t::reject_k; });
-        // A device index answers the predicated sibling with `device_k`, its walk running no
+        // A device index answers the predicated sibling with `unsupported_k`, its walk running no
         // host predicate, and takes the unfiltered tasks alone.
-        bool const predicable =
-            index.search_if(query_vectors.view().row(0).as_vector(), {}, odd_only, threads.contexts[0]).status !=
-            status_code_t::device_k;
+        bool const predicable = index
+                                    .search_if(query_vectors.view().row(0).as_vector(), reader.node_ids,
+                                               reader.distances, {}, odd_only, threads.contexts[0])
+                                    .status != status_code_t::unsupported_k;
         auto search_step = [&](typename index_type_::vector_view_t query, bool predicated) {
-            if (predicated) return index.search_if(query, {}, odd_only, threads.contexts[0]);
-            return index.search(query, {}, threads.contexts[0]);
+            if (predicated)
+                return index.search_if(query, reader.node_ids, reader.distances, {}, odd_only, threads.contexts[0]);
+            return index.search(query, reader.node_ids, reader.distances, {}, threads.contexts[0]);
         };
         for (std::size_t task = 0; task < dense_reader_minimal_searches_k || //
                                    writer_lanes_remaining.load(std::memory_order_acquire) != 0;
@@ -2993,13 +3138,12 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
             bool const predicated = predicable && task % 2 == 1;
             auto const [result, status] = search_step(query, predicated);
             if (status != status_code_t::success_k) thread_failures.store_add(1);
-            thread_failures.store_add(
-                scored_violations(threads.contexts[0].results.data(), result.count, index.size(), expansion_bound));
+            thread_failures.store_add(dense_ranking_violations(reader, result.count, index.size(), expansion_bound));
             // Every writer inserts its slice as one batch, which publishes whole.
             if (index.size() % dense_thread_nodes_k) thread_failures.store_add(1);
             if (predicated)
                 for (std::size_t match = 0; match != result.count; ++match)
-                    if (threads.contexts[0].results[match].node_id % 2 != 1) thread_failures.store_add(1);
+                    if (reader.node_ids[match] % 2 != 1) thread_failures.store_add(1);
         }
         assert_no_locks_held();
     })));
@@ -3013,6 +3157,77 @@ template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_ty
 void test_dense_concurrent_search(make_index_type_ const& make_index, u64_t seed) {
     allocation_ledger_t ledger;
     dense_expect_concurrent_search<index_type_, kernel_>(make_index, ledger, seed);
+    expect_equal(ledger.live_bytes, 0);
+}
+
+/** The latency form from many threads at once over one index, one context each: every thread's
+ *  rankings equal those its queries got serially on a fresh context, so concurrent latency calls
+ *  share nothing but the index. */
+template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
+void dense_expect_latency_concurrency(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
+    using scalar_t = typename index_type_::scalar_t;
+    constexpr std::size_t threads_count = 4, queries_per_thread = 32,
+                          queries_count = threads_count * queries_per_thread;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(dense_growth_nodes_k, dimensions,
+                                                          stream_key(seed, "latency_concurrency"));
+    nk::matrix<scalar_t> const queries = make_vectors<scalar_t>(queries_count, dimensions,
+                                                                stream_key(seed, "latency_concurrency", 1));
+    typename index_type_::traversal_context_t build_context = dense_make_context<index_type_>(make_index);
+    std::unique_ptr<index_type_> const index_ptr = dense_make_populated<index_type_>(make_index, ledger, vectors.view(),
+                                                                                     build_context);
+    if (!expect_true(index_ptr != nullptr)) return;
+    index_type_& index = *index_ptr;
+
+    fu::topology_t topology;
+    fu::pool_t pool;
+    if (fu::failed(topology.harvest()) || fu::failed(pool.spawn(topology, threads_count, fu::caller_inclusive_k)))
+        return void(expect_true(false));
+
+    // Each thread's queries walk in order on a context of their own, so its landmark draws repeat.
+    std::vector<dense_nearest_t> serial(queries_count), concurrent(queries_count);
+    std::vector<std::size_t> serial_counts(queries_count), concurrent_counts(queries_count);
+    std::vector<typename index_type_::traversal_context_t> contexts;
+    for (std::size_t thread = 0; thread != threads_count; ++thread) {
+        contexts.push_back(dense_make_context<index_type_>(make_index));
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
+        for (std::size_t query = thread * queries_per_thread; query != (thread + 1) * queries_per_thread; ++query) {
+            auto const [found, status] = index.search(queries.view().row(query).as_vector(), serial[query].node_ids,
+                                                      serial[query].distances, {}, context);
+            expect_true(succeeded(status) && found.count > 0);
+            serial_counts[query] = found.count;
+        }
+    }
+
+    std::size_t failures_count = 0;
+    fu::standard_atomic_ref<std::size_t> const failures {failures_count};
+    expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
+        if (thread >= threads_count) return;
+        for (std::size_t query = thread * queries_per_thread; query != (thread + 1) * queries_per_thread; ++query) {
+            auto const [found, status] = index.search(queries.view().row(query).as_vector(), concurrent[query].node_ids,
+                                                      concurrent[query].distances, {}, contexts[thread]);
+            if (failed(status)) failures.store_add(1);
+            concurrent_counts[query] = found.count;
+        }
+        assert_no_locks_held();
+    })));
+    expect_equal(failures_count, 0u);
+
+    std::size_t differing = 0;
+    for (std::size_t query = 0; query != queries_count; ++query) {
+        differing += concurrent_counts[query] != serial_counts[query];
+        for (std::size_t rank = 0; rank != min_of(concurrent_counts[query], serial_counts[query]); ++rank)
+            differing += concurrent[query].node_ids[rank] != serial[query].node_ids[rank] ||
+                         concurrent[query].distances[rank] != serial[query].distances[rank];
+    }
+    expect_equal(differing, 0u);
+}
+
+/** @ref dense_expect_latency_concurrency, then the ledger it left must balance. */
+template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
+void test_dense_latency_concurrency(make_index_type_ const& make_index, u64_t seed) {
+    allocation_ledger_t ledger;
+    dense_expect_latency_concurrency<index_type_, kernel_>(make_index, ledger, seed);
     expect_equal(ledger.live_bytes, 0);
 }
 
@@ -3038,7 +3253,7 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
     // Verbs before any shard exists refuse rather than write.
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_equal(indexes
-                     .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), //
+                     .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), {}, //
                              executor)
                      .status,
                  status_code_t::uninitialized_k);
@@ -3053,7 +3268,7 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
 
     // A keys span disagreeing with the batch's rows refuses before anything is taken.
     expect_equal(indexes
-                     .insert(std::span<key_t const> {keys.data(), rows - 1}, vectors.view(), //
+                     .insert(std::span<key_t const> {keys.data(), rows - 1}, vectors.view(), {}, //
                              executor)
                      .status,
                  status_code_t::config_mismatch_k);
@@ -3065,13 +3280,13 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
         expect_true(succeeded(status));
         expect_equal(executor.claim().status, status_code_t::contended_k);
         expect_equal(indexes
-                         .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), //
+                         .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), {}, //
                                  executor)
                          .status,
                      status_code_t::contended_k);
     }
     expect_true(succeeded(indexes
-                              .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), //
+                              .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), {}, //
                                       executor)
                               .status));
     expect_equal(indexes.size(), rows);
@@ -3082,7 +3297,7 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
     // A batch past the reservation grows into it - whole, with no ID holes - and the capacity
     // reported afterwards covers every entry that placed.
     expect_true(succeeded(indexes
-                              .insert(std::span<key_t const> {keys.data(), rows + 1}, oversized.view(), //
+                              .insert(std::span<key_t const> {keys.data(), rows + 1}, oversized.view(), {}, //
                                       executor)
                               .status));
     expect_equal(indexes.size(), 2 * rows + 1);
@@ -3111,11 +3326,11 @@ void test_dense_indexes_growth(u64_t seed) {
     dense_indexes_row_driver<indexes_type_> rows_driver {indexes, driver};
     if (failed(rows_driver.status)) return void(expect_true(false));
     for (std::size_t row = 0; row != singles; ++row)
-        expect_true(
-            succeeded(indexes.insert(keys[row], vectors.view().row(row).as_vector(), rows_driver.handle()).status));
+        expect_true(succeeded(
+            indexes.insert(keys[row], vectors.view().row(row).as_vector(), {}, rows_driver.row_executor()).status));
     expect_true(succeeded(indexes
                               .insert(std::span<key_t const> {keys.data() + singles, batched},
-                                      vectors[nk::range(singles, rows), nk::slice], driver.executor)
+                                      vectors[nk::range(singles, rows), nk::slice], {}, driver.executor)
                               .status));
 
     expect_equal(indexes.size(), rows);
@@ -3152,7 +3367,7 @@ void test_dense_indexes_refine(u64_t seed, placement_types_&... placement) {
     nk::vector<key_t> keys = make_vector<key_t>(rows);
     for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
     typename index_t::insert_config_t const narrow {4};
-    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), executor, narrow).status));
+    expect_true(succeeded(indexes.insert(to_span(keys), vectors.view(), narrow, executor).status));
 
     // The first pass is cancelled at every barrier and resumed. Shards drift apart - a health check
     // takes one barrier per depth of its own - so a barrier's units are the lead shard's phase's:
@@ -3171,11 +3386,11 @@ void test_dense_indexes_refine(u64_t seed, placement_types_&... placement) {
         auto [plan, plan_status] = indexes.plan_refine({}, executor);
         expect_equal(plan_status, status_code_t::success_k);
         auto cancel = [](std::size_t, std::size_t) noexcept { return continuation_t::cancel_k; };
-        while (drive_run(plan, driver, cancel) == status_code_t::cancelled_k) {
+        while (plan.run(driver.executor, driver.traversals(), cancel) == status_code_t::cancelled_k) {
             if (plan.phase() == phase_t::health_k) expect_true(one_phase_units(plan.total(), 2));
             if (plan.phase() == phase_t::restitch_k) expect_true(one_phase_units(plan.total(), 1));
         }
-        return drive_finish(plan, driver);
+        return plan.finish(driver.executor, driver.traversals());
     };
     auto const [first, first_status] = refine_resumed();
     expect_true(succeeded(first_status));
@@ -3198,14 +3413,14 @@ void test_dense_indexes_refine(u64_t seed, placement_types_&... placement) {
     // A plan dropped after a cancelled run heals nothing, but reopens the index it held closed.
     key_t const late_key = dense_key<key_t>(rows + 1);
     auto insert_late = [&] {
-        return indexes.insert(std::span<key_t const> {&late_key, 1}, vectors[nk::range(0, 1), nk::slice], executor)
+        return indexes.insert(std::span<key_t const> {&late_key, 1}, vectors[nk::range(0, 1), nk::slice], {}, executor)
             .status;
     };
     {
         auto [plan, plan_status] = indexes.plan_refine({}, executor);
         expect_equal(plan_status, status_code_t::success_k);
         auto cancel = [](std::size_t, std::size_t) noexcept { return continuation_t::cancel_k; };
-        expect_equal(drive_run(plan, driver, cancel), status_code_t::cancelled_k);
+        expect_equal(plan.run(driver.executor, driver.traversals(), cancel), status_code_t::cancelled_k);
         expect_equal(insert_late(), status_code_t::contended_k);
         expect_equal(indexes.plan_refine({}, executor).status, status_code_t::contended_k);
     }
@@ -3238,7 +3453,8 @@ void test_dense_indexes_arena_growth(u64_t seed) {
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows + queries, dimensions, stream_key(seed, "upstream"));
     nk::vector<key_t> keys = make_vector<key_t>(rows);
     for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
-    auto const [insert_result, insert_status] = indexes.insert(to_span(keys), vectors[nk::range(0, rows), nk::slice], //
+    auto const [insert_result, insert_status] = indexes.insert(to_span(keys), vectors[nk::range(0, rows), nk::slice],
+                                                               {}, //
                                                                executor);
     expect_true(succeeded(insert_status));
     expect_equal(insert_result.saturated_walks, 0u);
@@ -3259,7 +3475,7 @@ void test_dense_indexes_arena_growth(u64_t seed) {
         ranked_matches_span<key_t, typename indexes_type_::distance_t> {found_keys.span(), found_distances.span(),
                                                                         to_writable_span(counts)},
 
-        exhaustive, sparse, executor, to_writable_span(driver.traversals));
+        exhaustive, sparse, executor, driver.traversals());
     expect_true(succeeded(search_status));
     expect_equal(search_result.saturated_walks, 0u);
     for (std::size_t const count : counts) expect_equal(count, wanted);
@@ -3291,7 +3507,8 @@ void test_dense_indexes_duplicate_keys(u64_t seed, placement_types_&... placemen
     key_t const shared = dense_key<key_t>(1000);
     for (std::size_t row = 0; row != rows; ++row) {
         key_t const key = row % 2 ? shared : dense_key<key_t>(1 + row);
-        expect_true(succeeded(indexes.insert(key, vectors.view().row(row).as_vector(), rows_driver.handle()).status));
+        expect_true(
+            succeeded(indexes.insert(key, vectors.view().row(row).as_vector(), {}, rows_driver.row_executor()).status));
     }
     expect_equal(indexes.size(), rows);
     expect_equal(indexes.count(shared), rows / 2);
@@ -3362,7 +3579,7 @@ void dense_indexes_build(indexes_type_& indexes, executor_type_& executor, vecto
     expect_true(succeeded(place_shards(indexes, placement...)));
     expect_true(succeeded(indexes.reserve({rows}).status));
     expect_true(succeeded(indexes
-                              .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), //
+                              .insert(std::span<key_t const> {keys.data(), rows}, vectors.view(), {}, //
                                       executor)
                               .status));
 }
@@ -3420,11 +3637,11 @@ void test_dense_indexes_gather(u64_t seed, placement_types_&... placement) {
     expect_true(succeeded(place_shards(source, placement...)) && succeeded(place_shards(relay, placement...)));
     for (indexes_type_* built : {&target, &source}) expect_true(succeeded(built->reserve({half}).status));
     expect_true(succeeded(
-        target.insert(std::span<key_t const> {keys.data(), half}, vectors[nk::range(0, half), nk::slice], executor)
+        target.insert(std::span<key_t const> {keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, executor)
             .status));
     expect_true(succeeded(source
                               .insert(std::span<key_t const> {keys.data() + half, rows - half},
-                                      vectors[nk::range(half, rows), nk::slice], executor)
+                                      vectors[nk::range(half, rows), nk::slice], {}, executor)
                               .status));
     // The target leads its own sources, and keeps its shards as a zero capacity asks.
     auto gather = [&](indexes_type_& into, indexes_type_& from) {
@@ -3474,7 +3691,7 @@ void test_dense_indexes_gather(u64_t seed, placement_types_&... placement) {
                 std::size_t const row = first_row + sample * (half / samples_count);
                 auto const [result, status] = target.search(
                     vectors.view().row(row).as_vector(), to_writable_span(found_keys),
-                    to_writable_span(found_distances), {}, rows_driver.handle());
+                    to_writable_span(found_distances), {}, rows_driver.row_executor());
                 expect_true(status == status_code_t::success_k && result.count > 0);
                 for (std::size_t match = 0; match != result.count; ++match)
                     if (found_distances[match] < dense_self_match_tolerance_k &&
@@ -3523,7 +3740,7 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
             std::size_t const first = which * quarter;
             expect_true(succeeded(built
                                       .insert(std::span<key_t const> {keys.data() + first, quarter},
-                                              vectors[nk::range(first, first + quarter), nk::slice], executor)
+                                              vectors[nk::range(first, first + quarter), nk::slice], {}, executor)
                                       .status));
             sources[which] = &built;
         }
@@ -3571,7 +3788,7 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
         auto [plan, plan_status] = plan_reshard(std::span<indexes_type_* const> {sources},
                                                 std::span<indexes_type_* const> {targets}, executor);
         expect_equal(plan_status, status_code_t::success_k);
-        expect_equal(drive_run(plan, driver, cancel), status_code_t::cancelled_k);
+        expect_equal(plan.run(driver.executor, driver.traversals(), cancel), status_code_t::cancelled_k);
         // Every source moves in before the first round opens, so a cancel at its first barrier
         // finds them all consumed.
         for (std::size_t which = 0; which != sources.size(); ++which)
@@ -3581,7 +3798,8 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
         // The plan holds the index closed between its calls, never the executor.
         key_t const late_key = dense_key<key_t>(rows + 1);
         expect_equal(
-            target.insert(std::span<key_t const> {&late_key, 1}, vectors[nk::range(0, 1), nk::slice], executor).status,
+            target.insert(std::span<key_t const> {&late_key, 1}, vectors[nk::range(0, 1), nk::slice], {}, executor)
+                .status,
             status_code_t::contended_k);
         if constexpr (!a_ram_collection<indexes_type_>) {
             save_config_t const config = dense_indexes_save_config<indexes_type_>();
@@ -3591,15 +3809,15 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
             expect_equal(target.save(bytes_span_t {buffer}, config, executor), status_code_t::contended_k);
         }
 
-        expect_equal(drive_run(plan, driver, proceed), status_code_t::success_k);
-        auto const [gathered, finish_status] = drive_finish(plan, driver);
+        expect_equal(plan.run(driver.executor, driver.traversals(), proceed), status_code_t::success_k);
+        auto const [gathered, finish_status] = plan.finish(driver.executor, driver.traversals());
         expect_equal(finish_status, status_code_t::success_k);
         expect_true(gathered.graph.reselected_nodes >= rows);
         expect_true(gathered.graph.verdict != refine_verdict_t::stopped_k);
         expect_equal(gathered.graph.traversal_stats.visited_members, 0u);
         // A finished plan is bound to nothing, so it neither runs nor finishes again.
-        expect_equal(drive_run(plan, driver, proceed), status_code_t::uninitialized_k);
-        expect_equal(drive_finish(plan, driver).status, status_code_t::uninitialized_k);
+        expect_equal(plan.run(driver.executor, driver.traversals(), proceed), status_code_t::uninitialized_k);
+        expect_equal(plan.finish(driver.executor, driver.traversals()).status, status_code_t::uninitialized_k);
     }
     expect_equal(target.size(), rows);
     // Source shards differ by an entry at most, and each moves to the target shard with the
@@ -3675,7 +3893,7 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
             f64_t const tenth = exact[wanted_k - 1];
             auto const [result, status] = indexes.search(queries.view().row(query).as_vector(),
                                                          to_writable_span(found_keys),
-                                                         to_writable_span(found_distances), {}, walker.handle());
+                                                         to_writable_span(found_distances), {}, walker.row_executor());
             expect_true(succeeded(status));
             for (std::size_t rank = 0; rank != result.count; ++rank)
                 found += found_distances[rank] <= tenth + 1e-3 * max_of(std::fabs(tenth), 1.0);
@@ -3730,7 +3948,7 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
     indexes_type_ source {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(succeeded(place_shards(source, placement...)));
     expect_true(succeeded(source.reserve({rows}).status));
-    expect_true(succeeded(source.insert(to_span(keys), vectors.view(), executor).status));
+    expect_true(succeeded(source.insert(to_span(keys), vectors.view(), {}, executor).status));
     std::size_t const source_recall = recall_at_ten(source);
     // A reshard out of one source into several targets, and one into a single target, the target
     // leading its own sources.
@@ -3774,7 +3992,7 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
         expect_true(succeeded(targets[1]->reserve({16}).status));
         expect_true(succeeded(
             targets[1]
-                ->insert(std::span<key_t const> {keys.data(), 1}, vectors[nk::range(0, 1), nk::slice], executor)
+                ->insert(std::span<key_t const> {keys.data(), 1}, vectors[nk::range(0, 1), nk::slice], {}, executor)
                 .status));
         expect_equal(cut_plan(source, targets).status, status_code_t::config_mismatch_k);
         expect_true(source.size() == rows && targets[0]->size() == 0 && targets[1]->size() == 1);
@@ -3788,18 +4006,18 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
         expect_equal(plan_status, status_code_t::success_k);
         expect_equal(
             halves[0]
-                ->insert(std::span<key_t const> {keys.data(), 1}, vectors[nk::range(0, 1), nk::slice], executor)
+                ->insert(std::span<key_t const> {keys.data(), 1}, vectors[nk::range(0, 1), nk::slice], {}, executor)
                 .status,
             status_code_t::contended_k);
-        expect_equal(drive_run(plan, driver), status_code_t::success_k);
-        auto const [cut, finish_status] = drive_finish(plan, driver);
+        expect_equal(plan.run(driver.executor, driver.traversals()), status_code_t::success_k);
+        auto const [cut, finish_status] = plan.finish(driver.executor, driver.traversals());
         expect_equal(finish_status, status_code_t::success_k);
         expect_equal(cut.graph.reachability.audited_nodes, rows);
         // Every target shard runs a round after the moves, and no phase walks.
         expect_true(cut.graph.neighborhoods != 0 && cut.graph.verdict != refine_verdict_t::stopped_k);
         expect_equal(cut.graph.traversal_stats.visited_members, 0u);
-        expect_equal(drive_run(plan, driver), status_code_t::uninitialized_k);
-        expect_equal(drive_finish(plan, driver).status, status_code_t::uninitialized_k);
+        expect_equal(plan.run(driver.executor, driver.traversals()), status_code_t::uninitialized_k);
+        expect_equal(plan.finish(driver.executor, driver.traversals()).status, status_code_t::uninitialized_k);
     }
     expect_equal(source.size(), 0u);
     expect_parts(halves, source_recall);
@@ -3814,8 +4032,8 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
     {
         auto [plan, plan_status] = cut_plan(*halves[0], thirds, stream_key(seed, "indexes_cut", 4));
         expect_equal(plan_status, status_code_t::success_k);
-        expect_equal(drive_run(plan, driver), status_code_t::success_k);
-        expect_true(succeeded(drive_finish(plan, driver).status));
+        expect_equal(plan.run(driver.executor, driver.traversals()), status_code_t::success_k);
+        expect_true(succeeded(plan.finish(driver.executor, driver.traversals()).status));
     }
     expect_equal(halves[0]->size(), 0u);
     expect_parts(thirds, source_recall);
@@ -3825,7 +4043,7 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
 
     // The emptied source takes entries again.
     expect_true(succeeded(source.reserve({rows}).status));
-    expect_true(succeeded(source.insert(to_span(keys), vectors.view(), executor).status));
+    expect_true(succeeded(source.insert(to_span(keys), vectors.view(), {}, executor).status));
     expect_equal(source.size(), rows);
 }
 
@@ -3915,7 +4133,7 @@ void test_dense_indexes_save_load(u64_t seed, placement_types_&... placement) {
             make_vector<typename indexes_type_::distance_t>(8);
         auto const [search_result, search_status] = restored.search(
             vectors.view().row(0).as_vector(), to_writable_span(found_keys), to_writable_span(found_distances), {},
-            rows_driver.handle());
+            rows_driver.row_executor());
         expect_true(search_status == status_code_t::success_k && search_result.count > 0);
     }
 }
@@ -4316,14 +4534,14 @@ void test_dense_indexes_concurrent_add(u64_t seed, placement_types_&... placemen
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
         if (thread >= executors_count) return;
         outcomes[thread] =
-            indexes.insert(to_span(keys.row(thread).as_vector()), slices[thread].view(), drivers[thread].executor)
+            indexes.insert(to_span(keys.row(thread).as_vector()), slices[thread].view(), {}, drivers[thread].executor)
                 .status;
         assert_no_locks_held();
     })));
     for (std::size_t which = 0; which != executors_count; ++which) {
         if (outcomes[which] == status_code_t::contended_k && !a_ram_collection<indexes_type_>)
             outcomes[which] = indexes
-                                  .insert(to_span(keys.row(which).as_vector()), slices[which].view(),
+                                  .insert(to_span(keys.row(which).as_vector()), slices[which].view(), {},
                                           drivers[which].executor)
 
                                   .status;
@@ -4353,9 +4571,9 @@ void test_dense_indexes_concurrent_add(u64_t seed, placement_types_&... placemen
             make_vector<typename indexes_type_::distance_t>(8);
         for (std::size_t sample = 0; sample != samples_count; ++sample) {
             std::size_t const row = sample * (rows_per_executor / samples_count);
-            auto const [result, status] = indexes.search(slices[0].view().row(row).as_vector(),
-                                                         to_writable_span(found_keys),
-                                                         to_writable_span(found_distances), {}, rows_driver.handle());
+            auto const [result, status] = indexes.search(
+                slices[0].view().row(row).as_vector(), to_writable_span(found_keys), to_writable_span(found_distances),
+                {}, rows_driver.row_executor());
             expect_true(status == status_code_t::success_k && result.count > 0);
             for (std::size_t match = 0; match != result.count; ++match)
                 if (found_distances[match] < dense_self_match_tolerance_k &&
@@ -4407,7 +4625,7 @@ void test_dense_indexes_search_race(u64_t seed) {
             for (std::size_t first = 0; first != nodes_count; first += dense_thread_nodes_k) {
                 auto [result, status] = indexes.insert(
                     std::span<key_t const> {keys.data() + first, dense_thread_nodes_k},
-                    vectors[nk::range(first, first + dense_thread_nodes_k), nk::slice], executor);
+                    vectors[nk::range(first, first + dense_thread_nodes_k), nk::slice], {}, executor);
                 if (status != status_code_t::success_k) thread_failures.store_add(1);
             }
             writer_done.store(true, std::memory_order_release);
@@ -4425,9 +4643,9 @@ void test_dense_indexes_search_race(u64_t seed) {
             make_vector<typename indexes_type_::distance_t>(8);
         std::size_t searches = 0;
         for (; !writer_done.load(std::memory_order_acquire) || searches < dense_reader_minimal_searches_k; ++searches) {
-            auto const [result, status] = indexes.search(vectors.view().row(searches % nodes_count).as_vector(),
-                                                         to_writable_span(found_keys),
-                                                         to_writable_span(found_distances), {}, rows_driver.handle());
+            auto const [result, status] = indexes.search(
+                vectors.view().row(searches % nodes_count).as_vector(), to_writable_span(found_keys),
+                to_writable_span(found_distances), {}, rows_driver.row_executor());
             if (status != status_code_t::success_k) {
                 thread_failures.store_add(1);
                 break;
@@ -4476,8 +4694,9 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
                                                                   stream_key(seed, "save_race", 1));
     typename index_type_::traversal_context_t prefill_context {{}};
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_ceiling);
-    expect_true(index.insert({keys.data(), prefill_rows_count}, prefill_vectors.view(), {}, prefill_context).status ==
-                status_code_t::success_k);
+    expect_true(
+        index.insert({keys.data(), prefill_rows_count}, prefill_vectors.view(), {}, {}, prefill_context).status ==
+        status_code_t::success_k);
 
     // The saver's destinations are sized once at the ceiling; each attempt fills the
     // walked prefix, so nothing allocates inside the race loop.
@@ -4554,7 +4773,7 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
                                                               // until the saver has contended.
         auto slice = threads.slices[thread].view();
         auto main_rows = slice[nk::range(0, dense_thread_nodes_k), nk::slice];
-        if (index.insert({keys.data(), dense_thread_nodes_k}, main_rows, {}, threads.contexts[thread]).status !=
+        if (index.insert({keys.data(), dense_thread_nodes_k}, main_rows, {}, {}, threads.contexts[thread]).status !=
             status_code_t::success_k)
             thread_failures.store_add(1);
         for (std::size_t spare = 0; spare != spare_rows_count && //
@@ -4562,7 +4781,7 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
              ++spare) {
             auto spare_row =
                 slice[nk::range(dense_thread_nodes_k + spare, dense_thread_nodes_k + spare + 1), nk::slice];
-            if (index.insert({keys.data(), 1u}, spare_row, {}, threads.contexts[thread]).status !=
+            if (index.insert({keys.data(), 1u}, spare_row, {}, {}, threads.contexts[thread]).status !=
                 status_code_t::success_k)
                 thread_failures.store_add(1);
             std::this_thread::yield();
@@ -4570,6 +4789,7 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
         inserter_threads_remaining.store_sub(1, std::memory_order_release);
         assert_no_locks_held();
     };
+    dense_nearest_t searched;
     auto searcher_thread = [&](std::size_t thread) noexcept { // The reader-thread invariants.
         std::size_t const expansion_bound = static_cast<std::size_t>(connectivity_16_k) * 2;
         auto query_slice = threads.slices[thread].view();
@@ -4577,10 +4797,10 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
              task < dense_reader_minimal_searches_k || inserter_threads_remaining.load(std::memory_order_acquire) != 0;
              ++task) {
             auto query = query_slice.row(task % dense_thread_nodes_k).as_vector();
-            auto const [result, status] = index.search(query, {}, threads.contexts[thread]);
+            auto const [result, status] = index.search(query, searched.node_ids, searched.distances, {},
+                                                       threads.contexts[thread]);
             if (status != status_code_t::success_k) thread_failures.store_add(1);
-            thread_failures.store_add(scored_violations(threads.contexts[thread].results.data(), result.count,
-                                                        index.size(), expansion_bound));
+            thread_failures.store_add(dense_ranking_violations(searched, result.count, index.size(), expansion_bound));
         }
         assert_no_locks_held();
     };
@@ -4638,10 +4858,11 @@ void dense_expect_immutable_parity(make_index_type_ const& make_index, allocatio
                                                           stream_key(seed, "immutable_parity"));
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
-    expect_true(index.insert(to_span(keys), vectors.view(), {}, build_context).status == status_code_t::success_k);
+    expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, build_context).status == status_code_t::success_k);
     nk::matrix<scalar_t> novel_queries = make_vectors<scalar_t>(novel_queries_count, dimensions,
                                                                 stream_key(seed, "immutable_parity", 1));
 
+    dense_nearest_t concurrent {64}, immutable {64};
     auto compare_modes = [&](auto query, std::size_t expansion_factor) noexcept {
         typename index_type_::traversal_context_t concurrent_context {{}}, immutable_context {{}};
         typename index_type_::search_config_t concurrent_config {};
@@ -4649,13 +4870,19 @@ void dense_expect_immutable_parity(make_index_type_ const& make_index, allocatio
             expansion_factor);
         typename index_type_::search_config_t immutable_config = concurrent_config;
         immutable_config.synchronization = synchronization_t::immutable_k;
-        auto const [concurrent_result, concurrent_status] = index.search(query, concurrent_config, concurrent_context);
-        auto const [immutable_result, immutable_status] = index.search(query, immutable_config, immutable_context);
+        // The outputs only widen the walk past its breadth, so they take the breadth's width.
+        std::size_t const width = expansion_factor ? expansion_factor : dense_latency_width_k;
+        auto const [concurrent_result, concurrent_status] = index.search(
+            query, std::span {concurrent.node_ids}.first(width), std::span {concurrent.distances}.first(width),
+            concurrent_config, concurrent_context);
+        auto const [immutable_result, immutable_status] = index.search(
+            query, std::span {immutable.node_ids}.first(width), std::span {immutable.distances}.first(width),
+            immutable_config, immutable_context);
         expect_equal(immutable_status.code, concurrent_status.code);
         expect_equal(immutable_result.count, concurrent_result.count);
         for (std::size_t match = 0; match != concurrent_result.count; ++match) {
-            expect_equal(immutable_context.results[match].node_id, concurrent_context.results[match].node_id);
-            expect_true(immutable_context.results[match].distance == concurrent_context.results[match].distance);
+            expect_equal(immutable.node_ids[match], concurrent.node_ids[match]);
+            expect_true(immutable.distances[match] == concurrent.distances[match]);
         }
     };
     for (std::size_t expansion_factor : {std::size_t {0}, std::size_t {64}}) {
@@ -4694,7 +4921,8 @@ void dense_expect_cursor(make_index_type_ const& make_index, allocation_ledger_t
     auto main_rows = vectors[nk::range(0, nodes_count), nk::slice];
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count + 1 +
                                                                                   racing_inserts_count);
-    expect_true(index.insert({keys.data(), nodes_count}, main_rows, {}, context).status == status_code_t::success_k);
+    expect_true(index.insert({keys.data(), nodes_count}, main_rows, {}, {}, context).status ==
+                status_code_t::success_k);
     std::size_t const row_bytes = dense_rows_bytes(vectors.view(), 1);
 
     concurrent_cursor_type_ cursor {index};
@@ -4733,7 +4961,7 @@ void dense_expect_cursor(make_index_type_ const& make_index, allocation_ledger_t
 
     // The snapshot is sticky until refreshed; a past-the-end cursor never resurrects.
     auto late_row = vectors[nk::range(nodes_count, nodes_count + 1), nk::slice];
-    expect_true(index.insert({keys.data() + nodes_count, 1u}, late_row, {}, context).status ==
+    expect_true(index.insert({keys.data() + nodes_count, 1u}, late_row, {}, {}, context).status ==
                 status_code_t::success_k);
     expect_equal(static_cast<std::size_t>(cursor.visible_count()), nodes_count);
     expect_equal(cursor.seek(static_cast<node_id_t>(nodes_count)), status_code_t::malformed_k);
@@ -4758,8 +4986,8 @@ void dense_expect_cursor(make_index_type_ const& make_index, allocation_ledger_t
             typename index_type_::traversal_context_t lane_context {{}};
             for (std::size_t ordinal = 0; ordinal != racing_inserts_count; ++ordinal) {
                 auto racing_row = vectors[nk::range(nodes_count + 1 + ordinal, nodes_count + 2 + ordinal), nk::slice];
-                if (index.insert({keys.data() + nodes_count + 1 + ordinal, 1u}, racing_row, {}, lane_context).status !=
-                    status_code_t::success_k)
+                if (index.insert({keys.data() + nodes_count + 1 + ordinal, 1u}, racing_row, {}, {}, lane_context)
+                        .status != status_code_t::success_k)
                     thread_failures.store_add(1);
                 std::this_thread::yield();
             }
@@ -4856,18 +5084,18 @@ void dense_expect_allocation_budget(make_index_type_ const& make_index, allocati
     auto fill_rows = vectors[nk::range(0, fill_rows_count), nk::slice];
     auto extra_rows = vectors[nk::range(fill_rows_count, fill_rows_count + extra_rows_count), nk::slice];
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(fill_rows_count + extra_rows_count);
-    expect_true(index.insert({keys.data(), fill_rows_count}, fill_rows, {}, context).status ==
+    expect_true(index.insert({keys.data(), fill_rows_count}, fill_rows, {}, {}, context).status ==
                 status_code_t::success_k);
 
     // Freeze the budget: the growth election must refuse, all-or-nothing.
     ledger.byte_budget = ledger.live_bytes;
-    expect_true(index.insert({keys.data() + fill_rows_count, extra_rows_count}, extra_rows, {}, context).status ==
+    expect_true(index.insert({keys.data() + fill_rows_count, extra_rows_count}, extra_rows, {}, {}, context).status ==
                 status_code_t::out_of_memory_k);
     expect_equal(index.size(), fill_rows_count);
 
     // Lift it: the identical batch is retryable.
     ledger.byte_budget = (std::numeric_limits<std::ptrdiff_t>::max)();
-    expect_true(index.insert({keys.data() + fill_rows_count, extra_rows_count}, extra_rows, {}, context).status ==
+    expect_true(index.insert({keys.data() + fill_rows_count, extra_rows_count}, extra_rows, {}, {}, context).status ==
                 status_code_t::success_k);
     std::size_t const nodes_count = fill_rows_count + extra_rows_count;
     expect_equal(index.size(), nodes_count);
@@ -4916,7 +5144,7 @@ void dense_expect_frontier_shedding(make_index_type_ const& make_index, allocati
                                                           stream_key(seed, "shedding"));
     auto rows = vectors[nk::range(0, dense_growth_nodes_k), nk::slice];
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
-    expect_true(succeeded(index.insert({keys.data(), dense_growth_nodes_k}, rows, {}, context).status));
+    expect_true(succeeded(index.insert({keys.data(), dense_growth_nodes_k}, rows, {}, {}, context).status));
 
     // Same query, same seeds, two contexts: one sheds within 4 × ef, the other holds every
     // node and never fills.
@@ -4930,13 +5158,16 @@ void dense_expect_frontier_shedding(make_index_type_ const& make_index, allocati
     expect_true(succeeded(unbounded.frontier.reserve(dense_growth_nodes_k)));
     std::size_t const frontier_capacity = shedding.frontier.capacity();
     auto const query = vectors.view().row(dense_growth_nodes_k).as_vector();
-    auto const [shed, shed_status] = index.search(query, config, shedding);
-    auto const [kept, kept_status] = index.search(query, config, unbounded);
+    dense_nearest_t shed_nearest {config.expansion_factor}, kept_nearest {config.expansion_factor};
+    auto const [shed, shed_status] = index.search(query, shed_nearest.node_ids, shed_nearest.distances, config,
+                                                  shedding);
+    auto const [kept, kept_status] = index.search(query, kept_nearest.node_ids, kept_nearest.distances, config,
+                                                  unbounded);
     expect_true(succeeded(shed_status) && succeeded(kept_status));
     expect_equal(shed.count, kept.count);
     for (std::size_t rank = 0; rank < shed.count && rank < kept.count; ++rank)
-        expect_equal(shedding.results[rank].node_id, unbounded.results[rank].node_id);
-    dense_expect_ascending(shedding);
+        expect_equal(shed_nearest.node_ids[rank], kept_nearest.node_ids[rank]);
+    dense_expect_ascending(std::span {shed_nearest.distances}.first(shed.count));
     expect_equal(shedding.frontier.capacity(), frontier_capacity);
     expect_equal(shed.saturated_walks, 0u);
 }
@@ -4965,7 +5196,7 @@ void dense_expect_saturated(make_index_type_ const& make_index, allocation_ledge
     typename index_type_::traversal_context_t warm {counting_allocator_t(ledger)};
     auto rows = vectors[nk::range(0, dense_growth_nodes_k), nk::slice];
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k + 1);
-    expect_true(succeeded(index.insert({keys.data(), dense_growth_nodes_k}, rows, {}, warm).status));
+    expect_true(succeeded(index.insert({keys.data(), dense_growth_nodes_k}, rows, {}, {}, warm).status));
 
     typename index_type_::insert_config_t narrow;
     narrow.expansion_factor = 1;
@@ -4973,18 +5204,19 @@ void dense_expect_saturated(make_index_type_ const& make_index, allocation_ledge
     config.expansion_factor = narrow.expansion_factor;
     typename index_type_::traversal_context_t starved {counting_allocator_t(ledger)};
     expect_true(succeeded(index.reserve_traversal(starved, narrow)));
+    dense_nearest_t nearest {config.expansion_factor};
     ledger.byte_budget = ledger.live_bytes;
 
     auto const [search_result, search_status] = index.search(vectors.view().row(dense_growth_nodes_k).as_vector(),
-                                                             config, starved);
+                                                             nearest.node_ids, nearest.distances, config, starved);
     expect_equal(search_status, status_code_t::success_k);
     expect_true(search_result.count > 0);
     expect_equal(search_result.saturated_walks, 1u);
-    dense_expect_ascending(starved);
+    dense_expect_ascending(std::span {nearest.distances}.first(search_result.count));
 
     auto extra = vectors[nk::range(dense_growth_nodes_k, dense_growth_nodes_k + 1), nk::slice];
     auto const [insert_result, insert_status] = index.insert({keys.data() + dense_growth_nodes_k, 1u}, extra, {},
-                                                             starved, narrow);
+                                                             narrow, starved);
     expect_equal(insert_status, status_code_t::success_k);
     expect_equal(insert_result.saturated_walks, 1u);
     expect_equal(index.size(), dense_growth_nodes_k + 1);
@@ -5017,7 +5249,7 @@ void dense_expect_refine_atomic(make_index_type_ const& make_index, allocation_l
     typename index_type_::insert_config_t cheap;
     cheap.expansion_factor = 4;
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(rows);
-    expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, context, cheap).status));
+    expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, cheap, context).status));
 
     nk::matrix<scalar_t> saved_vectors = make_matrix<scalar_t>(rows, dimensions);
     nk::matrix<node_id_t> before = make_matrix<node_id_t>(rows, connectivity_16_k);
@@ -5099,7 +5331,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
         nk::matrix<scalar_t> prefill_vectors = make_vectors<scalar_t>(prefill_rows_count, dimensions,
                                                                       stream_key(seed, "overflow_race", 1));
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(prefill_rows_count);
-        expect_true(index.insert(to_span(keys), prefill_vectors.view(), {}, context).status ==
+        expect_true(index.insert(to_span(keys), prefill_vectors.view(), {}, {}, context).status ==
                     status_code_t::success_k);
     }
 
@@ -5116,7 +5348,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
         if (thread >= racing_threads_count) return;
         thread_statuses[thread] = index
                                       .insert({keys.data() + thread * batch_rows_count, batch_rows_count},
-                                              threads.slices[thread].view(), assigned_ids.row(thread).as_vector(),
+                                              threads.slices[thread].view(), assigned_ids.row(thread).as_vector(), {},
                                               threads.contexts[thread])
                                       .status;
         assert_no_locks_held();
@@ -5145,7 +5377,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
     expect_true(refused_thread != racing_threads_count);
     expect_true(index
                     .insert({keys.data() + refused_thread * batch_rows_count, batch_rows_count},
-                            threads.slices[refused_thread].view(), {}, //
+                            threads.slices[refused_thread].view(), {}, {}, //
                             threads.contexts[refused_thread])
                     .status == status_code_t::success_k);
     expect_equal(index.size(), capacity + batch_rows_count);

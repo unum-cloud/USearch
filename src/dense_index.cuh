@@ -15,10 +15,8 @@
 #pragma once
 
 #include <cassert> // `assert` - the CPU casts never refuse
-#include <cmath>   // `std::sqrt` - attention's default logit scale
 #include <cstring> // `std::memcpy`, `std::memmove` - output rows and device names
 
-#include <bit>              // `std::bit_cast` - the softmax carry crossing the ABI
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
 #include <limits>           // `std::numeric_limits` - the cap on an arena's exports
 #include <memory>           // `std::unique_ptr` - the executor's topology
@@ -1566,82 +1564,6 @@ static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arguments)
 USEARCH_EXPORT void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     route<&serve_dense_multiply>(arguments);
 }
-
-static_assert(sizeof(us::dense::softmax_state_t) == sizeof(usearch_dense_softmax_state_t),
-              "The carry crosses the C interface in place, so the engine's softmax state must match the C struct");
-
-static prepared_call_t serve_dense_attend(usearch_dense_attend_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    usearch_dense_softmax_state_t* const carry = arguments.carry;
-    std::size_t const count = arguments.count, head_count = util::max_of<std::size_t>(arguments.head_count, 1);
-    usearch_scalar_t const outputs_scalar = arguments.outputs_scalar ? arguments.outputs_scalar
-                                                                     : arguments.queries.scalar;
-    if (arguments.stats) *arguments.stats = {};
-    *arguments.outputs = {};
-    if (rejects_index(arguments.index, outcome)) return prepared;
-    if (!arguments.queries.data)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The queries must name storage"), prepared;
-    std::size_t const columns = arguments.queries.columns;
-    nk_dtype_t const outputs_dtype = rows_dtype_of(outputs_scalar, columns, outcome);
-    if (outputs_dtype == nk_dtype_unknown_k) return prepared;
-    if (count % head_count)
-        return propagate_error(usearch_status_shape_mismatch_k, outcome, "The heads must divide the rows"), prepared;
-    if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal) ||
-        rejects_columns(*arguments.index, count, columns, outcome))
-        return prepared;
-    std::size_t const row_bytes = us::dense::packed_bytes(outputs_dtype, columns);
-    util::f32_t const requested_scale = arguments.score_scale;
-    predicate_t const predicate = predicate_of(arguments.predicate);
-
-    visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(
-                                       punned_dense_index<residency_> punned) noexcept {
-        arena_residency_t const residency = punned.verbs.residency(punned.index, 0);
-        if (!accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome)) return;
-        if (punned.verbs.kernel(punned.index) != nk_kernel_dot_k)
-            return propagate_error(usearch_status_config_mismatch_k, outcome,
-                                   "A softmax weighs logits, so the kind must be inner product"),
-                   void();
-        if (!arguments.value_lookup)
-            return propagate_error(usearch_status_invalid_argument_k, outcome, "The value lookup must be set"), void();
-        usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                          residency, {arguments.queries.data, carry}, outcome);
-        if (!arena) return;
-        if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
-        // A VRAM arena's outputs are carved on its device, where the shards' merge writes them in
-        // place.
-        std::byte* const output_bytes = arena->device_memory ? carve<std::byte>(arena->device_memory, count * row_bytes)
-                                                             : carve<std::byte>(arena->memory, count * row_bytes);
-        if (!output_bytes)
-            return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to grow the arena"), void();
-        value_lookup_t const value_lookup {arguments.value_lookup, arguments.value_lookup_state,
-                                           usearch_scalar_of(punned.verbs.dtype), columns};
-        us::dense::rows_span_t const outputs {output_bytes, count, columns, row_bytes, outputs_dtype};
-        // The engine's carry mirrors the C one, so it writes the caller's states in place.
-        std::span<us::dense::softmax_state_t> const carried {reinterpret_cast<us::dense::softmax_state_t*>(carry),
-                                                             carry ? count : 0};
-        util::f32_t const score_scale = requested_scale > 0 ? requested_scale
-                                                            : 1 / std::sqrt(static_cast<util::f32_t>(
-                                                                      punned.verbs.geometry(punned.index).dimensions));
-        auto sink = [&](us::dense::rows_view_t chunk_rows,
-                        typename punned_dense_index<residency_>::executor_t& executor, search_config_t config,
-                        std::size_t resolved, std::size_t taking) noexcept {
-            attention_arguments_t const attention {head_count, value_lookup, score_scale,
-                                                   outputs.slice(resolved, taking),
-                                                   carried.empty() ? carried : carried.subspan(resolved, taking)};
-            return punned.verbs.attend(punned.index, chunk_rows, attention, config, predicate, executor);
-        };
-        if (!for_each_dense_chunk(punned, arguments.executor, count, arguments.queries, head_count,
-                                  search_config_of(arguments.expansion_factor, arguments.traversal), arguments.progress,
-                                  arguments.stats, outcome, sink))
-            return;
-        *arguments.outputs = {output_bytes, row_bytes, columns, outputs_scalar};
-        propagate_error(usearch_status_success_k, outcome, nullptr);
-    });
-    return prepared;
-}
-
-USEARCH_EXPORT void usearch_dense_attend(usearch_dense_attend_t* arguments) { route<&serve_dense_attend>(arguments); }
 
 static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& arguments) noexcept {
     prepared_call_t prepared;

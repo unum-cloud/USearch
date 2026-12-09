@@ -237,7 +237,7 @@ for position, call := range calls {
 
 A call that finds its arena serving another call finishes with `StatusContended` and rewinds nothing, so the holder's views stay readable.
 The arena's finalizer waits for every deferred call naming it before freeing its memory, so a dropped `Deferred` never leaves it unsafe.
-Fixed-size reports, such as stats, descriptions and `Required`, stay plain values, and so does state you carry between calls, like the attention `Carry`.
+Fixed-size reports, such as stats, descriptions and `Required`, stay plain values.
 
 ## Keys
 
@@ -622,28 +622,6 @@ for query := range documents.Queries() {
 	rerank(query, keys, scores)
 }
 ```
-
-### Attention
-
-`Attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the outputs land in an arena already divided by the partition.
-The index stores no values, so a `ValueLookup` names, for every scored key, its row of a `Values` matrix as wide as the keys and stored in the index's own quantization.
-A key without a row, or values of another width or scalar type, refuses the call with `StatusShapeMismatch`, since a missing row is a wrong softmax rather than a smaller one.
-A VRAM walk resolves its rows through a device function, which no Go function can be, so `Attend` serves RAM and NVMe indexes alone.
-With `HeadCount: 8`, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-
-```go
-lookup := usearch.ValueLookup{
-	Values: usearch.RowsOf(valueCache, dimensions),
-	Row:    func(key usearch.Key) (uint, bool) { row, ok := rowOf[key]; return row, ok },
-}
-carry := make([]usearch.DenseSoftmaxState, queriesCount)
-attended, err := index.On(executor).Attend(usearch.RowsOf(queries, dimensions), lookup, arena,
-	&usearch.DenseAttendConfig{HeadCount: 8, Carry: carry})
-context, err := usearch.DenseValues[float32](attended)
-```
-
-The attended rows take the queries' scalar type unless the config's `OutputsScalar` names another.
-A `Carry` of one `DenseSoftmaxState` per query row, in the caller's memory rather than in the arena, folds this branch into another over the same queries, such as a recent window kept out of the index.
 
 ### Introspection
 

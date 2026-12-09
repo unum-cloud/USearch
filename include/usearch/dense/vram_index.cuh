@@ -21,8 +21,8 @@
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uintptr_t` - a lane's row start crosses the warp as an integer
 
-#include <limits>      // `std::numeric_limits` - the running maximum's identity
-#include <numbers>     // `std::numbers::log2e_v` - the base-2 softmax
+#include <concepts>    // `std::same_as` - what a kit's and a sink's members answer
+#include <limits>      // `std::numeric_limits` - a best dot's identity
 #include <type_traits> // `std::conditional_t` - a builder's frontier by its rung
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the views name the metric
@@ -39,13 +39,11 @@ namespace unum::usearch::dense {
 /** What a vendor's quads kit binds: one storage dtype on one GPU generation. */
 template <typename kit_>
 concept a_vram_quads_kit = requires(typename kit_::fragment_t fragment, typename kit_::dot_t dot,
-                                    typename kit_::weighted_t weighted,
                                     typename kit_::norms_accumulator_t norms_accumulator, typename kit_::norms_t norms,
                                     distance_t ranked, nk_kernel_kind_t kernel) {
     typename kit_::scalar_t;
     requires std::is_convertible_v<decltype(kit_::capability_k), nk_capability_t>;
     { kit_::accumulate_dot(fragment, fragment, dot) } -> std::same_as<typename kit_::dot_t>;
-    { kit_::accumulate_weighted(fragment, f32_t {}, weighted) } -> std::same_as<typename kit_::weighted_t>;
     { kit_::accumulate_norms(fragment, norms_accumulator) } -> std::same_as<typename kit_::norms_accumulator_t>;
     { kit_::partials_to_norms(norms_accumulator) } -> std::same_as<typename kit_::norms_t>;
     { kit_::distance(kernel, dot, norms, norms) } -> std::same_as<distance_t>;
@@ -514,10 +512,11 @@ template <nk_capability_t caps_>
 struct schedule_ladder;
 
 /** The plain walk's rescoring: none, so every batch stays as the kit scored it. */
-struct vram_no_rescoring {
+struct vram_no_rescoring_t {
 
     template <a_vram_frontier frontier_>
-    __device__ __forceinline__ vram_no_rescoring for_query(u32_t, vram_warp_context<frontier_> const&) const noexcept {
+    __device__ __forceinline__ vram_no_rescoring_t for_query(u32_t,
+                                                             vram_warp_context<frontier_> const&) const noexcept {
         return {};
     }
 };
@@ -595,7 +594,7 @@ struct vram_indexer_rescoring {
  *  blocks per multiprocessor, lets @p rescoring rewrite the scores under the same count, folds it
  *  into the candidates, and hands it to @p fold - whose answer says whether the walk goes on. */
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
-          typename fold_, typename rescoring_ = vram_no_rescoring>
+          typename fold_, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
     vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t gathered_count,
@@ -614,7 +613,7 @@ __device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
     vram_scored_node<node_id_t> staged = schedule_::template score_batch<kit_, resident_blocks_>( //
         storage, query_span, query_state, gathered, gathered_count, lane);
     // Even a call that changes nothing reorders the register-capped wide walk, so the plain walk makes none.
-    if constexpr (!std::is_same_v<rescoring_, vram_no_rescoring>)
+    if constexpr (!std::is_same_v<rescoring_, vram_no_rescoring_t>)
         staged = rescoring.template rescore<resident_blocks_>(storage, gathered, gathered_count, lane, staged);
     // No dedup: the exact visited set upstream guarantees every ID stages once.
     context.frontier.insert_batch(staged, lane);
@@ -690,7 +689,7 @@ __device__ __forceinline__ u32_t vram_sample_landmarks( //
  *  followed, since a batch's back-links splice its IDs into visible rows before the host turns its
  *  watermark. */
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
-          typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring>
+          typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ void vram_search_ahead( //
     vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
     typename kit_::norms_t query_state, node_id_t sampling_first, node_id_t sampling_bound,
@@ -773,7 +772,7 @@ __device__ __forceinline__ void vram_search_ahead( //
 /** Greedy best-first walk from random published landmarks toward the query: a fresh frontier
  *  handed to @ref vram_search_ahead. */
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
-          typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring>
+          typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ void vram_search_around( //
     vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
     typename kit_::norms_t query_state, node_id_t sampling_bound, node_id_t first_invisible_id,
@@ -1483,7 +1482,7 @@ __device__ __forceinline__ bool vram_fold_merge_one( //
 }
 
 /** Writes each query's nearest @c count IDs and distances out of a search walk, ascending, with
- *  sentinel IDs past the live prefix. */
+ *  sentinel IDs past the live prefix, and how many it found. */
 template <a_vram_quads_kit kit_>
 struct vram_search_sink {
     using fold_t = dummy_fold_t;
@@ -1493,6 +1492,9 @@ struct vram_search_sink {
 
     /** The outputs for the matched distances, @b [queries,count]; null skips the writes. */
     distance_t* result_distances;
+
+    /** The matches each query found, one per query; null skips the writes. */
+    u32_t* counts;
 
     /** Matches kept per query. */
     u32_t count;
@@ -1508,14 +1510,18 @@ struct vram_search_sink {
     template <a_vram_frontier frontier_>
     __device__ __forceinline__ void close(fold_t const&, vram_warp_context<frontier_>& context, u32_t query_index,
                                           u32_t lane) const noexcept {
+        using warp_t = typename frontier_::warp_t;
         // The rank extraction shuffles - every lane participates, only in-range ones store.
         node_id_t* const ids_row = vram_row(result_ids, query_index, count);
         distance_t* const distances_row = result_distances ? vram_row(result_distances, query_index, count) : nullptr;
+        u32_t found = 0;
         context.frontier.for_each_rank(count, lane, [&](u32_t rank, vram_scored_node<node_id_t> entry) noexcept {
+            found += warp_t::count(warp_t::ballot(rank < count && entry.id() != node_id_unknown_k));
             if (rank >= count) return;
             ids_row[rank] = entry.id();
             if (distances_row) distances_row[rank] = kit_::convert_to_distance(kernel, entry.distance());
         });
+        if (counts && lane == 0) counts[query_index] = found;
     }
 };
 
@@ -1662,10 +1668,10 @@ __device__ __forceinline__ void vram_widen_links(u32_t* neighbors, u32_t first_r
 /** A ranking of opaque keys as a sharded search writes it on a device: per query, @c width keys of
  *  @c key_bytes bytes and as many scores, f64 or f32 by @c score_bytes, rows @c keys_stride bytes
  *  apart and scores @c scores_stride bytes apart, and each query's count of ranks held. */
-struct vram_ranking_view {
-    byte_t* keys;
-    byte_t* scores;
-    std::size_t* counts;
+struct vram_ranking_view_t {
+    byte_t* keys;        // device-boundary
+    byte_t* scores;      // device-boundary
+    std::size_t* counts; // device-boundary
     std::size_t keys_stride, scores_stride;
     u32_t width, key_bytes, score_bytes;
 
@@ -1705,8 +1711,8 @@ struct vram_ranking_view {
     }
 
     /** The same ranking @p bytes further on, where the next shard's gathered block starts. */
-    __device__ __forceinline__ vram_ranking_view shifted(std::size_t bytes) const noexcept {
-        vram_ranking_view next = *this;
+    __device__ __forceinline__ vram_ranking_view_t shifted(std::size_t bytes) const noexcept {
+        vram_ranking_view_t next = *this;
         next.keys += bytes, next.scores += bytes;
         next.counts = reinterpret_cast<std::size_t*>(reinterpret_cast<byte_t*>(counts) + bytes);
         return next;
@@ -1744,7 +1750,7 @@ __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value,
 template <typename warp_type_>
 __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, distance_t const* distances, u32_t walked,
                                                      byte_t const* keys, u32_t queries_count,
-                                                     vram_ranking_view const& ranking) noexcept {
+                                                     vram_ranking_view_t const& ranking) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     for (u32_t query = warp.index; query < queries_count; query += warp.count) {
         node_id_t const* const query_ids = vram_row(ids, query, walked);
@@ -1771,6 +1777,23 @@ __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, dista
     }
 }
 
+/** The rank an entry of @p shard scoring @p score at @p rank in its own shard takes among every
+ *  shard's entries for @p query, counting another shard's below it, or at most at it from a
+ *  later shard, and stopping once the rank passes @p width. */
+template <typename score_type_>
+__device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gathered, std::size_t block_bytes,
+                                                  u32_t shards, u32_t shard, u32_t query, score_type_ score, u32_t rank,
+                                                  std::size_t width) noexcept {
+    for (u32_t other = 0; other != shards && rank < width; ++other) {
+        if (other == shard) continue;
+        vram_ranking_view_t const theirs = gathered.shifted(other * block_bytes);
+        vram_ties_t const ties = other > shard ? vram_ties_t::included_k : vram_ties_t::excluded_k;
+        rank += vram_rank_below(static_cast<u32_t>(theirs.counts[query]), score, ties,
+                                [&](u32_t rank_there) noexcept { return theirs.score(query, rank_there); });
+    }
+    return rank;
+}
+
 /**
  *  @brief Merges the @p shards rankings gathered @p block_bytes apart from @p gathered into
  *      @p merged, one warp per query, exactly as @c merge_search_results folds them in shard
@@ -1783,26 +1806,20 @@ __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, dista
  *  paths may order, and at the width keep, different keys over the same distances.
  */
 template <typename warp_type_>
-__device__ __forceinline__ void vram_merge_matches(vram_ranking_view const& gathered, std::size_t block_bytes,
+__device__ __forceinline__ void vram_merge_matches(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                    u32_t shards, u32_t queries_count,
-                                                   vram_ranking_view const& merged) noexcept {
+                                                   vram_ranking_view_t const& merged) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     for (u32_t query = warp.index; query < queries_count; query += warp.count) {
         std::size_t held = 0;
         for (u32_t shard = 0; shard != shards; ++shard) {
-            vram_ranking_view const own = gathered.shifted(shard * block_bytes);
+            vram_ranking_view_t const own = gathered.shifted(shard * block_bytes);
             u32_t const own_count = static_cast<u32_t>(own.counts[query]);
             held += own_count;
             for (u32_t position = warp.lane; position < own_count; position += warp_type_::width_k) {
                 f64_t const score = own.score(query, position);
-                u32_t rank = position;
-                for (u32_t other = 0; other != shards && rank < merged.width; ++other) {
-                    if (other == shard) continue;
-                    vram_ranking_view const theirs = gathered.shifted(other * block_bytes);
-                    vram_ties_t const ties = other > shard ? vram_ties_t::included_k : vram_ties_t::excluded_k;
-                    rank += vram_rank_below(static_cast<u32_t>(theirs.counts[query]), score, ties,
-                                            [&](u32_t rank_there) noexcept { return theirs.score(query, rank_there); });
-                }
+                u32_t const rank = vram_merged_rank(gathered, block_bytes, shards, shard, query, score, position,
+                                                    merged.width);
                 if (rank < merged.width) merged.store(query, rank, own.key(query, position), score);
             }
         }
@@ -1860,7 +1877,8 @@ __device__ __forceinline__ void vram_sum_counts(std::size_t const* counts, u32_t
 template <typename warp_type_, typename dot_type_>
 __device__ __forceinline__ void vram_resolve_products(node_id_t const* ids, dot_type_ const* products,
                                                       u32_t const* scored, byte_t const* keys, u32_t ids_stride,
-                                                      u32_t queries_count, vram_ranking_view const& ranking) noexcept {
+                                                      u32_t queries_count,
+                                                      vram_ranking_view_t const& ranking) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     for (u32_t query = warp.index; query < queries_count; query += warp.count) {
         node_id_t const* const query_ids = vram_row(ids, query, ids_stride);
@@ -1879,7 +1897,7 @@ __device__ __forceinline__ void vram_resolve_products(node_id_t const* ids, dot_
 
 /** How many pairs query @p query keeps across the @p shards rankings @p block_bytes apart from
  *  @p gathered: the sum of their counts, no more than the width. */
-__device__ __forceinline__ std::size_t vram_kept_pairs(vram_ranking_view const& gathered, std::size_t block_bytes,
+__device__ __forceinline__ std::size_t vram_kept_pairs(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                        u32_t shards, u32_t query) noexcept {
     std::size_t total = 0;
     for (u32_t shard = 0; shard != shards; ++shard) total += gathered.shifted(shard * block_bytes).counts[query];
@@ -1898,7 +1916,7 @@ __device__ __forceinline__ std::size_t vram_kept_pairs(vram_ranking_view const& 
  *  before they move. A ranking without scores packs its keys alone.
  */
 template <typename warp_type_, typename scan_type_>
-__device__ __forceinline__ void vram_compact_products(vram_ranking_view const& gathered, std::size_t block_bytes,
+__device__ __forceinline__ void vram_compact_products(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                       u32_t shards, u32_t queries_count,
                                                       vram_products_tape_t const& tape, std::size_t* totals) noexcept {
     u32_t const lane = threadIdx.x % warp_type_::width_k, warp = threadIdx.x / warp_type_::width_k,
@@ -1924,7 +1942,7 @@ __device__ __forceinline__ void vram_compact_products(vram_ranking_view const& g
         std::size_t const first = tape.offsets[query];
         std::size_t kept = 0;
         for (u32_t shard = 0; shard != shards && kept < gathered.width; ++shard) {
-            vram_ranking_view const own = gathered.shifted(shard * block_bytes);
+            vram_ranking_view_t const own = gathered.shifted(shard * block_bytes);
             std::size_t const taking = min_of<std::size_t>(own.counts[query], gathered.width - kept);
             for (u32_t pair = lane; pair < taking; pair += warp_type_::width_k) {
                 std::size_t const position = first + kept + pair;
@@ -1958,14 +1976,14 @@ __device__ __forceinline__ bool vram_same_key(byte_t const* first, byte_t const*
  *  the warp syncs before the next key reads them; keys past the nominees' width drop.
  */
 template <typename warp_type_>
-__device__ __forceinline__ void vram_nominate_keys(vram_ranking_view const& gathered, std::size_t block_bytes,
+__device__ __forceinline__ void vram_nominate_keys(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                    u32_t shards, u32_t const* query_offsets, u32_t queries_count,
-                                                   vram_ranking_view const& nominees) noexcept {
+                                                   vram_ranking_view_t const& nominees) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     for (u32_t query = warp.index; query < queries_count; query += warp.count) {
         u32_t held = 0;
         for (u32_t shard = 0; shard != shards; ++shard) {
-            vram_ranking_view const own = gathered.shifted(shard * block_bytes);
+            vram_ranking_view_t const own = gathered.shifted(shard * block_bytes);
             for (u32_t row = query_offsets[query]; row != query_offsets[query + 1]; ++row) {
                 u32_t const ranked = static_cast<u32_t>(min_of<std::size_t>(own.counts[row], own.width));
                 for (u32_t rank = 0; rank != ranked && held != nominees.width; ++rank) {
@@ -2158,7 +2176,7 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
 }
 template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_search_sink<kit_> vram_view(vram_search_sink_t const& sink) noexcept {
-    return {sink.result_ids, sink.result_distances, sink.count, sink.kernel};
+    return {sink.result_ids, sink.result_distances, sink.counts, sink.count, sink.kernel};
 }
 template <a_vram_quads_kit kit_, typename warp_type_>
 __device__ __forceinline__ vram_multiply_sink<kit_, warp_type_> vram_view(vram_multiply_sink_t const& sink) noexcept {
@@ -2186,7 +2204,7 @@ __device__ __forceinline__ vram_fold_view<kit_> vram_view(vram_fold_t const& fol
             fold.telemetry,
             fold.assigned_nodes};
 }
-__device__ __forceinline__ vram_ranking_view vram_view(vram_ranking_t const& ranking) noexcept {
+__device__ __forceinline__ vram_ranking_view_t vram_view(vram_ranking_t const& ranking) noexcept {
     return {ranking.keys,          ranking.scores, ranking.counts,    ranking.keys_stride,
             ranking.scores_stride, ranking.width,  ranking.key_bytes, ranking.score_bytes};
 }
@@ -2364,16 +2382,16 @@ __device__ __forceinline__ void vram_derive_norms(vram_flat_view<kit_> const& st
  *  the warp's scratch for the attend fold, and a node's distance is 1 − maxₕ qₕ · k, so every
  *  head's own region is explored. */
 template <a_vram_quads_kit kit_, typename warp_type_>
-struct vram_heads_rescoring {
+struct vram_attend_heads_rescoring {
     using warp_t = warp_type_;
     using fragment_t = typename kit_::fragment_t;
     using dot_t = typename kit_::dot_t;
 
     /** Every token's heads as staged rows, @b [tokens·heads,row_fragments], device-resident. */
-    fragment_t const* heads;
+    fragment_t const* heads; // device-boundary
 
     /** The walking warp's scratch, opening with the batch dots, @b [heads,lanes]; set per walk. */
-    f32_t* dots;
+    f32_t* dots; // device-boundary
 
     /** Heads per token. */
     u32_t heads_count;
@@ -2382,9 +2400,9 @@ struct vram_heads_rescoring {
     u32_t row_fragments;
 
     template <a_vram_frontier frontier_>
-    __device__ __forceinline__ vram_heads_rescoring
+    __device__ __forceinline__ vram_attend_heads_rescoring
     for_query(u32_t query_index, vram_warp_context<frontier_> const& context) const noexcept {
-        vram_heads_rescoring narrowed = *this;
+        vram_attend_heads_rescoring narrowed = *this;
         narrowed.heads = vram_row(heads, query_index, heads_count * row_fragments);
         narrowed.dots = reinterpret_cast<f32_t*>(context.scratch);
         return narrowed;
@@ -2429,211 +2447,45 @@ struct vram_heads_rescoring {
     }
 };
 
-/**
- *  @brief Adds one batch's @p count value rows into @p heads_count accumulator rows in the
- *      warp's scratch: row h of @p accumulators is scaled by rescalesₕ, then takes Σᵣ
- *      weightsₕᵣ · rowᵣ, @p weights being @b [heads,lanes].
- *
- *  Each lane brings its own batch row's start in @p row and owns the accumulator fragments
- *  congruent to it modulo the warp's width: it reads every row's fragment there once and adds it
- *  into every head, so the rows accumulate in place without atomics, and a row's last, partial
- *  fragment is read whole bytes at a time.
- */
-template <a_vram_quads_kit kit_, typename warp_type_>
-__device__ __forceinline__ void vram_gather_weighted_rows( //
-    typename kit_::fragment_t const* row, u32_t count, f32_t const* weights, f32_t const* rescales, u32_t heads_count,
-    u32_t columns, f32_t* accumulators, u32_t lane) noexcept {
-    using warp_t = warp_type_;
-    using fragment_t = typename kit_::fragment_t;
-    constexpr u32_t lanes_k = warp_t::width_k;
-    constexpr u32_t columns_per_fragment_k = sizeof(fragment_t) * 8 / kit_::scalar_t::bits_per_dimension();
-    u32_t const fragments = divide_round_up(columns, columns_per_fragment_k);
-    for (u32_t fragment_base = 0; fragment_base < fragments; fragment_base += lanes_k) {
-        u32_t const fragment = fragment_base + lane;
-        u32_t const fragment_columns = fragment < fragments
-                                           ? min_of(columns - fragment * columns_per_fragment_k, columns_per_fragment_k)
-                                           : 0;
-        f32_t* const slots = accumulators + fragment * columns_per_fragment_k;
-        for (u32_t head = 0; head != heads_count; ++head)
-            if (rescales[head] != 1)
-                for (u32_t column = 0; column != fragment_columns; ++column)
-                    slots[head * columns + column] *= rescales[head];
-        for (u32_t source_lane = 0; source_lane != count; ++source_lane) {
-            fragment_t const* const source = reinterpret_cast<fragment_t const*>(
-                warp_t::shuffle(reinterpret_cast<std::uintptr_t>(row), source_lane));
-            if (!fragment_columns) continue;
-            fragment_t value {};
-            if (fragment_columns == columns_per_fragment_k) value = source[fragment];
-            else
-                warp_t::copy_bytes(&value, source + fragment,
-                                   divide_round_up(fragment_columns * kit_::scalar_t::bits_per_dimension(), 8u));
-            for (u32_t head = 0; head != heads_count; ++head) {
-                f32_t const weight = weights[head * lanes_k + source_lane];
-                if (weight == 0) continue;
-                f32_t* const slot = slots + head * columns;
-                // The sums round-trip through the scratch row, fully unrolled so they never go to
-                // local or private memory.
-                typename kit_::weighted_t sums;
-#pragma unroll columns_per_fragment_k
-                for (u32_t column = 0; column != columns_per_fragment_k; ++column)
-                    sums[column] = column < fragment_columns ? slot[column] : 0;
-                sums = kit_::accumulate_weighted(value, weight, sums);
-#pragma unroll columns_per_fragment_k
-                for (u32_t column = 0; column != columns_per_fragment_k; ++column)
-                    if (column < fragment_columns) slot[column] = sums[column];
-            }
-        }
-    }
-}
-
-/** Resolves @p node_id through the shard's device key column, then the caller's key-level lookup,
- *  whose own @c vram_value_row overload sits beside its record. */
-template <typename key_type_, typename value_lookup_type_>
-__device__ __forceinline__ void const* vram_value_row(vram_keyed_lookup<key_type_, value_lookup_type_> const& lookup,
-                                                      node_id_t node_id) noexcept {
-    return vram_value_row(lookup.value_lookup, lookup.keys[node_id]);
-}
-
-/**
- *  @brief One token's attention as a walk fold, FlashAttention-style over every node the walk
- *      scores.
- *
- *  The per-head dots @ref vram_heads_rescoring left in the warp's scratch become base-2 weights
- *  against each head's running maximum, and every value row the lookup resolves is read once and
- *  added into every head's accumulator row. The running maxima, partitions and rescales are
- *  warp-uniform, as every lane derives them from the same reductions.
- */
-template <a_vram_quads_kit kit_, typename warp_type_, typename value_lookup_type_>
-struct vram_attend_fold {
-    using warp_t = warp_type_;
-    using fragment_t = typename kit_::fragment_t;
-
-    /** Resolves a node ID to its value row's start, 16-byte aligned, or to null when it has
-     *  none. */
-    value_lookup_type_ value_lookup;
-
-    /** The warp's scratch, carved in order: the batch dots @b [heads,lanes], each head's running
-     *  base-2 maximum, partition and latest rescale, then the accumulator rows
-     *  @b [heads,columns]. */
-    f32_t* dots;
-    f32_t* maxima;
-    f32_t* partitions;
-    f32_t* rescales;
-    f32_t* accumulators;
-
-    /** The factor turning a dot into a base-2 logit, @c score_scale · log₂e. */
-    f32_t logit_scale;
-
-    /** Heads per token, and columns per value and output row. */
-    u32_t heads_count, columns;
-
-    /** Whether the walk visited a node the lookup had no row for, identical on every lane. */
-    bool missed = false;
-
-    __device__ __forceinline__ walk_demand_t absorb(vram_gathered<kit_, warp_t> const& gathered, u32_t gathered_count,
-                                                    u32_t lane) noexcept {
-        constexpr u32_t lanes_k = warp_t::width_k;
-        bool const live = lane < gathered_count;
-        fragment_t const* const row =
-            live ? static_cast<fragment_t const*>(vram_value_row(value_lookup, gathered.ids[lane])) : nullptr;
-        // A node without its value row would leave a wrong softmax, so the walk stops there and the
-        // call refuses.
-        missed = warp_t::any(live && !row);
-        if (missed) return walk_demand_t::sated_k;
-        for (u32_t head = 0; head != heads_count; ++head) {
-            f32_t const logit = live ? logit_scale * dots[head * lanes_k + lane] : std::numeric_limits<f32_t>::lowest();
-            f32_t batch_maximum = logit;
-            for (u32_t offset = lanes_k / 2; offset; offset >>= 1)
-                batch_maximum = fmaxf(batch_maximum, warp_t::shuffle_xor(batch_maximum, offset));
-            f32_t const previous_maximum = maxima[head];
-            f32_t const maximum = fmaxf(previous_maximum, batch_maximum);
-            f32_t const weight = live ? exp2f(logit - maximum) : 0;
-            f32_t batch_partition = weight;
-            for (u32_t offset = lanes_k / 2; offset; offset >>= 1)
-                batch_partition += warp_t::shuffle_xor(batch_partition, offset);
-            f32_t const rescale = exp2f(previous_maximum - maximum);
-            if (live) dots[head * lanes_k + lane] = weight;
-            // Every lane reads the previous state before the leader replaces it.
-            warp_t::sync();
-            if (lane == 0) {
-                maxima[head] = maximum;
-                partitions[head] = partitions[head] * rescale + batch_partition;
-                rescales[head] = rescale;
-            }
-        }
-        warp_t::sync();
-        vram_gather_weighted_rows<kit_, warp_t>(row, gathered_count, dots, rescales, heads_count, columns, accumulators,
-                                                lane);
-        return walk_demand_t::continue_k;
-    }
-};
-
-/** Writes each token's attention out of its walk: opens the fold over the warp's scratch, then
- *  writes every head's normalized row and its carry once the walk ends, and raises the miss word if
- *  the walk visited a row-less node. */
-template <a_vram_quads_kit kit_, typename warp_type_, typename value_lookup_type_>
+/** The walk's sink over a caller's @ref an_attend_sink: opens the caller's fold past every
+ *  head's batch dots in the warp's scratch, hands it each scored batch with those dots, and lets
+ *  the caller close the token. */
+template <a_vram_quads_kit kit_, typename warp_type_, typename sink_type_>
 struct vram_attend_sink {
     using warp_t = warp_type_;
-    using fold_t = vram_attend_fold<kit_, warp_type_, value_lookup_type_>;
 
-    /** Resolves a node ID to its value row, device-callable. */
-    value_lookup_type_ value_lookup;
+    /** The caller's fold of one walk, and the dots @ref vram_attend_heads_rescoring leaves it,
+     *  @b [heads,lanes]. */
+    struct fold_t {
+        typename sink_type_::fold_t folded;
+        f32_t* head_dots; // device-boundary
 
-    /** The attended rows, @b [tokens·heads,columns], device-resident. */
-    f32_t* outputs;
+        __device__ __forceinline__ walk_demand_t absorb(vram_gathered<kit_, warp_t> const& gathered,
+                                                        u32_t gathered_count, u32_t lane) noexcept {
+            return folded.template absorb<warp_t>(gathered.scored, gathered_count, head_dots, lane);
+        }
+    };
 
-    /** Each row's softmax carry, @b [tokens·heads], device-resident. */
-    softmax_state_t* states;
+    sink_type_ sink;
 
-    /** Set by any walk that visited a node the lookup had no row for; zeroed, device-resident. */
-    u32_t* missed;
+    /** The keys the walk scores, which the caller's fold may read as well. */
+    vram_flat_view<kit_> storage;
 
-    /** The factor turning a dot into a base-2 logit, @c score_scale · log₂e. */
-    f32_t logit_scale;
-
-    /** Heads per token, and columns per value and output row. */
-    u32_t heads_count, columns;
+    /** Heads per token. */
+    u32_t heads_count;
 
     template <a_vram_frontier frontier_>
-    __device__ __forceinline__ fold_t open(u32_t, vram_warp_context<frontier_> const& context,
+    __device__ __forceinline__ fold_t open(u32_t query_index, vram_warp_context<frontier_> const& context,
                                            u32_t lane) const noexcept {
-        constexpr u32_t lanes_k = warp_t::width_k;
-        f32_t* const dots = reinterpret_cast<f32_t*>(context.scratch);
-        f32_t* const maxima = dots + heads_count * lanes_k;
-        f32_t* const partitions = maxima + heads_count;
-        f32_t* const rescales = partitions + heads_count;
-        f32_t* const accumulators = rescales + heads_count;
-        fold_t fold {value_lookup, dots, maxima, partitions, rescales, accumulators, logit_scale, heads_count, columns};
-        for (u32_t head = lane; head < heads_count; head += lanes_k) {
-            maxima[head] = std::numeric_limits<f32_t>::lowest();
-            partitions[head] = 0;
-        }
-        // The first batch rescales the accumulators by zero, which a NaN left in the scratch would
-        // survive.
-        for (u32_t slot = lane; slot < heads_count * columns; slot += lanes_k) accumulators[slot] = 0;
-        warp_t::sync();
-        return fold;
+        f32_t* const head_dots = reinterpret_cast<f32_t*>(context.scratch);
+        byte_t* const scratch = reinterpret_cast<byte_t*>(head_dots + heads_count * warp_t::width_k);
+        return {sink.template open<kit_, warp_t>(query_index, storage, scratch, lane), head_dots};
     }
 
     template <a_vram_frontier frontier_>
     __device__ __forceinline__ void close(fold_t const& fold, vram_warp_context<frontier_>&, u32_t query_index,
                                           u32_t lane) const noexcept {
-        constexpr u32_t lanes_k = warp_t::width_k;
-        if (fold.missed && lane == 0) warp_t::store_relaxed(*missed, 1u);
-        // The lanes accumulated by fragment and write out by column, so the rows cross lanes here.
-        warp_t::sync();
-        f32_t* const token_outputs = vram_row(outputs, query_index, heads_count * columns);
-        softmax_state_t* const token_states = vram_row(states, query_index, heads_count);
-        for (u32_t head = 0; head != heads_count; ++head) {
-            f32_t const partition = fold.partitions[head];
-            f32_t const normalizer = partition > 0 ? 1 / partition : 0;
-            f32_t const* const accumulated = fold.accumulators + head * columns;
-            f32_t* const output = token_outputs + head * columns;
-            for (u32_t column = lane; column < columns; column += lanes_k)
-                output[column] = accumulated[column] * normalizer;
-            // Carries keep the natural-log maximum, so they merge with NumKong's log-sum-exp.
-            if (lane == 0) token_states[head] = {fold.maxima[head] / std::numbers::log2e_v<f32_t>, partition};
-        }
+        sink.template close<warp_t>(fold.folded, query_index, lane);
     }
 };
 
@@ -2697,44 +2549,6 @@ __device__ __forceinline__ void vram_walk_rung(vram_search_view<kit_> const& vie
                                                rescoring_ const& rescorings) {
     if constexpr (slots_ == 0) vram_walk_wide<kit_, schedule_, resident_blocks_>(view, sink, rescorings);
     else vram_walk<kit_, schedule_, slots_, resident_blocks_>(view, sink, rescorings);
-}
-
-/** Merges the normalized attended rows and carries of @p shards walks into the first's by the flash
- *  rule, a warp per row: each rescales to the joint maximum and weighs by its share of the joint
- *  partition. Every shard holds a block of @b [rows,columns] rows, then @b [rows] carries, the
- *  blocks lying back to back from @p blocks. */
-template <typename warp_type_>
-__device__ __forceinline__ void vram_merge_attention(byte_t* blocks, u32_t rows, u32_t columns, u32_t shards) {
-    constexpr u32_t lanes_k = warp_type_::width_k;
-    u32_t const row = blockIdx.x * (blockDim.x / lanes_k) + threadIdx.x / lanes_k, lane = threadIdx.x % lanes_k;
-    if (row >= rows) return;
-    std::size_t const outputs_bytes = std::size_t {rows} * columns * sizeof(f32_t);
-    std::size_t const block_bytes = outputs_bytes + rows * sizeof(softmax_state_t);
-    auto const carry_of = [&](u32_t shard) noexcept -> softmax_state_t& {
-        auto* const carries = reinterpret_cast<softmax_state_t*>(blocks + shard * block_bytes + outputs_bytes);
-        return carries[row];
-    };
-    auto const row_of = [&](u32_t shard) noexcept {
-        return vram_row(reinterpret_cast<f32_t*>(blocks + shard * block_bytes), row, columns);
-    };
-    f32_t maximum = carry_of(0).maximum_score, partition = 0;
-    for (u32_t shard = 1; shard != shards; ++shard) maximum = fmaxf(maximum, carry_of(shard).maximum_score);
-    // The carries keep natural-log maxima, so their gaps turn base-2 for the exponent.
-    auto const weight_of = [&](u32_t shard) noexcept {
-        softmax_state_t const carry = carry_of(shard);
-        return carry.partition * exp2f((carry.maximum_score - maximum) * std::numbers::log2e_v<f32_t>);
-    };
-    for (u32_t shard = 0; shard != shards; ++shard) partition += weight_of(shard);
-    f32_t* const merged = row_of(0);
-    for (u32_t shard = 0; shard != shards; ++shard) {
-        f32_t const share = partition > 0 ? weight_of(shard) / partition : 0;
-        f32_t const* const partial = row_of(shard);
-        for (u32_t column = lane; column < columns; column += lanes_k)
-            merged[column] = (shard ? merged[column] : 0) + share * partial[column];
-    }
-    // Every lane reads the first carry above before the leader replaces it.
-    warp_type_::sync();
-    if (lane == 0) carry_of(0) = {maximum, partition};
 }
 
 #pragma endregion Walks
@@ -3899,7 +3713,7 @@ __device__ __forceinline__ void vram_stitch_entry(vram_restitch_view<kit_> const
 /** The SIMT mate scoring: the block stages the neighborhood's rows and norms in the shared memory
  *  at @p shared when the launch granted them, then every warp scores its entries' mates on whole
  *  dots, as @ref unum::usearch::dense::vram_score_mates does. */
-struct vram_simt_mates {
+struct vram_simt_mates_t {
     template <a_vram_quads_kit kit_, typename warp_type_>
     static __device__ __forceinline__ void score(vram_restitch_view<kit_> const& view, u32_t const* entries,
                                                  u32_t count, byte_t* shared, vram_scored_node<node_id_t>* mates,

@@ -108,7 +108,8 @@ struct metal_walk_t {
     }
 };
 
-/** What a walk does with every scored batch beside folding it into the candidates. */
+/** What an insert, a search or a product does with every scored batch: ranks it by the weighted
+ *  indexer heads when it names any, and keeps the pairs a product writes. */
 struct metal_fold_t {
     device uint* ids;
     device dot_t* products;
@@ -118,8 +119,25 @@ struct metal_fold_t {
     device float const* weights;
     uint heads_count;
 
-    void absorb(thread metal_walk_t& walk, uint count) {
-        if (!keeps) return;
+    /** The batch's entries, @p staged by the query, ranked by the indexer heads instead. */
+    ulong rescore(thread metal_walk_t& walk, ulong staged, uint count) {
+        if (!heads_count) return staged;
+        bool const live = walk.lane < count;
+        float indexed = 0;
+        for (uint head = 0; head != heads_count; ++head) {
+            walk.score_batch(heads + head * walk.row_fragments, norms_t(0), walk.ids, count);
+            if (live) indexed += weights[head] * max(float(walk.dots[walk.lane]), 0.0f);
+            warp_t::sync();
+        }
+        if (!live) return staged;
+        staged = metal_make(1 - indexed, walk.ids[walk.lane]);
+        walk.scored[walk.lane] = staged;
+        return staged;
+    }
+
+    /** Keeps the batch's pairs while the product's row has room; never ends the walk. */
+    walk_demand_t absorb(thread metal_walk_t& walk, uint count) {
+        if (!keeps) return walk_demand_t::continue_k;
         uint const writable = min(count, wanted - written);
         if (walk.lane < writable) {
             ids[written + walk.lane] = walk.ids[walk.lane];
@@ -127,50 +145,75 @@ struct metal_fold_t {
         }
         written += writable;
         scored += count;
+        return walk_demand_t::continue_k;
     }
 };
 
-/** Scores one gathered batch, rescores it under indexer heads when the fold names any, folds it into the candidates,
- * and hands it to the fold. */
-template <typename frontier_>
-inline void metal_score_into_frontier(thread metal_walk_t& walk, thread frontier_& frontier, norms_t query_norms,
-                                      uint count, thread metal_fold_t& fold) {
-    walk.scored_count += count;
-    ulong staged = walk.score_batch(walk.query, query_norms, walk.ids, count);
-    if (fold.heads_count) {
+/** An attend's fold over the caller's @p sink_: the walk navigates by a token's first head, this
+ *  fold scores the batch against every further head, ranks each node by one less its best head's
+ *  dot, and hands the sink's fold the scored nodes with every head's dots, @b [heads,lanes]. */
+template <typename sink_>
+struct metal_attend_fold {
+    typename sink_::fold_t folded;
+    device uint4 const* heads;
+    device float* head_dots;
+    uint heads_count;
+
+    ulong rescore(thread metal_walk_t& walk, ulong staged, uint count) {
         bool const live = walk.lane < count;
-        float indexed = 0;
-        for (uint head = 0; head != fold.heads_count; ++head) {
-            walk.score_batch(fold.heads + head * walk.row_fragments, norms_t(0), walk.ids, count);
-            if (live) indexed += fold.weights[head] * max(float(walk.dots[walk.lane]), 0.0f);
+        float best = live ? float(walk.dots[walk.lane]) : 0.0f;
+        if (live) head_dots[walk.lane] = best;
+        for (uint head = 1; head != heads_count; ++head) {
             warp_t::sync();
+            walk.score_batch(heads + head * walk.row_fragments, norms_t(0), walk.ids, count);
+            float const dot = live ? float(walk.dots[walk.lane]) : 0.0f;
+            if (live) head_dots[head * warp_t::width_k + walk.lane] = dot;
+            best = max(best, dot);
         }
-        if (live) {
-            staged = metal_make(1 - indexed, walk.ids[walk.lane]);
-            walk.scored[walk.lane] = staged;
-        }
+        if (live) staged = metal_make(1 - best, walk.ids[walk.lane]), walk.scored[walk.lane] = staged;
+        warp_t::sync();
+        return staged;
     }
+
+    /** Whether the sink's fold is sated, an answer every lane gives alike. */
+    walk_demand_t absorb(thread metal_walk_t& walk, uint count) {
+        return folded.absorb(walk.scored, count, head_dots, walk.lane);
+    }
+};
+
+/** Scores one gathered batch, lets @p fold rescore it, folds it into the candidates, and hands it
+ *  to the fold, answering whether the fold is sated. */
+template <typename frontier_, typename fold_>
+inline walk_demand_t metal_score_into_frontier(thread metal_walk_t& walk, thread frontier_& frontier,
+                                               norms_t query_norms, uint count, thread fold_& fold) {
+    walk.scored_count += count;
+    ulong const staged = fold.rescore(walk, walk.score_batch(walk.query, query_norms, walk.ids, count), count);
     frontier.push_batch(staged, walk.lane);
-    fold.absorb(walk, count);
+    return fold.absorb(walk, count);
 }
 
-/** Continues a greedy best-first walk over whatever @p frontier holds, seeding from landmarks in @b [first,bound) and
- *  never following a neighbor at or past @p first_invisible; pre-staged entries compete with them and must already
- *  be visited, and each call walks to convergence. Read-only on the graph, a transiently locked candidate held
- *  through one other expansion and dropped if still locked then, as the CUDA and HIP walks do. */
-template <typename frontier_>
+/** Continues a greedy best-first walk over whatever @p frontier holds, seeding from landmarks in
+ *  @b [first,bound) and never following a neighbor at or past @p first_invisible; pre-staged
+ *  entries compete with them and must already be visited, and each call walks to convergence or
+ *  until @p fold is sated. Read-only on the graph, a transiently locked candidate held through one
+ *  other expansion and dropped if still locked then, as the CUDA and HIP walks do. */
+template <typename frontier_, typename fold_>
 inline void metal_search_ahead(thread metal_walk_t& walk, thread frontier_& frontier, norms_t query_norms, uint first,
-                               uint bound, uint first_invisible, thread metal_fold_t& fold) {
+                               uint bound, uint first_invisible, thread fold_& fold) {
     // The one candidate held for its second look, and the hop it was held at; drained candidates move that hop out of
     // reach, so the next iteration looks at once.
     ulong held = metal_sentinel_k;
     uint held_at_hop = 0;
-    bool seeding = true;
-    while (true) {
+    bool seeding = true, sated = false;
+    // A sated fold scores nothing more, so the rest of an expansion round only claims.
+    auto score = [&](uint count) {
+        sated = sated || metal_score_into_frontier(walk, frontier, query_norms, count, fold) == walk_demand_t::sated_k;
+    };
+    while (!sated) {
         if (seeding) {
             uint const count = metal_sample_landmarks(walk, first, bound, frontier);
             if (!count) break; // Every published row below the bound is already visited.
-            metal_score_into_frontier(walk, frontier, query_norms, count, fold);
+            score(count);
             seeding = false;
             continue;
         }
@@ -203,10 +246,9 @@ inline void metal_search_ahead(thread metal_walk_t& walk, thread frontier_& fron
             continue;
         }
         uint pending = 0;
-        auto score = [&](uint count) { metal_score_into_frontier(walk, frontier, query_norms, count, fold); };
         metal_expand_round(walk, frontier, candidate, first_value, first_invisible, held, held_at_hop, pending, score);
         // A dense kit pays per score call, not per idle lane, so the round scores what it staged.
-        if (pending) metal_score_into_frontier(walk, frontier, query_norms, pending, fold);
+        if (pending) score(pending);
     }
     walk.locked_drops += held != metal_sentinel_k;
 }
@@ -301,7 +343,7 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
 
     // Score every candidate against the node & sort ascending; IDs are cache-row indices.
     walk.scored_count += candidates_count;
-    metal_sorted_buffer sorted_candidates {walk.scored_entries, 0, query_row};
+    metal_sorted_buffer_t sorted_candidates {walk.scored_entries, 0, query_row};
     for (uint base = 0; base < candidates_count; base += warp_t::width_k) {
         uint const batch_count = min(candidates_count - base, warp_t::width_k);
         ulong const scored = walk.score_batch(node_span, query_state, candidate_ids + base, batch_count);
@@ -545,9 +587,9 @@ inline void metal_back_link(constant metal_arguments_t& arguments, device uint4*
 }
 
 /** One simdgroup walks one query at a time, assigning itself queries from the batch counter,
- *  writing its nearest IDs and distances, or under @p fold.keeps the pairs it scored and their
- *  count, ranked under indexer heads when the fold names any. Slot zero walks the arena frontier
- *  and ranks everything it kept. */
+ *  writing its nearest IDs, distances and live count, or under @p keeps the pairs it scored and
+ *  their count, ranked under indexer heads when the fold names any. Slot zero walks the arena
+ *  frontier and ranks everything it kept. */
 template <uint slots_>
 inline void metal_search(constant metal_arguments_t& arguments, device uint4* vectors, device norms_t* norms,
                          device uint* neighbors, device uint4 const* queries, device uchar* arena,
@@ -594,12 +636,16 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
         device uint* const ids_row = metal_row(result_ids, query, arguments.count);
         device float* const distances_row = metal_row(result_distances, query, arguments.count);
         uint const metric = walk.metric, count = arguments.count;
+        // Every lane emits each rank together, so a ballot counts the live ranks of each batch.
+        uint ranked = 0;
         auto write_rank = [&](uint rank, ulong entry) {
+            ranked += popcount(warp_t::ballot(rank < count && metal_id_of(entry) != metal_unknown_k));
             if (rank >= count) return;
             ids_row[rank] = metal_id_of(entry);
             distances_row[rank] = kit_t::convert_to_distance(metric, metal_distance_of(entry));
         };
         frontier.for_each_rank(count, lane, write_rank);
+        if (lane == 0) scored_counts[query] = ranked;
     }
     metal_flush(walk);
 }
@@ -719,6 +765,56 @@ template [[host_name("metal_search_kernel_16")]] kernel void metal_search_kernel
     constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
     device atomic_uint*, device uint*, device float*, device dot_t*, device uint*, device uint4 const*,
     device float const*, constant uint&, uint, uint, uint);
+
+/** One simdgroup walks one token at a time by the best of its heads, as @ref metal_search walks a
+ *  query, folding every scored batch into the caller's @p sink_, whose fold writes @p memory. The
+ *  tokens' first heads open the staging, every token's heads follow, and each walk's slice closes
+ *  with the heads' batch dots, then the sink's scratch. Instantiated only beside a sink's MSL, so a
+ *  library without one exports none. */
+template <uint slots_, typename sink_>
+kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
+                                device uint4* vectors [[buffer(metal_vectors_buffer_k)]],
+                                device norms_t* norms [[buffer(metal_norms_buffer_k)]],
+                                device uint* neighbors [[buffer(metal_neighbors_buffer_k)]],
+                                device uint4 const* queries [[buffer(metal_staging_buffer_k)]],
+                                device uchar* arena [[buffer(metal_arena_buffer_k)]],
+                                device atomic_uint* counters [[buffer(metal_counters_buffer_k)]],
+                                constant sink_& sink [[buffer(metal_attend_sink_buffer_k)]],
+                                device uchar* memory [[buffer(metal_attend_memory_buffer_k)]],
+                                uint group [[threadgroup_position_in_grid]],
+                                uint simdgroup [[simdgroup_index_in_threadgroup]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+    uint const slice = group * metal_simdgroups_k + simdgroup;
+    metal_walk_t walk = metal_open(arguments, vectors, norms, neighbors, arena, counters, slice, lane);
+    sink_ const caller = sink;
+    device uint4 const* const heads = metal_row(queries, arguments.queries_count, walk.row_fragments);
+    device uchar* const scratch = metal_row(arena, slice + 1, arguments.slice_bytes) - arguments.attend_scratch_bytes;
+    device float* const head_dots = (device float*)scratch;
+    device uchar* const sink_scratch = scratch + arguments.heads_count * warp_t::width_k * sizeof(float);
+    while (true) {
+        uint token = lane == 0 ? atomic_fetch_add_explicit(counters + metal_assigned_k, 1u, memory_order_relaxed) : 0;
+        token = warp_t::shuffle(token, 0);
+        if (token >= arguments.queries_count) break;
+        uint live = lane == 0 ? atomic_fetch_add_explicit(counters + metal_live_k, 1u, memory_order_relaxed) + 1 : 0;
+        live = warp_t::shuffle(live, 0);
+        walk.walk_width = walk_width(arguments.concurrent_walks, live, arguments.queries_count - token,
+                                     arguments.filling_nodes);
+        walk.epoch = arguments.epoch_base + token + 1;
+        walk.random = metal_lane_generator(token, lane);
+        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, token, walk.row_fragments));
+        typename metal_frontier_of<slots_>::type frontier;
+        frontier.clear(walk);
+        metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane),
+                                       metal_row(heads, token, arguments.heads_count * walk.row_fragments), head_dots,
+                                       arguments.heads_count};
+        metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
+        if (lane == 0) atomic_fetch_sub_explicit(counters + metal_live_k, 1u, memory_order_relaxed);
+        walk.tail_compactions += frontier.compactions();
+        walk.tail_dropped += frontier.dropped();
+        caller.close(fold.folded, token, lane);
+    }
+    metal_flush(walk);
+}
 
 #pragma endregion Kernels
 
@@ -1836,7 +1932,7 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
             norms_t const node_norms = member_norms(position);
 
             // The nearest neighborhood-mates, by position, never the entry itself.
-            metal_sorted_buffer nearest {stitch.mates, 0, connectivity};
+            metal_sorted_buffer_t nearest {stitch.mates, 0, connectivity};
             for (uint base = 0; base < count; base += warp_t::width_k) {
                 uint const member = base + lane;
                 bool const other = member < count && member != position;
@@ -1887,7 +1983,7 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
             }
 
             // All of them ascending, then the greedy diverse prefix with no refill.
-            metal_sorted_buffer sorted {stitch.sorted, 0, 2 * connectivity};
+            metal_sorted_buffer_t sorted {stitch.sorted, 0, 2 * connectivity};
             for (uint base = 0; base < candidates; base += warp_t::width_k) {
                 uint const candidate = base + lane;
                 ulong const scored = candidate < candidates ? metal_make(stitch.distances[candidate], candidate)

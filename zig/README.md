@@ -299,7 +299,7 @@ const even = try index.on(executor).search(try .of(f32, queries, 768), 10, &aren
 It runs once per scored candidate, far more often than the "k" asked for, and concurrently from the executor's threads, so it belongs on your fast path and must tolerate that.
 A VRAM index refuses a predicate with `Error.Device`, since a host callback cannot narrow a device walk.
 
-Every long verb, namely `insert`, `refine`, `search`, `reshard`, `multiply`, `attend`, `maxsim`, `save`, `saveBuffer` and every load, takes a `ProgressCallback` in its config, called with the units finished so far and the units the call finishes if it runs to the end.
+Every long verb, namely `insert`, `refine`, `search`, `reshard`, `multiply`, `maxsim`, `save`, `saveBuffer` and every load, takes a `ProgressCallback` in its config, called with the units finished so far and the units the call finishes if it runs to the end.
 Answering `.cancel` stops the call at the next increment boundary, except an `insert`, which ignores it.
 
 ```zig
@@ -428,8 +428,8 @@ for (draws.keys(), draws.entryOrdinals(), draws.coordinates(), 0..) |key, entry_
 
 ### Sparse Multiplication
 
-Three verbs, `multiply`, `maxsim` and `attend`, treat the index as a sparse operand rather than as a kNN store, each folding its arithmetic into the graph walk instead of materializing a match list.
-All three read logits rather than distances, so they refuse anything but an inner-product index with `Error.ConfigMismatch`.
+Two verbs, `multiply` and `maxsim`, treat the index as a sparse operand rather than as a kNN store, each folding its arithmetic into the graph walk instead of materializing a match list.
+Both read logits rather than distances, so they refuse anything but an inner-product index with `Error.ConfigMismatch`.
 
 `multiply` is a sparse matrix product: every left row is walked against the index, and how many pairs it scores is known only once the walk ends, so the products come back as a ragged `DenseProducts`: keys, scores and their Apache Arrow offsets, all in the arena.
 
@@ -455,31 +455,6 @@ for (0..documents.queries) |query| {
     const ranked = documents.query(query);
     rerank(query, ranked.keys, ranked.scores);
 }
-```
-
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key it scores enters an online softmax, with no top-k cut, and the outputs come back as wide as the keys and divided by the partition.
-The index stores no values, so a `ValueLookup` resolves each scored key to its row, as wide as the keys and stored in the index's quantization.
-Its trampoline checks the kind and width every batch states, so a missing row, or one of another kind or width, refuses the call with `Error.ShapeMismatch`.
-It runs on the executor's threads, so it must tolerate concurrent calls.
-That trampoline is a host function, which serves RAM and NVMe indexes; a VRAM walk calls the lookup on the device, so a VRAM index takes a `ValueLookup` whose `callback` is device-callable, set directly.
-The `head_count` query heads of grouped-query attention share one walk per token, row `t · head_count + h` being head `h` of token `t`, and a `carry` of one `DenseSoftmaxState` per query row, in the caller's memory rather than in the arena, folds this branch into another over the same queries.
-The attended rows land in the arena as the element type the call names.
-
-```zig
-const Cache = struct {
-    rows: []const usearch.Scalar.BF16,
-    fn resolve(self: *const @This(), key: usearch.Key) ?[]const usearch.Scalar.BF16 {
-        const entry: usize = @intCast(key.asInteger() orelse return null);
-        return self.rows[entry * 128 ..][0..128];
-}
-};
-const attended = try index.on(executor).attend(f32, try .of(f32, queries, 128), .of(usearch.Scalar.BF16, &cache, Cache.resolve), &arena, .{
-    .head_count = 8,
-    .carry = carry,
-});
-const first_head = attended.row(0);
 ```
 
 ### Introspection
@@ -608,4 +583,4 @@ A terrain points at heights that outlive the handle, or fills windows of them on
 - __Layouts are declared, not translated.__
   An `extern struct` already has the ABI's layout and an `enum(c_int)` its width, so no call site casts what a translated header would hand back as `c_uint` or `?*anyopaque`.
 - __Callbacks are `comptime` functions.__
-  Predicates, progress handlers and value lookups wrap a function known at compile time, so the trampoline crossing the boundary is generated per call site and nothing is boxed.
+  Predicates and progress handlers wrap a function known at compile time, so the trampoline crossing the boundary is generated per call site and nothing is boxed.

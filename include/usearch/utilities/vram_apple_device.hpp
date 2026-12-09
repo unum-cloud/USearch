@@ -19,11 +19,14 @@
 #include <cstddef> // `std::size_t`
 #include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy`
 
+#include <array>   // `std::array` - the sources a library compiles from
 #include <span>    // `std::span` - the device list an executor opens over
 #include <utility> // `std::exchange`, `std::move`, `std::swap`, `std::to_underlying`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the executor's held word, the pipeline count
 #include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - the pipeline tables
+
+#include <numkong/tensor.hpp> // `nk::matrix_span` - where a walk's outputs land
 
 #include "usearch/utilities/blocking_files.hpp" // `shared_library_t` - Metal opened at first use
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_buffer` - an executor's streams and the pipeline registry
@@ -134,6 +137,11 @@ inline void* metal_string(metal_api_t const& api, char const* text) noexcept { /
     return metal_send(api, reinterpret_cast<void*>(api.get_class("NSString")), "stringWithUTF8String:", text);
 }
 
+/** The NUL-terminated MSL texts one library compiles from, back to back: a source, then up to two
+ *  appended to it, such as an attend's sink and the kernels instantiated over it, null past the
+ *  last. Their addresses key the library, so each lives as long as the process's tables. */
+using metal_sources_t = std::array<char const*, 3>;
+
 /** One library of MSL source compiled for one Apple device and released with this owner; kernels
  *  are found by name, each built into a pipeline. */
 struct metal_module_t {
@@ -153,15 +161,15 @@ struct metal_module_t {
     }
 
     /**
-     *  @brief Compiles @p source, NUL-terminated MSL text, on @p device, which is the
-     *      @c id<MTLDevice> the library runs on.
+     *  @brief Compiles @p sources, joined in order, on @p device, which is the @c id<MTLDevice> the
+     *      library runs on.
      *
      *  @par Statuses:
-     *  - @c device_k The @p source is empty or unterminated, or the compiler rejected it.
+     *  - @c device_k The first source is missing, or the compiler rejected them.
      */
-    static expected<metal_module_t> load(metal_api_t const& api, void* device, bytes_view_t source) noexcept {
-        if (source.empty() || source.back() != byte_t {0} || !api || !device)
-            return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
+    static expected<metal_module_t> load(metal_api_t const& api, void* device,
+                                         metal_sources_t const& sources) noexcept {
+        if (!sources[0] || !api || !device) return {{}, {status_code_t::device_k, "The device refused the MSL source"}};
         metal_module_t module;
         module.api_ = &api;
         module.device_ = device;
@@ -170,9 +178,11 @@ struct metal_module_t {
         metal_send<void>(api, options, "setLanguageVersion:", metal_language_k);
         metal_send<void>(api, options, "setMathMode:", metal_math_mode_safe_k);
         metal_send<void>(api, options, "setMathFloatingPointFunctions:", metal_math_functions_precise_k);
+        void* text = metal_string(api, sources[0]);
+        for (std::size_t part = 1; part != sources.size() && sources[part]; ++part)
+            text = metal_send(api, text, "stringByAppendingString:", metal_string(api, sources[part]));
         void* error = nullptr;
-        module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:",
-                                     metal_string(api, reinterpret_cast<char const*>(source.data())), options, &error);
+        module.library_ = metal_send(api, device, "newLibraryWithSource:options:error:", text, options, &error);
         bool const compiler_unavailable = !module.library_ && error &&
                                           metal_send<bool>(api, metal_send(api, error, "localizedDescription"),
                                                            "containsString:", metal_string(api, "MTLCompilerService"));
@@ -270,12 +280,12 @@ struct metal_pipeline_state_t {
     u32_t max_threads = 0;
 };
 
-/** One compiled entry point, on the device and from the source it was built for, and the library
- *  it shares with that source's other entry points; the name is copied, as callers spell it into
+/** One compiled entry point, on the device and from the sources it was built for, and the library
+ *  it shares with those sources' other entry points; the name is copied, as callers spell it into
  *  their own buffers. */
 struct metal_pipeline_t {
     void* device = nullptr;
-    char const* source = nullptr;
+    metal_sources_t sources = {};
     char name[metal_pipeline_name_capacity_k] = {};
     std::size_t library = 0;
     metal_pipeline_state_t state;
@@ -292,7 +302,7 @@ struct kernel_tables<metal_module_t> {
     inline static constexpr std::size_t pipelines_capacity_k = 4096, libraries_capacity_k = 256;
 
     /**
-     *  @brief Kernel @p name's pipeline on @p device from the library compiled out of @p source,
+     *  @brief Kernel @p name's pipeline on @p device from the library compiled out of @p sources,
      *      built on first use.
      *
      *  A built pipeline is found without a lock, as launches ask. A build takes the lock, so a
@@ -300,48 +310,53 @@ struct kernel_tables<metal_module_t> {
      *
      *  @par Statuses:
      *  - @c out_of_memory_k The pipeline or its library could not be listed.
-     *  - @c device_k The source would not compile, or it lacks the kernel, or the pipeline's
+     *  - @c device_k The sources would not compile, or they lack the kernel, or the pipeline's
      *    simdgroups are not the @c metal_simdgroup_width_k lanes of every MSL source.
      */
-    expected<metal_pipeline_state_t> pipeline(metal_api_t const& api, void* device, char const* source,
+    expected<metal_pipeline_state_t> pipeline(metal_api_t const& api, void* device, metal_sources_t const& sources,
                                               char const* name) noexcept {
-        if (metal_pipeline_t const* const built = find_(device, source, name))
+        if (metal_pipeline_t const* const built = find_(device, sources, name))
             return {built->state, status_code_t::success_k};
         guard_.lock();
-        auto [state, status] = build_(api, device, source, name);
+        auto [state, status] = build_(api, device, sources, name);
         guard_.unlock();
         return {state, status};
     }
 
+    /** Kernel @p name's pipeline from the library of the one @p source. */
+    expected<metal_pipeline_state_t> pipeline(metal_api_t const& api, void* device, char const* source,
+                                              char const* name) noexcept {
+        return pipeline(api, device, metal_sources_t {source}, name);
+    }
+
   private:
-    /** The built pipeline of @p name on @p device from @p source, or null; the count is read with
+    /** The built pipeline of @p name on @p device from @p sources, or null; the count is read with
      *  acquire, so every pipeline it covers is whole. */
-    metal_pipeline_t const* find_(void* device, char const* source, char const* name) noexcept {
+    metal_pipeline_t const* find_(void* device, metal_sources_t const& sources, char const* name) noexcept {
         std::size_t const count =
             fu::standard_atomic_ref<std::size_t>(pipelines_count_).load(std::memory_order_acquire);
         for (std::size_t position = 0; position != count; ++position) {
             metal_pipeline_t const& entry = pipelines_[position];
-            if (entry.device == device && entry.source == source && std::strcmp(entry.name, name) == 0) return &entry;
+            if (entry.device == device && entry.sources == sources && std::strcmp(entry.name, name) == 0) return &entry;
         }
         return nullptr;
     }
 
-    /** Builds the pipeline of @p name on @p device from @p source unless built meanwhile, with
+    /** Builds the pipeline of @p name on @p device from @p sources unless built meanwhile, with
      *  @c guard_ held; a new one is published by a release of the count. */
-    expected<metal_pipeline_state_t> build_(metal_api_t const& api, void* device, char const* source,
+    expected<metal_pipeline_state_t> build_(metal_api_t const& api, void* device, metal_sources_t const& sources,
                                             char const* name) noexcept {
-        if (metal_pipeline_t const* const built = find_(device, source, name))
+        if (metal_pipeline_t const* const built = find_(device, sources, name))
             return {built->state, status_code_t::success_k};
         std::size_t const count = pipelines_count_;
         if (count == pipelines_capacity_k) return {{}, status_code_t::out_of_memory_k};
         std::size_t library = libraries_count_;
         for (std::size_t position = 0; position != count; ++position)
-            if (pipelines_[position].device == device && pipelines_[position].source == source)
+            if (pipelines_[position].device == device && pipelines_[position].sources == sources)
                 library = pipelines_[position].library;
         if (library == libraries_count_) {
             if (library == libraries_capacity_k) return {{}, status_code_t::out_of_memory_k};
-            bytes_view_t const text {reinterpret_cast<byte_t const*>(source), std::strlen(source) + 1};
-            auto [compiled, load_status] = metal_module_t::load(api, device, text);
+            auto [compiled, load_status] = metal_module_t::load(api, device, sources);
             if (failed(load_status)) return {{}, load_status};
             libraries_[library] = std::move(compiled);
             ++libraries_count_;
@@ -351,7 +366,7 @@ struct kernel_tables<metal_module_t> {
         u32_t const max_threads = static_cast<u32_t>(
             metal_send<std::size_t>(api, pipeline, "maxTotalThreadsPerThreadgroup"));
         metal_pipeline_t& entry = pipelines_[count];
-        entry = {device, source, {}, library, {pipeline, max_threads}};
+        entry = {device, sources, {}, library, {pipeline, max_threads}};
         std::strncpy(entry.name, name, metal_pipeline_name_capacity_k - 1);
         fu::standard_atomic_ref<std::size_t>(pipelines_count_).store(count + 1, std::memory_order_release);
         return {entry.state, status_code_t::success_k};
@@ -1289,9 +1304,9 @@ inline u64_t metal_tally(u32_t const* words, u32_t counter) noexcept {
 /** The counter words @p counters holds, @c metal_counter_words_k of them. */
 inline u32_t* metal_words(metal_buffer_t const& counters) noexcept { return reinterpret_cast<u32_t*>(counters.host); }
 
-/** One caller's scratch for driving an Apple index: the walks' arena, the staging of one batch, the
- *  telemetry counters and the single-query staging. Two contexts on one index share only the
- *  storage. */
+/** One caller's scratch for driving an Apple index: the walks' arena, the staging of one batch,
+ *  the telemetry counters, and where a deferred walk's outputs land at its @ref wait. Two contexts
+ *  on one index share only the storage; one context holds one call in flight. */
 template <typename buffers_allocator_type_ = metal_shared_allocator_t>
 struct metal_traversal_context {
 
@@ -1301,21 +1316,6 @@ struct metal_traversal_context {
 
     /** The backend of the arena, the staging and the counters, on the stream's device. */
     using buffers_allocator_t = buffers_allocator_type_;
-
-    /** The single-query verb's staging, grown to the walk's breadth: the ascending matches, then,
-     *  past them, the IDs and distances read back from the staging. */
-    struct results_t {
-        growing_buffer<scored_node_t> entries_ {global_allocator};
-        std::size_t count_ = 0;
-
-        scored_node_t* data() noexcept { return entries_.data(); }
-        scored_node_t const* data() const noexcept { return entries_.data(); }
-        scored_node_t& operator[](std::size_t rank) noexcept { return entries_[rank]; }
-        scored_node_t const& operator[](std::size_t rank) const noexcept { return entries_[rank]; }
-        std::size_t size() const noexcept { return count_; }
-    };
-
-    results_t results;
 
     /** Binds the context to @p allocator's device and queue; buffers wait for the first verb. */
     metal_traversal_context(allocator_t allocator = {}) noexcept
@@ -1341,8 +1341,20 @@ struct metal_traversal_context {
     explicit operator bool() const noexcept { return context_ && counters_; }
 
     /** Records the call's command buffer and waits for it, one stream's completion, the
-     *  executor's @c wait being the fleet's. */
-    status_t wait() noexcept { return event_.wait(); }
+     *  executor's @c wait being the fleet's; once it finished, copies every pending output of the
+     *  walk out of the staging. */
+    status_t wait() noexcept {
+        status_t const waited = event_.wait();
+        for (pending_output_t& pending : pending_outputs_) {
+            std::size_t const run_bytes = pending.runs.extent(1) * sizeof(u32_t);
+            if (succeeded(waited))
+                for (std::size_t run = 0; run != pending.runs.extent(0); ++run)
+                    std::memcpy(pending.runs.byte_data() + run * pending.runs.stride_bytes(0),
+                                staging_.host + pending.offset + run * run_bytes, run_bytes);
+            pending = {};
+        }
+        return waited;
+    }
 
     /** Commits the call's command buffer without waiting, handing its launches to the device, as
      *  the submission @ref finished polls. */
@@ -1371,13 +1383,6 @@ struct metal_traversal_context {
         return block;
     }
 
-    /** Whether the last walk hit a value-lookup miss, a node its value lookup had no row for, which
-     *  refuses it; read once it finished. */
-    bool missed() const noexcept {
-        u32_t const* const words = metal_words(counters_);
-        return words[metal_missed_k] != 0;
-    }
-
     /** The sum a count-sum launch on this context wrote, such as the matches a batch found; read
      *  once it finished. */
     std::size_t matched() const noexcept {
@@ -1385,10 +1390,11 @@ struct metal_traversal_context {
         return std::size_t {words[metal_matched_k]} | std::size_t {words[metal_matched_k + 1]} << 32;
     }
 
-    /** Where the last walk left its outputs in the staging, read back once the context finished. */
-    struct walk_output_offsets_t {
-        std::size_t queries = 0, count = 0;
-        std::size_t first_offset = 0, second_offset = 0, third_offset = 0;
+    /** One output of a walk in flight: its runs of 32-bit words packed from @c offset in the
+     *  staging, and the caller's runs, each contiguous, they land in once the context finished. */
+    struct pending_output_t {
+        std::size_t offset = 0;
+        nk::matrix_span<u32_t> runs;
     };
 
     allocator_t stream_;
@@ -1397,7 +1403,10 @@ struct metal_traversal_context {
     metal_buffer_t counters_;
     metal_buffer_t arena_;
     metal_buffer_t staging_;
-    walk_output_offsets_t walk_output_offsets_;
+
+    /** The IDs, the distances or dots, and the per-query counts the last walk writes, which
+     *  @ref wait copies back; empty runs land nowhere. */
+    pending_output_t pending_outputs_[3];
 
     /** The columns a health check and a round keep on the device, grown like the staging. */
     metal_buffer_t round_;

@@ -6,14 +6,12 @@
  */
 package cloud.unum.usearch;
 
-import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.jspecify.annotations.Nullable;
 
-import cloud.unum.usearch.DenseIndex.DenseAttendConfig;
 import cloud.unum.usearch.DenseIndex.DenseCursor;
 import cloud.unum.usearch.DenseIndex.DenseIndexDescription;
 import cloud.unum.usearch.DenseIndex.DenseInsertConfig;
@@ -28,11 +26,9 @@ import cloud.unum.usearch.DenseIndex.DenseReshardPlan;
 import cloud.unum.usearch.DenseIndex.DenseSampleConfig;
 import cloud.unum.usearch.DenseIndex.DenseSearchConfig;
 import cloud.unum.usearch.DenseIndex.DenseSearchStream;
-import cloud.unum.usearch.DenseIndex.DenseSoftmaxState;
 import cloud.unum.usearch.DenseIndex.DenseVectors;
 import cloud.unum.usearch.DenseIndex.RefineReport;
 import cloud.unum.usearch.DenseIndex.Sample;
-import cloud.unum.usearch.DenseIndex.ValueLookup;
 import cloud.unum.usearch.Types.Arena;
 import cloud.unum.usearch.Types.Call;
 import cloud.unum.usearch.Types.Executor;
@@ -210,40 +206,6 @@ final class DenseCalls {
             call.stats(DenseIndex.MULTIPLY_STATS, config.stats);
             return () -> DenseProducts.lift(
                     call, products, rows, written.get(Library.SIZE, 0), required.get(Library.SIZE, 0));
-        });
-    }
-
-    static Request<DenseVectors> attending(
-            RowsView queries, ValueLookup valueLookup, DenseAttendConfig config, Arena arena) {
-        // The carry lands one state per query row, so a shorter array would be written past.
-        if (config.carry != null && config.carry.length != queries.rows()) {
-            throw new USearchException(Status.SHAPE_MISMATCH, "the carry holds one state per query row");
-        }
-        return new Request<>(DenseIndex.ATTEND, call -> {
-            call.size(DenseIndex.ATTEND_COUNT, queries.rows());
-            call.rows(DenseIndex.ATTEND_QUERIES, queries);
-            call.size(DenseIndex.ATTEND_HEAD_COUNT, config.headCount);
-            valueLookup.pass(call);
-            call.enumeration(DenseIndex.ATTEND_OUTPUTS_SCALAR, config.outputsScalar.code());
-            MemorySegment outputs = call.output(DenseIndex.ATTEND_OUTPUTS, Library.ROWS_VIEW);
-            call.arena(DenseIndex.ATTEND_ARENA, arena);
-            call.size(DenseIndex.ATTEND_EXPANSION_FACTOR, config.expansionFactor);
-            call.real(DenseIndex.ATTEND_SCORE_SCALE, config.scoreScale);
-            call.predicate(DenseIndex.ATTEND_PREDICATE, config.predicate);
-            call.progress(DenseIndex.ATTEND_PROGRESS, config.progress);
-            call.stats(DenseIndex.ATTEND_STATS, config.stats);
-            DenseSoftmaxState[] carry = config.carry;
-            if (carry == null) {
-                return () -> DenseVectors.lift(call, outputs, queries.rows());
-            }
-            MemorySegment states = call.output(
-                    DenseIndex.ATTEND_CARRY, MemoryLayout.sequenceLayout(carry.length, DenseIndex.SOFTMAX_STATE));
-            return () -> {
-                for (int row = 0; row != carry.length; ++row) {
-                    carry[row] = DenseSoftmaxState.lift(states.asSlice(row * DenseIndex.SOFTMAX_STATE.byteSize()));
-                }
-                return DenseVectors.lift(call, outputs, queries.rows());
-            };
         });
     }
 

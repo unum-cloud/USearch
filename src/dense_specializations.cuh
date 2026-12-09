@@ -16,7 +16,7 @@
 #include <new>     // `std::nothrow`
 #include <utility> // `std::move` - an opened engine plan onto the heap
 
-#include "usearch/dense/nvme_reshard.hpp" // `plan_refine`, `plan_reshard` - a loaded NVMe index's plans
+#include "usearch/dense/nvme_reshard.hpp" // `plan_reshard` - a loaded NVMe index's plans
 #include "usearch/dense/ram_reshard.hpp"  // `plan_reshard` - RAM indexes' reshard
 #include "usearch/dense/ram_indexes.hpp"
 #if USEARCH_ARCH_CUDA_
@@ -115,49 +115,57 @@ struct dense_variants_of<vendored_residency_t::vram_apple_k, dtype_, class_> {
 
 #pragma region Bodies
 
-/** One traversal context per executor thread, carved after the call's one rewind from that
- *  thread's arena, which keeps its widest chunk between calls; the array sits in the first arena.
- *  Empty off RAM, where the towers keep their own. */
+/** What a call hands its tower as @c traversals_t: nothing off RAM, whose towers keep their own
+ *  walk state, and on RAM one traversal context per executor thread, carved after the call's one
+ *  rewind from that thread's arena, which keeps its widest chunk between calls. */
 template <typename indexes_type_>
-struct dense_scratch {
-    explicit dense_scratch(typename indexes_type_::executor_t&) noexcept {}
+struct dense_traversals {
+    explicit dense_traversals(typename indexes_type_::executor_t&) noexcept {}
     util::status_t prepare(typename indexes_type_::executor_t&) noexcept { return util::status_code_t::success_k; }
+    typename indexes_type_::traversals_t traversals() noexcept { return {}; }
 };
 
 template <typename indexes_type_>
     requires is_ram_index<indexes_type_>
-struct dense_scratch<indexes_type_> {
+struct dense_traversals<indexes_type_> {
     using traversal_context_t = typename indexes_type_::traversal_context_t;
 
-    util::growing_buffer<traversal_context_t, thread_allocator_t> traversals;
+    util::growing_buffer<traversal_context_t, thread_allocator_t> contexts;
 
-    explicit dense_scratch(util::ram_executor<fu::pool_t>& executor) noexcept
-        : traversals(thread_allocator_t {executor.arena(0)}) {}
+    explicit dense_traversals(util::ram_executor<fu::pool_t>& executor) noexcept
+        : contexts(thread_allocator_t {executor.arena(0)}) {}
 
     /** Rewinds every arena, keeping the high-water mark of earlier calls, and carves one context
      *  per thread; the verb sizes them. */
     util::status_t prepare(util::ram_executor<fu::pool_t>& executor) noexcept {
         if (util::status_t const rewound = executor.reserve(0); failed(rewound)) return rewound;
-        if (failed(traversals.reserve_exactly(executor.size()))) return util::status_code_t::out_of_memory_k;
+        if (failed(contexts.reserve_exactly(executor.size()))) return util::status_code_t::out_of_memory_k;
         for (std::size_t thread = 0; thread != executor.size(); ++thread)
-            traversals.push_back_reserved(traversal_context_t {thread_allocator_t {executor.arena(thread)}});
+            contexts.push_back_reserved(traversal_context_t {thread_allocator_t {executor.arena(thread)}});
         return util::status_code_t::success_k;
     }
+
+    typename indexes_type_::traversals_t traversals() noexcept { return to_writable_span(contexts); }
+};
+
+/** Whether @p index_type_ hands its walks' and scans' payloads to a host predicate, as a host tower
+ *  does; a device walk hands none and refuses every predicate. */
+template <typename index_type_>
+concept a_payload_handing_index = requires {
+    typename index_type_::walk_payload_t;
+    typename index_type_::scan_payload_t;
 };
 
 /** Searches @p index under an expensive @p predicate through a family of per-thread predicates
  *  gathering what the traversal @p config names hands them; the engine opens the family and
  *  reserves it for the widest round it settles. */
-template <typename index_type_>
+template <a_payload_handing_index index_type_>
 inline static util::expected<typename index_type_::search_result_t> search_with_expensive_predicate(
     index_type_& index, dense::rows_view_t queries, ranked_hints_view_t hints, ranked_matches_span_t matches,
     typename index_type_::search_config_t config, usearch_predicate_t predicate,
-    typename index_type_::executor_t& executor, dense_scratch<index_type_>& scratch) noexcept {
+    typename index_type_::executor_t& executor, dense_traversals<index_type_>& carved) noexcept {
     auto const search_if = [&]<typename predicates_type_>(predicates_type_& predicates) noexcept {
-        if constexpr (is_ram_index<index_type_>)
-            return index.search_if(queries, matches, config, predicates, executor, to_writable_span(scratch.traversals),
-                                   hints);
-        else return index.search_if(queries, matches, config, predicates, executor, {}, hints);
+        return index.search_if(queries, matches, config, predicates, executor, carved.traversals(), hints);
     };
     if (config.traversal == util::traversal_t::scan_k) {
         expensive_predicates<typename index_type_::scan_payload_t> scanned {predicate};
@@ -166,35 +174,6 @@ inline static util::expected<typename index_type_::search_result_t> search_with_
     expensive_predicates<typename index_type_::walk_payload_t> walked {predicate};
     return search_if(walked);
 }
-
-/** The engine plan a refine of @p index_type_ opens: the tower's own, or a loaded NVMe index's
- *  part by part rewrite. */
-template <typename index_type_>
-struct refine_plan_of {
-    using type = typename index_type_::refine_plan_t;
-};
-template <typename index_type_>
-    requires is_nvme_index<index_type_>
-struct refine_plan_of<index_type_> {
-    using type = dense::nvme_refine_plan<index_type_>;
-};
-
-/** The engine plan a reshard of @p index_type_ opens: a device tower's own, or the freestanding
- *  RAM and NVMe ones. */
-template <typename index_type_>
-struct reshard_plan_of {
-    using type = typename index_type_::reshard_plan_t;
-};
-template <typename index_type_>
-    requires is_ram_index<index_type_>
-struct reshard_plan_of<index_type_> {
-    using type = dense::ram_reshard_plan<index_type_>;
-};
-template <typename index_type_>
-    requires is_nvme_index<index_type_>
-struct reshard_plan_of<index_type_> {
-    using type = dense::nvme_reshard_plan<index_type_>;
-};
 
 /** Whether @p index_type_ walks its entries through a cursor. */
 template <typename index_type_>
@@ -229,16 +208,16 @@ struct specialized_index {
     using keys_view_t = typename verbs_t::keys_view_t;
     using rows_view_t = dense::rows_view_t;
     using rows_span_t = dense::rows_span_t;
-    using scratch_t = dense_scratch<index_type_>;
     using search_config_t = typename index_type_::search_config_t;
-    using refine_plan_t = typename refine_plan_of<index_type_>::type;
-    using reshard_plan_t = typename reshard_plan_of<index_type_>::type;
+    using refine_plan_t = typename index_type_::refine_plan_t;
+    using reshard_plan_t = typename index_type_::reshard_plan_t;
 
     static constexpr bool viewed_k = is_nvme_index<index_type_>;
 
-    /** Whether the engine sizes a pass's tiles from @c memory_limit; Apple's holds twice the
-     *  neighbors' bytes instead, so it refuses a limit. */
-    static constexpr bool limits_memory_k = vendored_residency_of<executor_t> != vendored_residency_t::vram_apple_k;
+    static_assert(dense::a_sharded_dense_index<index_type_>,
+                  "Every tower reads in the one verb order the walking bodies below call");
+    static_assert(dense::a_writable_sharded_dense_index<index_type_> != viewed_k,
+                  "Every tower but a read-only NVMe one takes writes in the one order `insert` calls");
 
     static index_t& of(void* index) noexcept { return *static_cast<index_t*>(index); }
     static index_t const& of(void const* index) noexcept { return *static_cast<index_t const*>(index); }
@@ -280,20 +259,6 @@ struct specialized_index {
         config.memory_limit = refine.memory_limit;
         if constexpr (requires { config.cache_bytes; }) config.cache_bytes = refine.cache_bytes;
         return config;
-    }
-
-    /** Hands @p walk the alternative @p predicate holds, as <tt>walk(narrowing)</tt>; a device walk
-     *  answers @c unsupported_k for any predicate, so it never instantiates a narrowed walk. */
-    template <typename walk_type_>
-    static util::expected<util::traversal_stats_t> with_predicate(predicate_t& predicate, walk_type_&& walk) noexcept {
-        return std::visit(
-            [&]<typename narrowing_type_>(
-                narrowing_type_& narrowing) noexcept -> util::expected<util::traversal_stats_t> {
-                if constexpr (std::is_same_v<narrowing_type_, no_predicate_t> || !is_vram_index<index_type_>)
-                    return walk(narrowing);
-                else return {{}, util::status_code_t::unsupported_k};
-            },
-            predicate);
     }
 
     /** The C layer's save config, whose contract the residency picks: device storage cannot be
@@ -417,33 +382,21 @@ struct specialized_index {
             std::size_t const count = keys.size();
             // Only a handler splits the call, and one plan still publishes every slice at once.
             std::size_t const chunk = ticks.slice();
-            scratch_t scratch {executor};
-            if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
+            dense_traversals<index_type_> carved {executor};
+            if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return {{}, prepared};
             auto [plan, status] = of(index).plan_insert(count, executor, config);
             if (failed(status)) return {{}, status};
             for (std::size_t inserted = 0; inserted != count;) {
                 std::size_t const taking = util::min_of(chunk, count - inserted);
-                util::status_t const stepped = [&]() noexcept {
-                    if constexpr (is_ram_index<index_type_>)
-                        return plan.insert(inserted, keys[nk::range(inserted, inserted + taking)],
-                                           rows.slice(inserted, taking), to_writable_span(scratch.traversals));
-                    else
-                        return plan.insert(inserted, keys[nk::range(inserted, inserted + taking)],
-                                           rows.slice(inserted, taking));
-                }();
-                if (failed(stepped)) {
-                    // A refused RAM task dispensed nothing, so the dropped plan releases every
-                    // claim.
-                    if constexpr (is_ram_index<index_type_>) return {{}, stepped};
-                    else break;
-                }
+                if (failed(plan.insert(inserted, keys[nk::range(inserted, inserted + taking)],
+                                       rows.slice(inserted, taking), carved.traversals())))
+                    break;
                 inserted += taking;
                 // Every entry is claimed before the first report and none can be withdrawn, so a
                 // cancel goes unheard.
                 ticks(inserted, count);
             }
-            // After a failed device task, `finish` publishes nothing and reports the failure the
-            // plan kept.
+            // After a failed step, `finish` publishes nothing and answers the failure it kept.
             return stats_of(plan.finish());
         }
     }
@@ -452,12 +405,7 @@ struct specialized_index {
      *  no writer, so it answers @c read_only_k. */
     static util::expected<void*> refine_plan_open(void* index, ::refine_config_t config,
                                                   executor_t& executor) noexcept {
-        if (!limits_memory_k && config.memory_limit) return {nullptr, util::status_code_t::unsupported_k};
-        auto [plan, status] = [&]() noexcept -> util::expected<refine_plan_t> {
-            if constexpr (is_nvme_index<index_type_>)
-                return dense::plan_refine(of(index), refine_config_of(config), executor);
-            else return of(index).plan_refine(refine_config_of(config), executor);
-        }();
+        auto [plan, status] = of(index).plan_refine(refine_config_of(config), executor);
         if (failed(status)) return {nullptr, status};
         refine_plan_t* const opened = new (std::nothrow) refine_plan_t(std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
@@ -518,34 +466,15 @@ struct specialized_index {
         return {opened, util::status_code_t::success_k};
     }
 
-    /** Runs @p plan 's pending phases until its round ends or @p ticks cancels: a RAM plan over one
-     *  traversal context per thread, an NVMe plan task by task with a tick at every barrier, and a
-     *  device plan on its streams. */
+    /** Runs @p plan 's pending phases until its round ends or @p ticks cancels, over the call's
+     *  traversals. */
     template <typename plan_type_>
     static util::status_t run_plan(void* plan, executor_t& executor, progress_ticks_t& ticks) noexcept {
-        plan_type_& typed = *static_cast<plan_type_*>(plan);
-        auto const report = [&](std::size_t swept, std::size_t population) noexcept {
-            return ticks(swept, population);
-        };
-        if constexpr (is_ram_index<index_type_>) {
-            scratch_t scratch {executor};
-            if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return prepared;
-            return typed.run(executor, to_writable_span(scratch.traversals), report);
-        }
-        else if constexpr (is_nvme_index<index_type_>) {
-            while (true) {
-                util::status_t ran = util::status_code_t::success_k;
-                for (typename plan_type_::task_t const& task : typed.tasks())
-                    ran = failed(ran) ? ran : typed.run(task, executor);
-                if (failed(ran)) return ran;
-                std::size_t const completed = typed.completed(), total = typed.total();
-                bool const following = typed.advance();
-                if (total && report(completed, total) == util::continuation_t::cancel_k)
-                    return util::status_code_t::cancelled_k;
-                if (!following) return util::status_code_t::success_k;
-            }
-        }
-        else return typed.run(executor, report);
+        dense_traversals<index_type_> carved {executor};
+        if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return prepared;
+        return static_cast<plan_type_*>(plan)->run(
+            executor, carved.traversals(),
+            [&](std::size_t swept, std::size_t population) noexcept { return ticks(swept, population); });
     }
 
     /** What a plan's closing @p finished result did to the graph: a reshard's rounds, or a refine's
@@ -556,17 +485,13 @@ struct specialized_index {
         else return {finished.value, finished.status};
     }
 
-    /** Closes @p plan as its operation's finish does, a RAM one over one traversal context per
-     *  thread, and reports what it did to the graph. */
+    /** Closes @p plan as its operation's finish does, over the call's traversals, and reports what
+     *  it did to the graph. */
     template <typename plan_type_>
     static util::expected<util::refine_report_t> finish_plan(void* plan, executor_t& executor) noexcept {
-        plan_type_& typed = *static_cast<plan_type_*>(plan);
-        if constexpr (is_ram_index<index_type_>) {
-            scratch_t scratch {executor};
-            if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
-            return graph_of(typed.finish(executor, to_writable_span(scratch.traversals)));
-        }
-        else return graph_of(typed.finish(executor));
+        dense_traversals<index_type_> carved {executor};
+        if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return {{}, prepared};
+        return graph_of(static_cast<plan_type_*>(plan)->finish(executor, carved.traversals()));
     }
 
     template <typename plan_type_>
@@ -614,29 +539,26 @@ struct specialized_index {
     static util::expected<util::traversal_stats_t> search(void* index, rows_view_t queries, ranked_hints_view_t hints,
                                                           ranked_matches_span_t matches, ::search_config_t search,
                                                           predicate_t predicate, executor_t& executor) noexcept {
-        if constexpr (is_vram_index<index_type_>)
-            if (!hints.counts.empty()) return {{}, util::status_code_t::unsupported_k};
-        scratch_t scratch {executor};
-        if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
+        dense_traversals<index_type_> carved {executor};
+        if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return {{}, prepared};
         search_config_t const config = search_config_of(search);
         return between_swaps(index, [&]() noexcept {
-            return with_predicate(predicate, [&]<typename narrowing_type_>(narrowing_type_& narrowing) noexcept {
-                if constexpr (is_vram_index<index_type_>)
-                    return stats_of(of(index).search(queries, matches, config, executor));
-                else if constexpr (std::is_same_v<narrowing_type_, expensive_predicate_t>)
-                    return stats_of(search_with_expensive_predicate(of(index), queries, hints, matches, config,
-                                                                    narrowing.predicate, executor, scratch));
-                else if constexpr (std::is_same_v<narrowing_type_, cheap_predicate_t>) {
-                    if constexpr (is_ram_index<index_type_>)
+            return std::visit(
+                [&]<typename narrowing_type_>(
+                    narrowing_type_& narrowing) noexcept -> util::expected<util::traversal_stats_t> {
+                    if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>)
+                        return stats_of(
+                            of(index).search(queries, matches, config, executor, carved.traversals(), hints));
+                    else if constexpr (std::is_same_v<narrowing_type_, expensive_predicate_t> &&
+                                       a_payload_handing_index<index_t>)
+                        return stats_of(search_with_expensive_predicate(of(index), queries, hints, matches, config,
+                                                                        narrowing.predicate, executor, carved));
+                    // A cheap predicate, or any on a device tower, which refuses it.
+                    else
                         return stats_of(of(index).search_if(queries, matches, config, narrowing, executor,
-                                                            to_writable_span(scratch.traversals), hints));
-                    else return stats_of(of(index).search_if(queries, matches, config, narrowing, executor, {}, hints));
-                }
-                else if constexpr (is_ram_index<index_type_>)
-                    return stats_of(of(index).search(queries, matches, config, executor,
-                                                     to_writable_span(scratch.traversals), hints));
-                else return stats_of(of(index).search(queries, matches, config, executor, {}, hints));
-            });
+                                                            carved.traversals(), hints));
+                },
+                predicate);
         });
     }
 
@@ -661,29 +583,23 @@ struct specialized_index {
     static util::expected<util::traversal_stats_t> multiply(void* index, rows_view_t left, products_tape_t products,
                                                             std::span<std::size_t> scored, ::search_config_t search,
                                                             predicate_t predicate, executor_t& executor) noexcept {
-        if constexpr (is_vram_index<index_type_>)
-            if (search.traversal == util::traversal_t::scan_k) return {{}, util::status_code_t::unsupported_k};
-        scratch_t scratch {executor};
-        if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
+        dense_traversals<index_type_> carved {executor};
+        if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return {{}, prepared};
         search_config_t const config = search_config_of(search);
         return between_swaps(index, [&]() noexcept {
-            return with_predicate(predicate, [&]<typename narrowing_type_>(narrowing_type_& narrowing) noexcept {
-                if constexpr (is_vram_index<index_type_>)
-                    return stats_of(of(index).multiply(left, products, scored, config, executor));
-                else if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>) {
-                    if constexpr (is_ram_index<index_type_>)
-                        return stats_of(of(index).multiply(left, products, scored, config, executor,
-                                                           to_writable_span(scratch.traversals)));
-                    else return stats_of(of(index).multiply(left, products, scored, config, executor));
-                }
-                else {
-                    cheap_predicate_t cheap {narrowing.predicate};
-                    if constexpr (is_ram_index<index_type_>)
+            return std::visit(
+                [&]<typename narrowing_type_>(
+                    narrowing_type_& narrowing) noexcept -> util::expected<util::traversal_stats_t> {
+                    if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>)
+                        return stats_of(
+                            of(index).multiply(left, products, scored, config, executor, carved.traversals()));
+                    else {
+                        cheap_predicate_t cheap {narrowing.predicate};
                         return stats_of(of(index).multiply_if(left, products, scored, config, cheap, executor,
-                                                              to_writable_span(scratch.traversals)));
-                    else return stats_of(of(index).multiply_if(left, products, scored, config, cheap, executor));
-                }
-            });
+                                                              carved.traversals()));
+                    }
+                },
+                predicate);
         });
     }
 
@@ -694,76 +610,23 @@ struct specialized_index {
                                                           products_tape_t matches, std::span<std::size_t> scored,
                                                           std::size_t wanted, ::search_config_t search,
                                                           predicate_t predicate, executor_t& executor) noexcept {
-        if constexpr (is_vram_index<index_type_>)
-            if (!queries.hints.counts.empty()) return {{}, util::status_code_t::unsupported_k};
-        scratch_t scratch {executor};
-        if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
-        typename index_t::maxsim_config_t const config {search_config_of(search), wanted};
-        std::span<std::size_t const> const query_offsets = queries.offsets;
-        ranked_hints_view_t const hints = queries.hints;
+        dense_traversals<index_type_> carved {executor};
+        if (util::status_t const prepared = carved.prepare(executor); failed(prepared)) return {{}, prepared};
+        dense::maxsim_config_t const config {search_config_of(search), wanted};
         return between_swaps(index, [&]() noexcept {
-            return with_predicate(predicate, [&]<typename narrowing_type_>(narrowing_type_& narrowing) noexcept {
-                if constexpr (is_vram_index<index_type_>)
-                    return stats_of(of(index).maxsim(queries.rows, query_offsets, scored, matches, config, executor));
-                else if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>) {
-                    if constexpr (is_ram_index<index_type_>)
-                        return stats_of(of(index).maxsim(queries.rows, query_offsets, scored, matches, config, executor,
-                                                         to_writable_span(scratch.traversals), hints));
-                    else
-                        return stats_of(of(index).maxsim(queries.rows, query_offsets, scored, matches, config, executor,
-                                                         {}, hints));
-                }
-                else {
-                    cheap_predicate_t cheap {narrowing.predicate};
-                    if constexpr (is_ram_index<index_type_>)
-                        return stats_of(of(index).maxsim_if(queries.rows, query_offsets, scored, matches, config, cheap,
-                                                            executor, to_writable_span(scratch.traversals), hints));
-                    else
-                        return stats_of(of(index).maxsim_if(queries.rows, query_offsets, scored, matches, config, cheap,
-                                                            executor, {}, hints));
-                }
-            });
-        });
-    }
-
-    /** Attends the queries over their walks' neighbors; a GPU index answers @c unsupported_k for a
-     *  scan. */
-    static util::expected<util::traversal_stats_t> attend(void* index, rows_view_t queries,
-                                                          attention_arguments_t attention, ::search_config_t search,
-                                                          predicate_t predicate, executor_t& executor) noexcept {
-        if constexpr (is_vram_index<index_type_>)
-            if (search.traversal == util::traversal_t::scan_k) return {{}, util::status_code_t::unsupported_k};
-        scratch_t scratch {executor};
-        if (util::status_t const prepared = scratch.prepare(executor); failed(prepared)) return {{}, prepared};
-        search_config_t const config = search_config_of(search);
-        return between_swaps(index, [&]() noexcept {
-            return with_predicate(predicate, [&]<typename narrowing_type_>(narrowing_type_& narrowing) noexcept {
-                if constexpr (is_vram_index<index_type_>)
-                    return stats_of(of(index).attend(queries, attention.heads, attention.value_lookup,
-                                                     attention.score_scale, attention.outputs, attention.carry, config,
-                                                     executor));
-                else if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>) {
-                    if constexpr (is_ram_index<index_type_>)
-                        return stats_of(of(index).attend(queries, attention.heads, attention.value_lookup,
-                                                         attention.score_scale, attention.outputs, attention.carry,
-                                                         config, executor, to_writable_span(scratch.traversals)));
-                    else
-                        return stats_of(of(index).attend(queries, attention.heads, attention.value_lookup,
-                                                         attention.score_scale, attention.outputs, attention.carry,
-                                                         config, executor));
-                }
-                else {
-                    cheap_predicate_t cheap {narrowing.predicate};
-                    if constexpr (is_ram_index<index_type_>)
-                        return stats_of(of(index).attend_if(
-                            queries, attention.heads, attention.value_lookup, attention.score_scale, attention.outputs,
-                            attention.carry, config, cheap, executor, to_writable_span(scratch.traversals)));
-                    else
-                        return stats_of(of(index).attend_if(queries, attention.heads, attention.value_lookup,
-                                                            attention.score_scale, attention.outputs, attention.carry,
-                                                            config, cheap, executor));
-                }
-            });
+            return std::visit(
+                [&]<typename narrowing_type_>(
+                    narrowing_type_& narrowing) noexcept -> util::expected<util::traversal_stats_t> {
+                    if constexpr (std::is_same_v<narrowing_type_, no_predicate_t>)
+                        return stats_of(of(index).maxsim(queries.rows, queries.offsets, matches, scored, config,
+                                                         executor, carved.traversals(), queries.hints));
+                    else {
+                        cheap_predicate_t cheap {narrowing.predicate};
+                        return stats_of(of(index).maxsim_if(queries.rows, queries.offsets, matches, scored, config,
+                                                            cheap, executor, carved.traversals(), queries.hints));
+                    }
+                },
+                predicate);
         });
     }
 
@@ -878,7 +741,6 @@ struct specialized_index {
             .submit_search = &submit_search,
             .multiply = &multiply,
             .maxsim = &maxsim,
-            .attend = &attend,
             // Exploration
             .cursor_init = &cursor_init,
             .cursor_next = &cursor_next,

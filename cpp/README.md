@@ -182,7 +182,7 @@ loop.run();
 
 A `deferred` never moves, so many calls in flight are named locals or one coroutine frame each.
 The library never frees an arena under a call: destroying one waits for the calls writing into it, and a call naming an arena that serves another call finishes with `status_code_t::contended_k` and rewinds nothing, so even an abandoned call leaves it safe.
-Fixed-size reports, such as stats, descriptions and `required`, stay plain values, and so does state you carry between calls, like the attention `carry`.
+Fixed-size reports, such as stats, descriptions and `required`, stay plain values.
 
 ## Keys
 
@@ -479,8 +479,8 @@ for (std::size_t draw = 0; draw != drawn.written; ++draw) place(drawn.keys.data[
 
 ### Sparse Multiplication
 
-`multiply`, `maxsim` and `attend` treat the index as a sparse operand rather than as a kNN store, and each folds its arithmetic into the graph walk instead of materializing a match list.
-All three need logits rather than distances, so they run on an inner-product index alone.
+`multiply` and `maxsim` treat the index as a sparse operand rather than as a kNN store, and each folds its arithmetic into the graph walk instead of materializing a match list.
+Both need logits rather than distances, so they run on an inner-product index alone.
 
 `multiply` is a sparse matrix product: every left row is walked against the index, and every pair the walk scored lands in an arena as one ragged run, in traversal order.
 `wanted` keeps the first pairs of each row, where zero keeps every pair, and `required` counts how many there were.
@@ -502,28 +502,6 @@ Each query lands its best documents, largest score first, in the same ragged `de
 auto [documents, status] = index.on(executor).maxsim<float>({tokens, rows, 768}, tokens_per_query, 10, arena);
 for (std::size_t query = 0; query != rows / tokens_per_query; ++query)
     std::printf("%zu documents\n", documents.view.offsets[query + 1] - documents.view.offsets[query]);
-```
-
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the outputs land in an arena already divided by the partition, as rows of the scalar type you name.
-The index stores no values, so a `value_lookup_t` handler resolves every scored key to its value row, as wide as the keys, stored in the index's own quantization, and read in place from storage the caller keeps until the call is final.
-A null row, or rows of another scalar type or width than the library reads, refuses the call with `status_code_t::shape_mismatch_k`.
-It runs on the executor's threads together.
-A VRAM walk resolves values on the device, where no host handler runs, so `value_lookup_t::device` names a device function and its state instead, and a host handler with an arena from a VRAM executor is refused with `status_code_t::device_k`.
-With a `head_count` of 8, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-A `carry` of one `usearch_dense_softmax_state_t` per query row, owned by you, folds this branch into another over the same queries, such as a recent window kept out of the index.
-`score_scale` is conventionally the inverse square root of the head width, and zero derives it from the frozen geometry.
-
-```cpp
-auto value_lookup = [&](usearch_key_t const* keys, std::size_t count, usearch_scalar_t, std::size_t,
-                        void const** rows) noexcept {
-    for (std::size_t position = 0; position != count; ++position) rows[position] = cache.find(keys[position]);
-};
-std::vector<usearch_dense_softmax_state_t> carry(queries.count);
-auto [context, status] = index.on(executor).attend<float, float>(
-    queries, value_lookup, arena, {.head_count = 8, .carry = carry.data()});
-std::printf("%zu rows of %zu\n", context.written, context.view.columns);
 ```
 
 ### Introspection

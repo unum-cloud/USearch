@@ -1394,188 +1394,6 @@ static PyObject* DenseIndex_multiply(PyObject* self, PyObject* const* args, Py_s
     return usearch_py_call_finish(&receiver, call);
 }
 
-static char const doc_DenseIndex_attend[] =                                                      //
-    "``attend(queries, values, row_of, /, arena=None, *, head_count=1, expansion_factor=0,\n"    //
-    "score_scale=0.0, dtype=None, values_dtype=None, outputs_dtype=None, carry=None,\n"          //
-    "progress=None, progress_steps=0, stats=None) -> DenseVectors``\n"                           //
-    "\n"                                                                                         //
-    "Softmax attention of every query row over every indexed key its walk scores, folded\n"      //
-    "online as Flash Attention folds key tiles, with no top-k cut. Never writes to the\n"        //
-    "graph, so a growing context may stream through this while insertions continue.\n"           //
-    "\n"                                                                                         //
-    "The index holds one layer's keys for one key-value head and no values: `row_of` names\n"    //
-    "the row of `values` each scored key reads, so only keys a walk scores are ever resolved.\n" //
-    "Calls `usearch_dense_attend`.\n"                                                            //
-    "\n"                                                                                         //
-    "Args:\n"                                                                                    //
-    "  queries (buffer): A (Q, dimensions) matrix; row `t * head_count + h` is head `h`\n"       //
-    "    of token `t`.\n"                                                                        //
-    "  values (buffer): An (N, dimensions) matrix of value rows, as wide as the keys and\n"      //
-    "    stored in the index's quantization, read until the call is final.\n"                    //
-    "  row_of (callable): Called with each scored Key, answers its row of `values`. None, a\n"   //
-    "    row outside them or an exception, which goes to `sys.unraisablehook`, refuses the\n"    //
-    "    call with `ShapeMismatchError`, as do values of another width or scalar type. It\n"     //
-    "    re-enters Python from the library's threads, so it\n"                                   //
-    "    runs under the GIL and serializes the walk. A VRAM walk resolves values on the\n"       //
-    "    device, where no Python callable runs, so a VRAM arena raises `DeviceError`.\n"         //
-    "  arena (Arena, optional): Where the attended rows land, rewound by the call; None makes\n" //
-    "    one the result owns.\n"                                                                 //
-    "  head_count (int, optional): The query heads sharing the index's key-value head, and\n"    //
-    "    with it one walk per token; it must divide Q.\n"                                        //
-    "  expansion_factor (int, optional): Breadth of the candidates; 0 derives it. Wider\n"       //
-    "    candidates walk further, folding more of the tail.\n"                                   //
-    "  score_scale (float, optional): The logit scale, conventionally the inverse square\n"      //
-    "    root of the head dimensionality; 0.0 derives it from the frozen geometry.\n"            //
-    "  dtype (Scalar, optional): Names the query scalar type when the buffer cannot.\n"          //
-    "  values_dtype (Scalar, optional): Names the values' scalar type when the buffer cannot.\n" //
-    "  outputs_dtype (Scalar, optional): The scalar type to write the outputs as; defaults\n"    //
-    "    to the queries' own.\n"                                                                 //
-    "  carry (buffer, optional): A writable (Q, 2) buffer of float32, holding each query's\n"    //
-    "    largest logit and the softmax denominator taken against it. The pair recombines\n"      //
-    "    this branch with another over the same queries - attention sinks, a dense recent\n"     //
-    "    window, or a second index of one context - by partial-softmax rescaling; a maximum\n"   //
-    "    without its partition is a number nothing can rescale, which is why they travel as\n"   //
-    "    one row.\n"                                                                             //
-    "  progress (callable, optional): Called with (completed, total) tokens; returning\n"        //
-    "    False stops the batch and raises `CancelledError`, None continues.\n"                   //
-    "  progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.\n"      //
-    "  stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.\n"         //
-    "\n"                                                                                         //
-    "Returns:\n"                                                                                 //
-    "  DenseVectors: The (Q, dimensions) attended rows in the arena, already divided by the\n"   //
-    "    partition; kinds `memoryview` cannot format leave as a (Q, row_bytes) run of 'B'.";
-
-/** A @c usearch_dense_attend call and what its value lookup reads, in the record's arguments. */
-typedef struct attend_call_t {
-    usearch_dense_attend_t arguments;
-
-    /** The caller's value lookup, held among the call's holds. */
-    PyObject* row_of;
-
-    /** The caller's value rows, exported until the call is final. */
-    usearch_matrix_view_t values;
-} attend_call_t;
-
-/**
- *  @brief Re-enters Python for the rows of one scored batch, from whichever library thread walks.
- *
- *  Values of another scalar type or width than the library reads resolve no row. A key whose
- *  lookup answers None, a row outside the values, or an exception, which goes to the unraisable
- *  hook, leaves its row and the rest NULL, which refuses the call.
- */
-static void value_rows_trampoline(void* state, usearch_key_t const* keys, size_t count, usearch_scalar_t scalar,
-                                  size_t columns, void const** rows) {
-    attend_call_t const* const lookup = (attend_call_t const*)state;
-    for (size_t position = 0; position != count; ++position) rows[position] = NULL;
-    if (lookup->values.scalar != scalar || lookup->values.columns != columns) return;
-    PyGILState_STATE const gil_state = PyGILState_Ensure();
-    for (size_t position = 0; position != count; ++position) {
-        PyObject* const key = usearch_py_key_to_object(keys[position]);
-        PyObject* const answered = key ? PyObject_CallOneArg(lookup->row_of, key) : NULL;
-        Py_XDECREF(key);
-        Py_ssize_t const row = answered && answered != Py_None ? PyNumber_AsSsize_t(answered, PyExc_IndexError) : -1;
-        Py_XDECREF(answered);
-        if (row < 0 || (size_t)row >= lookup->values.rows) break;
-        rows[position] = (char const*)lookup->values.data + (size_t)row * lookup->values.stride;
-    }
-    if (PyErr_Occurred()) PyErr_WriteUnraisable(lookup->row_of);
-    PyGILState_Release(gil_state);
-}
-
-static PyObject* DenseIndex_attend(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
-                                   PyObject* args_names_tuple) {
-    PyObject *queries_object, *values_object, *row_of_object, *arena_object, *head_count_object, *expansion_object,
-        *scale_object, *dtype_object, *values_dtype_object, *outputs_dtype_object, *carry_object, *progress_object,
-        *progress_steps_object, *stats_object;
-    usearch_py_argument_t const arguments[] = {
-        {"queries", &queries_object},
-        {"values", &values_object},
-        {"row_of", &row_of_object},
-        {"arena", &arena_object},
-        {"head_count", &head_count_object},
-        {"expansion_factor", &expansion_object},
-        {"score_scale", &scale_object},
-        {"dtype", &dtype_object},
-        {"values_dtype", &values_dtype_object},
-        {"outputs_dtype", &outputs_dtype_object},
-        {"carry", &carry_object},
-        {"progress", &progress_object},
-        {"progress_steps", &progress_steps_object},
-        {"stats", &stats_object},
-    };
-    usearch_py_receiver_t receiver;
-    usearch_dense_index_t handle = NULL;
-    size_t head_count = 0, expansion_factor = 0, progress_steps = 0;
-    double score_scale = 0;
-    usearch_scalar_t dtype = usearch_scalar_unknown_k, values_kind = usearch_scalar_unknown_k,
-                     outputs_kind = usearch_scalar_unknown_k;
-    usearch_py_call_t stack;
-    usearch_py_call_t* call = NULL;
-    if (usearch_py_arguments_parse("attend", args, positional_args_count, args_names_tuple, 3, 4, arguments,
-                                   usearch_py_table_size_(arguments)) != 0 ||
-        receiver_from_object(self, &receiver, &handle) != 0 ||
-        usearch_py_size_from_object(head_count_object, "head_count", &head_count) != 0 ||
-        usearch_py_size_from_object(expansion_object, "expansion_factor", &expansion_factor) != 0 ||
-        usearch_py_size_from_object(progress_steps_object, "progress_steps", &progress_steps) != 0 ||
-        (scale_object && (score_scale = PyFloat_AsDouble(scale_object)) == -1.0 && PyErr_Occurred()) ||
-        usearch_py_scalar_from_object(dtype_object, "dtype", &dtype) != 0 ||
-        usearch_py_scalar_from_object(values_dtype_object, "values_dtype", &values_kind) != 0 ||
-        usearch_py_scalar_from_object(outputs_dtype_object, "outputs_dtype", &outputs_kind) != 0 ||
-        !(call = usearch_py_call_open(&receiver, &stack)))
-        return NULL;
-
-    attend_call_t* const attend = (attend_call_t*)call->arguments;
-    usearch_matrix_view_t queries;
-    Py_ssize_t carry_bytes = 0;
-    void* carry = NULL;
-    ArenaBuffer* outputs = NULL;
-    usearch_arena_description_t placed = {0};
-    if (usearch_py_matrix_from_object(queries_object, receiver.executor, dtype, &queries, &call->buffers[0]) != 0 ||
-        usearch_py_matrix_from_object(values_object, receiver.executor, values_kind, &attend->values,
-                                      &call->buffers[1]) != 0 ||
-        usearch_py_callable_from_object(row_of_object, "row_of", &call->holds.row_of) != 0 ||
-        walk_parse(call, progress_object, stats_object) != 0 ||
-        (carry_object && carry_object != Py_None &&
-         (usearch_py_matrix_bytes(queries.rows, sizeof(usearch_dense_softmax_state_t), 1, &carry_bytes) != 0 ||
-          usearch_py_output_from_object(carry_object, "carry", carry_bytes, &call->buffers[2], &carry) != 0)) ||
-        !(outputs = usearch_py_call_arena(&receiver, call, arena_object, &DenseVectorsType)))
-        return usearch_py_call_discard(&receiver, call);
-    // A VRAM walk calls its value lookup on the device, which no Python callable can serve.
-    if (call->arena && usearch_py_arena_describe(call->arena, &placed) != 0)
-        return usearch_py_call_discard(&receiver, call);
-    if (placed.residency == usearch_residency_vram_k) {
-        usearch_py_raise(usearch_status_device_k, "a VRAM walk needs a device-callable value lookup");
-        return usearch_py_call_discard(&receiver, call);
-    }
-
-    call->answer = usearch_py_rows_answer;
-    attend->row_of = call->holds.row_of;
-    attend->arguments = (usearch_dense_attend_t) {
-        .index = handle,
-        .executor = receiver.executor,
-        .outcome = &call->outcome,
-        .completion = receiver.completion,
-        .count = queries.rows,
-        .queries = rows_of(&queries),
-        .head_count = head_count,
-        .value_lookup = attend->row_of ? value_rows_trampoline : NULL,
-        .value_lookup_state = attend,
-        .carry = (usearch_dense_softmax_state_t*)carry,
-        .outputs = &outputs->rows,
-        .arena = usearch_py_arena_handle(call->arena),
-        .outputs_scalar = outputs_kind,
-        .expansion_factor = expansion_factor,
-        .score_scale = (float)score_scale,
-        .progress = usearch_py_progress_registered(call->holds.progress, progress_steps),
-        .stats = walk_stats(call),
-    };
-    outputs->count = queries.rows;
-    Py_BEGIN_ALLOW_THREADS;
-    usearch_dense_attend(&attend->arguments);
-    Py_END_ALLOW_THREADS;
-    return usearch_py_call_finish(&receiver, call);
-}
-
 static char const doc_DenseIndex_maxsim[] =                                                      //
     "``maxsim(queries, rows_per_query, wanted, /, arena=None, *, expansion_factor=0,\n"          //
     "traversal=Traversal.WALK, dtype=None, predicate=None, progress=None, progress_steps=0,\n"   //
@@ -3447,7 +3265,6 @@ static PyMethodDef DenseIndex_methods[] = {
     {"count", (PyCFunction)DenseIndex_count, METH_O, doc_DenseIndex_count},
     {"get", (PyCFunction)DenseIndex_get, usearch_py_method_flags_k, doc_DenseIndex_get},
     {"multiply", (PyCFunction)DenseIndex_multiply, usearch_py_method_flags_k, doc_DenseIndex_multiply},
-    {"attend", (PyCFunction)DenseIndex_attend, usearch_py_method_flags_k, doc_DenseIndex_attend},
     {"maxsim", (PyCFunction)DenseIndex_maxsim, usearch_py_method_flags_k, doc_DenseIndex_maxsim},
     {"reshard", (PyCFunction)DenseIndex_reshard, usearch_py_method_flags_k, doc_DenseIndex_reshard},
     {"refine_plan_finish", (PyCFunction)DenseIndex_refine_plan_finish, METH_O, doc_DenseIndex_refine_plan_finish},
@@ -3471,7 +3288,6 @@ static PyMethodDef DenseIndex_on_methods[] = {
     {"count", (PyCFunction)DenseIndex_count, METH_O, doc_DenseIndex_count},
     {"get", (PyCFunction)DenseIndex_get, usearch_py_method_flags_k, doc_DenseIndex_get},
     {"multiply", (PyCFunction)DenseIndex_multiply, usearch_py_method_flags_k, doc_DenseIndex_multiply},
-    {"attend", (PyCFunction)DenseIndex_attend, usearch_py_method_flags_k, doc_DenseIndex_attend},
     {"maxsim", (PyCFunction)DenseIndex_maxsim, usearch_py_method_flags_k, doc_DenseIndex_maxsim},
     {"reshard", (PyCFunction)DenseIndex_reshard, usearch_py_method_flags_k, doc_DenseIndex_reshard},
     {"refine_plan_finish", (PyCFunction)DenseIndex_refine_plan_finish, METH_O, doc_DenseIndex_refine_plan_finish},
@@ -3493,7 +3309,6 @@ static PyMethodDef DenseIndex_deferred_on_methods[] = {
     {"count", (PyCFunction)DenseIndex_count, METH_O, doc_DenseIndex_count},
     {"get", (PyCFunction)DenseIndex_get, usearch_py_method_flags_k, doc_DenseIndex_get},
     {"multiply", (PyCFunction)DenseIndex_multiply, usearch_py_method_flags_k, doc_DenseIndex_multiply},
-    {"attend", (PyCFunction)DenseIndex_attend, usearch_py_method_flags_k, doc_DenseIndex_attend},
     {"maxsim", (PyCFunction)DenseIndex_maxsim, usearch_py_method_flags_k, doc_DenseIndex_maxsim},
     {"reshard", (PyCFunction)DenseIndex_reshard, usearch_py_method_flags_k, doc_DenseIndex_reshard},
     {"refine_plan_finish", (PyCFunction)DenseIndex_refine_plan_finish, METH_O, doc_DenseIndex_refine_plan_finish},

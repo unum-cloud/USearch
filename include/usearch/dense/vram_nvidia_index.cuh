@@ -7,7 +7,7 @@
  *  The kernel side of the index: the exact scan, a round's gather and mates on the scan's step, and
  *  the two kernel templates, @c cuda_kernel for the walks basic graphs share and
  *  @c cuda_dense_kernel for the rest, over five arguments - the kernel, the capability ceiling, the
- *  dtype, the register rung and the attend value lookup - whose instantiations a fatbin contains.
+ *  dtype, the register rung and the attend sink - whose instantiations a fatbin contains.
  *  NVCC's device-only passes include it, one per dtype under one ceiling; each kernel turns the
  *  plain records of @c vram_index.hpp into the shared views of @c vram_index.cuh, runs the shared
  *  bodies there through @ref unum::usearch::utilities::cuda_warp_t, and the host finds it by the
@@ -73,7 +73,8 @@ template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_,
           typename key_type_, typename key_hash_type_>
 bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                          neighbors_allocator_type_, traversals_allocator_type_, key_type_,
-                         key_hash_type_>::walk_scratch_fits(core_t const& core, std::size_t fold_bytes) const noexcept {
+                         key_hash_type_>::walk_scratch_fits(core_t const& core,
+                                                            std::size_t attend_scratch_bytes) const noexcept {
     using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
     using schedule_t = typename schedule_ladder<capability_k>::schedule_t;
     using warp_t = typename schedule_t::warp_t;
@@ -82,7 +83,7 @@ bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_t
                       sizeof(fragment_t) == core_t::fragment_bytes_k,
                   "The host sizes walk scratch by the core's norms and fragments, so the kit must use the same");
     return std::size_t {vram_warps_per_block_k} *
-               (core.row_bytes() + fold_bytes + sizeof(vram_gathered<kit_t, warp_t>) +
+               (core.row_bytes() + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>) +
                 cuda_gather_bytes_per_warp<schedule_t>()) <=
            core.device_.shared_memory_per_block_bytes;
 }
@@ -491,7 +492,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                                         : vram_scored_node<node_id_t>::sentinel();
                 taken[of_range] = 0;
             }
-            u32_t chosen = ranges;
+            u32_t chosen = ranges, found = 0;
             bool advanced = true;
             for (u32_t rank = 0; rank != count; ++rank) {
                 if (advanced) {
@@ -506,6 +507,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                     ids_row[rank] = least.id();
                     if (distances_row) distances_row[rank] = kit_::convert_to_distance(sink.kernel, least.distance());
                 }
+                found += least.id() != node_id_unknown_k;
                 // Every row sits in one range, so one lane at most holds the nearest.
                 advanced = held == least && !(least == vram_scored_node<node_id_t>::sentinel());
                 if (advanced) {
@@ -516,6 +518,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                                         : vram_scored_node<node_id_t>::sentinel();
                 }
             }
+            if (sink.counts && lane == 0) sink.counts[query] = found;
         }
     }
 }
@@ -800,7 +803,8 @@ struct cuda_tile_mates {
                                                  u32_t count, byte_t* shared, vram_scored_node<node_id_t>* mates,
                                                  u32_t warp, u32_t lane, vram_telemetry_t& telemetry) noexcept {
         if (!view.staged_bytes)
-            return vram_simt_mates::score<kit_, warp_type_>(view, entries, count, shared, mates, warp, lane, telemetry);
+            return vram_simt_mates_t::score<kit_, warp_type_>(view, entries, count, shared, mates, warp, lane,
+                                                              telemetry);
         cuda_score_mates<kit_, kernel_>(view.storage, entries, count,
                                         reinterpret_cast<vram_scored_node<node_id_t>*>(shared), mates, telemetry);
     }
@@ -869,7 +873,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         vram_back_link<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.build));
     else if constexpr (kernel_ == vram_kernel_t::search_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_kernel_t::rebase_links_k)
         vram_rebase_links<cuda_warp_t>(graph.neighbors, graph.first_id, graph.rows_count, graph.connectivity,
                                        graph.source_first, graph.source_bound, graph.shift);
@@ -922,9 +926,9 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
 }
 
 /** Every NVIDIA kernel only dense indexes launch, alike in its arguments to @c cuda_kernel, with
- *  @p lookup_type_ an attend's value lookup record and @c void for every other kernel. */
+ *  @p sink_type_ an attend's sink and @c void for every other kernel. */
 template <vram_dense_kernel_t kernel_, nk_capability_t capability_, nk_dtype_t dtype_, u32_t slots_,
-          typename lookup_type_>
+          typename sink_type_>
 __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
                                   cuda_resident_blocks<capability_, dtype_>(kernel_, slots_))
     cuda_dense_kernel(const __grid_constant__ cuda_arguments_t launch) {
@@ -942,7 +946,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
                                                                    vram_view<kit_t, schedule_t>(arguments.rescoring));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring {});
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_dense_kernel_t::scan_k) {
         vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_search_sink<kit_t> const sink = vram_view<kit_t>(arguments.search_sink);
@@ -961,18 +965,17 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     else if constexpr (kernel_ == vram_dense_kernel_t::multiply_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
                                                                    vram_view<kit_t, warp_t>(arguments.multiply_sink),
-                                                                   vram_no_rescoring {});
+                                                                   vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_dense_kernel_t::attend_k) {
-        vram_attend_t const& attend = arguments.attend;
-        vram_rescoring_t const& heads = arguments.rescoring;
-        lookup_type_ value_lookup;
-        std::memcpy(&value_lookup, attend.value_lookup, sizeof(lookup_type_));
+        vram_rescoring_t const& rescoring = arguments.rescoring;
+        sink_type_ sink;
+        std::memcpy(&sink, arguments.attend.sink_bytes, sizeof(sink_type_));
+        vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            vram_view<kit_t>(arguments.search),
-            vram_attend_sink<kit_t, warp_t, lookup_type_> {value_lookup, attend.outputs, attend.states, attend.missed,
-                                                           attend.logit_scale, attend.heads_count, attend.columns},
-            vram_heads_rescoring<kit_t, warp_t> {reinterpret_cast<typename kit_t::fragment_t const*>(heads.heads),
-                                                 nullptr, heads.heads_count, heads.row_fragments});
+            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
+            vram_attend_heads_rescoring<kit_t, warp_t> {
+                reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
+                rescoring.row_fragments});
     }
     else if constexpr (kernel_ == vram_dense_kernel_t::fold_k)
         vram_fold<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.fold));
@@ -1003,9 +1006,6 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         vram_merge_matches<cuda_warp_t>(vram_view(arguments.matches.gathered), arguments.matches.block_bytes,
                                         arguments.matches.shards, arguments.matches.queries_count,
                                         vram_view(arguments.matches.ranking));
-    else if constexpr (kernel_ == vram_dense_kernel_t::merge_attention_k)
-        vram_merge_attention<cuda_warp_t>(reinterpret_cast<byte_t*>(arguments.attend.outputs), arguments.attend.rows,
-                                          arguments.attend.columns, arguments.attend.shards);
 }
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>
@@ -1021,24 +1021,24 @@ __device__ void cuda_instantiate_dense_rungs(std::index_sequence<rungs_...>) noe
      ...);
 }
 
-template <nk_capability_t capability_, nk_dtype_t dtype_, typename lookup_type_, std::size_t... rungs_>
+template <nk_capability_t capability_, nk_dtype_t dtype_, typename sink_type_, std::size_t... rungs_>
 __device__ void cuda_instantiate_attends(std::index_sequence<rungs_...>) noexcept {
     (static_cast<void>(
-         &cuda_dense_kernel<vram_dense_kernel_t::attend_k, capability_, dtype_, cuda_walk_rungs[rungs_], lookup_type_>),
+         &cuda_dense_kernel<vram_dense_kernel_t::attend_k, capability_, dtype_, cuda_walk_rungs[rungs_], sink_type_>),
      ...);
 }
 
 /** Instantiates every kernel one dtype exports under one ceiling, and its attends over each of
- *  @p lookup_types_; a unit compiling a fatbin names it once per compiled dtype. Taking the
+ *  @p sink_types_; a unit compiling a fatbin names it once per compiled dtype. Taking the
  *  kernels' addresses in device code makes NVCC emit them, while a host-only pass emits no launch
  *  stub. */
-template <nk_capability_t capability_, nk_dtype_t dtype_, typename... lookup_types_>
+template <nk_capability_t capability_, nk_dtype_t dtype_, typename... sink_types_>
 __device__ void cuda_instantiate() noexcept {
     cuda_instantiate_rungs<capability_, dtype_>(
         std::make_index_sequence<sizeof(cuda_rungs) / sizeof(cuda_rungs[0])> {});
     cuda_instantiate_dense_rungs<capability_, dtype_>(
         std::make_index_sequence<sizeof(cuda_dense_rungs) / sizeof(cuda_dense_rungs[0])> {});
-    (cuda_instantiate_attends<capability_, dtype_, lookup_types_>(
+    (cuda_instantiate_attends<capability_, dtype_, sink_types_>(
          std::make_index_sequence<sizeof(cuda_walk_rungs) / sizeof(cuda_walk_rungs[0])> {}),
      ...);
 }

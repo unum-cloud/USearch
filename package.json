@@ -1,7 +1,7 @@
 {
   "name": "usearch",
   "version": "3.0.0-rc.1",
-  "description": "One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe",
+  "description": "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe",
   "keywords": [
     "vector-search",
     "similarity-search",
@@ -14,7 +14,6 @@
     "geospatial-search",
     "proximity-graph",
     "sparse-matrix-multiplication",
-    "attention",
     "gpu",
     "nvme"
   ],

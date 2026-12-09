@@ -1903,16 +1903,17 @@ void expect_reshard_cut(handle<verbs_type_>& index, usearch_status_t on_device) 
         verbs_type_::reshard({&source, 1}, handles, index.executor(), index.session->seed, &report, &outcome);
         return void(expect_true(outcome.status == wanted && outcome.message));
     }
-    // Malformed lists refuse as arguments before anything closes: no targets, a null slot, or a
-    // target named twice; a source among several targets would be cut into itself.
+    // Malformed lists refuse before anything closes: no targets or a target named twice as
+    // arguments, a null slot as a closed handle; a source among several targets would cut itself.
     using index_t = typename verbs_type_::index_t;
     std::array<index_t, 2> const holding_null {targets[0].get(), nullptr};
     std::array<index_t, 2> const repeated {targets[0].get(), targets[0].get()};
-    for (std::span<index_t const> malformed :
-         {std::span<index_t const> {}, std::span<index_t const> {holding_null}, std::span<index_t const> {repeated}}) {
+    for (std::span<index_t const> malformed : {std::span<index_t const> {}, std::span<index_t const> {repeated}}) {
         verbs_type_::reshard({&source, 1}, malformed, index.executor(), index.session->seed, &report, &outcome);
         expect_true(outcome.status == usearch_status_invalid_argument_k && outcome.message);
     }
+    verbs_type_::reshard({&source, 1}, holding_null, index.executor(), index.session->seed, &report, &outcome);
+    expect_true(outcome.status == usearch_status_uninitialized_k && outcome.message);
     std::array<index_t, 2> const several {source, targets[1].get()};
     verbs_type_::reshard(several, handles, index.executor(), index.session->seed, &report, &outcome);
     expect_true(outcome.status == usearch_status_config_mismatch_k && outcome.message);
@@ -1930,7 +1931,7 @@ void expect_reshard_cut(handle<verbs_type_>& index, usearch_status_t on_device) 
     expect_true(report.reachability.audited == before.size);
     // The finish freed the plan, so finishing again can only name none.
     verbs_type_::reshard_plan_finish(index.executor(), nullptr, nullptr, &outcome);
-    expect_status(outcome, usearch_status_invalid_argument_k);
+    expect_status(outcome, usearch_status_uninitialized_k);
     expect_true(describe(index).size == 0 && describe(targets[0]).size + describe(targets[1]).size == before.size);
     auto const miscounted = [&](handle<verbs_type_>& first, handle<verbs_type_>& second) {
         std::size_t wrong = 0;

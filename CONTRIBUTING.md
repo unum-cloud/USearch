@@ -386,7 +386,8 @@ A reshard names its sources and its targets: several sources into one target is 
 "Gather" names both the reshard of several sources into one target and the round's phase, which gathers entries into the neighborhoods under its hubs; both collect many into few, so they share the word.
 It moves entries first, in phases of its own that rewrite links only within the parts it moves, then runs rounds, and no phase walks to find what an entry links to.
 The phases are the values of `phase_t` in `utilities/types.hpp`, in order: copy, build, partition, scatter, health, heal, hubs, gather, restitch, write and done.
-`search`, `multiply`, `attend` and MaxSim are direct verbs over the caller's contexts, and attention keeps its softmax states past the queries in `staged_queries`.
+`search`, `multiply` and MaxSim are direct verbs over the caller's contexts.
+`attend` lives in the core headers alone and walks into the caller's sink on every residency, and every residency refuses it first by its own checks.
 
 A member of a plan, cursor or walk names what it holds and when it holds it, like `picked_this_round_` or `visited_`.
 A pair that trades places shares one stem and differs in one word, like `picked_this_round_` and `picked_next_round_`, and the verb moving between them is named for the barrier it runs at, like `advance_round_`.
@@ -396,7 +397,9 @@ Two bit runs are two `growing_bitset_t` members, never one buffer with an index.
 
 ### Refusals
 
-A call the library cannot run answers one status, picked by what is wrong, in this order: `invalid_argument`, `read_only`, `config_mismatch`, `unsupported`, `contended`, `overflow`.
+A call the library cannot run answers one status, picked by what is wrong, in this order: `invalid_argument`, `read_only`, `config_mismatch`, `unsupported_layout`, `unsupported`, `shape_mismatch`, `contended`, `overflow`, `out_of_memory`.
+Outputs strided apart answer `unsupported_layout`, and heads that do not divide the rows answer `shape_mismatch`.
+An empty batch answers `success` only after every refusal, so a refusal never depends on the batch size.
 A `NULL` handle the call operates on answers `uninitialized` before any of them.
 A malformed argument or list, one that is empty, `NULL` or names a handle twice, answers `invalid_argument`.
 A write to a handle opened read-only answers `read_only`.
@@ -520,6 +523,101 @@ Code two towers genuinely share becomes a component each tower owns as a member,
 Host and device towers never fuse, since a RAM walk is a much finer-grained processing mode than a device batch.
 A tower never takes a lock to make a shared design fit; it redesigns the protocol instead.
 A try-only claim is an atomic bit or `fu::spin_mutex_t`, anything that waits is `fu::fair_mutex_t` from `<forkunion/locks.hpp>`, and a reader-writer gate is `util::shared_mutex`; `.githooks/pre-commit` refuses any other new lock, so ask first.
+
+### Verb Shapes
+
+Every dense verb reads the same left to right on every residency: inputs, outputs or sink, config, predicate, runner, the runner's extras, completion.
+One type fills each slot: `rows_view_t` queries, one output triple, `dense::search_config_t`, `dense::insert_config_t`, `dense::search_result_t` and `dense::insert_result_t`.
+Only the runner and its extras are typed by residency.
+
+| Slot | Single shard | Sharded |
+| :- | :- | :- |
+| inputs | `rows_view_t` rows¹ | the same |
+| outputs | the output triple²; a product matrix; or a sink | `ranked_matches_span` or `products_tape`³ |
+| config | `dense::search_config_t`, `dense::insert_config_t`, `maxsim_config_t` | the same |
+| predicate | `predicate_type_&&` | the same |
+| runner | the caller's `traversal_context_t&`⁴ | `executor_t&`, then `traversals_t traversals` |
+| extras | none | `ranked_hints_view<key_t> hints = {}` |
+| completion | `completion_t completion = completion_t::blocking_k`⁵ | none⁶ |
+
+> ¹ Queries, left rows or heads; keys and rows for an insert.
+> ² `nk::matrix_span<node_id_t> node_ids`, `nk::matrix_span<distance_t> distances` and `std::span<u32_t> counts`.
+> ³ With `std::span<std::size_t> scored`.
+> ⁴ NVMe's batch form takes `executor_t&`, which owns the I/O queues.
+> ⁵ On search, multiply and attend.
+> ⁶ `submit_search` is the deferred sharded form.
+
+`traversals_t` holds RAM's carved contexts and is `no_traversals_t` on every other residency, so no `{}` binds to a different meaning on another residency.
+CPU residencies finish inline whatever the completion asks, and no insert takes a completion, since GPU publication is a host step after the drain.
+A verb a residency cannot run is still declared there and refuses inline with `unsupported_k`; only NVMe's writes are absent, since NVMe is read-only.
+Each residency writes its refusals inline in each verb, never through a shared refusal helper, and `dense_expect_refusal_parity` in `test/dense.cuh`, not shared code, pins that they answer alike.
+
+The compiler and the hooks hold the rule.
+The `a_dense_shard_*` concepts in `test/dense/verb_shapes.hpp`, and `a_sharded_dense_index` with `a_writable_sharded_dense_index` in `dense/types.hpp`, catch a moved, retyped or missing parameter, a missing default and a dropped form.
+`.githooks/pre-commit`'s `dense_verb_shapes` and `sharded_verb_shapes` compare the public declarations of the residency headers on parameter types, names, defaults and trailing `const`, and refuse a difference or an absence that the Kept Asymmetries table below does not list.
+
+### Two Forms
+
+Every core verb keeps two entry points on every residency, since they serve two workloads, and neither retires for symmetry.
+The latency form walks one query on the caller's own context and writes the caller's spans, so many external threads, each with its own context, call it on one index at once, with no claim and no view to build.
+The batch form takes rows of any castable dtype for throughput and fans them over its runner.
+
+| Form | Inputs | Outputs | Runner | Used by |
+| :- | :- | :- | :- | :- |
+| latency | `vector_view_t query`¹ | two spans² | the caller's context | an application's own threads³ |
+| batch | `rows_view_t queries` | the output triple | the context or the executor⁴ | `src/` and throughput callers |
+
+> ¹ One row of the stored dtype.
+> ² `std::span<node_id_t> node_ids` and `std::span<distance_t> distances`, with `result.count` written.
+> ³ One request and one context each.
+> ⁴ The context on a single shard; the executor and `traversals_t` on a sharded index.
+
+The latency form keeps its fast path: it imports no rows, loops over no batch and fills no output matrix, reading the stored-dtype row directly.
+A GPU's latency form is its correctness path, since a one-query grid never fills the device, so it matches the others in shape, not in speed.
+Each verb's docblock names its form's concurrency contract or runner, so a caller picks between the two.
+
+### Kept Asymmetries
+
+Every difference between residencies is listed here with its hardware reason, or as a debt; nothing else differs.
+`.githooks/pre-commit` reads the rows whose verb cell lists only verbs, behind an optional `single-shard` or `sharded`: those verbs may differ or be absent on the listed residencies.
+A verb written with its first parameter, like `count(key_t const&)`, names only the overloads taking it.
+The other rows name differences the signatures do not show.
+
+| Verb | Residency | Reason |
+| :- | :- | :- |
+| the batch form's runner, `executor_t&` | NVMe | its walks run on the executor's per-thread I/O queues |
+| `insert`, `plan_insert`, `reserve`, `reshard` | NVMe | read-only; rewrites go out of place¹ |
+| single-shard `refine`, `plan_refine`, `health` | NVMe | read-only; a part is rewritten, never refined in place |
+| single-shard `count`, `get`, `key_of` | NVMe | the sharded view scans the key columns in bulk |
+| single-shard `get` | NVIDIA, AMD | device rows cross the bus |
+| `vector` and `neighbors` forms | RAM, NVIDIA, AMD | host rows read in place; device rows copy on the stream |
+| single-shard `health` | RAM | its audit state lives in the plan, so it takes no context |
+| single-shard `get`, `vector`, `neighbors` | Apple | its readers lock the storage, and a locking member is non-const |
+| single-shard `plan_refine` | RAM | its tasks run on many threads, each on its own context² |
+| sharded `count(key_t const&)`, `contains(key_t const&)` | NVMe | every probe confirms on the media through the executor |
+| `traversals_t` holds contexts | RAM, sharded | `src/` carves one per executor thread³ |
+| `row_executor_t` is a context | RAM, sharded | a RAM context walks every shard; a device one never leaves its device |
+| predicate verbs refuse with `unsupported_k` | GPUs | a host predicate cannot run inside a device walk |
+| a deferred result's `count` reads zero | GPUs | counts cross from the device at the drain |
+| device-memory outputs | NVIDIA, AMD | the device writes them through a pitched copy |
+| sink entry points per lane, with storage | GPUs | device bodies are per-lane warp code; host walks are one thread |
+| the sink brings its MSL | Apple | Metal compiles kernels from source at run time |
+| `submit_search` | RAM, NVMe, Apple | only NVIDIA and AMD chain from a lead stream⁴ |
+| device tape element types | NVIDIA, AMD | the device writes dots natively or widens them to f64 |
+| `plan_reshard`'s executor type | every residency | overloads resolve on the executor's type |
+| non-empty hints refused | GPUs | a debt |
+| MaxSim's ragged refusal and lower bound | Apple | a debt |
+| MaxSim offsets requiring a zero front | GPUs | a debt |
+| scan multiplies refused | NVMe, NVIDIA, AMD, Apple | a debt |
+| scans refused | AMD, Apple | a debt |
+| VRAM-to-RAM reshard | Apple | a debt |
+| per-call allocations | NVIDIA, Apple | a debt⁵ |
+
+> ¹ Through `nvme_reshard_plan`.
+> ² Each thread passes its own to `run`, so the plan takes none.
+> ³ Other towers keep their own walk state.
+> ⁴ CPUs finish inline, and Apple's absence is a debt.
+> ⁵ In NVIDIA's `health` and batched `get`, and in Apple's MaxSim.
 
 ### Layers
 
@@ -1041,6 +1139,7 @@ These test files include a header from `src/`, which no public header declares, 
 - `test/placement.cpp` includes `src/classes.hpp` for `resolve_placement`, `gpu_placement_t` and `gpu_class_bit`, the placement rules the C interface applies but does not export.
 - `test/dense/vram_nvidia.hpp`, `test/shapes/vram_index.cpp` and `test/sequence/vram_index.cpp` include `src/classes.hpp` and their modality's `src/<modality>_kits.hpp` for the class each vendor's cells run and the kit and device code the library declares for it.
 - `test/dense/ram_indexes.hpp` includes `src/dense_specializations.cuh` for `quads_kit_of` and its kin, the kits a CPU class runs a dtype on.
+- `test/dense/vram_attend_nvidia_bf16.cu` includes `src/classes.hpp` for `cuda_class_capabilities_k`, the class its fatbin compiles a test sink's attends for.
 - `bench/dense/ram_metric.cpp` and `bench/dense/ram_metric_numkong.cpp` include `src/dense_kits.hpp` for `dense_dtypes_t`, the storage dtypes the library compiles.
 
 ## Bindings

@@ -138,6 +138,12 @@ struct ram_indexes {
     using executor_t = executor_type_;
     using traversal_context_t = typename index_t::traversal_context_t;
 
+    /** The caller's context of every executor thread, which a batch walks on. */
+    using traversals_t = std::span<traversal_context_t>;
+
+    /** What runs one query or one row: the calling thread's context, which walks every shard. */
+    using row_executor_t = traversal_context_t;
+
     /* Scalars and views */
     using distance_t = typename index_t::distance_t;
     using scalar_t = typename index_t::scalar_t;
@@ -152,12 +158,6 @@ struct ram_indexes {
     using refine_config_t = typename index_t::refine_config_t;
     using reshard_config_t = typename index_t::reshard_config_t;
 
-    /** A MaxSim's knobs: its walks', and the keys each query keeps, zero keeping every key it
-     *  scored. */
-    struct maxsim_config_t {
-        search_config_t search {};
-        std::size_t wanted = 0;
-    };
     using reserve_capacity_t = typename index_t::reserve_capacity_t;
 
     /* Verb results */
@@ -328,8 +328,8 @@ struct ram_indexes {
 #pragma region Insertion
 
     /**
-     *  @brief Inserts one row under @p key into whichever shard the rotation names next - the
-     *      single-threaded sibling of the batched form, taking a context where it takes an executor.
+     *  @brief Inserts one @p new_row under @p key into whichever shard the rotation names next -
+     *      the latency form, safe from many threads at once, one @p executor each.
      *
      *  Safe to call concurrently with itself, with the batched form, and with searches: the shard
      *  is chosen by one relaxed read-modify-write, and everything past the dispense is a task that
@@ -337,21 +337,26 @@ struct ram_indexes {
      *  holding the index closed answers @c contended_k.
      *
      *  @param[in] key The caller's identity for the row; several rows may share one.
-     *  @param[in] new_vector The row, in the shards' stored scalar type.
-     *  @param[in,out] traversal The calling thread's scratch & telemetry.
+     *  @param[in] new_row The row, in the shards' stored scalar type.
      *  @param[in] config The insertion configuration handed to the receiving shard.
+     *  @param[in,out] executor The calling thread's context: its scratch & telemetry.
+     *  @return The row's node in its shard in @c first_id.
      *
      *  @par Statuses:
      *  - @c uninitialized_k No shard is placed yet.
+     *  - @c config_mismatch_k The row's width differs from the dimensions.
+     *  - @c unsupported_layout_k The row is not contiguous.
      *  - @c contended_k A plan holds the index closed, a sealed set must open a shard generation,
      *    or a shard's dispenser closed under the claim.
-     *  - @c overflow_k A queue capacity of @p traversal wraps when rounded.
+     *  - @c overflow_k A queue capacity of @p executor wraps when rounded.
      */
-    expected<insert_result_t> insert(key_t const& key, vector_view_t new_vector, traversal_context_t& traversal,
-                                     insert_config_t config = {}) noexcept {
+    expected<insert_result_t> insert(key_t const& key, vector_view_t new_row, insert_config_t config,
+                                     row_executor_t& executor) noexcept {
         insert_result_t result;
         result.new_size = size();
         if (shards_.empty()) return {result, status_code_t::uninitialized_k};
+        if (new_row.size() != dimensions()) return {result, status_code_t::config_mismatch_k};
+        if (!new_row.is_contiguous()) return {result, status_code_t::unsupported_layout_k};
         shared_lock_t const held {gate_};
         if (shards_.sealed()) return {result, status_code_t::contended_k};
 
@@ -380,28 +385,31 @@ struct ram_indexes {
         }
 
         shard_t& slot = shards_[shard];
-        if (status_t const sized = slot.index->reserve_traversal(traversal, config); failed(sized))
+        if (status_t const sized = slot.index->reserve_traversal(executor, config); failed(sized))
             return {result, sized};
 
         // The context's counters run across calls, so the report is the difference this one made.
-        std::size_t const visited_before = traversal.visited_members;
-        std::size_t const computed_before = traversal.computed_distances;
-        std::size_t const refines_before = traversal.computed_distances_in_refines;
-        std::size_t const reverse_refines_before = traversal.computed_distances_in_reverse_refines;
-        std::size_t const restarts_before = traversal.restarts;
+        std::size_t const visited_before = executor.visited_members;
+        std::size_t const computed_before = executor.computed_distances;
+        std::size_t const refines_before = executor.computed_distances_in_refines;
+        std::size_t const reverse_refines_before = executor.computed_distances_in_reverse_refines;
+        std::size_t const restarts_before = executor.restarts;
+        std::size_t const saturated_walks_before = executor.saturated_walks;
 
         // One shard's turn files the key with the row, so no bracket is needed.
-        vectors_view_t const row {new_vector.data(), 1u, new_vector.size()};
-        status_t const inserted = slot.index->insert(
-            std::move(claim), typename index_t::keys_view_t {&key, std::size_t {1}}, row, {}, traversal, config);
-        if (failed(inserted)) return {result, inserted};
+        auto const [first_id, insert_status] = slot.index->insert(
+            std::move(claim), typename index_t::keys_view_t {&key, std::size_t {1}},
+            vectors_view_t {new_row.data(), 1u, new_row.size()}, {}, config, executor);
+        if (failed(insert_status)) return {result, insert_status};
 
-        result.visited_members = traversal.visited_members - visited_before;
-        result.computed_distances = traversal.computed_distances - computed_before;
-        result.computed_distances_in_refines = traversal.computed_distances_in_refines - refines_before;
-        result.computed_distances_in_reverse_refines = traversal.computed_distances_in_reverse_refines -
+        result.first_id = first_id;
+        result.visited_members = executor.visited_members - visited_before;
+        result.computed_distances = executor.computed_distances - computed_before;
+        result.computed_distances_in_refines = executor.computed_distances_in_refines - refines_before;
+        result.computed_distances_in_reverse_refines = executor.computed_distances_in_reverse_refines -
                                                        reverse_refines_before;
-        result.restarts = traversal.restarts - restarts_before;
+        result.restarts = executor.restarts - restarts_before;
+        result.saturated_walks = executor.saturated_walks - saturated_walks_before;
         result.new_size = size();
         return {result, status_code_t::success_k};
     }
@@ -418,24 +426,24 @@ struct ram_indexes {
      *  call at a time.
      *
      *  @param[in] keys One caller identity per row; several rows may share one.
-     *  @param[in] new_rows The batch, one row per entry, in any scalar NumKong casts into the
-     *      stored one.
-     *  @param[in,out] executor The threads and their scratch.
+     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one.
      *  @param[in] config The per-shard insertion configuration, applied uniformly.
+     *  @param[in,out] executor The threads and their scratch.
      *
      *  @par Statuses:
+     *  - @c uninitialized_k No shard is placed, or @p executor holds no arenas.
      *  - @c config_mismatch_k @p keys differs in length from the rows, or the rows' width from the
      *    dimensions.
-     *  - @c uninitialized_k No shard is placed, or @p executor holds no arenas.
      *  - @c contended_k A plan holds the index closed, another call holds @p executor, a sealed set
      *    must open a shard generation, or a shard's dispenser closed under the claim.
      *  - @c overflow_k A racing batch took the room this one was routed into, or a queue capacity
      *    wraps when rounded.
      */
-    expected<insert_result_t> insert(std::span<key_t const> keys, rows_view_t new_rows, executor_t& executor,
-                                     insert_config_t config = {}) noexcept {
+    expected<insert_result_t> insert(std::span<key_t const> keys, rows_view_t new_rows, insert_config_t config,
+                                     executor_t& executor) noexcept {
         insert_result_t result;
         result.new_size = size();
+        if (shards_.empty()) return {result, status_code_t::uninitialized_k};
         if (keys.size() != new_rows.rows) return {result, status_code_t::config_mismatch_k};
         // Rows go into slots as wide as the geometry, and a row refused past the dispense would
         // stall its shard.
@@ -444,8 +452,7 @@ struct ram_indexes {
         if (failed(status)) return {result, status};
         carved_traversals_t traversals {arena_allocator<traversal_context_t, forkunion_allocator_t>(executor.arena(0))};
         if (status_t const carved = carve_traversals_(traversals, executor); failed(carved)) return {result, carved};
-        if (status_t const inserted = plan.insert(0, keys, new_rows, to_writable_span(traversals)); failed(inserted))
-            return {result, inserted};
+        [[maybe_unused]] status_t const inserted = plan.insert(0, keys, new_rows, to_writable_span(traversals));
         return plan.finish();
     }
 
@@ -474,7 +481,7 @@ struct ram_indexes {
             : claims_(std::move(other.claims_)), ranges_(std::move(other.ranges_)),
               executor_claim_(std::move(other.executor_claim_)), executor_(other.executor_), config_(other.config_),
               batch_split_(other.batch_split_), inserted_entries_(other.inserted_entries_), spent_(other.spent_),
-              owner_(std::exchange(other.owner_, nullptr)) {}
+              status_(other.status_), owner_(std::exchange(other.owner_, nullptr)) {}
         insert_plan_t& operator=(insert_plan_t&&) = delete;
         insert_plan_t(insert_plan_t const&) = delete;
         insert_plan_t& operator=(insert_plan_t const&) = delete;
@@ -484,35 +491,39 @@ struct ram_indexes {
         ~insert_plan_t() noexcept { assert((!owner_ || ranges_.empty()) && "A dispensed plan must finish"); }
 
         /**
-         *  @brief Places rows @p first_row onward of the plan, one per row of @p rows under its key
-         *      in @p keys, fanned out over the executor's threads, each walking its context of the
-         *      driver's @p traversals and imported into the stored scalar as it is placed.
+         *  @brief Places rows @p first_row onward of the plan, one per row of @p new_rows under its
+         *      key in @p keys, fanned out over the executor's threads, each walking its context of
+         *      the driver's @p traversals and imported into the stored scalar as it is placed.
          *
-         *  It fails only before its rows are dispensed.
-         *
-         *  The first task dispenses every shard's range under the dispensing mutex, so no two
-         *  batches' ranges cross order between the shards. Rows outside the plan or of another
-         *  width place nothing, and @ref finish refuses until every row is placed. One caller at a
-         *  time, like the executor.
+         *  The first task sizes @p traversals and dispenses every shard's range under the
+         *  dispensing mutex, so no two batches' ranges cross order between the shards; a later
+         *  task takes the contexts the first sized, so past the dispense it refuses only on
+         *  arguments. Rows outside the plan or of another width place nothing, and @ref finish
+         *  refuses until every row is placed. One caller at a time, like the executor.
          *
          *  @par Statuses:
-         *  - @c contended_k A refine, a reshard or a load holds a shard's dispenser closed;
-         *    nothing was dispensed, so a later task may retry and a dropped plan releases its
-         *    claims.
+         *  - @c uninitialized_k The plan is empty or spent.
          *  - @c config_mismatch_k Rows outside the plan or of another width, or not one context
-         *    per executor thread.
+         *    per executor thread; nothing is kept, so the task may be retried.
+         *  - @c contended_k A refine, a reshard or a load holds a shard's dispenser closed;
+         *    nothing was dispensed, so a later task may retry, and @ref finish answers it.
+         *  - @c overflow_k A context's queue capacity wraps when rounded, which @ref finish
+         *    answers as well.
          */
-        status_t insert(std::size_t first_row, nk::vector_view<key_t> keys, rows_view_t rows,
-                        std::span<traversal_context_t> traversals) noexcept {
-            std::size_t const count = rows.rows;
+        status_t insert(std::size_t first_row, nk::vector_view<key_t> keys, rows_view_t new_rows,
+                        traversals_t traversals) noexcept {
+            std::size_t const count = new_rows.rows;
             if (!owner_) return status_code_t::uninitialized_k;
-            if (!count) return status_code_t::success_k;
             if (keys.size() != count || first_row > batch_split_.batch_entries ||
-                count > batch_split_.batch_entries - first_row || rows.columns != owner_->dimensions() ||
+                count > batch_split_.batch_entries - first_row || new_rows.columns != owner_->dimensions() ||
                 traversals.size() != executor_->size())
                 return status_code_t::config_mismatch_k;
+            if (!count) return status_code_t::success_k;
             shared_lock_t const held {owner_->gate_};
-            if (status_t const sized = owner_->size_traversals_(traversals, config_, 0); failed(sized)) return sized;
+            // Sized contexts stay sized, so a later task re-sizing the first one's allocates
+            // nothing and only zeroes the counters it reports.
+            if (status_t const sized = owner_->size_traversals_(traversals, config_, 0); failed(sized))
+                return keep_(sized);
             if (ranges_.empty()) {
                 std::lock_guard<fu::spin_mutex_t> const dispensing {owner_->dispensing_};
                 for (std::size_t shard = 0; shard != claims_.size(); ++shard) {
@@ -523,7 +534,7 @@ struct ram_indexes {
                         for ([[maybe_unused]] iota_view<node_id_t> const before : ranges_)
                             assert(before.empty() && "A refused batch dispensed rows on an earlier shard");
                         ranges_.clear();
-                        return dispense_status;
+                        return keep_(dispense_status);
                     }
                     ranges_.push_back_reserved(range);
                 }
@@ -533,9 +544,9 @@ struct ram_indexes {
                 shard_node_t const target = shard_node_of_(first_row + task);
                 index_t& shard_index = *owner_->shards_[target.shard].index;
                 shard_index.assign_key_(target.node, keys[task]);
-                shard_index.wire_(target.node, rows, task, traversals[thread], config_);
+                shard_index.wire_(target.node, new_rows, task, traversals[thread], config_);
             };
-            if (status_t const drained = drain_in_order_(count, insert_row); failed(drained)) return drained;
+            if (status_t const drained = drain_in_order_(count, insert_row); failed(drained)) return keep_(drained);
             inserted_entries_ += count;
             for (traversal_context_t const& traversal : traversals) {
                 spent_.visited_members += traversal.visited_members;
@@ -549,9 +560,12 @@ struct ram_indexes {
         }
 
         /**
-         *  @brief Publishes every row at once and reports the batch's telemetry. A plan with rows
-         *      still to place refuses with @c config_mismatch_k and stays whole; a success leaves
+         *  @brief Publishes every row at once and reports the batch's telemetry; a success leaves
          *      the plan spent.
+         *
+         *  A plan with rows still to place answers the refusal a task kept, else
+         *  @c config_mismatch_k, and stays whole: one that dispensed nothing gives every claim and
+         *  the executor back as it dies, one that dispensed must place its rows first.
          *
          *  Every touched shard's turn is awaited first, and while they are held one task per shard
          *  files its keys, the shard map's one writer; a batch spanning several shards then stores
@@ -559,14 +573,16 @@ struct ram_indexes {
          *  around, so a lookup finds the batch's keys exactly when a search reaches its rows.
          *
          *  @par Statuses:
-         *  - @c uninitialized_k The plan is empty or already spent.
-         *  - @c config_mismatch_k Rows are still to place.
+         *  - @c uninitialized_k The plan is empty or spent.
+         *  - @c config_mismatch_k Rows are still to place and no task kept a refusal.
+         *  - The refusal a task kept, while rows are still to place.
          */
         expected<insert_result_t> finish() noexcept {
             insert_result_t result = spent_;
             if (!owner_) return {result, status_code_t::uninitialized_k};
             result.new_size = owner_->size();
-            if (inserted_entries_ != batch_split_.batch_entries) return {result, status_code_t::config_mismatch_k};
+            if (inserted_entries_ != batch_split_.batch_entries)
+                return {result, failed(status_) ? status_ : status_t {status_code_t::config_mismatch_k}};
             shared_lock_t const held {owner_->gate_};
             std::size_t touched_shards = 0;
             for (iota_view<node_id_t> const range : ranges_) touched_shards += !range.empty();
@@ -596,6 +612,12 @@ struct ram_indexes {
         }
 
       private:
+
+        /** Keeps @p refusal unless an earlier one is kept, for @ref finish, and answers it. */
+        status_t keep_(status_t refusal) noexcept {
+            if (succeeded(status_)) status_ = refusal;
+            return refusal;
+        }
 
         /** Where row @p row of the plan goes: its shard, and its ID inside that shard's range. */
         shard_node_t shard_node_of_(std::size_t row) const noexcept {
@@ -647,6 +669,10 @@ struct ram_indexes {
 
         /** What every task's walks spent, which @ref finish reports. */
         insert_result_t spent_ {};
+
+        /** The first refusal past a task's arguments, which @ref finish answers while rows are
+         *  still to place. */
+        status_t status_ = status_code_t::success_k;
 
         /** The index inserted into; null in the empty plan a refused @ref plan_insert returns, and
          *  once @c finish published. */
@@ -761,8 +787,7 @@ struct ram_indexes {
          *  - @c overflow_k A queue capacity wraps when rounded.
          */
         template <typename progress_type_ = dummy_progress_t>
-        status_t run(executor_t& executor, std::span<traversal_context_t> traversals,
-                     progress_type_&& on_visited = {}) noexcept {
+        status_t run(executor_t& executor, traversals_t traversals, progress_type_&& on_visited = {}) noexcept {
             if (!owner_) return status_code_t::uninitialized_k;
             if (executor.size() != traversals.size()) return status_code_t::config_mismatch_k;
             auto [executor_claim, claim_status] = executor.claim();
@@ -788,7 +813,7 @@ struct ram_indexes {
          *  - @c contended_k Another call holds @p executor, or its pool runs another dispatch.
          *  - @c overflow_k A queue capacity wraps when rounded.
          */
-        expected<refine_report_t> finish(executor_t& executor, std::span<traversal_context_t> traversals) noexcept {
+        expected<refine_report_t> finish(executor_t& executor, traversals_t traversals) noexcept {
             for (typename index_t::refine_plan_t& plan : shard_plans_) plan.stop();
             return close_(executor, traversals);
         }
@@ -835,7 +860,7 @@ struct ram_indexes {
 
         /** Sizes the caller's @p traversals for every shard's round: a walk's queues and what a
          *  gather or restitch task touches. */
-        status_t reserve(std::span<traversal_context_t> traversals) const noexcept {
+        status_t reserve(traversals_t traversals) const noexcept {
             if (status_t const sized = owner_->size_traversals_(traversals, insert_config_t {config_.expansion_factor},
                                                                 0);
                 failed(sized))
@@ -857,7 +882,7 @@ struct ram_indexes {
 
         /** Runs the rounds to their end on the caller's @p traversals, reopens the dispensers, and
          *  reports the rounds. */
-        expected<refine_report_t> close_(executor_t& executor, std::span<traversal_context_t> traversals) noexcept {
+        expected<refine_report_t> close_(executor_t& executor, traversals_t traversals) noexcept {
             if (!owner_) return {{}, status_code_t::uninitialized_k};
             if (executor.size() != traversals.size()) return {{}, status_code_t::config_mismatch_k};
             auto [executor_claim, claim_status] = executor.claim();
@@ -893,8 +918,7 @@ struct ram_indexes {
         /** Drains every shard's pending phases from where the cursors stand, advancing each plan
          *  between them, until none follows or a task fails or cancels. */
         template <typename progress_type_>
-        status_t drain_(executor_t& executor, std::span<traversal_context_t> traversals,
-                        progress_type_& on_visited) noexcept {
+        status_t drain_(executor_t& executor, traversals_t traversals, progress_type_& on_visited) noexcept {
             return owner_->drain_rounds_(shard_plans_, to_writable_span(cursors_), executor, traversals, on_visited);
         }
 
@@ -912,6 +936,9 @@ struct ram_indexes {
         ram_indexes* owner_ = nullptr;
     };
 
+    /** One reshard in flight between indexes of this type, which @ref plan_reshard opens. */
+    using reshard_plan_t = ram_reshard_plan<ram_indexes>;
+
     /**
      *  @brief Opens a refine of every shard: closes the dispensers and opens one round per shard.
      *
@@ -921,7 +948,7 @@ struct ram_indexes {
      *  - @c uninitialized_k No shard is placed, or @p executor has no threads.
      *  - @c contended_k A call holds the gate, or a batch or plan holds a shard's dispenser.
      */
-    expected<refine_plan_t> plan_refine(refine_config_t config, executor_t const& executor) noexcept {
+    expected<refine_plan_t> plan_refine(refine_config_t config, executor_t& executor) noexcept {
         std::size_t const shards = shards_.size();
         if (!shards || !executor.size()) return {{}, status_code_t::uninitialized_k};
         if (status_t const closed = close_gated_(); failed(closed)) return {{}, closed};
@@ -978,7 +1005,7 @@ struct ram_indexes {
      *  - @c contended_k Another call holds @p executor, its pool runs another dispatch, or two
      *    destructive windows overlapped the audit.
      */
-    expected<reachability_t> health(executor_t& executor) noexcept {
+    expected<reachability_t> health(executor_t& executor) const noexcept {
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
         auto [executor_claim, claim_status] = executor.claim();
         if (failed(claim_status)) return {{}, claim_status};
@@ -993,12 +1020,12 @@ struct ram_indexes {
      *  @brief Scatters one query over every shard and gathers the rankings into one, ascending by
      *      distance - the end-to-end multi-shard lookup.
      *
-     *  @param[in] query_vector The query, in the shards' stored scalar type.
+     *  @param[in] query The query, in the shards' stored scalar type.
      *  @param[in,out] keys Keys of the merged ranking; its length is the capacity. Resolved through
      *      the shards' keys, so colliding ID spaces still merge into one ranking.
      *  @param[in,out] distances Distances of the same ranking, parallel to @p keys.
      *  @param[in] config The per-shard search configuration, applied uniformly.
-     *  @param[in,out] traversal The calling thread's traversal context, reused per shard.
+     *  @param[in,out] executor The calling thread's context, reused per shard.
      *
      *  A failing shard stops the scatter but keeps whatever earlier shards already merged, so the
      *  reported count and the ranking always agree. Every shard is walked below one consistent
@@ -1006,15 +1033,21 @@ struct ram_indexes {
      *  window overlapping the walk reruns it once, then answers @c contended_k.
      *
      *  @par Statuses:
+     *  - @c config_mismatch_k The query's width differs from the dimensions, or @p distances from
+     *    @p keys in length.
+     *  - @c unsupported_layout_k The query is not contiguous.
      *  - @c unsupported_k @p config names a traversal other than a walk.
-     *  - @c config_mismatch_k The query's width differs from the dimensions.
-     *  - @c overflow_k A queue capacity of @p traversal wraps when rounded.
      *  - @c contended_k Two destructive windows overlapped the walk.
+     *  - @c overflow_k A queue capacity of @p executor wraps when rounded.
+     *  - @c out_of_memory_k @p executor cannot hold one watermark per shard.
      */
-    expected<search_result_t> search(vector_view_t query_vector, std::span<key_t> keys, std::span<distance_t> distances,
-                                     search_config_t config, traversal_context_t& traversal) noexcept {
-        return shards_.read_retrying_once(
-            [&]() noexcept { return search_(query_vector, traversal, config, keys, distances); });
+    expected<search_result_t> search(vector_view_t query, std::span<key_t> keys, std::span<distance_t> distances,
+                                     search_config_t config, row_executor_t& executor) noexcept {
+        if (query.size() != dimensions() || distances.size() != keys.size())
+            return {{}, status_code_t::config_mismatch_k};
+        if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        return shards_.read_retrying_once([&]() noexcept { return search_(query, executor, config, keys, distances); });
     }
 
     /**
@@ -1054,8 +1087,7 @@ struct ram_indexes {
      */
     template <typename score_type_>
     expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
-                                     search_config_t config, executor_t& executor,
-                                     std::span<traversal_context_t> traversals,
+                                     search_config_t config, executor_t& executor, traversals_t traversals,
                                      ranked_hints_view<key_t> hints = {}) noexcept {
         return search_if(queries, matches, config, dummy_predicate_t {}, executor, traversals, hints);
     }
@@ -1065,7 +1097,7 @@ struct ram_indexes {
      *      distance is 1 − its key's indexer score against the heads of its query row.
      *
      *  @param[in] queries The batch, as the batched @ref search takes it.
-     *  @param[in] heads The indexer heads of every query row.
+     *  @param[in] indexer The indexer heads of every query row.
      *  @param[out] matches Rankings, as the batched @ref search writes them.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in,out] executor The threads, as the batched @ref search takes them.
@@ -1074,15 +1106,15 @@ struct ram_indexes {
      *  @par Statuses:
      *  - @c config_mismatch_k The shards do not walk by dot.
      */
-    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& heads,
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,
-                                     executor_t& executor, std::span<traversal_context_t> traversals) noexcept
+                                     executor_t& executor, traversals_t traversals) noexcept
         requires a_floating_scalar<scalar_t>
     {
         if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
-        return search_rows_(queries, heads, executor, traversals, config, matches.keys, matches.scores, matches.counts,
-                            dummy_predicate_t {}, {});
+        return search_rows_(queries, indexer, executor, traversals, config, matches.keys, matches.scores,
+                            matches.counts, dummy_predicate_t {}, {});
     }
 
     /**
@@ -1114,8 +1146,7 @@ struct ram_indexes {
     template <typename score_type_, typename predicate_type_>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<traversal_context_t> traversals,
-                                        ranked_hints_view<key_t> hints = {}) noexcept {
+                                        traversals_t traversals, ranked_hints_view<key_t> hints = {}) noexcept {
         static_assert((!an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, walk_payload_t> &&
                        !an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, scan_payload_t>) ||
                           a_per_thread_predicate_family<std::remove_cvref_t<predicate_type_>>,
@@ -1149,8 +1180,7 @@ struct ram_indexes {
                                           walk_payload_t>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<traversal_context_t> traversals,
-                                        ranked_hints_view<key_t> hints = {}) noexcept {
+                                        traversals_t traversals, ranked_hints_view<key_t> hints = {}) noexcept {
         if (config.traversal == traversal_t::scan_k) return {{}, status_code_t::config_mismatch_k};
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
         return search_rows_(queries, dummy_heads_t {}, executor, traversals, config, matches.keys, matches.scores,
@@ -1175,8 +1205,8 @@ struct ram_indexes {
                                           scan_payload_t>
     expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, score_type_> matches,
                                         search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<traversal_context_t> traversals,
-                                        ranked_hints_view<key_t> = {}) noexcept {
+                                        traversals_t traversals,
+                                        [[maybe_unused]] ranked_hints_view<key_t> hints = {}) noexcept {
         if (config.traversal != traversal_t::scan_k) return {{}, status_code_t::config_mismatch_k};
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
         return scan_ranked_(queries, executor, traversals, config, matches.keys, matches.scores, matches.counts,
@@ -1220,7 +1250,7 @@ struct ram_indexes {
     template <typename product_type_>
     expected<search_result_t> multiply(rows_view_t left, products_tape<key_t, product_type_> products,
                                        std::span<std::size_t> scored, search_config_t config, executor_t& executor,
-                                       std::span<traversal_context_t> traversals) noexcept {
+                                       traversals_t traversals) noexcept {
         return multiply_if(left, products, scored, config, dummy_predicate_t {}, executor, traversals);
     }
 
@@ -1241,7 +1271,7 @@ struct ram_indexes {
     expected<search_result_t> multiply_if(rows_view_t left, products_tape<key_t, product_type_> products,
                                           std::span<std::size_t> scored, search_config_t config,
                                           predicate_type_&& predicate, executor_t& executor,
-                                          std::span<traversal_context_t> traversals) noexcept {
+                                          traversals_t traversals) noexcept {
         using fold_t =
             multiply_fold<key_t, product_type_, keyed_ids<keyed_t>, std::remove_reference_t<predicate_type_>&>;
         std::size_t const rows_count = left.rows, stride = products.stride;
@@ -1297,10 +1327,10 @@ struct ram_indexes {
      *  @param[in] queries The token rows of every query, laid end to end.
      *  @param[in] query_offsets Where every query's rows start in @p queries, then where the last
      *      ends: one more than the queries.
-     *  @param[out] scored Keys each query scored, before the wanted count cut any, one per query.
      *  @param[out] matches The tape each query's kept keys land on in rank order, largest total
      *      first, from its offset, their totals as @p score_type_; the tape's stride bounds the
      *      ranking of every query.
+     *  @param[out] scored Keys each query scored, before the wanted count cut any, one per query.
      *  @param[in] config The per-shard walk configuration, applied uniformly: each row nominates as
      *      many keys as its expansion factor, a @c traversal_t::scan_k scan nominates every key,
      *      and each query keeps its best keys, zero keeping every key it scored.
@@ -1329,11 +1359,10 @@ struct ram_indexes {
      */
     template <typename score_type_>
     expected<search_result_t> maxsim(rows_view_t queries, std::span<std::size_t const> query_offsets,
-                                     std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                     maxsim_config_t config, executor_t& executor,
-                                     std::span<traversal_context_t> traversals,
+                                     products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                     maxsim_config_t config, executor_t& executor, traversals_t traversals,
                                      ranked_hints_view<key_t> hints = {}) noexcept {
-        return maxsim_if(queries, query_offsets, scored, matches, config, dummy_predicate_t {}, executor, traversals,
+        return maxsim_if(queries, query_offsets, matches, scored, config, dummy_predicate_t {}, executor, traversals,
                          hints);
     }
 
@@ -1344,9 +1373,9 @@ struct ram_indexes {
      *  @param[in] queries The token rows of every query, laid end to end.
      *  @param[in] query_offsets Where every query's rows start in @p queries, then where the last
      *      one ends.
-     *  @param[out] scored Keys each query scored, before the wanted count cut any, one per query.
      *  @param[out] matches The tape of kept keys, as @ref maxsim writes it.
-     *  @param[in] maxsim_config The per-shard walk configuration, applied uniformly, and the keys
+     *  @param[out] scored Keys each query scored, before the wanted count cut any, one per query.
+     *  @param[in] config The per-shard walk configuration, applied uniformly, and the keys
      *      each query keeps, the best ones, where zero keeps every key it scored.
      *  @param[in] predicate The per-key admission predicate: a walk asks it as the predicated
      *      @ref search_if asks it, a scan once per key and block of queries.
@@ -1370,10 +1399,9 @@ struct ram_indexes {
      */
     template <typename score_type_, typename predicate_type_>
     expected<search_result_t> maxsim_if(rows_view_t queries, std::span<std::size_t const> query_offsets,
-                                        std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                        maxsim_config_t maxsim_config, predicate_type_&& predicate,
-                                        executor_t& executor, std::span<traversal_context_t> traversals,
-                                        ranked_hints_view<key_t> hints = {}) noexcept {
+                                        products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                        maxsim_config_t config, predicate_type_&& predicate, executor_t& executor,
+                                        traversals_t traversals, ranked_hints_view<key_t> hints = {}) noexcept {
         static_assert((!an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, walk_payload_t> &&
                        !an_aggregating_predicate<std::remove_cvref_t<predicate_type_>, key_t, scan_payload_t>) ||
                           a_per_thread_predicate_family<std::remove_cvref_t<predicate_type_>>,
@@ -1381,25 +1409,28 @@ struct ram_indexes {
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
         if (kernel() != nk_kernel_dot_k || query_offsets.empty()) return {{}, status_code_t::config_mismatch_k};
         std::size_t const queries_count = query_offsets.size() - 1;
+        if (query_offsets.back() > queries.rows) return {{}, status_code_t::config_mismatch_k};
+        if (hints.counts.size() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count))
+            return {{}, status_code_t::config_mismatch_k};
+        if (status_t const refusal = matches.refusal(queries_count, scored); failed(refusal)) return {{}, refusal};
         for (std::size_t query = 0; query != queries_count; ++query)
             if (query_offsets[query + 1] <= query_offsets[query]) return {{}, status_code_t::shape_mismatch_k};
-        if (query_offsets.back() > queries.rows) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const refusal = matches.refusal(queries_count, scored); failed(refusal)) return {{}, refusal};
-        if (status_t const refusal = hints_refusal(hints, queries_count); failed(refusal)) return {{}, refusal};
+        for (std::size_t const count : hints.counts)
+            if (count > hints.keys.extent(1)) return {{}, status_code_t::shape_mismatch_k};
         if (!queries_count) return {{}, status_code_t::success_k};
 
-        search_config_t config = maxsim_config.search;
-        if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
-        std::size_t const wanted = maxsim_config.wanted, stride = matches.stride;
+        search_config_t walks = config.search;
+        if (!walks.cache_bytes) walks.cache_bytes = executor.cache_bytes_per_core();
+        std::size_t const wanted = config.wanted, stride = matches.stride;
         // Every query walks its rows on one thread, so the driver sizes walks whatever nominates.
-        traversal_t const nominating = config.traversal;
-        config.traversal = traversal_t::walk_k;
-        config.expansion_factor = static_cast<typename index_t::candidates_count_t>(
-            shards_[0].index->non_zero_expansion_factor(config));
+        traversal_t const nominating = walks.traversal;
+        walks.traversal = traversal_t::walk_k;
+        walks.expansion_factor = static_cast<typename index_t::candidates_count_t>(
+            shards_[0].index->non_zero_expansion_factor(walks));
         // Without a bound, a query keeps every candidate it can have: its walks', or every row.
         std::size_t const visible = size();
         auto capacity_of = [&](std::size_t rows) noexcept {
-            return wanted ? wanted : nominating == traversal_t::walk_k ? rows * config.expansion_factor : visible;
+            return wanted ? wanted : nominating == traversal_t::walk_k ? rows * walks.expansion_factor : visible;
         };
         // A scan with a matrix engine reads the shards once per block of queries, a block a thread.
         std::size_t const threads = max_of<std::size_t>(traversals.size(), 1);
@@ -1415,7 +1446,7 @@ struct ram_indexes {
             std::size_t const taking = min_of(block_queries, queries_count - first);
             std::size_t const rows = query_offsets[first + taking] - query_offsets[first];
             if (capacity_of(rows) > stride) return {{}, status_code_t::config_mismatch_k};
-            staged_bytes = max_of(staged_bytes, maxsim_staged_bytes_(queries.columns, rows, taking, nominating, config,
+            staged_bytes = max_of(staged_bytes, maxsim_staged_bytes_(queries.columns, rows, taking, nominating, walks,
                                                                      capacity_of(rows), hint_slots));
         }
         auto maxsim_block = [&](std::size_t block, std::size_t thread, traversal_context_t& traversal,
@@ -1427,137 +1458,16 @@ struct ram_indexes {
                     ? ranked_hints_view<key_t> {}
                     : ranked_hints_view<key_t> {hints.keys[nk::range(first, first + taking), nk::slice],
                                                 hints.counts.subspan(first, taking)};
-            return maxsim_block_(queries, query_offsets.subspan(first, taking + 1), first, nominating, config,
+            return maxsim_block_(queries, query_offsets.subspan(first, taking + 1), first, nominating, walks,
                                  capacity_of(rows), scored.subspan(first, taking), traversal, watermarks, epoch,
                                  thread_predicate(predicate, thread), matches, block_hints, hint_slots);
         };
         std::size_t const candidates = max_of(index_t::round_capacity(connectivity()),
                                               index_t::chunk_schedule_t::nodes_in(0));
         auto const [ranked, status] = for_each_row_(divide_round_up(queries_count, block_queries), executor, traversals,
-                                                    config, staged_bytes, maxsim_block, {}, predicate, candidates);
+                                                    walks, staged_bytes, maxsim_block, {}, predicate, candidates);
         if (succeeded(status)) matches.publish_runs(scored, wanted);
         return {ranked, status};
-    }
-
-    /**
-     *  @brief Softmax attention of query heads over every key their walks score across the shards.
-     *
-     *  Each token walks every shard in turn, folding into one running state per head, since the
-     *  shards are disjoint and online softmax is order-free, and its rows normalize once after the
-     *  last shard.
-     *
-     *  @param[in] queries Row t · @p head_count + h is head h of token t; one walk per token and
-     *      shard. Any scalar NumKong casts into the stored one; each thread imports its own
-     *      token's heads.
-     *  @param[in] head_count Query heads sharing this key-value head; it must divide the rows.
-     *  @param[in] value_lookup Resolves a scored batch's keys to their value rows, as wide as the keys and stored
-     *      like them: <tt>void(std::span&lt;key_t const&gt;, std::span&lt;vector_view_t&gt;)</tt>,
-     *      one row per key. Keys come from each shard's keys, so only scored nodes resolve;
-     *      one without a row refuses with @c shape_mismatch_k.
-     *  @param[in] score_scale The factor turning a dot into a logit.
-     *  @param[out] outputs The attended rows, one per query row, as wide as the keys.
-     *      Packed @c f32 rows accumulate in place, any others in the thread's staged queries
-     *      until their token exports them.
-     *  @param[out] carry Every query row's softmax state, which merges this call with other
-     *      branches, or empty to keep none.
-     *  @param[in] config The per-shard walk configuration, applied uniformly.
-     *  @param[in,out] executor The threads; one token occupies one at a time.
-     *  @param[in,out] traversals One context per executor thread, as the batched @ref search takes.
-     *  @return The query rows attended in @c count.
-     *
-     *  @par Statuses:
-     *  - @c config_mismatch_k The shards do not walk by dot.
-     */
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
-                                     search_config_t config, executor_t& executor,
-                                     std::span<traversal_context_t> traversals) noexcept {
-        return attend_if(queries, head_count, value_lookup, score_scale, outputs, carry, config, dummy_predicate_t {},
-                         executor, traversals);
-    }
-
-    /**
-     *  @brief The filtered sibling of @ref attend, sharing its whole contract: a key @p predicate
-     *      rejects still routes the walks, but folds into no head and resolves no value row.
-     *
-     *  @param[in] queries Row t · @p head_count + h is head h of token t.
-     *  @param[in] head_count Query heads sharing this key-value head; it must divide the rows.
-     *  @param[in] value_lookup Resolves a scored batch's keys to their value rows, as @ref attend
-     *      takes it.
-     *  @param[in] score_scale The factor turning a dot into a logit.
-     *  @param[out] outputs The attended rows, one per query row.
-     *  @param[out] carry Every query row's softmax state.
-     *  @param[in] config The per-shard walk configuration, applied uniformly.
-     *  @param[in] predicate The per-key admission predicate, asked about a scored quad of keys at a
-     *      time; a scan asks it about every row.
-     *  @param[in,out] executor The threads, as @ref attend takes them.
-     *  @param[in,out] traversals One context per executor thread, as the batched @ref search takes.
-     *
-     *  A @c traversal_t::scan_k scan folds every published row into every query row's softmax, so
-     *  each query row attends exactly, as a head of its own.
-     */
-    template <typename value_lookup_type_, typename predicate_type_>
-    expected<search_result_t> attend_if(rows_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                        f32_t score_scale, rows_span_t outputs, std::span<softmax_state_t> carry,
-                                        search_config_t config, predicate_type_&& predicate, executor_t& executor,
-                                        std::span<traversal_context_t> traversals) noexcept {
-        using admits_t = node_predicate<std::remove_reference_t<predicate_type_>, keyed_ids<keyed_t>>;
-        using lookup_t = shard_value_lookup<value_lookup_type_>;
-        std::size_t const rows_count = queries.rows, columns = queries.columns;
-        if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
-        if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (!head_count || rows_count % head_count) return {{}, status_code_t::shape_mismatch_k};
-        if (outputs.rows != rows_count || outputs.columns != columns || (!carry.empty() && carry.size() != rows_count))
-            return {{}, status_code_t::config_mismatch_k};
-        if (!rows_count) return {{}, status_code_t::success_k};
-        if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
-
-        // Past the token's imported heads, their `f32` rows, then their softmax states.
-        using slice_t = arena_allocator<byte_t>;
-        bool const in_place = outputs.template holds<f32_t>() && outputs.stride == columns * sizeof(f32_t);
-        std::size_t const heads_bytes = staged_rows_bytes(vector_dtype_k, head_count, columns);
-        std::size_t const accumulators_bytes = slice_t::reserved_bytes(head_count * columns * sizeof(f32_t));
-        auto attend_token = [&](std::size_t token, std::size_t, traversal_context_t& traversal,
-                                std::span<node_id_t const> watermarks, u64_t) noexcept -> status_t {
-            std::size_t const first = token * head_count;
-            byte_t* const accumulators = traversal.staged_queries.data() + heads_bytes;
-            byte_t* const states = accumulators + accumulators_bytes;
-            status_t status = status_code_t::success_k;
-            lookup_t shard_lookup {nullptr, value_lookup};
-            admits_t admits {predicate, {}};
-            attention_rescoring<quads_kit_t, elementwise_kit_t, lookup_t, admits_t&> const attention {
-                shards_[0].index->import_rows_(queries, first, head_count, traversal),
-                shard_lookup,
-                score_scale,
-                {reinterpret_cast<f32_t*>(in_place ? outputs.row(first) : accumulators), head_count, columns},
-                carry.empty() ? std::span {reinterpret_cast<softmax_state_t*>(states), head_count}
-                              : carry.subspan(first, head_count),
-                status,
-                admits};
-            attention.clear();
-            for (std::size_t shard = 0; shard != watermarks.size(); ++shard) {
-                shard_lookup.keys = admits.key_of.keys = &shards_[shard].index->keys();
-                auto const [walked, walked_status] = shards_[shard].index->walk_(attention.queries.row(0).as_vector(),
-                                                                                 dummy_fold_t {}, attention, traversal,
-                                                                                 config, watermarks[shard]);
-                if (failed(walked_status)) return walked_status;
-                if (failed(status)) return status;
-            }
-            attention.finish();
-            if (!in_place)
-                for (std::size_t head = 0; head != head_count; ++head)
-                    export_row<elementwise_kit_t>(attention.outputs.row(head).data(), nk_f32_k, outputs, first + head);
-            return status_code_t::success_k;
-        };
-        std::size_t const staged_bytes = heads_bytes + accumulators_bytes + head_count * sizeof(softmax_state_t);
-        auto [attended, status] =
-            config.traversal == traversal_t::scan_k
-                ? scan_rows_(queries, executor, traversals, config,
-                             attention_sink<value_lookup_type_> {value_lookup, score_scale, outputs, carry}, predicate)
-                : for_each_row_(rows_count / head_count, executor, traversals, config, staged_bytes, attend_token, {});
-        if (succeeded(status)) attended.count = rows_count;
-        return {attended, status};
     }
 
 #pragma endregion Search
@@ -1917,7 +1827,8 @@ struct ram_indexes {
      *  since one key's rows copy on the calling thread, so a caller drives a host index exactly as
      *  it drives a device one.
      */
-    std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted, executor_t&) const noexcept {
+    std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted,
+                    [[maybe_unused]] executor_t& executor) const noexcept {
         return shards_.read_until_settled([&]() noexcept { return get_(key, vectors, wanted); });
     }
 
@@ -1967,26 +1878,27 @@ struct ram_indexes {
      *      true total, one key per task over the executor's threads.
      *
      *  @param[in] keys The keys to export, repeats and absent ones included.
-     *  @param[out] vectors @b [keys·wanted,dimensions] in any scalar NumKong casts into, where row
-     *      q · @p wanted + i is the i-th row of key q; refused with @c config_mismatch_k when the
-     *      rows are another count or narrower than the index.
+     *  @param[out] vectors @b [keys·wanted,dimensions], the i-th row of key q at q × @p wanted + i,
+     *      in any scalar NumKong casts into; refused with @c config_mismatch_k when they are
+     *      another count or narrower than the index.
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
      *      when its rows truncated, zero when absent.
      *  @param[in] wanted Rows kept per key.
      *  @param[in,out] executor The threads the exports fan out over.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k @p entries differs in length from @p keys, or @p vectors holds
-     *    other than @p wanted rows per key or narrower rows than the dimensions.
+     *  - @c uninitialized_k @p executor holds no pool, or the pool has no workers.
+     *  - @c config_mismatch_k @p entries differs in length from @p keys, or @p vectors holds other
+     *    than @p wanted rows per key or narrower rows than the dimensions.
      *  - @c contended_k Another call holds @p executor, its pool runs another dispatch, or two
      *    windows overlapped the call.
-     *  - @c uninitialized_k @p executor holds no pool, or the pool has no workers.
      */
     status_t get(std::span<key_t const> keys, rows_span_t vectors, std::span<std::size_t> entries, std::size_t wanted,
                  executor_t& executor) const noexcept {
-        std::size_t const rows = keys.size() * wanted;
+        std::size_t const rows_count = keys.size() * wanted;
         if (entries.size() != keys.size()) return status_code_t::config_mismatch_k;
-        if (vectors.rows != rows || (rows && vectors.columns < dimensions())) return status_code_t::config_mismatch_k;
+        if (vectors.rows != rows_count || (rows_count && vectors.columns < dimensions()))
+            return status_code_t::config_mismatch_k;
         auto [executor_claim, claim_status] = executor.claim();
         if (failed(claim_status)) return claim_status;
         return shards_.read_retrying_once([&]() noexcept {
@@ -2129,25 +2041,6 @@ struct ram_indexes {
             export_row<elementwise_kit_t>(indexes.shards_[node.shard].index->vector(node.node).byte_data(),
                                           vector_dtype_k, target, 0);
             return vector;
-        }
-    };
-
-    /** The caller's key-taking value lookup, fed a walk's node IDs through one shard's keys. */
-    template <typename value_lookup_type_>
-    struct shard_value_lookup {
-
-        /** The keys of the shard being walked, rebound per shard. */
-        keyed_t const* keys = nullptr;
-
-        /** The caller's lookup, which takes keys. */
-        value_lookup_type_& value_lookup;
-
-        template <std::size_t extent_>
-        void operator()(std::span<node_id_t const, extent_> nodes,
-                        std::span<vector_view_t, extent_> rows) const noexcept {
-            std::array<key_t, extent_> node_keys;
-            for (std::size_t lane = 0; lane != extent_; ++lane) node_keys[lane] = (*keys)[nodes[lane]];
-            value_lookup(std::span<key_t const, extent_>(node_keys), rows);
         }
     };
 
@@ -2611,7 +2504,7 @@ struct ram_indexes {
     }
 
     /** The reachability audit behind @ref health, under the caller's executor claim and epoch. */
-    expected<reachability_t> health_(executor_t& executor) noexcept {
+    expected<reachability_t> health_(executor_t& executor) const noexcept {
         std::size_t const shards = shards_.size();
         growing_buffer<std::size_t, forkunion_allocator_t> cursors {shards_.allocator()};
         growing_buffer<typename index_t::health_plan_t, forkunion_allocator_t> plans {shards_.allocator()};
@@ -2635,16 +2528,15 @@ struct ram_indexes {
     }
 
     /** The walk behind the single @ref search, under the caller's epoch. */
-    expected<search_result_t> search_(vector_view_t query_vector, traversal_context_t& traversal,
-                                      search_config_t config, std::span<key_t> keys,
-                                      std::span<distance_t> distances) noexcept {
+    expected<search_result_t> search_(vector_view_t query, traversal_context_t& traversal, search_config_t config,
+                                      std::span<key_t> keys, std::span<distance_t> distances) noexcept {
         search_result_t merged;
         std::span<node_id_t const> const watermarks = snapshot_(traversal);
         if (watermarks.empty()) return {merged, status_code_t::out_of_memory_k};
         status_t status = status_code_t::success_k;
         for (std::size_t shard = 0; shard != watermarks.size(); ++shard) {
             auto const [search_result, search_status] = shards_[shard].index->walk_(
-                query_vector, dummy_fold_t {}, dummy_rescoring_t {}, traversal, config, watermarks[shard]);
+                query, dummy_fold_t {}, dummy_rescoring_t {}, traversal, config, watermarks[shard]);
             if (failed(search_status)) {
                 status = search_status;
                 break;
@@ -2694,8 +2586,7 @@ struct ram_indexes {
     /** Sizes the caller's context of every executor thread for a walk of @p config staging
      *  @p staged_bytes of queries, seeded apart and with its counters zeroed, so the call reports
      *  only what it spent. */
-    status_t size_traversals_(std::span<traversal_context_t> traversals, insert_config_t config,
-                              std::size_t staged_bytes) noexcept {
+    status_t size_traversals_(traversals_t traversals, insert_config_t config, std::size_t staged_bytes) noexcept {
         for (std::size_t thread = 0; thread != traversals.size(); ++thread) {
             traversal_context_t& traversal = traversals[thread];
             // Apart, and apart across calls: identically seeded contexts would send every
@@ -2731,8 +2622,7 @@ struct ram_indexes {
      *  barrier with the phase the lead shard closed, in that phase's own units. */
     template <typename plan_type_, typename progress_type_>
     status_t drain_rounds_(growing_buffer<plan_type_, forkunion_allocator_t>& plans, std::span<std::size_t> cursors,
-                           executor_t& executor, std::span<traversal_context_t> traversals,
-                           progress_type_& on_visited) noexcept {
+                           executor_t& executor, traversals_t traversals, progress_type_& on_visited) noexcept {
         auto run_task = [&](std::size_t shard, typename plan_type_::task_t const& task,
                             std::size_t thread) noexcept -> status_t {
             return plans[shard].run(task, traversals[thread]);
@@ -2896,7 +2786,7 @@ struct ram_indexes {
      *  its drawn root as an earlier audit's, which never gives way to a larger island. */
     template <typename plan_type_>
     status_t sweep_reachability_(growing_buffer<plan_type_, forkunion_allocator_t>& plans,
-                                 std::span<std::size_t> cursors, executor_t& executor) noexcept {
+                                 std::span<std::size_t> cursors, executor_t& executor) const noexcept {
         auto sweep_task = [&](std::size_t shard, auto const& task, std::size_t) noexcept {
             return plans[shard].sweep(task), status_code_t::success_k;
         };
@@ -3058,107 +2948,20 @@ struct ram_indexes {
         }
     };
 
-    /**
-     *  @brief A scan's attention: every kept row folds its value row into each query row's online
-     *      softmax as it arrives, every query row a head of its own, and the rows normalize once
-     *      the block's last shard is scanned.
-     *
-     *  A logit reads the finalized @c 1 - dot back, within the distance's own rounding. Each
-     *  query row's running state and @c f32 sums sit past the scan's staging, after the block's
-     *  first refusal, until the block exports them.
-     */
-    template <typename value_lookup_type_>
-    struct attention_sink {
-        std::remove_reference_t<value_lookup_type_>& value_lookup;
-        f32_t score_scale;
-        rows_span_t outputs;
-        std::span<softmax_state_t> carry;
-
-        std::span<std::size_t> counts {};
-
-        static constexpr std::size_t status_bytes_k = sizeof(u64_t);
-        std::size_t slot_bytes() const noexcept { return sizeof(softmax_state_t) + outputs.columns * sizeof(f32_t); }
-        std::size_t staged_bytes(std::size_t queries) const noexcept { return status_bytes_k + queries * slot_bytes(); }
-
-        status_code_t& kept_status_(byte_t* staged) const noexcept { return *reinterpret_cast<status_code_t*>(staged); }
-        softmax_state_t& softmax_state_(std::size_t column, byte_t* staged) const noexcept {
-            return *reinterpret_cast<softmax_state_t*>(staged + status_bytes_k + column * slot_bytes());
-        }
-        f32_t* value_sums_(std::size_t column, byte_t* staged) const noexcept {
-            return reinterpret_cast<f32_t*>(&softmax_state_(column, staged) + 1);
-        }
-
-        void open(std::size_t, std::size_t count, byte_t* staged) const noexcept {
-            kept_status_(staged) = status_code_t::success_k;
-            for (std::size_t column = 0; column != count; ++column) {
-                softmax_state_(column, staged) = {std::numeric_limits<f32_t>::lowest(), 0};
-                std::memset(value_sums_(column, staged), 0, outputs.columns * sizeof(f32_t));
-            }
-        }
-
-        distance_t keep(std::size_t, std::size_t column, shard_t const& shard, scored_node_t candidate,
-                        byte_t* staged) const noexcept {
-            status_code_t& status = kept_status_(staged);
-            if (failed(status)) return (std::numeric_limits<distance_t>::max)();
-            keyed_t const& shard_keys = shard.index->keys();
-            key_t const key = shard_keys[candidate.node_id];
-            vector_view_t row;
-            value_lookup(std::span<key_t const, 1>(&key, 1), std::span<vector_view_t, 1>(&row, 1));
-            if (row.size() != outputs.columns) {
-                status = status_code_t::shape_mismatch_k;
-                return (std::numeric_limits<distance_t>::max)();
-            }
-            softmax_state_t& state = softmax_state_(column, staged);
-            f32_t const logit = score_scale * std::numbers::log2e_v<f32_t> *
-                                (1 - static_cast<f32_t>(candidate.distance));
-            f32_t const maximum = max_of(state.maximum_score, logit);
-            // The new row's weight and the running sums' correction, exponentiated in one tile.
-            std::array<f32_t, 8> weights {logit - maximum}, corrections {state.maximum_score - maximum};
-            invoke_under_target_<exp2_loop_, elementwise_kit_t>(std::span(weights));
-            invoke_under_target_<exp2_loop_, elementwise_kit_t>(std::span(corrections));
-            state.partition = state.partition * corrections[0] + weights[0];
-            state.maximum_score = maximum;
-            char const* const row_bytes = row.byte_data();
-            values_step<scalar_t, elementwise_kit_t>(value_sums_(column, staged), 1, outputs.columns, &row_bytes,
-                                                     &weights, corrections, 1);
-            return (std::numeric_limits<distance_t>::max)();
-        }
-
-        status_t close_shard(std::size_t, rows_view_t, shard_t const&, traversal_context_t&, byte_t*) const noexcept {
-            return status_code_t::success_k;
-        }
-
-        /** Divides every query row's sums by its partition, exports the row and its natural-log
-         *  state, unless a lookup refused. */
-        status_t close(std::size_t first, std::size_t count, byte_t* staged) const noexcept {
-            if (failed(kept_status_(staged))) return kept_status_(staged);
-            for (std::size_t column = 0; column != count; ++column) {
-                softmax_state_t& state = softmax_state_(column, staged);
-                f32_t* const sums = value_sums_(column, staged);
-                f32_t const normalizer = state.partition > 0 ? 1 / state.partition : 0, zero = 0;
-                [[maybe_unused]] nk_status_t const scaled = elementwise_kit_t::scale(sums, outputs.columns, &normalizer,
-                                                                                     &zero, sums, nullptr);
-                assert(scaled == nk_success_k && "The serial tier scales on every CPU");
-                state.maximum_score *= std::numbers::ln2_v<f32_t>;
-                export_row<elementwise_kit_t>(sums, nk_f32_k, outputs, first + column);
-                if (!carry.empty()) carry[first + column] = state;
-            }
-            return status_code_t::success_k;
-        }
-    };
-
     /** The scan behind @c search_if: refuses a mismatched ranking, then writes every query's
      *  nearest rows through a @ref ranked_sink. */
     template <typename score_type_, typename predicate_type_>
-    expected<search_result_t> scan_ranked_(rows_view_t queries, executor_t& executor,
-                                           std::span<traversal_context_t> traversals, search_config_t config,
-                                           nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> distances,
-                                           std::span<std::size_t> counts, predicate_type_&& predicate) noexcept {
+    expected<search_result_t> scan_ranked_(rows_view_t queries, executor_t& executor, traversals_t traversals,
+                                           search_config_t config, nk::matrix_span<key_t> keys,
+                                           nk::matrix_span<score_type_> distances, std::span<std::size_t> counts,
+                                           predicate_type_&& predicate) noexcept {
         std::size_t const queries_count = queries.rows;
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (counts.size() != queries_count) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const refusal = rankings_refusal(queries_count, keys, distances); failed(refusal))
-            return {{}, refusal};
+        if (counts.size() != queries_count || keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
+            distances.extent(1) != keys.extent(1))
+            return {{}, status_code_t::config_mismatch_k};
+        if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
+            return {{}, status_code_t::unsupported_layout_k};
         std::memset(counts.data(), 0, counts.size_bytes());
         if (!queries_count || !keys.extent(1)) return {{}, status_code_t::success_k};
         return scan_rows_(queries, executor, traversals, config, ranked_sink<score_type_> {keys, distances, counts},
@@ -3166,9 +2969,8 @@ struct ram_indexes {
     }
 
     /**
-     *  @brief The exact scan behind a ranking, products and attention: every entry published when
-     *      a query's block starts is scored, and every row beating a query's threshold goes
-     *      through @p sink.
+     *  @brief The exact scan behind a ranking and products: every entry published when a query's
+     *      block starts is scored, and every row beating a query's threshold goes through @p sink.
      *
      *  Each thread takes one group of an even share of the queries and its traversal, scans every
      *  shard below one snapshot of the watermarks, hands each arriving row to @p sink with the
@@ -3180,9 +2982,9 @@ struct ram_indexes {
      *  zeroed the sink's counts.
      */
     template <typename sink_type_, typename predicate_type_>
-    expected<search_result_t> scan_rows_(rows_view_t queries, executor_t& executor,
-                                         std::span<traversal_context_t> traversals, search_config_t config,
-                                         sink_type_ const& sink, predicate_type_&& predicate) noexcept {
+    expected<search_result_t> scan_rows_(rows_view_t queries, executor_t& executor, traversals_t traversals,
+                                         search_config_t config, sink_type_ const& sink,
+                                         predicate_type_&& predicate) noexcept {
         std::size_t const queries_count = queries.rows;
         std::size_t const width = index_t::scan_width(queries_count, executor.size());
         std::size_t const scan_bytes = round_up_to_multiple<std::size_t>(shards_[0].index->scan_staged_bytes(width),
@@ -3247,16 +3049,19 @@ struct ram_indexes {
      *  each shard's walk seeded by the nodes it holds under the query's @p hints. */
     template <typename score_type_, typename heads_type_, typename predicate_type_>
     expected<search_result_t> search_rows_(rows_view_t queries, heads_type_ const& heads, executor_t& executor,
-                                           std::span<traversal_context_t> traversals, search_config_t config,
-                                           nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> distances,
-                                           std::span<std::size_t> counts, predicate_type_&& predicate,
-                                           ranked_hints_view<key_t> hints) noexcept {
+                                           traversals_t traversals, search_config_t config, nk::matrix_span<key_t> keys,
+                                           nk::matrix_span<score_type_> distances, std::span<std::size_t> counts,
+                                           predicate_type_&& predicate, ranked_hints_view<key_t> hints) noexcept {
         std::size_t const queries_count = queries.rows;
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
-        if (counts.size() != queries_count) return {{}, status_code_t::config_mismatch_k};
-        if (status_t const refusal = hints_refusal(hints, queries_count); failed(refusal)) return {{}, refusal};
-        if (status_t const refusal = rankings_refusal(queries_count, keys, distances); failed(refusal))
-            return {{}, refusal};
+        if (counts.size() != queries_count || keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
+            distances.extent(1) != keys.extent(1) ||
+            (hints.counts.size() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count)))
+            return {{}, status_code_t::config_mismatch_k};
+        if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
+            return {{}, status_code_t::unsupported_layout_k};
+        for (std::size_t const count : hints.counts)
+            if (count > hints.keys.extent(1)) return {{}, status_code_t::shape_mismatch_k};
         if (!queries_count) return {{}, status_code_t::success_k};
 
         auto search_query = [&](std::size_t query, std::size_t thread, traversal_context_t& traversal,
@@ -3313,9 +3118,8 @@ struct ram_indexes {
      *  aggregating @p predicate reserves each thread's buffers for @p candidates. Nothing here
      *  rewinds an arena, so whatever the caller carved there lives through the call. */
     template <typename per_row_type_, typename predicate_type_ = dummy_predicate_t>
-    expected<search_result_t> for_each_row_(std::size_t rows_count, executor_t& executor,
-                                            std::span<traversal_context_t> traversals, search_config_t config,
-                                            std::size_t staged_bytes, per_row_type_&& per_row,
+    expected<search_result_t> for_each_row_(std::size_t rows_count, executor_t& executor, traversals_t traversals,
+                                            search_config_t config, std::size_t staged_bytes, per_row_type_&& per_row,
                                             std::span<std::size_t const> counts, predicate_type_&& predicate = {},
                                             std::size_t candidates = 0) noexcept {
         // Only `scan_rows_` scans, and it drives the rows under a walk's sizing.
@@ -3396,7 +3200,7 @@ struct ram_indexes {
      */
     template <typename plan_type_, typename per_task_type_>
     status_t drain_tasks_(growing_buffer<plan_type_, forkunion_allocator_t>& plans, std::span<std::size_t> cursors,
-                          executor_t& executor, per_task_type_& per_task) noexcept {
+                          executor_t& executor, per_task_type_& per_task) const noexcept {
         std::size_t const shards = plans.size();
         if (cursors.size() != shards) return status_code_t::config_mismatch_k;
         status_t outcome = status_code_t::success_k;

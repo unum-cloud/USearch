@@ -11,6 +11,9 @@
  *  window forgets the shard in place. @c epoch.pml and @c basic_shared_mutex.pml check the
  *  orderings the gate and the window hold.
  *
+ *  A step a closed dispenser refuses keeps its refusal for @c finish, and the plan, having
+ *  dispensed nothing, gives the claim back as it dies.
+ *
  *  - Every dispense consumes a claim that still stands.
  *
  *  @verify pass sc

@@ -24,10 +24,9 @@
  *  views, and only while a caller awaits.
  *
  *  A JavaScript callback runs only on the thread owning the context, which an executor's threads
- *  never are, and a thread-safe function would queue onto a loop blocked inside the verb. So only
- *  @c attend takes one, its value lookup, and only on the calling thread, where the library calls
- *  it in place. A predicate or a progress handler is not exposed at all; lazy pulling through
- *  @c usearch_dense_search_stream_next stays the filtered path.
+ *  never are, and a thread-safe function would queue onto a loop blocked inside the verb. So no
+ *  verb takes one: a predicate or a progress handler is not exposed at all, and lazy pulling
+ *  through @c usearch_dense_search_stream_next stays the filtered path.
  *
  *  @section javascript_keys Identities
  *
@@ -272,7 +271,7 @@ typedef struct usearch_js_index_call_t {
      *  wrote into its arena. */
     usearch_matches_tape_view_t products;
 
-    /** The rows a retrieval, a cursor pull or an attention wrote into its arena. */
+    /** The rows a retrieval or a cursor pull wrote into its arena. */
     usearch_rows_view_t vectors;
 
     /** The sequences or shapes a basic retrieval wrote into its arena. */

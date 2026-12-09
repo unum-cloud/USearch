@@ -7,17 +7,14 @@
 package cloud.unum.usearch;
 
 import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.function.ToLongFunction;
 
 import org.jspecify.annotations.Nullable;
 
@@ -65,7 +62,7 @@ import cloud.unum.usearch.Types.Verb;
  * The receiver chooses how a call runs, and the verb stays the same: the index runs every verb on
  * the caller's thread, the {@link On} that {@link #on} makes blocks on an executor, and the
  * {@link DeferredOn} that {@link #deferred} makes submits there and answers a {@link Deferred}.
- * Predicates, progress handlers and value lookups run on the executor's threads and must not throw;
+ * Predicates and progress handlers run on the executor's threads and must not throw;
  * an exception escaping one terminates the process.
  *
  * <p>
@@ -464,25 +461,6 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * The online-softmax carry of one query row - Flash Attention's running maximum and partition,
-     * which is what lets one attention call's output fold into another's over the same queries.
-     *
-     * <p>
-     * Mirrors {@code usearch_dense_softmax_state_t}.
-     *
-     * @param maximumScore the largest logit seen so far - the recurrence's {@code m}.
-     * @param partition the sum of exponentials taken against that maximum - the recurrence's
-     *     {@code l}.
-     */
-    public record DenseSoftmaxState(float maximumScore, float partition) {
-
-        /** Lifts a {@code usearch_dense_softmax_state_t}. */
-        static DenseSoftmaxState lift(MemorySegment state) {
-            return new DenseSoftmaxState(state.get(ValueLayout.JAVA_FLOAT, 0), state.get(ValueLayout.JAVA_FLOAT, 4));
-        }
-    }
-
-    /**
      * The traversal telemetry one call reports, fully overwritten by every call it is passed to, so
      * one reading always belongs to one call and a sweep over many batches sums them itself.
      *
@@ -527,106 +505,6 @@ public final class DenseIndex implements AutoCloseable {
             return "DenseTraversalStats(visitedMembers=" + visitedMembers
                     + ", computedDistances=" + computedDistances
                     + ", restarts=" + restarts + ")";
-        }
-    }
-
-    /**
-     * Resolves the keys a walk scores to their value rows, which the index does not store: each key
-     * names one row of {@code values}, as {@code row} answers it, and a row outside the matrix or a
-     * matrix of another scalar or width than the call states leaves the key without one, which
-     * refuses the call. The function runs on the executor's threads together and must not throw; an
-     * exception escaping it terminates the process.
-     *
-     * <p>
-     * The values are viewed once, here, and so is the upcall every call hands across: a native slab
-     * is read in place and must stay open while the lookup is used, and a heap one is copied once.
-     *
-     * <p>
-     * Mirrors {@code usearch_value_lookup_t}, whose scalar and columns are checked against the matrix.
-     * It is a host function, so it serves RAM handles alone: a VRAM walk resolves rows through a
-     * device function, which this binding does not build.
-     */
-    public static final class ValueLookup {
-
-        private final RowsView values;
-        private final ToLongFunction<Key> row;
-
-        /** The value rows the upcall addresses: the caller's native slab, or the one copy of a heap one. */
-        private final MemorySegment base;
-
-        /** The upcall stub, freed once the lookup and every call passing it are unreachable. */
-        private final MemorySegment upcall;
-
-        /**
-         * Views the values and builds the upcall once.
-         *
-         * @param values the value rows, in the index's quantization and as wide as its keys.
-         * @param row the row of {@code values} a key's value lives in.
-         */
-        @SuppressWarnings("restricted")
-        public ValueLookup(RowsView values, ToLongFunction<Key> row) {
-            this.values = values;
-            this.row = row;
-            MemorySegment slab = values.segment().asSlice(0, values.spanBytes());
-            this.base = slab.isNative()
-                    ? slab
-                    : java.lang.foreign.Arena.ofAuto()
-                            .allocate(slab.byteSize(), 8)
-                            .copyFrom(slab);
-            // The stub roots its target until freed, so the target holds plain numbers rather than this lookup.
-            Resolver resolver = new Resolver(
-                    base.address(),
-                    values.rows(),
-                    values.strideBytes(),
-                    values.scalar().code(),
-                    values.columns(),
-                    row);
-            this.upcall = Linker.nativeLinker()
-                    .upcallStub(RESOLVE.bindTo(resolver), LOOKUP, java.lang.foreign.Arena.ofAuto());
-        }
-
-        /** The value rows, in the index's quantization and as wide as its keys. */
-        public RowsView values() {
-            return values;
-        }
-
-        /** The row of {@link #values()} a key's value lives in. */
-        public ToLongFunction<Key> row() {
-            return row;
-        }
-
-        /** Hands the upcall across, keeping it alive until the call is final. */
-        void pass(Call call) {
-            call.pointer(ATTEND_VALUE_LOOKUP, upcall);
-            call.valueLookup = this;
-        }
-
-        /** The geometry and function every call's upcall resolves keys with. */
-        private record Resolver(
-                long base, long rows, long strideBytes, int scalar, long columns, ToLongFunction<Key> row) {
-
-            /** Writes one row pointer per key, null where the key resolves to none. */
-            @SuppressWarnings({"restricted", "unused"})
-            void resolve(
-                    MemorySegment state,
-                    MemorySegment keys,
-                    long count,
-                    int asked,
-                    long width,
-                    MemorySegment resolved) {
-                MemorySegment named = keys.reinterpret(count * Key.BYTES);
-                MemorySegment found = resolved.reinterpret(count * Library.POINTER.byteSize());
-                boolean fits = asked == scalar && width == columns;
-                for (long entry = 0; entry != count; ++entry) {
-                    long position = fits ? row.applyAsLong(Key.read(named, entry * Key.BYTES)) : -1;
-                    found.setAtIndex(
-                            Library.POINTER,
-                            entry,
-                            position >= 0 && position < rows
-                                    ? MemorySegment.ofAddress(base + position * strideBytes)
-                                    : MemorySegment.NULL);
-                }
-            }
         }
     }
 
@@ -1076,97 +954,6 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * The knobs of an attention; see {@link DenseIndex#attend(RowsView, ValueLookup, DenseAttendConfig, Arena)}.
-     * Mirrors {@code usearch_dense_attend_t}.
-     */
-    public static final class DenseAttendConfig {
-
-        long headCount;
-        Scalar outputsScalar = Scalar.UNKNOWN;
-        DenseSoftmaxState @Nullable [] carry;
-        long expansionFactor;
-        float scoreScale;
-
-        @Nullable
-        Admitter predicate;
-
-        @Nullable
-        Progress progress;
-
-        @Nullable
-        DenseTraversalStats stats;
-
-        /** Every knob derived, the outputs in the queries' own scalar. */
-        public DenseAttendConfig() {}
-
-        /**
-         * The query heads sharing the index's key-value head, and with it one walk per token: row
-         * {@code t * headCount + h} is head {@code h} of token {@code t}, so it must divide the rows;
-         * zero means one.
-         */
-        public DenseAttendConfig headCount(long headCount) {
-            this.headCount = headCount;
-            return this;
-        }
-
-        /** The scalar type the attended rows land as; UNKNOWN, the default, takes the queries' own. */
-        public DenseAttendConfig outputsScalar(Scalar outputsScalar) {
-            this.outputsScalar = outputsScalar;
-            return this;
-        }
-
-        /** Where the online-softmax state lands, one per query row, once the call succeeded. */
-        public DenseAttendConfig carry(DenseSoftmaxState[] carry) {
-            this.carry = carry;
-            return this;
-        }
-
-        /** The breadth of the candidates; zero derives. Wider candidates walk further, folding more of the tail. */
-        public DenseAttendConfig expansionFactor(long expansionFactor) {
-            this.expansionFactor = expansionFactor;
-            return this;
-        }
-
-        /** The logit scale, conventionally the inverse square root of the head dimensionality; zero derives it. */
-        public DenseAttendConfig scoreScale(float scoreScale) {
-            this.scoreScale = scoreScale;
-            return this;
-        }
-
-        /**
-         * Which candidate keys the walk may report, asked from the executor's threads together; it
-         * must not throw, as an exception escaping it terminates the process.
-         */
-        public DenseAttendConfig predicate(Predicate<Key> predicate) {
-            this.predicate = Admitter.of(predicate);
-            return this;
-        }
-
-        /** Which candidate keys the walk may report, asked a batch at a time once per round. */
-        public DenseAttendConfig predicate(BatchPredicate predicate) {
-            return predicate(predicate, PredicateCost.EXPENSIVE);
-        }
-
-        /** Which candidate keys the walk may report, asked a batch at a time as {@code cost} decides. */
-        public DenseAttendConfig predicate(BatchPredicate predicate, PredicateCost cost) {
-            this.predicate = Admitter.of(predicate, cost);
-            return this;
-        }
-
-        /** Hears how far the call has advanced, and may cancel it. */
-        public DenseAttendConfig progress(Progress progress) {
-            this.progress = progress;
-            return this;
-        }
-
-        /** Where the traversal telemetry lands, overwritten once the call succeeded. */
-        public DenseAttendConfig stats(DenseTraversalStats stats) {
-            this.stats = stats;
-            return this;
-        }
-    }
-
-    /**
      * A refinement in flight, which {@link DenseIndex#refine(DenseRefineConfig)} opens on its first
      * call and continues on every later one, so a cancel keeps the round in hand resumable. The index
      * admits no insertion and no save while it is open, and every call naming it names the index and
@@ -1251,9 +1038,8 @@ public final class DenseIndex implements AutoCloseable {
     }
 
     /**
-     * Rows a call wrote into its arena - the entries {@link DenseIndex#get} found under a key, the
-     * outputs of {@link DenseIndex#attend}, or the vectors of a {@link DenseBatch} - at the width, pitch
-     * and scalar the library reported. Valid until the arena's next call or its close.
+     * Rows a call wrote into its arena - the entries {@link DenseIndex#get} found under a key, or the
+     * vectors of a {@link DenseBatch} - at the width, pitch and scalar the library reported. Valid until the arena's next call or its close.
      */
     public static final class DenseVectors {
 
@@ -1870,19 +1656,6 @@ public final class DenseIndex implements AutoCloseable {
             return block(DenseCalls.multiplying(left, config, arena));
         }
 
-        /** Runs {@link DenseIndex#attend(RowsView, ValueLookup, Arena)} on this receiver's executor. */
-        public DenseVectors attend(RowsView queries, ValueLookup valueLookup, Arena arena) {
-            return block(DenseCalls.attending(queries, valueLookup, new DenseAttendConfig(), arena));
-        }
-
-        /**
-         * Runs {@link DenseIndex#attend(RowsView, ValueLookup, DenseAttendConfig, Arena)}
-         * on this receiver's executor.
-         */
-        public DenseVectors attend(RowsView queries, ValueLookup valueLookup, DenseAttendConfig config, Arena arena) {
-            return block(DenseCalls.attending(queries, valueLookup, config, arena));
-        }
-
         /**
          * Runs {@link DenseIndex#reshard(DenseIndex[], DenseIndex[], DenseReshardConfig)}
          * on this receiver's executor.
@@ -2045,20 +1818,6 @@ public final class DenseIndex implements AutoCloseable {
          */
         public Deferred<DenseProducts> multiply(RowsView left, DenseMultiplyConfig config, Arena arena) {
             return submit(DenseCalls.multiplying(left, config, arena));
-        }
-
-        /** Submits {@link DenseIndex#attend(RowsView, ValueLookup, Arena)}. Calls {@code usearch_dense_attend}. */
-        public Deferred<DenseVectors> attend(RowsView queries, ValueLookup valueLookup, Arena arena) {
-            return submit(DenseCalls.attending(queries, valueLookup, new DenseAttendConfig(), arena));
-        }
-
-        /**
-         * Submits {@link DenseIndex#attend(RowsView, ValueLookup, DenseAttendConfig, Arena)}. Calls
-         * {@code usearch_dense_attend}.
-         */
-        public Deferred<DenseVectors> attend(
-                RowsView queries, ValueLookup valueLookup, DenseAttendConfig config, Arena arena) {
-            return submit(DenseCalls.attending(queries, valueLookup, config, arena));
         }
 
         /**
@@ -2369,41 +2128,6 @@ public final class DenseIndex implements AutoCloseable {
      */
     public DenseProducts multiply(RowsView left, DenseMultiplyConfig config, Arena arena) {
         return block(DenseCalls.multiplying(left, config, arena));
-    }
-
-    /**
-     * Softmax attention with every knob derived.
-     *
-     * @param queries the query rows, as wide as the frozen geometry.
-     * @param valueLookup resolves every scored key to its value row.
-     * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException the statuses
-     *     {@link #attend(RowsView, ValueLookup, DenseAttendConfig, Arena)} names.
-     */
-    public DenseVectors attend(RowsView queries, ValueLookup valueLookup, Arena arena) {
-        return block(DenseCalls.attending(queries, valueLookup, new DenseAttendConfig(), arena));
-    }
-
-    /**
-     * Softmax attention of every query row over every indexed key its walk scores, folded as Flash
-     * Attention folds key tiles, with no top-k cut, writing one row per query into {@code arena}
-     * already divided by the partition. Runs on the inner-product kinds alone, since a softmax needs
-     * logits.
-     *
-     * <p>
-     * The index holds one layer's keys for one key-value head and no values, so the lookup resolves
-     * every scored key to its value row. Calls {@code usearch_dense_attend}.
-     *
-     * @param queries the query rows, as wide as the frozen geometry.
-     * @param valueLookup resolves every scored key to its value row.
-     * @param config the attention knobs.
-     * @param arena the arena the output lands in, read until the call returns.
-     * @throws USearchException SHAPE_MISMATCH when a scored key resolves to no row or the head count
-     *     does not divide the rows, CONFIG_MISMATCH on a graph frozen under a distance kind, and
-     *     CONTENDED when the arena serves another call.
-     */
-    public DenseVectors attend(RowsView queries, ValueLookup valueLookup, DenseAttendConfig config, Arena arena) {
-        return block(DenseCalls.attending(queries, valueLookup, config, arena));
     }
 
     /**
@@ -3014,10 +2738,6 @@ public final class DenseIndex implements AutoCloseable {
     private static final long REPORT_OPENING = Library.offset(REPORT, "opening");
     private static final long REPORT_REACHABILITY = Library.offset(REPORT, "reachability");
 
-    /** {@code usearch_dense_softmax_state_t}. */
-    static final StructLayout SOFTMAX_STATE = MemoryLayout.structLayout(
-            ValueLayout.JAVA_FLOAT.withName("maximum_score"), ValueLayout.JAVA_FLOAT.withName("partition"));
-
     /**
      * The fields {@code usearch_dense_init_ram_t} and its VRAM twin share, at equal offsets. The
      * handles address it, as a RAM structure's handle refuses the shorter VRAM one.
@@ -3468,41 +3188,6 @@ public final class DenseIndex implements AutoCloseable {
     static final long MULTIPLY_PROGRESS = MULTIPLY.at("progress");
     static final VarHandle MULTIPLY_STATS = MULTIPLY.field("stats");
 
-    static final Verb ATTEND = new Verb(
-            "usearch_dense_attend",
-            Library.opening(
-                    Library.padding(),
-                    Library.SIZE.withName("count"),
-                    Library.ROWS_VIEW.withName("queries"),
-                    Library.SIZE.withName("head_count"),
-                    Library.POINTER.withName("value_lookup"),
-                    Library.POINTER.withName("value_lookup_state"),
-                    Library.POINTER.withName("carry"),
-                    Library.POINTER.withName("outputs"),
-                    Library.POINTER.withName("arena"),
-                    Library.ENUM.withName("outputs_scalar"),
-                    Library.padding(),
-                    Library.SIZE.withName("expansion_factor"),
-                    ValueLayout.JAVA_FLOAT.withName("score_scale"),
-                    Library.ENUM.withName("traversal"),
-                    Library.PREDICATE,
-                    Library.PROGRESS,
-                    STATS));
-
-    static final VarHandle ATTEND_COUNT = ATTEND.field("count");
-    static final long ATTEND_QUERIES = ATTEND.at("queries");
-    static final VarHandle ATTEND_HEAD_COUNT = ATTEND.field("head_count");
-    static final VarHandle ATTEND_VALUE_LOOKUP = ATTEND.field("value_lookup");
-    static final VarHandle ATTEND_CARRY = ATTEND.field("carry");
-    static final VarHandle ATTEND_OUTPUTS = ATTEND.field("outputs");
-    static final VarHandle ATTEND_ARENA = ATTEND.field("arena");
-    static final VarHandle ATTEND_OUTPUTS_SCALAR = ATTEND.field("outputs_scalar");
-    static final VarHandle ATTEND_EXPANSION_FACTOR = ATTEND.field("expansion_factor");
-    static final VarHandle ATTEND_SCORE_SCALE = ATTEND.field("score_scale");
-    static final long ATTEND_PREDICATE = ATTEND.at("predicate");
-    static final long ATTEND_PROGRESS = ATTEND.at("progress");
-    static final VarHandle ATTEND_STATS = ATTEND.field("stats");
-
     static final Verb MAXSIM = new Verb(
             "usearch_dense_maxsim",
             Library.opening(
@@ -3536,20 +3221,6 @@ public final class DenseIndex implements AutoCloseable {
     static final long MAXSIM_PREDICATE = MAXSIM.at("predicate");
     static final long MAXSIM_PROGRESS = MAXSIM.at("progress");
     static final VarHandle MAXSIM_STATS = MAXSIM.field("stats");
-
-    /** {@code usearch_value_lookup_t}. */
-    private static final FunctionDescriptor LOOKUP = FunctionDescriptor.ofVoid(
-            Library.POINTER, Library.POINTER, Library.SIZE, Library.ENUM, Library.SIZE, Library.POINTER);
-
-    private static final MethodHandle RESOLVE;
-
-    static {
-        try {
-            RESOLVE = MethodHandles.lookup().findVirtual(ValueLookup.Resolver.class, "resolve", LOOKUP.toMethodType());
-        } catch (ReflectiveOperationException missing) {
-            throw new ExceptionInInitializerError(missing);
-        }
-    }
 
     private static final MethodHandle CLOSE =
             Library.downcall("usearch_dense_close", FunctionDescriptor.ofVoid(Library.POINTER));

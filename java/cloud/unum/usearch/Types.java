@@ -1248,7 +1248,7 @@ public final class Types {
     /**
      * A slab viewed as rows of equal width: a base, a row count, a logical column count, and a byte
      * pitch between consecutive row starts. It is the shape every batch argument takes, from
-     * {@link DenseIndex#insert} to {@link DenseIndex#attend}.
+     * {@link DenseIndex#insert} to {@link DenseIndex#multiply}.
      *
      * <p>
      * The slab is a {@link MemorySegment}: a heap one, as the array factories wrap, is copied into
@@ -1828,9 +1828,6 @@ public final class Types {
         Handle @Nullable [] sources;
         Handle @Nullable [] targets;
 
-        /** The value lookup an attend calls back. */
-        DenseIndex.@Nullable ValueLookup valueLookup;
-
         /** The terrain a geospatial index is made over, whose heights the call reads. */
         GeospatialIndex.@Nullable GeospatialTerrain terrain;
 
@@ -1943,7 +1940,6 @@ public final class Types {
             index = null;
             sources = null;
             targets = null;
-            valueLookup = null;
             terrain = null;
             memory.close();
         }
@@ -1977,10 +1973,6 @@ public final class Types {
         }
 
         void enumeration(VarHandle field, int value) {
-            field.set(arguments, 0L, value);
-        }
-
-        void real(VarHandle field, float value) {
             field.set(arguments, 0L, value);
         }
 

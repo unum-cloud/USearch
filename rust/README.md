@@ -199,7 +199,7 @@ for matches in futures::executor::block_on(futures::future::join_all(calls)) {
 
 The library never frees an arena under a call: dropping one waits for the calls writing into it, and a call naming an arena that serves another call finishes with `Status::Contended` and rewinds nothing, so even a leaked `Deferred` leaves it safe.
 An arena's `describe()` says where it lives, on which device and vendor, and whether the host may read it.
-Fixed-size reports, such as stats, descriptions and `required`, stay plain values, and so does state you hold between calls, like the attention `carry`.
+Fixed-size reports, such as stats, descriptions and `required`, stay plain values.
 
 ## Keys
 
@@ -519,8 +519,8 @@ let (keys, places) = (drawn.keys()?, drawn.coordinates()?);
 
 ### Sparse Multiplication
 
-`multiply`, `maxsim` and `attend` treat the index as a sparse operand rather than as a kNN store, and each folds its arithmetic into the graph walk instead of materializing a match list.
-All three need logits rather than distances, so they run on an inner-product index alone.
+`multiply` and `maxsim` treat the index as a sparse operand rather than as a kNN store, and each folds its arithmetic into the graph walk instead of materializing a match list.
+Both need logits rather than distances, so they run on an inner-product index alone.
 
 `multiply` is a sparse matrix product: every left row is walked against the index, and every pair the walk scored lands in an arena as one ragged run, in traversal order.
 `wanted` keeps the first pairs of each row, where zero keeps every pair, and `required` counts how many there were.
@@ -545,27 +545,6 @@ let documents = index.on(&executor).maxsim(&rows(&tokens, 768)?, tokens_per_quer
 for query in documents.iter()? {
     println!("best {:?} of {} documents", query.keys.first(), query.keys.len());
 }
-```
-
-### Attention
-
-`attend` is Flash Attention folded into the walk: every key it scores folds into each head's running maximum, partition and weighted value sum, with no top-k cut, and the outputs land in an arena already divided by the partition, as rows of the queries' own scalar type.
-The index stores no values, so a `ValueLookup` resolves every scored key to its value row, as wide as the keys, stored in the index's own quantization, and pointing into storage outliving the call.
-A `None` row, or rows of another scalar type or width than the library reads, refuses the call with `Status::ShapeMismatch`.
-It runs on the executor's threads together, hence `Sync`.
-A VRAM walk resolves values on the device, where no Rust closure runs, so an arena from a VRAM executor is refused with `Status::Device`.
-With a `head_count` of 8, row `t * 8 + h` of the queries is head `h` of token `t`, and the heads of one token share its walk.
-A `carry` of one `DenseSoftmaxState` per query row, which you own, folds this branch into another over the same queries, such as a recent window kept out of the index.
-`score_scale` is conventionally the inverse square root of the head width, and zero derives it from the frozen geometry.
-
-```rust
-let lookup = |key: Key| cache.get(&key).map(Vec::<bf16>::as_slice);
-let mut carry = vec![DenseSoftmaxState::default(); queries_count];
-let context = index.on(&executor).attend(&rows(&queries, 128)?, ValueLookup::each(&lookup), DenseAttendConfig {
-    carry: Some(&mut carry),
-    ..DenseAttendConfig::from(8)
-}, &mut arena)?;
-println!("{:?}", context.view()?.shape());
 ```
 
 ### Introspection
@@ -729,7 +708,7 @@ These C entry points also take a deferred completion, but the crate calls them b
 - __A deferred receiver refuses referenced inputs at compile time.__
   The `Accepts` bound admits only owned inputs, so a reference the library would read after the verb returns never compiles.
 - __Callbacks cross as their C structs.__
-  `Predicate`, `Progress`, `ValueLookup` and `GeospatialTerrainFill` each pass one handler as the callback and state C reads, through a trampoline built per handler type, so no handler is boxed or dynamic.
+  `Predicate`, `Progress` and `GeospatialTerrainFill` each pass one handler as the callback and state C reads, through a trampoline built per handler type, so no handler is boxed or dynamic.
 
 | Path | Allocations |
 |---|---|

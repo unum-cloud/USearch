@@ -110,14 +110,14 @@ struct nvme_rankings {
 
     /** Ranks @p queries on @p indexes through @p executor, each walk @p expansion_factor wide, zero
      *  meaning the index's default; a RAM group also takes its @p traversals, one per thread. */
-    template <typename indexes_type_, typename executor_type_, typename... traversals_types_>
+    template <typename indexes_type_, typename executor_type_>
     expected<typename indexes_type_::search_result_t> search(indexes_type_& indexes,
                                                              typename nvme_type_::vectors_view_t queries,
                                                              executor_type_& executor, std::size_t expansion_factor,
-                                                             traversals_types_... traversals) {
+                                                             typename indexes_type_::traversals_t traversals = {}) {
         typename indexes_type_::search_config_t config {};
-        config.expansion_factor = static_cast<decltype(config.expansion_factor)>(expansion_factor);
-        return indexes.search(queries, matches(), config, executor, traversals...);
+        config.expansion_factor = static_cast<candidates_count_t>(expansion_factor);
+        return indexes.search(queries, matches(), config, executor, traversals);
     }
 
     nk::matrix_span<key_t> keys_span() noexcept { return keys.span(); }
@@ -191,7 +191,7 @@ struct nvme_reference {
         if (whole_.shards_count()) return whole_;
         expect_true(succeeded(whole_.emplace(no_memory_domain_k)));
         expect_true(succeeded(whole_.reserve({keys.size()}).status));
-        expect_true(succeeded(whole_.insert(to_span(keys), vectors.view(), builder.executor).status));
+        expect_true(succeeded(whole_.insert(to_span(keys), vectors.view(), {}, builder.executor).status));
         return whole_;
     }
 
@@ -206,9 +206,8 @@ struct nvme_reference {
      *  row. */
     nvme_rankings<nvme_t> exhaustive_rankings(typename nvme_t::vectors_view_t queries, std::size_t wanted) {
         nvme_rankings<nvme_t> ranked {queries.extent(0), wanted};
-        expect_true(succeeded(
-            ranked.search(built, queries, builder.executor, vectors.extent(0), to_writable_span(builder.traversals))
-                .status));
+        expect_true(
+            succeeded(ranked.search(built, queries, builder.executor, vectors.extent(0), builder.traversals()).status));
         return ranked;
     }
 
@@ -363,9 +362,8 @@ void test_nvme_indexes_hints(u64_t seed) {
     expect_equal(entries[0], 1u);
     expect_equal(entries[1], 0u);
 
-    auto const [ram_result, ram_status] = reference.built.search(queries, ram.matches(), ram_config,
-                                                                 reference.builder.executor,
-                                                                 to_writable_span(reference.builder.traversals), hints);
+    auto const [ram_result, ram_status] = reference.built.search(
+        queries, ram.matches(), ram_config, reference.builder.executor, reference.builder.traversals(), hints);
     auto const [nvme_result, nvme_status] = viewed.search(queries, nvme.matches(), nvme_config, driver.executor, {},
                                                           hints);
     auto const [warm_result, warm_status] = viewed.search(queries, warm.matches(), nvme_config, driver.executor, {},
@@ -409,13 +407,13 @@ void test_nvme_indexes_hints(u64_t seed) {
         products_tape<key_t, f64_t> const matches {to_writable_span(keys), to_writable_span(scores),
                                                    std::span {offsets}, wanted};
         auto const [ram_maxsim, ram_maxsim_status] = reference.built.maxsim(
-            queries, std::span<std::size_t const> {query_offsets}, std::span {scored}, matches, {ram_config, wanted},
-            reference.builder.executor, to_writable_span(reference.builder.traversals), grouped);
+            queries, std::span<std::size_t const> {query_offsets}, matches, std::span {scored}, {ram_config, wanted},
+            reference.builder.executor, reference.builder.traversals(), grouped);
         expect_equal(ram_maxsim_status, status_code_t::success_k);
         expect_equal(ram_maxsim.missing_hints, grouped_count);
         offsets[0] = 0;
         auto const [nvme_maxsim, nvme_maxsim_status] = viewed.maxsim(
-            queries, std::span<std::size_t const> {query_offsets}, std::span {scored}, matches, {nvme_config, wanted},
+            queries, std::span<std::size_t const> {query_offsets}, matches, std::span {scored}, {nvme_config, wanted},
             driver.executor, {}, grouped);
         expect_equal(nvme_maxsim_status, status_code_t::success_k);
         expect_equal(nvme_maxsim.missing_hints, grouped_count);
@@ -428,20 +426,18 @@ void test_nvme_indexes_hints(u64_t seed) {
  *  each holding @p payload_type_ and admitting what @p per_key admits, as under @p per_key asked a
  *  quad at a time; a RAM group also takes its @p traversals, one per thread. */
 template <typename payload_type_, typename reference_type_, typename index_type_, typename executor_type_,
-          typename per_key_type_, typename... traversals_types_>
+          typename per_key_type_>
 void nvme_expect_gathered(reference_type_ const& reference, index_type_& index, executor_type_& executor,
                           typename index_type_::search_config_t config,
                           typename reference_type_::nvme_t::vectors_view_t queries, per_key_type_ per_key,
-                          std::size_t wanted, traversals_types_... traversals) {
+                          std::size_t wanted, typename index_type_::traversals_t traversals = {}) {
     using nvme_t = typename reference_type_::nvme_t;
     std::size_t const queries_count = queries.extent(0);
     nvme_rankings<nvme_t> immediate {queries_count, wanted}, gathered {queries_count, wanted};
     auto family = gathering_per_thread<typename nvme_t::key_t, payload_type_>(per_key, executor.size());
     expect_true(succeeded(
-        index.search_if(queries, immediate.matches(), config, quad_predicate(per_key), executor, traversals...)
-            .status));
-    expect_true(
-        succeeded(index.search_if(queries, gathered.matches(), config, family, executor, traversals...).status));
+        index.search_if(queries, immediate.matches(), config, quad_predicate(per_key), executor, traversals).status));
+    expect_true(succeeded(index.search_if(queries, gathered.matches(), config, family, executor, traversals).status));
     expect_true(gathered.counts == immediate.counts);
     nvme_expect_rankings(reference, queries, gathered, immediate);
     for (std::size_t query = 0; query != queries_count; ++query)
@@ -473,10 +469,11 @@ void test_nvme_indexes_filtered(u64_t seed) {
     nvme_rankings<nvme_type_> ram {queries_count, wanted}, nvme {queries_count, wanted};
     expect_true(succeeded(reference.built
                               .search_if(queries, ram.matches(), {static_cast<candidates_count_t>(rows_count)}, odd,
-                                         reference.builder.executor, to_writable_span(reference.builder.traversals))
+                                         reference.builder.executor, reference.builder.traversals())
                               .status));
     expect_true(succeeded(
-        viewed.search_if(queries, nvme.matches(), {static_cast<candidates_count_t>(rows_count)}, odd, driver.executor)
+        viewed
+            .search_if(queries, nvme.matches(), {static_cast<candidates_count_t>(rows_count)}, odd, driver.executor, {})
             .status));
     expect_true(nvme.counts == ram.counts);
     nvme_expect_rankings(reference, queries, nvme, ram);
@@ -489,13 +486,13 @@ void test_nvme_indexes_filtered(u64_t seed) {
     typename nvme_type_::search_config_t nvme_config {static_cast<candidates_count_t>(rows_count)};
     nvme_expect_gathered<typename ram_t::walk_payload_t>(reference, reference.built, reference.builder.executor,
                                                          ram_config, queries, is_odd, wanted,
-                                                         to_writable_span(reference.builder.traversals));
+                                                         reference.builder.traversals());
     nvme_expect_gathered<typename nvme_type_::walk_payload_t>(reference, viewed, driver.executor, nvme_config, queries,
                                                               is_odd, wanted);
     ram_config.traversal = traversal_t::scan_k, nvme_config.traversal = traversal_t::scan_k;
     nvme_expect_gathered<typename ram_t::scan_payload_t>(reference, reference.built, reference.builder.executor,
                                                          ram_config, queries, is_odd, wanted,
-                                                         to_writable_span(reference.builder.traversals));
+                                                         reference.builder.traversals());
     nvme_expect_gathered<typename nvme_type_::scan_payload_t>(reference, viewed, driver.executor, nvme_config, queries,
                                                               is_odd, wanted);
 
@@ -503,7 +500,7 @@ void test_nvme_indexes_filtered(u64_t seed) {
     // it admitted rather than on what it scored.
     auto const one_in_eight = quad_predicate(
         [](key_t key) noexcept { return dense_key_number(key) % 8 ? admission_t::reject_k : admission_t::admit_k; });
-    expect_true(succeeded(viewed.search_if(queries, nvme.matches(), {}, one_in_eight, driver.executor).status));
+    expect_true(succeeded(viewed.search_if(queries, nvme.matches(), {}, one_in_eight, driver.executor, {}).status));
     for (std::size_t query = 0; query != queries_count; ++query) {
         expect_equal(nvme.counts[query], wanted);
         for (key_t const key : nvme.keys_of(query)) expect_true(dense_key_number(key) % 8 == 0);
@@ -766,16 +763,15 @@ void test_nvme_indexes_health(u64_t seed) {
     nvme_expect_reachability(nvme, ram);
 }
 
-/** Per-query latencies and reads by purpose: every query's latency is reported, positive; a search
- *  reads one value row per distance, one neighbors row per expansion and one key per written
- *  result; a filtered search reads a key beside every value row and one more per written result;
- *  attention and a filtered product read a key beside every value row and resolve none, and over
- *  parts of another kernel attention, multiply and maxsim refuse with @c config_mismatch_k. */
+/** Latencies and reads by purpose: the slowest query's latency is positive and bounds their sum;
+ *  a search reads one value row per distance, one neighbors row per expansion and one key per
+ *  written result; a filtered search reads a key beside every value row and one more per written
+ *  result; a filtered product reads a key beside every value row and resolves none, and over parts
+ *  of another kernel multiply and maxsim refuse with @c config_mismatch_k. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_telemetry(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
-    using vector_view_t = typename nvme_type_::vector_view_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 16;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
 
@@ -787,20 +783,17 @@ void test_nvme_indexes_telemetry(u64_t seed) {
 
     auto const queries = reference.leading_rows(queries_count);
     nvme_rankings<nvme_type_> nvme {queries_count, wanted};
-    nk::vector<u64_t> latencies = make_vector<u64_t>(queries_count);
-    auto expect_latencies = [&] {
-        for (u64_t& latency : latencies) {
-            expect_true(latency > 0);
-            latency = 0;
-        }
+    auto expect_latencies = [&](typename nvme_type_::search_result_t const& result) {
+        expect_true(result.latency_ns_max > 0);
+        expect_true(result.latency_ns_total >= result.latency_ns_max);
+        expect_true(result.latency_ns_total <= result.latency_ns_max * queries_count);
     };
     std::size_t const value_bytes = dense_rows_bytes(reference.vectors.view(), 1);
     std::size_t const neighbor_bytes = viewed.connectivity() * sizeof(node_id_t);
 
-    auto const [searched, search_status] = viewed.search(queries, nvme.matches(), {}, driver.executor,
-                                                         to_writable_span(latencies));
+    auto const [searched, search_status] = viewed.search(queries, nvme.matches(), {}, driver.executor, {});
     expect_equal(search_status, status_code_t::success_k);
-    expect_latencies();
+    expect_latencies(searched);
     expect_equal(searched.neighbor_reads.count, searched.visited_members);
     expect_equal(searched.value_reads.count, searched.computed_distances);
     expect_equal(searched.key_reads.count, queries_count * wanted);
@@ -811,32 +804,16 @@ void test_nvme_indexes_telemetry(u64_t seed) {
 
     auto const odd = quad_predicate(
         [](key_t key) noexcept { return dense_key_number(key) % 2 ? admission_t::admit_k : admission_t::reject_k; });
-    auto const [filtered, filtered_status] = viewed.search_if(queries, nvme.matches(), {}, odd, driver.executor,
-                                                              to_writable_span(latencies));
+    auto const [filtered, filtered_status] = viewed.search_if(queries, nvme.matches(), {}, odd, driver.executor, {});
     expect_equal(filtered_status, status_code_t::success_k);
-    expect_latencies();
+    expect_latencies(filtered);
     expect_true(filtered.count > 0);
     expect_equal(filtered.key_reads.count, filtered.value_reads.count + filtered.count);
 
-    auto lookup = [&](std::span<key_t const> batch, std::span<vector_view_t> rows) noexcept {
-        for (std::size_t lane = 0; lane != batch.size(); ++lane)
-            rows[lane] = reference.vectors.view().row(reference.row_of(batch[lane])).as_vector();
-    };
-    nk::matrix<f32_t> outputs = make_matrix<f32_t>(queries_count, dimensions);
-    nk::vector<softmax_state_t> carry = make_vector<softmax_state_t>(queries_count);
-    auto const [attended, attend_status] = viewed.attend(queries, 1, lookup, 1.0f / f32_t(dimensions), outputs.span(),
-                                                         to_writable_span(carry), {}, driver.executor,
-                                                         to_writable_span(latencies));
     // Every query row is a query of its own.
     nk::vector<std::size_t> query_offsets = make_vector<std::size_t>(queries_count + 1);
     for (std::size_t query = 0; query != query_offsets.size(); ++query) query_offsets[query] = query;
     if constexpr (kernel_ == nk_kernel_dot_k) {
-        expect_equal(attend_status, status_code_t::success_k);
-        expect_latencies();
-        expect_true(attended.value_reads.count > 0);
-        expect_equal(attended.key_reads.count, attended.value_reads.count);
-        expect_equal(attended.value_reads.count, attended.computed_distances);
-
         // Filtered MaxSim ranks odd keys alone, whether walks or a scan nominate them.
         nk::vector<key_t> keys = make_vector<key_t>(queries_count * wanted);
         nk::vector<f64_t> scores = make_vector<f64_t>(queries_count * wanted);
@@ -849,8 +826,8 @@ void test_nvme_indexes_telemetry(u64_t seed) {
             nominating.traversal = traversal;
             offsets[0] = 0;
             expect_equal(viewed
-                             .maxsim_if(queries, to_span(query_offsets), to_writable_span(scored), matches,
-                                        {nominating, wanted}, odd, driver.executor)
+                             .maxsim_if(queries, to_span(query_offsets), matches, to_writable_span(scored),
+                                        {nominating, wanted}, odd, driver.executor, {})
                              .status,
                          status_code_t::success_k);
             for (std::size_t query = 0; query != queries_count; ++query) {
@@ -862,14 +839,14 @@ void test_nvme_indexes_telemetry(u64_t seed) {
         }
 
         // Filtered products write odd keys alone, read beside their values with none resolved
-        // after, and refuse a scan; attention folds no key a predicate rejects.
+        // after, and refuse a scan.
         nk::vector<typename nvme_type_::dot_result_t> products = make_vector<typename nvme_type_::dot_result_t>(
             queries_count * wanted);
         products_tape<key_t, typename nvme_type_::dot_result_t> const pairs {
             to_writable_span(keys), to_writable_span(products), to_writable_span(offsets), wanted};
         offsets[0] = 0;
         auto const [multiplied, multiply_status] = viewed.multiply_if(queries, pairs, to_writable_span(scored), {}, odd,
-                                                                      driver.executor);
+                                                                      driver.executor, {});
         expect_equal(multiply_status, status_code_t::success_k);
         expect_equal(multiplied.key_reads.count, multiplied.value_reads.count);
         for (std::size_t query = 0; query != queries_count; ++query) {
@@ -879,16 +856,9 @@ void test_nvme_indexes_telemetry(u64_t seed) {
         }
         typename nvme_type_::search_config_t scan;
         scan.traversal = traversal_t::scan_k;
-        expect_equal(viewed.multiply_if(queries, pairs, to_writable_span(scored), scan, odd, driver.executor).status,
-                     status_code_t::unsupported_k);
-        auto const no_rows = [](std::span<key_t const>, std::span<vector_view_t>) noexcept {};
-        auto const reject_all = quad_predicate([](key_t) noexcept { return admission_t::reject_k; });
-        expect_equal(viewed
-                         .attend_if(queries, 1, no_rows, 1.0f, outputs.span(), to_writable_span(carry), {}, reject_all,
-                                    driver.executor)
-                         .status,
-                     status_code_t::success_k);
-        for (softmax_state_t const& state : carry) expect_equal(state.partition, 0.0f);
+        expect_equal(
+            viewed.multiply_if(queries, pairs, to_writable_span(scored), scan, odd, driver.executor, {}).status,
+            status_code_t::unsupported_k);
     }
     else {
         // Products are dots, so parts of another kernel refuse every algebra verb before any read.
@@ -898,23 +868,21 @@ void test_nvme_indexes_telemetry(u64_t seed) {
         nk::vector<f64_t> scores = make_vector<f64_t>(queries_count * wanted);
         nk::vector<std::size_t> offsets = make_vector<std::size_t>(queries_count + 1),
                                 scored = make_vector<std::size_t>(queries_count);
-        expect_equal(attend_status, status_code_t::config_mismatch_k);
         expect_equal(
             viewed
                 .multiply(queries,
                           products_tape<key_t, typename nvme_type_::dot_result_t> {
                               to_writable_span(keys), to_writable_span(products), to_writable_span(offsets), wanted},
-                          to_writable_span(scored), {}, driver.executor)
+                          to_writable_span(scored), {}, driver.executor, {})
                 .status,
             status_code_t::config_mismatch_k);
         expect_equal(viewed
-                         .maxsim(queries, to_span(query_offsets), to_writable_span(scored),
+                         .maxsim(queries, to_span(query_offsets),
                                  products_tape<key_t, f64_t> {to_writable_span(keys), to_writable_span(scores),
                                                               to_writable_span(offsets), wanted},
-                                 {{}, wanted}, driver.executor)
+                                 to_writable_span(scored), {{}, wanted}, driver.executor, {})
                          .status,
                      status_code_t::config_mismatch_k);
-        expect_equal(attended.value_reads.count, 0u);
     }
 }
 
@@ -988,7 +956,8 @@ void test_nvme_indexes_failed_read(u64_t seed) {
     auto const any = quad_predicate([](key_t) noexcept { return admission_t::admit_k; });
     for (std::size_t attempt = 0; attempt != 2; ++attempt) {
         expect_equal(nvme.search(broken, queries, driver.executor, 0).status, status_code_t::io_k);
-        expect_equal(broken.search_if(queries, nvme.matches(), {}, any, driver.executor).status, status_code_t::io_k);
+        expect_equal(broken.search_if(queries, nvme.matches(), {}, any, driver.executor, {}).status,
+                     status_code_t::io_k);
         // Every key, so some confirm their candidates in the truncated part.
         nk::vector<std::size_t> entries = make_vector<std::size_t>(reference.keys.size());
         expect_equal(broken.count(to_span(reference.keys), to_writable_span(entries), driver.executor),
@@ -1220,15 +1189,67 @@ void test_nvme_indexes_byte_base(u64_t seed) {
     nvme_expect_rankings(reference, queries, based_rankings, plain_rankings);
 }
 
+/** A latency form's context for @p index_type_: a queue and an arena of the calling thread's own,
+ *  the queue as deep as the scenarios' executors'; empty when the queue refuses to open. */
+template <typename index_type_>
+typename index_type_::traversal_context_t nvme_context() noexcept {
+    using traversal_context_t = typename index_type_::traversal_context_t;
+    io_queue_config_t config;
+    config.queue_depth = nvme_queue_depth_k;
+    auto [threads, threads_status] = traversal_context_t::threads_t::on_calling_thread();
+    if (failed(threads_status)) return {};
+    auto [context, context_status] = traversal_context_t::acquire(std::move(threads), config);
+    return failed(context_status) ? traversal_context_t {} : std::move(context);
+}
+
+/** The single-part index the shared scenarios build: @ref populated saves the rows it is handed
+ *  as a one-shard RAM group's monolith and views it, the batch forms run on @c runner, and every
+ *  latency form on a fresh @ref nvme_context. */
+template <typename nvme_type_>
+struct nvme_index_factory {
+    using index_t = typename nvme_type_::index_t;
+    using executor_t = typename index_t::executor_t;
+    using ram_t = typename nvme_reference<nvme_type_>::ram_t;
+
+    nk_kernel_kind_t kernel = nk_kernel_angular_k;
+    executor_t& executor;
+    checkpoint_files_t checkpoint {"nvme_index_factory"};
+
+    /** A part viewing nothing yet. */
+    std::unique_ptr<index_t> operator()(allocation_ledger_t&) const {
+        return std::unique_ptr<index_t> {new (std::nothrow) index_t(kernel)};
+    }
+    typename index_t::traversal_context_t context() const noexcept { return nvme_context<index_t>(); }
+    executor_t& runner() const noexcept { return executor; }
+
+    /** A part of @p vectors, their IDs in row order from 0, or null when the build refuses. */
+    std::unique_ptr<index_t> populated(allocation_ledger_t& ledger, rows_view_t vectors) const {
+        std::vector<typename nvme_type_::key_t> const keys = dense_keys<nvme_type_>(vectors.rows);
+        ram_t built {kernel, {vectors.columns, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+        dense_indexes_executor<ram_t> builder;
+        if (failed(builder.status) || failed(built.emplace(no_memory_domain_k)) ||
+            failed(built.reserve({vectors.rows}).status) ||
+            failed(built.insert(to_span(keys), vectors, {}, builder.executor).status) ||
+            failed(built.save(checkpoint.monolith.data(), save_config_t {}, builder.executor)))
+            return nullptr;
+        std::unique_ptr<index_t> index = (*this)(ledger);
+        if (!index || failed(index->view(checkpoint.monolith.data()))) return nullptr;
+        return index;
+    }
+};
+
 /** The single-part index over a monolith: under a walk as wide as the part it ranks every entry
  *  like the RAM group, each node ID a distinct entry at its exact distance, the entries named
- *  through the cursor's placement order. */
+ *  through the cursor's placement order; the latency forms, each query on a context of its own,
+ *  answer what the batch forms do, a filtered search admitting odd node IDs alone, and over a dot
+ *  part every row's products match the batch's. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_index_search(u64_t seed) {
     using index_t = typename nvme_type_::index_t;
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
     using distance_t = typename nvme_type_::distance_t;
+    using dot_result_t = typename index_t::dot_result_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 8;
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
 
@@ -1240,7 +1261,8 @@ void test_nvme_index_search(u64_t seed) {
     index_t& part = *part_ptr;
     expect_equal(part.view(reference.checkpoint.monolith.data()), status_code_t::success_k);
     expect_equal(part.size(), rows_count);
-    if (!expect_true(succeeded(driver.status)) || !reference.held()) return;
+    typename index_t::traversal_context_t context = nvme_context<index_t>();
+    if (!expect_true(succeeded(driver.status) && context.size()) || !reference.held()) return;
 
     nk::vector<key_t> placed_keys = make_vector<key_t>(rows_count);
     expect_equal(whole.read_entries(0, to_writable_span(placed_keys), {}, driver.executor).status,
@@ -1250,19 +1272,21 @@ void test_nvme_index_search(u64_t seed) {
     nvme_rankings<nvme_type_> const ram = reference.exhaustive_rankings(queries, wanted);
     nk::matrix<node_id_t> ids = make_matrix<node_id_t>(queries_count, wanted);
     nk::matrix<distance_t> distances = make_matrix<distance_t>(queries_count, wanted);
-    std::vector<std::size_t> counts(queries_count);
+    std::vector<u32_t> counts(queries_count);
     typename index_t::search_config_t const config {static_cast<typename index_t::candidates_count_t>(rows_count)};
     auto const [searched, status] = part.search(queries, ids.span(), distances.span(), std::span {counts}, config,
                                                 driver.executor);
     expect_equal(status, status_code_t::success_k);
     expect_equal(searched.computed_distances, queries_count * rows_count);
-    expect_true(counts == ram.counts);
+    expect_true(searched.latency_ns_max > 0);
+    for (std::size_t query = 0; query != queries_count; ++query)
+        expect_equal(std::size_t {counts[query]}, ram.counts[query]);
     error_stats_t exact_errors, ram_errors;
     for (std::size_t query = 0; query != queries_count; ++query) {
         std::vector<bool> found(rows_count);
         auto const query_vector = queries.row(query).as_vector();
         auto const query_norms = norms<typename quads_ladder<scalar_t, nk_cap_serial_k>::kit_t>(query_vector);
-        for (std::size_t rank = 0; rank != min_of(counts[query], wanted); ++rank) {
+        for (std::size_t rank = 0; rank != min_of<std::size_t>(counts[query], wanted); ++rank) {
             node_id_t const node = ids[query, rank];
             expect_true(node < rows_count && !found[node]);
             if (node >= rows_count || found[node]) continue;
@@ -1279,6 +1303,158 @@ void test_nvme_index_search(u64_t seed) {
                   0);
     expect_errors("part against ram", comparison_family_t::approximate_k, comparison_verdict_t::assert_k, ram_errors,
                   0);
+
+    // Each query in its latency form walks as that query alone in a batch does, from the same
+    // landmarks over a queue as deep, so both rank alike.
+    nk::matrix<node_id_t> row_ids = make_matrix<node_id_t>(1, wanted);
+    nk::matrix<distance_t> row_distances = make_matrix<distance_t>(1, wanted);
+    std::array<u32_t, 1> row_count {};
+    std::array<node_id_t, wanted> nearest_ids {};
+    std::array<distance_t, wanted> nearest_distances {};
+    auto expect_alike = [&](std::size_t count) {
+        expect_equal(count, std::size_t {row_count[0]});
+        for (std::size_t rank = 0; rank != min_of(count, wanted); ++rank)
+            expect_equal(nearest_ids[rank], row_ids[0, rank]);
+    };
+    for (std::size_t query = 0; query != queries_count; ++query) {
+        rows_view_t const row = rows_view_t {queries}.slice(query, 1);
+        expect_true(succeeded(
+            part.search(row, row_ids.span(), row_distances.span(), std::span {row_count}, config, driver.executor)
+                .status));
+        auto const [nearest, nearest_status] = part.search(queries.row(query).as_vector(), std::span {nearest_ids},
+                                                           std::span {nearest_distances}, config, context);
+        expect_equal(nearest_status, status_code_t::success_k);
+        expect_alike(nearest.count);
+    }
+
+    // Filtered by odd node IDs, both forms keep odd IDs alone and agree.
+    auto const odd = quad_predicate(
+        [](node_id_t node) noexcept { return node % 2 ? admission_t::admit_k : admission_t::reject_k; });
+    auto const [filtered, filtered_status] = part.search_if(queries, ids.span(), distances.span(), std::span {counts},
+                                                            config, odd, driver.executor);
+    expect_equal(filtered_status, status_code_t::success_k);
+    for (std::size_t query = 0; query != queries_count; ++query) {
+        expect_equal(std::size_t {counts[query]}, wanted);
+        for (std::size_t rank = 0; rank != counts[query]; ++rank) expect_true(ids[query, rank] % 2 == 1);
+        rows_view_t const row = rows_view_t {queries}.slice(query, 1);
+        expect_true(succeeded(part.search_if(row, row_ids.span(), row_distances.span(), std::span {row_count}, config,
+                                             odd, driver.executor)
+                                  .status));
+        auto const [nearest, nearest_status] = part.search_if(queries.row(query).as_vector(), std::span {nearest_ids},
+                                                              std::span {nearest_distances}, config, odd, context);
+        expect_equal(nearest_status, status_code_t::success_k);
+        expect_alike(nearest.count);
+    }
+
+    // A dot part's products: the batch counts every row's pairs, past the width a truncation, and
+    // each latency row keeps what that row alone in a batch keeps.
+    if constexpr (kernel_ == nk_kernel_dot_k) {
+        nk::matrix<dot_result_t> products = make_matrix<dot_result_t>(queries_count, wanted);
+        auto const [multiplied, multiply_status] = part.multiply(queries, ids.span(), products.span(),
+                                                                 std::span {counts}, {}, driver.executor);
+        expect_equal(multiply_status, status_code_t::success_k);
+        std::size_t scored = 0;
+        for (u32_t const count : counts) scored += count;
+        expect_equal(multiplied.count, scored);
+        nk::matrix<dot_result_t> row_products = make_matrix<dot_result_t>(1, wanted);
+        std::array<dot_result_t, wanted> nearest_products {};
+        for (std::size_t query = 0; query != queries_count; ++query) {
+            rows_view_t const row = rows_view_t {queries}.slice(query, 1);
+            expect_true(succeeded(
+                part.multiply(row, row_ids.span(), row_products.span(), std::span {row_count}, {}, driver.executor)
+                    .status));
+            auto const [pairs, pairs_status] = part.multiply(queries.row(query).as_vector(), std::span {nearest_ids},
+                                                             std::span {nearest_products}, {}, context);
+            expect_equal(pairs_status, status_code_t::success_k);
+            expect_true(pairs.count > wanted);
+            expect_alike(pairs.count);
+        }
+    }
+}
+
+/** The single-part index walks a token's heads as RAM does: every scored node reaches the sink with
+ *  each head's exact dot, ranked by its best head, for one head and for four, in both forms, a fold
+ *  sated at its first batch ends the walk there, and a batch of two tokens folds as two calls do; a
+ *  walk without any heads, or a scan, refuses. */
+template <typename nvme_type_, nk_kernel_kind_t kernel_>
+void test_nvme_index_attend(u64_t seed) {
+    if constexpr (kernel_ != nk_kernel_dot_k) return;
+    using index_t = typename nvme_type_::index_t;
+    using key_t = typename nvme_type_::key_t;
+    using scalar_t = typename nvme_type_::scalar_t;
+    using dot_result_t = typename index_t::dot_result_t;
+    constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, heads_count = 4;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+
+    nvme_reference<nvme_type_> reference {"nvme_attend", kernel_, rows_count, dimensions, seed};
+    nvme_type_ whole {forkunion_allocator_t {no_memory_domain_k}};
+    reference.view_monolith(whole);
+    dense_indexes_executor<nvme_type_> driver;
+    std::unique_ptr<index_t> const part_ptr {new (std::nothrow) index_t(kernel_)};
+    index_t& part = *part_ptr;
+    expect_equal(part.view(reference.checkpoint.monolith.data()), status_code_t::success_k);
+    typename index_t::traversal_context_t context = nvme_context<index_t>();
+    if (!expect_true(succeeded(driver.status) && context.size()) || !reference.held()) return;
+
+    // The records name a node by its ID, so the rows come in placement order.
+    nk::vector<key_t> placed_keys = make_vector<key_t>(rows_count);
+    nk::matrix<scalar_t> placed = make_vectors<scalar_t>(rows_count, dimensions, 0);
+    expect_equal(whole.read_entries(0, to_writable_span(placed_keys), placed.span(), driver.executor).status,
+                 status_code_t::success_k);
+    nk::matrix<scalar_t> heads = make_vectors<scalar_t>(heads_count, dimensions, stream_key(seed, "nvme_attend", 1));
+    dense_attend_records_t records {rows_count, heads_count};
+    auto expect_records = [&](nk::matrix_view<scalar_t> token_heads) {
+        std::size_t scored = 0, mismatched = 0;
+        for (std::size_t node = 0; node != rows_count; ++node) {
+            if (!records.orders[node]) continue;
+            ++scored;
+            f64_t best = std::numeric_limits<f64_t>::lowest();
+            for (std::size_t head = 0; head != token_heads.extent(0); ++head) {
+                f64_t const exact = static_cast<f64_t>(
+                    dense_native_dot(token_heads.row(head).as_vector(), placed.view().row(node).as_vector()));
+                mismatched += records.dots[node * token_heads.extent(0) + head] != exact;
+                best = std::fmax(best, exact);
+            }
+            mismatched += records.distances[node] != static_cast<f64_t>(1 - static_cast<distance_t>(best));
+        }
+        expect_equal(mismatched, std::size_t {0});
+        expect_equal(scored, std::size_t {records.orders[rows_count]});
+        return scored;
+    };
+
+    typename index_t::search_config_t const exhaustive {static_cast<typename index_t::candidates_count_t>(rows_count)};
+    nk::matrix_view<scalar_t> const all_heads = heads.view();
+    for (std::size_t const count : {std::size_t {1}, heads_count}) {
+        nk::matrix_view<scalar_t> const token = all_heads[nk::range(std::size_t {0}, count), nk::slice];
+        auto const [attended, status] = part.attend(token, records.sink<dot_result_t>(count), exhaustive, context);
+        expect_equal(status, status_code_t::success_k);
+        std::size_t const scored = expect_records(token);
+        expect_true(scored > 0 && scored <= rows_count);
+        expect_equal(attended.computed_distances, scored);
+    }
+    auto const [batched, batched_status] = part.attend(
+        rows_view_t {all_heads}, heads_count, records.sink<dot_result_t>(heads_count), exhaustive, driver.executor);
+    expect_equal(batched_status, status_code_t::success_k);
+    expect_equal(batched.computed_distances, expect_records(all_heads));
+    auto const [stopped, stopped_status] = part.attend(all_heads, records.sink<dot_result_t>(heads_count, 1),
+                                                       exhaustive, context);
+    expect_equal(stopped_status, status_code_t::success_k);
+    std::size_t const sated = expect_records(all_heads);
+    expect_true(sated > 0 && sated <= quad_lanes_k);
+    expect_equal(stopped.computed_distances, sated);
+
+    typename index_t::search_config_t scan = exhaustive;
+    scan.traversal = traversal_t::scan_k;
+    expect_equal(part.attend(all_heads, records.sink<dot_result_t>(heads_count), scan, context).status,
+                 status_code_t::unsupported_k);
+    expect_equal(part.attend(all_heads[nk::range(std::size_t {0}, std::size_t {0}), nk::slice],
+                             records.sink<dot_result_t>(0), {}, context)
+                     .status,
+                 status_code_t::shape_mismatch_k);
+    expect_equal(part.attend(rows_view_t {all_heads}, heads_count - 1, records.sink<dot_result_t>(heads_count - 1), {},
+                             driver.executor)
+                     .status,
+                 status_code_t::shape_mismatch_k);
 }
 
 /** Results every rewrite query keeps. */
@@ -1339,7 +1515,7 @@ struct rewrite_fixture {
         auto const all = vectors.view();
         auto const rows = all[nk::range(first, first + count), nk::slice];
         expect_true(succeeded(
-            group.insert(std::span<key_t const> {keys.data() + first, count}, rows, builder.executor).status));
+            group.insert(std::span<key_t const> {keys.data() + first, count}, rows, {}, builder.executor).status));
     }
 
     /** Saves rows [first, first + count) as a RAM group of @p shards shards and answers the path:
@@ -1382,7 +1558,7 @@ struct rewrite_fixture {
     f64_t fresh_recall(std::size_t shards) {
         ram_t fresh {kernel, {vectors.extent(1), connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
         build(fresh, 0, keys.size(), shards);
-        return recall(fresh, builder.executor, to_writable_span(builder.traversals));
+        return recall(fresh, builder.executor, builder.traversals());
     }
 
     /** Views @p path as an NVMe index, which must open. */
@@ -1531,7 +1707,7 @@ void test_nvme_rewrites_reshard_tasks(u64_t seed) {
     } while (plan.advance());
     expect_true(plan.phase() == phase_t::done_k);
     expect_true(phases >= 2 && tasks >= phases);
-    auto const [resharded, finish_status] = plan.finish(fixture.driver.executor);
+    auto const [resharded, finish_status] = plan.finish(fixture.driver.executor, {});
     expect_equal(finish_status, status_code_t::success_k);
     target.parts = resharded.target_shards;
     expect_equal(resharded.source_shards, 3u);
@@ -1685,7 +1861,7 @@ void test_nvme_rewrites_refine(u64_t seed) {
             expect_true(stem_files() <= 2u);
         }
     } while (plan.advance());
-    auto const [refined, status] = plan.finish(fixture.driver.executor);
+    auto const [refined, status] = plan.finish(fixture.driver.executor, {});
     expect_equal(status, status_code_t::success_k);
     target.parts = refined.target_shards;
     refine_report_t const& round = refined.graph;
@@ -1763,7 +1939,7 @@ void test_nvme_rewrites_build(u64_t seed) {
         for (auto const task : plan.tasks())
             expect_equal(plan.run(task, fixture.driver.executor), status_code_t::success_k);
     } while (plan.advance());
-    auto const [built, finish_status] = plan.finish(fixture.driver.executor);
+    auto const [built, finish_status] = plan.finish(fixture.driver.executor, {});
     expect_equal(finish_status, status_code_t::success_k);
     target.parts = built.target_shards;
     expect_true(blocks >= 4);
@@ -1777,9 +1953,8 @@ void test_nvme_rewrites_build(u64_t seed) {
     expect_equal(built.graph.reachability.reachable_nodes, rows_count);
     nvme_type_ viewed = fixture.view(target.manifest.data());
     fixture.expect_keys(viewed);
-    fixture.expect_recall(
-        viewed, "in blocks",
-        fixture.recall(group, fixture.builder.executor, to_writable_span(fixture.builder.traversals)));
+    fixture.expect_recall(viewed, "in blocks",
+                          fixture.recall(group, fixture.builder.executor, fixture.builder.traversals()));
     fixture.expect_self_recall(viewed, 0, recall_samples_k, "first block");
     fixture.expect_self_recall(viewed, rows_count - recall_samples_k, recall_samples_k, "last block");
 }
@@ -1808,7 +1983,7 @@ void test_nvme_rewrites_dropped(u64_t seed) {
         expect_true(plan.phase() == phase_t::restitch_k);
         auto const tasks = plan.tasks();
         expect_equal(plan.run(tasks[0], fixture.driver.executor), status_code_t::success_k);
-        expect_equal(plan.finish(fixture.driver.executor).status, status_code_t::cancelled_k);
+        expect_equal(plan.finish(fixture.driver.executor, {}).status, status_code_t::cancelled_k);
     }
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
     expect_true(failed(viewed.view(target.manifest.data())));
@@ -2006,11 +2181,11 @@ void test_nvme_refine_finishes(u64_t seed) {
             return plan.advance();
         };
         while (drive_barrier()) {}
-        auto const [refined, status] = plan.finish(fixture.driver.executor);
+        auto const [refined, status] = plan.finish(fixture.driver.executor, {});
         expect_equal(status, status_code_t::success_k);
         expect_equal(refined.reachability.reachable_nodes, rewrite_entries_k);
         expect_true(!plan.advance());
-        expect_equal(plan.finish(fixture.driver.executor).status, status_code_t::uninitialized_k);
+        expect_equal(plan.finish(fixture.driver.executor, {}).status, status_code_t::uninitialized_k);
     }
     nvme_expect_whole(loaded, fixture, 0, rewrite_entries_k);
     nvme_remove_loaded(loaded);
@@ -2098,11 +2273,12 @@ struct nvme_staged_indexes {
     using vectors_view_t = typename viewed_t::vectors_view_t;
     using vectors_span_t = typename viewed_t::vectors_span_t;
     using search_config_t = typename viewed_t::search_config_t;
-    using maxsim_config_t = typename viewed_t::maxsim_config_t;
     using search_result_t = typename viewed_t::search_result_t;
     using executor_t = typename viewed_t::executor_t;
+    using traversals_t = typename viewed_t::traversals_t;
     using index_t = typename viewed_t::index_t;
     using ram_t = typename nvme_reference<viewed_t>::ram_t;
+    using row_executor_t = typename ram_t::row_executor_t;
     using reserve_capacity_t = typename ram_t::reserve_capacity_t;
     using geometry_t = typename ram_t::geometry_t;
 
@@ -2122,18 +2298,18 @@ struct nvme_staged_indexes {
     std::size_t size() const noexcept { return viewed.size(); }
 
     /** Inserts into the RAM group, then saves it as a manifest and views the parts. */
-    expected<typename ram_t::insert_result_t> insert(std::span<key_t const> keys, vectors_view_t vectors,
-                                                     executor_t&) noexcept {
-        auto const [inserted, status] = built.insert(keys, vectors, builder.executor);
+    expected<typename ram_t::insert_result_t> insert(std::span<key_t const> keys, rows_view_t rows,
+                                                     insert_config_t config, executor_t&) noexcept {
+        auto const [inserted, status] = built.insert(keys, rows, config, builder.executor);
         if (failed(status)) return {inserted, status};
         return {inserted, save_and_view_()};
     }
 
-    /** Inserts one row into the RAM group through @p traversal, then saves and views the parts
-     *  again. */
-    template <typename traversal_type_>
-    auto insert(key_t const& key, vector_view_t vector, traversal_type_& traversal) noexcept {
-        auto inserted = built.insert(key, vector, traversal);
+    /** Inserts one row into the RAM group through @p executor, the group's own row executor, then
+     *  saves and views the parts again. */
+    expected<typename ram_t::insert_result_t> insert(key_t const& key, vector_view_t row, insert_config_t config,
+                                                     row_executor_t& executor) noexcept {
+        auto inserted = built.insert(key, row, config, executor);
         if (inserted) inserted.status = save_and_view_();
         return inserted;
     }
@@ -2143,12 +2319,8 @@ struct nvme_staged_indexes {
         return succeeded(viewed.count({&key, 1}, {&entries, 1}, reader.executor)) ? entries : 0;
     }
     bool contains(key_t const& key) noexcept { return count(key) != 0; }
-    std::size_t get(key_t const& key, vectors_span_t vectors, std::size_t wanted, executor_t& executor) noexcept {
-        std::size_t entries = 0;
-        std::size_t const rows = min_of(wanted, vectors.extent(0));
-        status_t const gotten = viewed.get({&key, 1}, vectors[nk::range(std::size_t {0}, rows), nk::slice],
-                                           {&entries, 1}, rows, executor);
-        return succeeded(gotten) ? entries : 0;
+    std::size_t get(key_t const& key, rows_span_t vectors, std::size_t wanted, executor_t& executor) const noexcept {
+        return viewed.get(key, vectors, wanted, executor);
     }
     status_t count(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t& executor) noexcept {
         return viewed.count(keys, entries, executor);
@@ -2156,49 +2328,41 @@ struct nvme_staged_indexes {
     status_t contains(std::span<key_t const> keys, std::span<std::size_t> entries, executor_t& executor) noexcept {
         return viewed.contains(keys, entries, executor);
     }
-    status_t get(std::span<key_t const> keys, vectors_span_t vectors, std::span<std::size_t> entries,
-                 std::size_t wanted, executor_t& executor) noexcept {
+    status_t get(std::span<key_t const> keys, rows_span_t vectors, std::span<std::size_t> entries, std::size_t wanted,
+                 executor_t& executor) const noexcept {
         return viewed.get(keys, vectors, entries, wanted, executor);
     }
 
-    expected<search_result_t> search(vectors_view_t queries, ranked_matches_span<key_t, distance_t> matches,
-                                     search_config_t config, executor_t& executor) noexcept {
-        return viewed.search(queries, matches, config, executor);
+    expected<search_result_t> search(rows_view_t queries, ranked_matches_span<key_t, distance_t> matches,
+                                     search_config_t config, executor_t& executor, traversals_t traversals) noexcept {
+        return viewed.search(queries, matches, config, executor, traversals);
     }
 
     template <typename predicate_type_>
-    expected<search_result_t> search_if(vectors_view_t queries, ranked_matches_span<key_t, distance_t> matches,
-                                        search_config_t config, predicate_type_&& predicate,
-                                        executor_t& executor) noexcept {
-        return viewed.search_if(queries, matches, config, predicate, executor);
+    expected<search_result_t> search_if(rows_view_t queries, ranked_matches_span<key_t, distance_t> matches,
+                                        search_config_t config, predicate_type_&& predicate, executor_t& executor,
+                                        traversals_t traversals) noexcept {
+        return viewed.search_if(queries, matches, config, predicate, executor, traversals);
     }
 
-    expected<search_result_t> search(vectors_view_t queries, indexer_heads<scalar_t> const& heads,
+    expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,
-                                     executor_t& executor) noexcept {
-        return viewed.search(queries, heads, matches, config, executor);
+                                     executor_t& executor, traversals_t traversals) noexcept {
+        return viewed.search(queries, indexer, matches, config, executor, traversals);
     }
 
     template <typename product_type_>
-    expected<search_result_t> multiply(vectors_view_t left, products_tape<key_t, product_type_> products,
-                                       std::span<std::size_t> scored, search_config_t config,
-                                       executor_t& executor) noexcept {
-        return viewed.multiply(left, products, scored, config, executor);
+    expected<search_result_t> multiply(rows_view_t left, products_tape<key_t, product_type_> products,
+                                       std::span<std::size_t> scored, search_config_t config, executor_t& executor,
+                                       traversals_t traversals) noexcept {
+        return viewed.multiply(left, products, scored, config, executor, traversals);
     }
 
     template <typename score_type_>
-    expected<search_result_t> maxsim(vectors_view_t queries, std::span<std::size_t const> query_offsets,
-                                     std::span<std::size_t> scored, products_tape<key_t, score_type_> matches,
-                                     maxsim_config_t config, executor_t& executor) noexcept {
-        return viewed.maxsim(queries, query_offsets, scored, matches, config, executor);
-    }
-
-    template <typename value_lookup_type_>
-    expected<search_result_t> attend(vectors_view_t queries, std::size_t head_count, value_lookup_type_&& value_lookup,
-                                     f32_t score_scale, nk::matrix_span<f32_t> outputs,
-                                     std::span<softmax_state_t> carry, search_config_t config,
-                                     executor_t& executor) noexcept {
-        return viewed.attend(queries, head_count, value_lookup, score_scale, outputs, carry, config, executor);
+    expected<search_result_t> maxsim(rows_view_t queries, std::span<std::size_t const> query_offsets,
+                                     products_tape<key_t, score_type_> matches, std::span<std::size_t> scored,
+                                     maxsim_config_t config, executor_t& executor, traversals_t traversals) noexcept {
+        return viewed.maxsim(queries, query_offsets, matches, scored, config, executor, traversals);
     }
 
   private:
@@ -2307,13 +2471,21 @@ case_result_t test_nvme_configuration(u64_t seed, char const* refused) {
     test_nvme_indexes_relocated<indexes_t, kernel_>(seed);
     test_nvme_indexes_byte_base<indexes_t, kernel_>(seed);
     test_nvme_index_search<indexes_t, kernel_>(seed);
+    test_nvme_index_attend<indexes_t, kernel_>(seed);
+    {
+        dense_indexes_executor<indexes_t> runner;
+        nvme_index_factory<indexes_t> const make_index {kernel_, runner.executor};
+        if (expect_true(succeeded(runner.status))) {
+            test_dense_refusal_parity<typename indexes_t::index_t, kernel_>(make_index, seed);
+            test_dense_latency_concurrency<typename indexes_t::index_t, kernel_>(make_index, seed);
+        }
+    }
     test_nvme_indexes_straddling<queue_type_, dtype_, kernel_, 512>(seed);
     test_nvme_indexes_straddling<queue_type_, dtype_, kernel_, 4096>(seed);
     test_dense_indexes_scan<staged_t, kernel_>(seed);
     test_dense_indexes_products<staged_t, kernel_>(seed);
     test_dense_indexes_indexer_search<staged_t, kernel_>(seed);
     test_dense_indexes_maxsim<staged_t, kernel_>(seed);
-    test_dense_indexes_attend<staged_t, kernel_>(seed);
     test_dense_indexes_duplicate_keys<staged_t, kernel_>(seed);
     dense_expect_duplicates_build<staged_t, kernel_>(seed);
     test_nvme_rewrites_reshard<indexes_t, nk_kernel_angular_k>(seed);
@@ -2475,6 +2647,9 @@ struct us::test::dense_indexes_executor<indexes_type_> {
     dense_indexes_executor(dense_indexes_executor const&) = delete;
     dense_indexes_executor& operator=(dense_indexes_executor const&) = delete;
 
+    /** Nothing: an NVMe walk keeps its state in the executor's arenas. */
+    us::dense::no_traversals_t traversals() noexcept { return {}; }
+
     /** Places the shards one sharded scenario drives: two RAM shards on the heap domain, saved
      *  before any view. */
     static util::status_t place_shards(indexes_type_& indexes) noexcept {
@@ -2492,5 +2667,5 @@ struct us::test::dense_indexes_row_driver<indexes_type_> {
 
     dense_indexes_row_driver(indexes_type_& indexes, us::test::dense_indexes_executor<indexes_type_>&) noexcept
         : arena(indexes.built), status(arena.status) {}
-    typename indexes_type_::ram_t::traversal_context_t& handle() noexcept { return arena.context; }
+    typename indexes_type_::ram_t::traversal_context_t& row_executor() noexcept { return arena.context; }
 };

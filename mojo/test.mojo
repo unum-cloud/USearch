@@ -7,7 +7,6 @@ rest exercise the C ABI directly and are skipped when nothing is on the loader p
 
 from std.atomic import Atomic
 from std.ffi import c_int, c_size_t
-from std.math import exp, sqrt
 from std.memory import stack_allocation
 from std.os import getenv, remove, rmdir
 from std.runtime._asyncrt import create_raising_task
@@ -36,7 +35,6 @@ from usearch import (
     Arena,
     ArenaDescription,
     Continuation,
-    DenseAttendConfig,
     DenseIndex,
     DenseInsertConfig,
     DenseMetric,
@@ -48,7 +46,6 @@ from usearch import (
     DenseReshardPlan,
     DenseSampleConfig,
     DenseSearchConfig,
-    DenseSoftmaxState,
     DenseTraversalStats,
     Error,
     Executor,
@@ -91,7 +88,7 @@ from usearch import (
     shapes_metadata_read_buffer,
     shapes_reshard,
 )
-from usearch.types import Address, NULL_ADDRESS
+from usearch.types import NULL_ADDRESS
 
 
 # region Shared Testing
@@ -1099,102 +1096,6 @@ def test_late_interaction_scores_over_documents() raises:
     assert_true(Int(every.offsets()[1] - every.offsets()[0]) >= bounded, "a zero wanted keeps every scored key")
 
 
-@fieldwise_init
-struct _ValueTable(ImplicitlyCopyable, TrivialRegisterPassable):
-    """The `BFloat16` value rows an attend test resolves keys through, its first `rows` resolvable."""
-
-    var data: Address
-    var rows: Int
-    var row_bytes: Int
-
-
-def _value_rows(
-    state: Address,
-    keys: Pointer[Key, ImmUntrackedOrigin],
-    count: c_size_t,
-    scalar: ScalarKind,
-    columns: c_size_t,
-    rows: Pointer[Address, MutAnyOrigin],
-) abi("C"):
-    """Resolves the key of integer `k` to row `k` of the table, and to no row past its resolvable ones
-    or for a kind or width other than the table's own."""
-    var table = Pointer[_ValueTable, ImmUntrackedOrigin](unsafe_from_address=state)[]
-    var shaped = scalar == ScalarKind.BF16 and Int(columns) * 2 == table.row_bytes
-    for lane in range(Int(count)):
-        var row = Int(keys[unsafe_offset=lane].as_integer().value())
-        rows[unsafe_offset=lane] = table.data + row * table.row_bytes if shaped and row < table.rows else NULL_ADDRESS
-
-
-def test_attention_is_exact_over_every_key() raises:
-    """Over a graph this small, attention is the exact softmax over every key, and malformed inputs are refused."""
-    if not _library_is_present():
-        _skipped(library_missing_k)
-        return
-    var library = Library()
-    var executor = Executor.for_ram(library, threads=2)
-    var index = DenseIndex.init_ram(library, DenseOptions(2, DenseMetric.INNER))
-    var on = index.on(executor)
-    on.reserve(3)
-    # Every value is exact in bf16, so the oracle below scores what the index stores.
-    var rows = [Float32(1), 0, Float32(0), 1, Float32(0.5), Float32(0.75)]
-    var keys = [Key(integer=0), Key(integer=1), Key(integer=2)]
-    on.insert(keys, RowsView.of(rows, 2))
-
-    # Value rows come in the index's own quantization.
-    var values = [BFloat16(10), BFloat16(-1), BFloat16(20), BFloat16(-2), BFloat16(30), BFloat16(-3)]
-    var table = stack_allocation[1, _ValueTable]()
-    table[unsafe_offset=0] = _ValueTable(Int(values.unsafe_ptr()), 3, 4)
-    var queries = [Float32(1), 0, Float32(0), 1]
-    var arena = Arena(executor)
-    for head_count in range(1, 3):
-        var carry = List[DenseSoftmaxState](length=2, fill=DenseSoftmaxState())
-        var outputs = on.attend[DType.float32](
-            RowsView.of(queries, 2),
-            _value_rows,
-            Int(table),
-            arena,
-            DenseAttendConfig(head_count=head_count, carry=carry),
-        )
-        for query in range(2):
-            var logits = List[Float64]()
-            for key in range(3):
-                var product = queries[query * 2] * rows[key * 2] + queries[query * 2 + 1] * rows[key * 2 + 1]
-                logits.append(Float64(product) / sqrt(Float64(2)))
-            var maximum = max(logits[0], max(logits[1], logits[2]))
-            var partition = Float64(0)
-            var mixed = [Float64(0), Float64(0)]
-            for key in range(3):
-                var weight = exp(logits[key] - maximum)
-                partition += weight
-                for column in range(2):
-                    mixed[column] += weight * Float64(values[key * 2 + column])
-            for column in range(2):
-                var expected = mixed[column] / partition
-                assert_almost_equal(Float64(outputs[query][column]), expected, atol=1e-3 * max(abs(expected), 1.0))
-            assert_almost_equal(Float64(carry[query].maximum_score), maximum, atol=1e-3 * max(abs(maximum), 1.0))
-            assert_almost_equal(Float64(carry[query].partition), partition, atol=1e-3 * max(abs(partition), 1.0))
-
-    var short_carry = List[DenseSoftmaxState](length=1, fill=DenseSoftmaxState())
-    var status = Status.SUCCESS
-    try:
-        _ = on.attend[DType.float32](
-            RowsView.of(queries, 2), _value_rows, Int(table), arena, DenseAttendConfig(carry=short_carry)
-        )
-    except error:
-        status = error.status
-    assert_true(status == Status.SHAPE_MISMATCH, "one softmax state cannot hold two rows")
-
-    table[unsafe_offset=0] = _ValueTable(Int(values.unsafe_ptr()), 2, 4)
-    status = Status.SUCCESS
-    try:
-        _ = on.attend[DType.float32](RowsView.of(queries, 2), _value_rows, Int(table), arena)
-    except error:
-        status = error.status
-    assert_true(status == Status.SHAPE_MISMATCH, "a key without a value row refuses the call")
-    # The table reaches the rows by address, which is not a use, so they are kept past the last call.
-    _ = values^
-
-
 # endregion Linear Algebra
 
 
@@ -1979,7 +1880,6 @@ def main() raises:
     suite.test[test_arenas_free_before_their_executor]()
     suite.test[test_multiplication_reports_every_scored_pair]()
     suite.test[test_late_interaction_scores_over_documents]()
-    suite.test[test_attention_is_exact_over_every_key]()
     suite.test[test_sequence_index_starts_empty_and_keeps_its_metric]()
     suite.test[test_sequence_search_get_and_count]()
     suite.test[test_sequence_overlap_finds_a_reverse_complement]()

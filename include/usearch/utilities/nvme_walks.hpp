@@ -529,7 +529,7 @@ struct nvme_query_slot_t {
     /** The batch query the slot holds. */
     std::size_t query_index = 0;
 
-    /** When the query's walks primed, which its latency counts from; unset when the call collects
+    /** When the query's walks primed, which its latency counts from; unset when the tier keeps
      *  none. */
     std::chrono::steady_clock::time_point primed;
 };
@@ -630,6 +630,12 @@ class query_walker {
     /** Whether a walk carries the role it scores by, so a seeding walk hands over to its search. */
     static constexpr bool walks_carry_roles_k = requires(walk_t& walk) { walk.role; };
 
+    /** Whether the tier's result keeps the longest and the summed latency of its queries. */
+    static constexpr bool timed_k = requires(search_result_t& result) {
+        result.latency_ns_max;
+        result.latency_ns_total;
+    };
+
   public:
     using query_t = query_type_;
     using key_t = typename query_t::key_t;
@@ -638,9 +644,8 @@ class query_walker {
     /** The walker of executor thread @p thread, whose queries are built from @p inputs, and which
      *  asks that thread's predicate among them. */
     query_walker(queue_t& queue, arena_t& arena, std::span<medium_t const> media, std::span<part_t const> parts,
-                 walk_shape_t const& shape, inputs_t const& inputs, std::size_t thread, std::size_t line_bytes) noexcept
-        : queue_(queue), arena_(arena), media_(media), parts_(parts), shape_(shape), inputs_(inputs), thread_(thread),
-          prefetcher_ {line_bytes} {}
+                 walk_shape_t const& shape, inputs_t const& inputs, std::size_t thread) noexcept
+        : queue_(queue), arena_(arena), media_(media), parts_(parts), shape_(shape), inputs_(inputs), thread_(thread) {}
 
     query_walker(query_walker const&) = delete;
     query_walker& operator=(query_walker const&) = delete;
@@ -767,24 +772,20 @@ class query_walker {
      *      @p query_type_ says.
      *
      *  Runs inside a call @ref nvme_begin_call began at @p shape 's sizes, and sums the threads'
-     *  telemetry; @p counts are the queries' own, summed into the result's @c count. @p latencies
-     *  takes one duration per query, or is empty. Every thread streams its fetched entries through
-     *  @p prefetcher.
+     *  telemetry; @p counts are the queries' own, summed into the result's @c count. A result
+     *  holding latencies takes the longest and the sum of every query's, from its first primed walk
+     *  to its final write.
      */
     template <typename executor_type_>
     static expected<search_result_t> run_walks(std::span<medium_t const> media, std::span<part_t const> parts,
                                                executor_type_& executor, walk_shape_t shape,
                                                typename query_t::inputs_t const& inputs,
-                                               std::span<std::size_t const> counts, std::span<u64_t> latencies,
-                                               std::size_t line_bytes = default_alignment_k) noexcept {
+                                               std::span<std::size_t const> counts) noexcept {
         search_result_t merged;
-        if (!latencies.empty() && latencies.size() != shape.queries_count)
-            return {merged, status_code_t::config_mismatch_k};
         alignas(default_alignment_k) std::size_t cursor = 0;
         status_t failure = status_code_t::success_k;
         shape.cursor = &cursor;
         shape.failure = &failure;
-        shape.latencies = latencies;
         status_t refusal = status_code_t::success_k;
         auto add = [](std::size_t& into, std::size_t value) noexcept {
             atomic_ref<std::size_t>(into).store_add(value, std::memory_order_relaxed);
@@ -793,8 +794,7 @@ class query_walker {
             add(into.count, reads.count), add(into.bytes, reads.bytes);
         };
         auto walk_thread = [&](std::size_t thread, std::size_t) noexcept {
-            query_walker walker {
-                executor.queue(thread), executor.arena(thread), media, parts, shape, inputs, thread, line_bytes};
+            query_walker walker {executor.queue(thread), executor.arena(thread), media, parts, shape, inputs, thread};
             status_t const reserved = walker.reserve();
             if (failed(reserved)) walker.fail(reserved);
             status_t const refused = walker.drive_walks();
@@ -809,6 +809,11 @@ class query_walker {
             add_reads(merged.value_reads, telemetry.value_reads);
             add_reads(merged.key_reads, telemetry.key_reads);
             add(merged.round_trips, telemetry.round_trips);
+            if constexpr (timed_k) {
+                atomic_ref<u64_t>(merged.latency_ns_max).store_max(telemetry.latency_ns_max, std::memory_order_relaxed);
+                atomic_ref<u64_t>(merged.latency_ns_total)
+                    .store_add(telemetry.latency_ns_total, std::memory_order_relaxed);
+            }
             keep_first_failure<atomic_ref>(refusal, refused);
         };
         if (status_t const fanned = executor.for_threads(walk_thread); failed(fanned)) return {merged, fanned};
@@ -930,7 +935,7 @@ class query_walker {
             std::size_t const query = atomic_ref<std::size_t>(*shape_.cursor).fetch_add(1, std::memory_order_relaxed);
             if (query >= shape_.queries_count) return;
             slot = nvme_query_slot_t {static_cast<u32_t>(parts), 0, 0, 0, nvme_query_stage_t::walking_k, query, {}};
-            if (!shape_.latencies.empty()) slot.primed = std::chrono::steady_clock::now();
+            if constexpr (timed_k) slot.primed = std::chrono::steady_clock::now();
             ++queries_in_flight_;
             query_t& primed = queries_[slot_index];
             primed.prime_query(query);
@@ -1186,7 +1191,7 @@ class query_walker {
     void ask_predicate_(predicate_type_& predicate, std::span<u32_t const, extent_> flights,
                         std::span<walk_payload_t const, extent_> payloads) noexcept {
         std::array<key_t, extent_> keys;
-        for (std::size_t lane = 0; lane != extent_; ++lane) keys[lane] = fetched_key_(flights[lane]);
+        for (std::size_t lane = 0; lane != extent_; ++lane) keys[lane] = admitted_key_(flights[lane]);
         ask_quad(predicate, std::span<key_t const, extent_>(keys), payloads,
                  [this](walk_payload_t const& payload) noexcept { admit_payload_(payload); });
     }
@@ -1203,6 +1208,13 @@ class query_walker {
     void admit_payload_(walk_payload_t const& payload) noexcept {
         [[maybe_unused]] bool const inserted = walks_[payload.walk].admitted.insert(
             scored_node_t {payload.node_id, payload.distance}, shape_.expansion_factor);
+    }
+
+    /** What a predicate is asked about the score @p flight_index: the key fetched beside its value,
+     *  or its node ID when the query ranks by node and fetches no key. */
+    key_t admitted_key_(u32_t flight_index) noexcept {
+        if constexpr (query_t::key_reads_k == nvme_key_reads_t::scored_k) return fetched_key_(flight_index);
+        else return flights_[flight_index].node;
     }
 
     /** The key fetched beside the value of the keyed score @p flight_index. */
@@ -1333,10 +1345,13 @@ class query_walker {
         if (slot.resolving) return;
         if (status_t const finished = query.finish_query(); failed(finished) && succeeded(refusal_))
             refusal_ = finished;
-        if (!shape_.latencies.empty())
-            shape_.latencies[slot.query_index] = static_cast<u64_t>(
+        if constexpr (timed_k) {
+            u64_t const latency = static_cast<u64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - slot.primed)
                     .count());
+            telemetry_.latency_ns_max = max_of(telemetry_.latency_ns_max, latency);
+            telemetry_.latency_ns_total += latency;
+        }
         slot.stage = nvme_query_stage_t::idle_k;
         --queries_in_flight_;
     }

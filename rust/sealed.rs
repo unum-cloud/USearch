@@ -53,7 +53,7 @@ pub trait Completion: Sized {
     message = "a deferred receiver needs owned inputs",
     label = "the library would still read this reference after the verb returns",
     note = "pass keys in a `Vec` or an array, rows in a NumKong `Matrix` or a `'static` `MatrixView`, a `PathBuf`, \
-            `String` or `'static` path, and `'static` configs, handlers and value lookups"
+            `String` or `'static` path, and `'static` configs and handlers"
 )]
 pub trait Accepts<Input> {}
 

@@ -19,7 +19,7 @@ required_conan_version = ">=2.0"
 class USearchConan(ConanFile):
     name = "usearch"
     license = "Apache-2.0"
-    description = "One Proximity Graph for Search, Sparse Products & Attention across RAM, VRAM & NVMe"
+    description = "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe"
     homepage = "https://www.unum.cloud/docs/usearch"
     url = "https://github.com/unum-cloud/USearch"
     topics = (
@@ -34,7 +34,6 @@ class USearchConan(ConanFile):
         "geospatial-search",
         "proximity-graph",
         "sparse-matrix-multiplication",
-        "attention",
         "gpu",
         "nvme",
     )

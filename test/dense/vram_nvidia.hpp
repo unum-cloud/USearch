@@ -19,6 +19,10 @@
 
 namespace unum::usearch::test::dense {
 
+/** The CUDA and HIP attend cells' sink, defined in @c vram_attend_sink.cuh, which only the vendor's
+ *  own units include. */
+struct dense_vram_attend_sink_t;
+
 /** Why the rung cells skip on a device the library lists under another class. */
 inline constexpr char needs_dense_nvidia_class_k[] = "needs cuda_class_k";
 
@@ -56,6 +60,13 @@ struct vram_cell<gpu_vendor_t::nvidia_k, dtype_, kernel_> {
 
     /** A fresh traversal context on the stream. */
     typename index_t::traversal_context_t context() const noexcept { return {cuda_device_allocator_t {stream}}; }
+
+    /** The attend sink the refusal cases name, over no records: each such call refuses or finds
+     *  an empty batch before a kernel would open it. */
+    template <typename sink_type_ = dense_vram_attend_sink_t>
+    sink_type_ attend_sink() const noexcept {
+        return {};
+    }
 };
 
 } // namespace unum::usearch::test::dense

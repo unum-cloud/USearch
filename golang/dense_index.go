@@ -11,10 +11,7 @@
 
 package usearch
 
-import (
-	"runtime/cgo"
-	"unsafe"
-)
+import "unsafe"
 
 /*
 // noescape and nocallback follow the rule in types.go.
@@ -61,7 +58,6 @@ import (
 #cgo noescape usearch_dense_search
 #cgo noescape usearch_dense_maxsim
 #cgo noescape usearch_dense_multiply
-#cgo noescape usearch_dense_attend
 #cgo noescape usearch_dense_reshard
 #cgo noescape usearch_dense_reshard_plan_finish
 #cgo nocallback usearch_dense_reshard_plan_finish
@@ -194,31 +190,6 @@ type DenseIndexDescription struct {
 // endregion: Geometry
 
 // region: Configs
-
-// DenseSoftmaxState is the online-softmax carry of one query row, which folds one attention
-// call into another over the same queries.
-type DenseSoftmaxState struct {
-	// MaximumScore is the largest logit seen so far - the recurrence's m.
-	MaximumScore float32
-	// Partition is the sum of exponentials taken against that maximum - the recurrence's l.
-	Partition float32
-}
-
-// ValueLookup resolves the keys an attention walk scores to their value rows, all of them rows
-// of Values, which stays pinned until the call is final.
-//
-// Values must be as wide as the keys and stored in the index's own quantization, since the call
-// reads them as such; a key Row names no row of Values for, or values of another shape, refuse
-// the call with StatusShapeMismatch, and a nil Row refuses it with StatusInvalidArgument. Row
-// runs on the executor's threads together, so it must be safe for concurrent use, and it must
-// not panic.
-//
-// Row is a host function, while a VRAM walk resolves its rows through a device one, so Attend
-// serves RAM and NVMe handles alone.
-type ValueLookup struct {
-	Values RowsView
-	Row    func(key Key) (row uint, found bool)
-}
 
 // DenseLoadRamConfig holds the optional settings of DenseLoadRam.
 type DenseLoadRamConfig struct {
@@ -446,30 +417,6 @@ type DenseMultiplyConfig struct {
 	Stats *TraversalStats
 }
 
-// DenseAttendConfig holds the optional settings of Attend. A zero value derives every setting.
-type DenseAttendConfig struct {
-	// HeadCount is the query heads sharing the index's key-value head, and with it one walk per
-	// token: row t * HeadCount + h is head h of token t, so it must divide the rows; zero means one.
-	HeadCount uint
-	// Carry is the online-softmax state, one entry per query row and passed by the caller, which
-	// folds this call into another over the same queries by partial-softmax rescaling.
-	Carry []DenseSoftmaxState
-	// OutputsScalar is the scalar type the attended rows land as; zero takes the queries' own.
-	OutputsScalar Scalar
-	// ExpansionFactor is the breadth of the candidates; zero derives it. Wider candidates walk further,
-	// folding more of the tail.
-	ExpansionFactor uint
-	// ScoreScale is the logit scale, conventionally the inverse square root of the head
-	// dimensionality; zero derives it from the index's frozen geometry.
-	ScoreScale float32
-	// Progress reports the queries resolved and stops wherever it says to.
-	Progress ProgressCallback
-	// ProgressSteps bounds the reports Progress hears, the last at completion; zero derives to ten.
-	ProgressSteps uint
-	// Stats is where the traversal telemetry lands, overwritten by the call.
-	Stats *TraversalStats
-}
-
 // DenseReshardConfig holds the optional placements and settings of Reshard. A nil placement keeps
 // the handle's own.
 type DenseReshardConfig struct {
@@ -564,8 +511,7 @@ type DenseReshardPlan = reshardPlan[C.usearch_dense_reshard_plan_t, DenseIndex]
 
 // region: Results
 
-// DenseVectors is the rows a call wrote packed into its arena: Get's entries sharing a key, or Attend's
-// attended rows.
+// DenseVectors is the rows a call wrote packed into its arena: Get's entries sharing a key.
 type DenseVectors struct {
 	raw   C.usearch_rows_view_t
 	rows  uint
@@ -1227,29 +1173,6 @@ func (on DenseIndexDeferredOn) Multiply(left RowsView, arena *Arena,
 	return submitted(deferred, on.held(arena), on.multiply(&deferred.call, C.usearch_completion_deferred_k, left, arena, config))
 }
 
-// Attend is softmax attention of every query row over every indexed key its walk scores, folded
-// as Flash Attention folds key tiles, with no top-k cut, writing one row per query into arena,
-// already divided by the partition.
-//
-// The index holds one layer's keys for one key-value head and no values, so lookup resolves every
-// scored key to its value row. Runs on an inner-product index alone, since a softmax needs logits,
-// and on RAM and NVMe handles, since a VRAM walk needs a device lookup no Go function can be.
-//
-// See https://arxiv.org/abs/2205.14135 - Flash Attention, whose recurrence this reuses.
-func (on DenseIndexOn) Attend(queries RowsView, lookup ValueLookup, arena *Arena,
-	config *DenseAttendConfig) (DenseVectors, error) {
-	var call callWithResult[DenseVectors]
-	return block(&call, on.attend(&call, C.usearch_completion_blocking_k, queries, lookup, arena, config))
-}
-
-// Attend submits DenseIndexOn.Attend.
-func (on DenseIndexDeferredOn) Attend(queries RowsView, lookup ValueLookup, arena *Arena,
-	config *DenseAttendConfig) (*Deferred[DenseVectors], error) {
-	deferred := new(Deferred[DenseVectors])
-	return submitted(deferred, on.held(arena), on.attend(&deferred.call, C.usearch_completion_deferred_k, queries, lookup, arena,
-		config))
-}
-
 // Reshard moves the entries of sources into targets, keeping their links rather than re-inserting
 // their vectors, then runs a round on every target that took entries. Several sources gather into
 // one target, itself among them; one source cuts into one graph-local part per target; and one
@@ -1624,73 +1547,6 @@ func (receiver denseReceiver) multiply(call *callWithResult[MatchesTape], comple
 	}
 	C.usearch_dense_multiply(arguments)
 	return nil
-}
-
-func (receiver denseReceiver) attend(call *callWithResult[DenseVectors], completion C.usearch_completion_t, queries RowsView,
-	lookup ValueLookup, arena *Arena, config *DenseAttendConfig) error {
-	options := configOf(config)
-	index, executor, outputs, err := receiver.lowerInto(arena)
-	if err != nil {
-		return err
-	}
-	// The carry pointer has no length, so only this side can see it fall short.
-	if options.Carry != nil && uint(len(options.Carry)) < queries.rows {
-		return fail(StatusShapeMismatch, "the softmax carry holds fewer entries than there are queries")
-	}
-	arguments := open[C.usearch_dense_attend_t](call)
-	call.result.arena = call.stamp(arena, outputs)
-	valueLookup, valueLookupState := call.lookup(lookup)
-	call.result.rows = queries.rows
-	*arguments = C.usearch_dense_attend_t{
-		index:              index,
-		executor:           executor,
-		outcome:            call.outcome(),
-		completion:         completion,
-		count:              C.size_t(queries.rows),
-		queries:            call.rows(queries),
-		head_count:         C.size_t(options.HeadCount),
-		value_lookup:       valueLookup,
-		value_lookup_state: valueLookupState,
-		carry:              (*C.usearch_dense_softmax_state_t)(call.pinSlice(unsafe.Pointer(unsafe.SliceData(options.Carry)), len(options.Carry))),
-		outputs:            &call.result.raw,
-		arena:              outputs,
-		outputs_scalar:     C.usearch_scalar_t(options.OutputsScalar),
-		expansion_factor:   C.size_t(options.ExpansionFactor),
-		score_scale:        C.float(options.ScoreScale),
-		progress:           call.progress(options.Progress, options.ProgressSteps),
-		stats:              call.stats(options.Stats),
-	}
-	C.usearch_dense_attend(arguments)
-	return nil
-}
-
-// lookup passes an optional value lookup as the callback and state an attention reads, pinning its
-// values until the call is final.
-func (call *call) lookup(lookup ValueLookup) (C.usearch_value_lookup_t, unsafe.Pointer) {
-	if lookup.Row == nil {
-		return nil, nil
-	}
-	call.pinner.Pin(lookup.Values.pointer)
-	return C.usearch_go_looks_up_values(), call.callback(&call.slots.lookup, lookup)
-}
-
-//export usearchLooksUpValues
-func usearchLooksUpValues(state unsafe.Pointer, keys *C.usearch_key_t, count C.size_t, scalar C.usearch_scalar_t,
-	columns C.size_t, rows *unsafe.Pointer) {
-	lookup := (*cgo.Handle)(state).Value().(ValueLookup)
-	values := lookup.Values
-	found := unsafe.Slice(rows, count)
-	// The library reads rows of its own shape, so values of another one answer no row at all.
-	shaped := Scalar(scalar) == values.scalar && uint(columns) == values.dimensions
-	for position, key := range unsafe.Slice((*Key)(unsafe.Pointer(keys)), count) {
-		found[position] = nil
-		if !shaped {
-			continue
-		}
-		if row, ok := lookup.Row(key); ok && row < values.rows {
-			found[position] = unsafe.Add(values.pointer, row*values.stride)
-		}
-	}
 }
 
 func (receiver denseReceiver) reshard(call *callWithResult[RefineReport], completion C.usearch_completion_t, sources,

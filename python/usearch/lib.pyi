@@ -705,7 +705,7 @@ class ArenaBuffer:
 
 @final
 class DenseVectors(ArenaBuffer, _ArrowOutput):
-    """The rows `get` or `attend` wrote into an `Arena`: (count, dimensions), or (count, row_bytes) of 'B'."""
+    """The rows `get` wrote into an `Arena`: (count, dimensions), or (count, row_bytes) of 'B'."""
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
 
@@ -1247,70 +1247,6 @@ class On[TargetT]:
             `offsets[i]` up to `offsets[i + 1]`; `keys`, a (pairs, 16) run naming each pair's
             indexed entry; `scores`, the (pairs,) float64 products; and `required`, the pairs
             scored before `wanted` cut any. All of them live in the arena.
-        """
-        ...
-
-    def attend(
-        self: On[DenseIndex],
-        queries: _Tensor,
-        values: _Tensor,
-        row_of: Callable[[Key], int | None],
-        /,
-        arena: Arena | None = None,
-        *,
-        head_count: int = 1,
-        expansion_factor: int = 0,
-        score_scale: float = 0.0,
-        dtype: Scalar | None = None,
-        values_dtype: Scalar | None = None,
-        outputs_dtype: Scalar | None = None,
-        carry: _Tensor | None = None,
-        progress: _Progress | None = None,
-        progress_steps: int = 0,
-        stats: DenseTraversalStats | None = None,
-    ) -> DenseVectors:
-        """Softmax attention of every query row over every indexed key its walk scores, folded
-        online as Flash Attention folds key tiles, with no top-k cut. Never writes to the
-        graph, so a growing context may stream through this while insertions continue.
-
-        The index holds one layer's keys for one key-value head and no values: `row_of` names
-        the row of `values` each scored key reads, so only keys a walk scores are ever resolved.
-
-        Args:
-          queries (buffer): A (Q, dimensions) matrix; row `t * head_count + h` is head `h`
-            of token `t`.
-          values (buffer): An (N, dimensions) matrix of value rows, as wide as the keys and
-            stored in the index's quantization, read until the call is final.
-          row_of (callable): Called with each scored Key, answers its row of `values`. None, or
-            a row outside them, refuses the call with `ShapeMismatchError`, as do values of
-            another width or scalar type. It re-enters Python from the library's threads, so it
-            runs under the GIL and serializes the walk. A VRAM walk resolves values on the
-            device, where no Python callable runs, so a VRAM arena raises `DeviceError`.
-          arena (Arena, optional): Where the attended rows land, rewound by the call; None makes one the result owns.
-          head_count (int, optional): The query heads sharing the index's key-value head, and
-            with it one walk per token; it must divide Q.
-          expansion_factor (int, optional): Breadth of the candidates; 0 derives it. Wider
-            candidates walk further, folding more of the tail.
-          score_scale (float, optional): The logit scale, conventionally the inverse square
-            root of the head dimensionality; 0.0 derives it from the frozen geometry.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
-          values_dtype (Scalar, optional): Names the values' scalar type when the buffer cannot.
-          outputs_dtype (Scalar, optional): The scalar type to write the outputs as; defaults
-            to the queries' own.
-          carry (buffer, optional): A writable (Q, 2) buffer of float32, holding each query's
-            largest logit and the softmax denominator taken against it. The pair recombines
-            this branch with another over the same queries - attention sinks, a dense recent
-            window, or a second index of one context - by partial-softmax rescaling; a maximum
-            without its partition is a number nothing can rescale, which is why they travel as
-            one row.
-          progress (callable, optional): Called with (completed, total) tokens; returning
-            False stops the batch and raises `CancelledError`, None continues.
-          progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
-          stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.
-
-        Returns:
-          DenseVectors: The (Q, dimensions) attended rows in the arena, already divided by the
-            partition; kinds `memoryview` cannot format leave as a (Q, row_bytes) run of 'B'.
         """
         ...
 
@@ -2129,70 +2065,6 @@ class DeferredOn[TargetT]:
             `offsets[i]` up to `offsets[i + 1]`; `keys`, a (pairs, 16) run naming each pair's
             indexed entry; `scores`, the (pairs,) float64 products; and `required`, the pairs
             scored before `wanted` cut any. All of them live in the arena.
-        """
-        ...
-
-    def attend(
-        self: DeferredOn[DenseIndex],
-        queries: _Tensor,
-        values: _Tensor,
-        row_of: Callable[[Key], int | None],
-        /,
-        arena: Arena | None = None,
-        *,
-        head_count: int = 1,
-        expansion_factor: int = 0,
-        score_scale: float = 0.0,
-        dtype: Scalar | None = None,
-        values_dtype: Scalar | None = None,
-        outputs_dtype: Scalar | None = None,
-        carry: _Tensor | None = None,
-        progress: _Progress | None = None,
-        progress_steps: int = 0,
-        stats: DenseTraversalStats | None = None,
-    ) -> Deferred[DenseVectors]:
-        """Softmax attention of every query row over every indexed key its walk scores, folded
-        online as Flash Attention folds key tiles, with no top-k cut. Never writes to the
-        graph, so a growing context may stream through this while insertions continue.
-
-        The index holds one layer's keys for one key-value head and no values: `row_of` names
-        the row of `values` each scored key reads, so only keys a walk scores are ever resolved.
-
-        Args:
-          queries (buffer): A (Q, dimensions) matrix; row `t * head_count + h` is head `h`
-            of token `t`.
-          values (buffer): An (N, dimensions) matrix of value rows, as wide as the keys and
-            stored in the index's quantization, read until the call is final.
-          row_of (callable): Called with each scored Key, answers its row of `values`. None, or
-            a row outside them, refuses the call with `ShapeMismatchError`, as do values of
-            another width or scalar type. It re-enters Python from the library's threads, so it
-            runs under the GIL and serializes the walk. A VRAM walk resolves values on the
-            device, where no Python callable runs, so a VRAM arena raises `DeviceError`.
-          arena (Arena, optional): Where the attended rows land, rewound by the call; None makes one the result owns.
-          head_count (int, optional): The query heads sharing the index's key-value head, and
-            with it one walk per token; it must divide Q.
-          expansion_factor (int, optional): Breadth of the candidates; 0 derives it. Wider
-            candidates walk further, folding more of the tail.
-          score_scale (float, optional): The logit scale, conventionally the inverse square
-            root of the head dimensionality; 0.0 derives it from the frozen geometry.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
-          values_dtype (Scalar, optional): Names the values' scalar type when the buffer cannot.
-          outputs_dtype (Scalar, optional): The scalar type to write the outputs as; defaults
-            to the queries' own.
-          carry (buffer, optional): A writable (Q, 2) buffer of float32, holding each query's
-            largest logit and the softmax denominator taken against it. The pair recombines
-            this branch with another over the same queries - attention sinks, a dense recent
-            window, or a second index of one context - by partial-softmax rescaling; a maximum
-            without its partition is a number nothing can rescale, which is why they travel as
-            one row.
-          progress (callable, optional): Called with (completed, total) tokens; returning
-            False stops the batch and raises `CancelledError`, None continues.
-          progress_steps (int, optional): Reports the call makes at most; 0 derives to ten.
-          stats (DenseTraversalStats, optional): Overwritten with this call's telemetry.
-
-        Returns:
-          DenseVectors: The (Q, dimensions) attended rows in the arena, already divided by the
-            partition; kinds `memoryview` cannot format leave as a (Q, row_bytes) run of 'B'.
         """
         ...
 
@@ -3159,28 +3031,6 @@ class DenseIndex:
         stats: DenseTraversalStats | None = None,
     ) -> DenseProducts:
         """Every pair the walk scored, an approximate sparse product."""
-        ...
-
-    def attend(
-        self,
-        queries: _Tensor,
-        values: _Tensor,
-        row_of: Callable[[Key], int | None],
-        /,
-        arena: Arena | None = None,
-        *,
-        head_count: int = 1,
-        expansion_factor: int = 0,
-        score_scale: float = 0.0,
-        dtype: Scalar | None = None,
-        values_dtype: Scalar | None = None,
-        outputs_dtype: Scalar | None = None,
-        carry: _Tensor | None = None,
-        progress: _Progress | None = None,
-        progress_steps: int = 0,
-        stats: DenseTraversalStats | None = None,
-    ) -> DenseVectors:
-        """Softmax attention folded into the walk, refused on VRAM with `DeviceError`."""
         ...
 
     def maxsim(

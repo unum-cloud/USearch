@@ -19,7 +19,6 @@ from std.memory import ArcPointer, stack_allocation
 from std.sys.info import CompilationTarget
 
 from usearch.dense import (
-    DenseAttend,
     DenseClear,
     DenseCount,
     DenseCursorInit,
@@ -370,8 +369,6 @@ struct Symbols:
 
     var dense_multiply: DenseMultiply
     """`usearch_dense_multiply`."""
-    var dense_attend: DenseAttend
-    """`usearch_dense_attend`."""
     var dense_maxsim: DenseMaxsim
     """`usearch_dense_maxsim`."""
 
@@ -654,7 +651,6 @@ struct Symbols:
         )
 
         self.dense_multiply = _resolve[DenseMultiply](handle, "usearch_dense_multiply")
-        self.dense_attend = _resolve[DenseAttend](handle, "usearch_dense_attend")
         self.dense_maxsim = _resolve[DenseMaxsim](handle, "usearch_dense_maxsim")
 
         self.sequence_metric_name = _resolve[NameOf](handle, "usearch_sequence_metric_name")
