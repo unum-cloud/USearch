@@ -1,8 +1,7 @@
 # The LibraryLink boundary lives in `wolfram/lib.c` and instantiates nothing: it links the C interface as an archive, so
 # the shared object the Wolfram Language loads is one file rather than two.
 
-set(USEARCH_WOLFRAM_PATH
-    "/usr/local/Wolfram/Mathematica"
+set(USEARCH_WOLFRAM_PATH "/usr/local/Wolfram/Mathematica"
     CACHE PATH "Mathematica installation whose LibraryLink headers the Wolfram SDK compiles against"
 )
 

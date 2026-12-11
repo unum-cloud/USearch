@@ -26,16 +26,10 @@ if (USEARCH_INSTALL)
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         )
         if (USEARCH_INSTALL_HEADER)
-            install(
-                DIRECTORY "${PROJECT_SOURCE_DIR}/include/usearch"
-                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-                COMPONENT sdk
+            install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/usearch" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+                    COMPONENT sdk
             )
-            install(
-                TARGETS usearch_header
-                EXPORT usearchTargets
-                COMPONENT sdk
-            )
+            install(TARGETS usearch_header EXPORT usearchTargets COMPONENT sdk)
         endif ()
         install(
             EXPORT usearchTargets
@@ -45,11 +39,7 @@ if (USEARCH_INSTALL)
         )
     endif ()
     if (usearch_install_programs_)
-        install(
-            TARGETS ${usearch_install_programs_}
-            COMPONENT sdk
-            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        )
+        install(TARGETS ${usearch_install_programs_} COMPONENT sdk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif ()
 
     # A major version is the only break the C interface admits, so a consumer asking for one accepts its later minors.
@@ -58,32 +48,16 @@ if (USEARCH_INSTALL)
         INSTALL_DESTINATION ${usearch_config_install_dir_}
     )
     write_basic_package_version_file(
-        "${PROJECT_BINARY_DIR}/usearchConfigVersion.cmake"
-        VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion
+        "${PROJECT_BINARY_DIR}/usearchConfigVersion.cmake" VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion
     )
-    install(
-        FILES "${PROJECT_BINARY_DIR}/usearchConfig.cmake" "${PROJECT_BINARY_DIR}/usearchConfigVersion.cmake"
-        DESTINATION ${usearch_config_install_dir_}
-        COMPONENT sdk
+    install(FILES "${PROJECT_BINARY_DIR}/usearchConfig.cmake" "${PROJECT_BINARY_DIR}/usearchConfigVersion.cmake"
+            DESTINATION ${usearch_config_install_dir_} COMPONENT sdk
     )
-    install(
-        DIRECTORY "${PROJECT_SOURCE_DIR}/c/usearch"
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-        COMPONENT sdk
-    )
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/c/usearch" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT sdk)
     if (IS_DIRECTORY "${PROJECT_SOURCE_DIR}/cpp/usearch")
-        install(
-            DIRECTORY "${PROJECT_SOURCE_DIR}/cpp/usearch"
-            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-            COMPONENT sdk
-        )
+        install(DIRECTORY "${PROJECT_SOURCE_DIR}/cpp/usearch" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT sdk)
     endif ()
-    install(
-        FILES "${PROJECT_SOURCE_DIR}/LICENSE"
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/usearch
-        COMPONENT sdk
-    )
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/usearch COMPONENT sdk)
 
     # A `.pc` naming the shared library, for the consumers CMake never reaches, wherever the `sdk` installs one.
     # Spelling the prefix against `${pcfiledir}` keeps it correct after `cmake --install --prefix` moves the tree.
@@ -104,11 +78,7 @@ if (USEARCH_INSTALL)
             set(usearch_pc_includedir_ "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
         endif ()
         configure_file("${PROJECT_SOURCE_DIR}/cmake/usearch.pc.in" "${PROJECT_BINARY_DIR}/usearch.pc" @ONLY)
-        install(
-            FILES "${PROJECT_BINARY_DIR}/usearch.pc"
-            DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
-            COMPONENT sdk
-        )
+        install(FILES "${PROJECT_BINARY_DIR}/usearch.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT sdk)
     endif ()
 endif ()
 

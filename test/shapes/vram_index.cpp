@@ -315,7 +315,7 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             auto [value, pack_status] = value_t::make(cloud, value_allocator, serial_kit_t::pack_size,
                                                       serial_kit_t::pack);
             if (!expect_true(succeeded(pack_status))) return false;
-            util::uuid128_t const key = uuid_of(entry);
+            uuid128_t const key = uuid_of(entry);
             expect_equal(ram_index
                              .insert({&value, 1}, {&key, 1}, metric, {}, ram_context,
                                      us::basic::keep_diverse_t {connectivity_32_k}, {expansion_k})
@@ -349,7 +349,7 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     expect_equal(vram_index.reserve({count, connectivity_32_k, offsets[count] - offsets[0]}).status,
                  status_code_t::success_k);
     typename vram_index_t::insert_config_t const insert_config {expansion_k};
-    nk::vector<util::uuid128_t> keys = make_vector<util::uuid128_t>(count);
+    nk::vector<uuid128_t> keys = make_vector<uuid128_t>(count);
     for (std::size_t entry = 0; entry != count; ++entry) keys[entry] = uuid_of(entry);
     for (std::size_t batch = 0; batch != batches_k && held(); ++batch) {
         std::size_t const first = count * batch / batches_k, bound = count * (batch + 1) / batches_k;
@@ -501,7 +501,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
         reserve_scratch(executor.stream(0), vram_index.traversal_memory_usage(
                                                 tape_view<byte_t const> {tape.data(), stored_offsets}, insert_config)),
         status_code_t::success_k);
-    nk::vector<util::uuid128_t> keys = make_vector<util::uuid128_t>(count);
+    nk::vector<uuid128_t> keys = make_vector<uuid128_t>(count);
     for (std::size_t entry = 0; entry != count; ++entry) keys[entry] = uuid_of(entry);
     {
         typename vram_index_t::traversal_context_t context {cell_vendor_t::arena(executor)};
@@ -606,7 +606,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
                                    vast_tape.data() + vast_offsets[0], nullptr) == nk_success_k);
     vram_index_t vast_index {kernel, cell_vendor_t::storage(executor, device)};
     expect_equal(vast_index.reserve({1, connectivity_32_k, vast_bytes}).status, status_code_t::success_k);
-    util::uuid128_t const vast_key = uuid_of(0);
+    uuid128_t const vast_key = uuid_of(0);
     typename vram_index_t::traversal_context_t vast_context {cell_vendor_t::arena(executor)};
     expect_equal(vast_index
                      .insert({&vast_key, 1}, {vast_tape.data(), std::span<std::size_t const> {vast_offsets}},
@@ -621,7 +621,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
 /** The NVIDIA face over packs of @p scalar_type_ under the kits of @p gpu_class_, on the fatbin of
  *  the walk family walking by @p family_ . */
 template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
-using shapes_face_t = vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+using shapes_face_t = vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_>, u32_t,
                                         shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype(), family_>>;
 
 #elif USEARCH_ARCH_ROCM_
@@ -629,7 +629,7 @@ using shapes_face_t = vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_
 /** The AMD face over packs of @p scalar_type_ under the kits of @p gpu_class_, on the code object
  *  of the walk family walking by @p family_ . */
 template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
-using shapes_face_t = vram_amd_index<shapes_vram_kit<scalar_type_, gpu_class_>, util::u32_t,
+using shapes_face_t = vram_amd_index<shapes_vram_kit<scalar_type_, gpu_class_>, u32_t,
                                      shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), family_>>;
 
 #endif

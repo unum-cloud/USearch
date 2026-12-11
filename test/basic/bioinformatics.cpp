@@ -5,8 +5,8 @@
  *  @brief The bioinformatics unit of the basic-index suite.
  *
  *  ACGT reads under an alignment distance with transition/transversion-weighted substitutions - the
- *  non-transparent, integer-exact, wide-ID, @c util::uuid128_t-keyed corner, and the only unit
- *  whose serialized bytes differ from the in-RAM form.
+ *  non-transparent, integer-exact, wide-ID, @c uuid128_t-keyed corner, and the only unit whose
+ *  serialized bytes differ from the in-RAM form.
  *
  *  Reads are drawn from planted reference sequences with a few point mutations & indels
  *  each, so alignment distances bimodalize the way real read-vs-reference data does. The
@@ -134,15 +134,15 @@ struct bioinformatics_handmade_t {
 template <typename wait_type_ = fu::standard_yield_t>
 struct bioinformatics_fixture {
     using index_t =
-        ram_index<dna_t, util::uuid128_t, u64_t, u64_t, wait_type_, fu::standard_atomic_ref, counting_allocator_t>;
+        ram_index<dna_t, uuid128_t, u64_t, u64_t, wait_type_, fu::standard_atomic_ref, counting_allocator_t>;
 
     static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
     }
     static alignment_metric_t make_metric() { return {}; }
     static packed_dna_codec_t make_codec() { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) {
-        return std::bit_cast<util::uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal), 0xB10B10B1ull ^ ordinal});
+    static uuid128_t make_key(std::size_t ordinal) {
+        return std::bit_cast<uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal), 0xB10B10B1ull ^ ordinal});
     }
     static u64_t oracle(dna_t const& query, dna_t const& stored) noexcept {
         std::vector<u64_t> previous_row, current_row;

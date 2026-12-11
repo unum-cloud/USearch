@@ -792,7 +792,7 @@ void test_basic_wiring(u64_t seed) {
             expect_equal(degree, std::size_t {2});
             expect_true(next == membership_t::present_k && skip == membership_t::present_k);
         }
-        std::vector<util::u64_t> ragged_offsets(nodes_k + 1, 0);
+        std::vector<u64_t> ragged_offsets(nodes_k + 1, 0);
         ragged_offsets.back() = 1;
         std::vector<node_id_t> const ragged {static_cast<node_id_t>(nodes_k)};
         expect_equal(index.adopt_links({ragged, ragged_offsets, 0}), status_code_t::malformed_k);

@@ -38,8 +38,6 @@
 
 #include "dense.cuh"
 
-namespace util = unum::usearch::utilities;
-
 namespace unum::usearch::test::dense {
 
 /** The dense NVMe view over the kits the ladders pick for @p dtype_ under @p caps_, as @c src/
@@ -2617,25 +2615,24 @@ struct us::test::dense_indexes_executor<indexes_type_> {
 
     fu_topology_t topology = nullptr;
     executor_t executor;
-    util::status_t status = util::status_code_t::uninitialized_k;
+    status_t status = status_code_t::uninitialized_k;
 
     explicit dense_indexes_executor(std::size_t queue_depth = us::test::dense::nvme_queue_depth_k) noexcept {
         if (fu_topology_new(&topology) != fu_success_k) return;
-        util::io_queue_config_t config;
+        io_queue_config_t config;
         config.queue_depth = queue_depth;
 #if USEARCH_WITH_LINUX_SPDK
         // The SPDK queue shares the environment the views opened, over plain pages for fabrics.
-        if constexpr (std::is_same_v<typename executor_t::medium_t, util::spdk_medium_t>) {
-            util::linux_spdk_process_t::config_t environment;
-            environment.memory = util::linux_spdk_memory_t::plain_pages_k;
+        if constexpr (std::is_same_v<typename executor_t::medium_t, spdk_medium_t>) {
+            linux_spdk_process_t::config_t environment;
+            environment.memory = linux_spdk_memory_t::plain_pages_k;
             // A refused start leaves the queues to answer why at spawn.
-            [[maybe_unused]] util::status_t const acquired = util::linux_spdk_runtime().acquire<fu::standard_yield_t>(
-                environment);
+            [[maybe_unused]] status_t const acquired = linux_spdk_runtime().acquire<fu::standard_yield_t>(environment);
         }
 #endif
         auto [threads, threads_status] = executor_t::threads_t::spawn(topology, 2);
         status = threads_status;
-        if (util::failed(status)) return;
+        if (failed(status)) return;
         auto [spawn_executor, spawn_status] = executor_t::acquire(std::move(threads), config);
         status = spawn_status;
         executor = std::move(spawn_executor);
@@ -2652,9 +2649,9 @@ struct us::test::dense_indexes_executor<indexes_type_> {
 
     /** Places the shards one sharded scenario drives: two RAM shards on the heap domain, saved
      *  before any view. */
-    static util::status_t place_shards(indexes_type_& indexes) noexcept {
-        if (util::status_t const placed = indexes.emplace(util::no_memory_domain_k); failed(placed)) return placed;
-        return indexes.emplace(util::no_memory_domain_k);
+    static status_t place_shards(indexes_type_& indexes) noexcept {
+        if (status_t const placed = indexes.emplace(no_memory_domain_k); failed(placed)) return placed;
+        return indexes.emplace(no_memory_domain_k);
     }
 };
 
@@ -2663,7 +2660,7 @@ struct us::test::dense_indexes_executor<indexes_type_> {
 template <us::test::dense::an_nvme_staged_collection indexes_type_>
 struct us::test::dense_indexes_row_driver<indexes_type_> {
     us::test::dense_arena_context<typename indexes_type_::ram_t> arena;
-    util::status_t status;
+    status_t status;
 
     dense_indexes_row_driver(indexes_type_& indexes, us::test::dense_indexes_executor<indexes_type_>&) noexcept
         : arena(indexes.built), status(arena.status) {}

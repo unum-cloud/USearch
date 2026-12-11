@@ -3,6 +3,9 @@ with section("format"):
     # How wide to allow formatted cmake files
     line_width = 120
 
+    # Up to three argument groups stay on one line, like a member's name, VALUE and FAMILY
+    max_subgroups_hwrap = 3
+
     # How many spaces to tab for indent
     tab_size = 4
 

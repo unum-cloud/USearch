@@ -7,40 +7,19 @@
 # member declared before its walks omits `VALUE`: a list may name it, and it sets no bit.
 function (usearch_member selection_ name_)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "VALUE;FAMILY" "")
-    set(usearch_${selection_}_members_
-        ${usearch_${selection_}_members_} ${name_}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_${name_}_value_
-        ${arg_VALUE}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_${name_}_family_
-        ${arg_FAMILY}
-        PARENT_SCOPE
-    )
+    set(usearch_${selection_}_members_ ${usearch_${selection_}_members_} ${name_} PARENT_SCOPE)
+    set(usearch_${selection_}_${name_}_value_ ${arg_VALUE} PARENT_SCOPE)
+    set(usearch_${selection_}_${name_}_family_ ${arg_FAMILY} PARENT_SCOPE)
 endfunction ()
 
 # Declares @p family_ of @p selection_ and its GPU kernel units: one `BUNDLE` every stored scalar shares, or one per
 # scalar under `F16` and `F32`. A CPU-only family names none.
 function (usearch_family selection_ family_)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "" "BUNDLE;F16;F32")
-    set(usearch_${selection_}_families_
-        ${usearch_${selection_}_families_} ${family_}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_${family_}_bundles_
-        ${arg_BUNDLE} ${arg_F16} ${arg_F32}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_${family_}_f16_bundles_
-        ${arg_F16}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_${family_}_f32_bundles_
-        ${arg_F32}
-        PARENT_SCOPE
-    )
+    set(usearch_${selection_}_families_ ${usearch_${selection_}_families_} ${family_} PARENT_SCOPE)
+    set(usearch_${selection_}_${family_}_bundles_ ${arg_BUNDLE} ${arg_F16} ${arg_F32} PARENT_SCOPE)
+    set(usearch_${selection_}_${family_}_f16_bundles_ ${arg_F16} PARENT_SCOPE)
+    set(usearch_${selection_}_${family_}_f32_bundles_ ${arg_F32} PARENT_SCOPE)
 endfunction ()
 
 # Declares the cache list `USEARCH_<SELECTION>` of the members of @p selection_ to compile, seeded from the environment
@@ -51,10 +30,7 @@ function (usearch_members_option selection_ default_ description_)
     if (DEFINED ENV{USEARCH_${selection_}})
         set(default_ "$ENV{USEARCH_${selection_}}")
     endif ()
-    set(USEARCH_${selection_}
-        "${default_}"
-        CACHE STRING "${description_}"
-    )
+    set(USEARCH_${selection_} "${default_}" CACHE STRING "${description_}")
     set(members_ ${usearch_${selection_}_members_})
     if (USEARCH_${selection_} MATCHES "^[0-9]+$")
         message(
@@ -96,18 +72,9 @@ function (usearch_members_option selection_ default_ description_)
             list(APPEND bundles_ ${usearch_${selection_}_${family_}_bundles_})
         endif ()
     endforeach ()
-    set(usearch_${selection_}_kept_
-        ${kept_}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_mask_
-        ${mask_}
-        PARENT_SCOPE
-    )
-    set(usearch_${selection_}_bundles_
-        ${bundles_}
-        PARENT_SCOPE
-    )
+    set(usearch_${selection_}_kept_ ${kept_} PARENT_SCOPE)
+    set(usearch_${selection_}_mask_ ${mask_} PARENT_SCOPE)
+    set(usearch_${selection_}_bundles_ ${bundles_} PARENT_SCOPE)
 endfunction ()
 
 # Dense storage dtypes, at their `usearch_scalar_t` values, each compiled by its own kernel unit.
@@ -142,7 +109,13 @@ usearch_member(SHAPES_METRICS wasserstein-procrustes VALUE 4 FAMILY wasserstein_
 usearch_member(SHAPES_METRICS warping-procrustes VALUE 5 FAMILY warping_procrustes)
 usearch_member(SHAPES_METRICS protein-superposition VALUE 6 FAMILY superposition)
 usearch_member(SHAPES_METRICS rna-superposition VALUE 7 FAMILY superposition)
-usearch_family(SHAPES_METRICS nearest F16 f16 F32 f32)
+usearch_family(
+    SHAPES_METRICS nearest
+    F16
+    f16
+    F32
+    f32
+)
 usearch_family(SHAPES_METRICS gromov_wasserstein F16 gromov_wasserstein_f16 F32 gromov_wasserstein_f32)
 usearch_family(SHAPES_METRICS wasserstein_procrustes F16 wasserstein_procrustes_f16 F32 wasserstein_procrustes_f32)
 usearch_family(SHAPES_METRICS warping_procrustes F16 warping_procrustes_f16 F32 warping_procrustes_f32)

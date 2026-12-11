@@ -59,7 +59,7 @@ constexpr std::string_view overlap_alphabet_k = "ACGT";
 constexpr std::size_t alignment_symbols_k = 12, overlap_symbols_k = 24;
 
 using sequence_index_t =
-    sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
+    sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
 using sequence_value_t = sequence_index_t::value_t;
 
 /** The runes of @p text as views of their bytes, measured by their lead byte alone. */
@@ -223,7 +223,7 @@ struct containment_fixture_t {
         return metric;
     }
     static codec_t make_codec() noexcept { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0E7E1A90ull + ordinal); }
+    static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0E7E1A90ull + ordinal); }
     static sz_size_t oracle(std::string_view query, std::string_view stored) noexcept {
         return containment_reference(query, stored);
     }
@@ -263,7 +263,7 @@ struct alignment_fixture_t {
         return metric;
     }
     static codec_t make_codec() noexcept { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0A11C0DEull + ordinal); }
+    static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0A11C0DEull + ordinal); }
     static sz_size_t oracle(std::string_view query, std::string_view stored) {
         return alignment_reference(query, stored, nucleotide_costs_k);
     }
@@ -317,7 +317,7 @@ struct unit_alignment_fixture_t {
         return metric;
     }
     static codec_t make_codec() noexcept { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0C0DE5ull + ordinal); }
+    static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0C0DE5ull + ordinal); }
     static sz_size_t oracle(std::string_view query, std::string_view stored) {
         return alignment_reference(query, stored, unit_costs_k);
     }
@@ -849,7 +849,7 @@ void test_banded_overlap_kit(u64_t seed) {
 /** The alignment fixture over 64-bit node IDs, which a saved neighbors column records. */
 struct alignment_wide_fixture_t : unit_alignment_fixture_t {
     using index_t =
-        sequence::ram_index<util::uuid128_t, u64_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
+        sequence::ram_index<uuid128_t, u64_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
 
     static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
@@ -862,14 +862,13 @@ struct alignment_nvme_fixture_t {
     using ram_fixture_t = unit_alignment_fixture_t;
     using wide_fixture_t = alignment_wide_fixture_t;
     using shard_index_t =
-        sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     using scratch_metric_t = alignment_metric<alignment_ladder<sz_cap_any_k>::kit_t, basic_nvme_scratch_t>;
     using query_t = std::string_view;
     using coordinates_t = no_fixed_coordinates_t;
     static constexpr std::string_view metric_token_k = "protein-alignment";
     template <typename engine_type_, typename node_id_type_ = u32_t>
-    using nvme_t =
-        us::basic::nvme_indexes<codec_t, util::uuid128_t, node_id_type_, sz_size_t, engine_type_, fu::pool_t>;
+    using nvme_t = us::basic::nvme_indexes<codec_t, uuid128_t, node_id_type_, sz_size_t, engine_type_, fu::pool_t>;
 
     std::vector<std::string> texts;
 
@@ -907,7 +906,7 @@ struct alignment_nvme_fixture_t {
  *  over every string. */
 void test_sequence_sharded(u64_t seed) {
     using index_t =
-        sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     using value_t = index_t::value_t;
     constexpr std::size_t entries_k = 5000;
     std::vector<std::string> const texts = generate_packed_texts(entries_k + recall_samples_k,
@@ -920,7 +919,7 @@ void test_sequence_sharded(u64_t seed) {
             sz::status_t const assigned = values.emplace_back(allocator).assign(texts[entry]);
         return values;
     };
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0x91A7A100ull + entry);
     auto query_of = [&](std::size_t sample) noexcept { return std::string_view {texts[entries_k + sample]}; };
     auto best_of = [&](std::size_t sample) {
@@ -931,14 +930,14 @@ void test_sequence_sharded(u64_t seed) {
     };
     unit_alignment_fixture_t::metric_t metric = unit_alignment_fixture_t::make_metric();
     return test_basic_sharded<us::basic::ram_indexes<index_t>>(seed, metric, unit_alignment_fixture_t::make_codec(),
-                                                               std::span<util::uuid128_t const>(keys), make_values,
-                                                               query_of, best_of);
+                                                               std::span<uuid128_t const>(keys), make_values, query_of,
+                                                               best_of);
 }
 
 /** Generated strings sampled from two shards, as @c test_basic_sharded_sample checks. */
 void test_sequence_sample(u64_t seed) {
     using index_t =
-        sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     using value_t = index_t::value_t;
     constexpr std::size_t entries_k = basic_growth_nodes_k;
     std::vector<std::string> const texts = generate_packed_texts(entries_k, stream_key(seed, "plural_sample"));
@@ -949,23 +948,23 @@ void test_sequence_sample(u64_t seed) {
             sz::status_t const assigned = values.emplace_back(allocator).assign(text);
         return values;
     };
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0x5A3B1E00ull + entry);
     unit_alignment_fixture_t::metric_t metric = unit_alignment_fixture_t::make_metric();
-    return test_basic_sharded_sample<us::basic::ram_indexes<index_t>>(
-        seed, metric, std::span<util::uuid128_t const>(keys), make_values, no_fixed_coordinates_t {});
+    return test_basic_sharded_sample<us::basic::ram_indexes<index_t>>(seed, metric, std::span<uuid128_t const>(keys),
+                                                                      make_values, no_fixed_coordinates_t {});
 }
 
 /** 600 strings in a sharded index of two shards cut into two sharded indexes of two, as
  *  @c test_basic_sharded_cut checks. */
 void test_sequence_sharded_cut(u64_t seed) {
     using index_t =
-        sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     using value_t = index_t::value_t;
     constexpr std::size_t entries_k = 600;
     std::vector<std::string> const texts = generate_packed_texts(entries_k, stream_key(seed, "plural_cut"));
     forkunion_allocator_t const allocator {no_memory_domain_k};
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0x5917A100ull + entry);
     auto make_values = [&] {
         std::vector<value_t> values;
@@ -976,7 +975,7 @@ void test_sequence_sharded_cut(u64_t seed) {
     };
     unit_alignment_fixture_t::metric_t metric = unit_alignment_fixture_t::make_metric();
     return test_basic_sharded_cut<us::basic::ram_indexes<index_t>>(seed, metric, unit_alignment_fixture_t::make_codec(),
-                                                                   std::span<util::uuid128_t const>(keys), make_values);
+                                                                   std::span<uuid128_t const>(keys), make_values);
 }
 
 /** Searches racing a clear of one shard read only retired entries nothing frees: each answers
@@ -986,7 +985,7 @@ void test_sequence_sharded_cut(u64_t seed) {
  *  trap. */
 void test_sequence_sharded_clear_race(u64_t seed) {
     using index_t =
-        sequence::ram_index<util::uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        sequence::ram_index<uuid128_t, u32_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     using indexes_t = us::basic::ram_indexes<index_t>;
     using value_t = index_t::value_t;
     using distance_t = index_t::distance_t;
@@ -994,7 +993,7 @@ void test_sequence_sharded_clear_race(u64_t seed) {
     constexpr std::size_t entries_k = 400, searchers_k = 4, rounds_k = 4, wanted_k = 8;
     std::vector<std::string> const texts = generate_packed_texts(entries_k, stream_key(seed, "plural_clear_race"));
     forkunion_allocator_t const allocator {no_memory_domain_k};
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0xC1EA0000ull + entry);
     keep_diverse_t const selector {basic_connectivity_k};
     std::vector<index_t::traversal_context_t> contexts;
@@ -1017,8 +1016,7 @@ void test_sequence_sharded_clear_race(u64_t seed) {
         auto [plan, plan_status] = indexes.plan_insert(entries_k);
         expect_equal(plan_status, status_code_t::success_k);
         if (failed(plan_status)) return;
-        plan.insert(0, std::span<value_t>(values), std::span<util::uuid128_t const>(keys), metrics[0], contexts[0],
-                    selector);
+        plan.insert(0, std::span<value_t>(values), std::span<uuid128_t const>(keys), metrics[0], contexts[0], selector);
         expect_equal(plan.finish(), status_code_t::success_k);
     };
 
@@ -1045,7 +1043,7 @@ void test_sequence_sharded_clear_race(u64_t seed) {
                 return;
             }
             std::vector<u32_t> watermarks;
-            std::array<util::uuid128_t, wanted_k> found_keys;
+            std::array<uuid128_t, wanted_k> found_keys;
             std::array<distance_t, wanted_k> found_distances;
             dummy_predicate_t unfiltered;
             for (std::size_t entry = thread; !fu::standard_atomic_ref<bool>(cleared).load(std::memory_order_acquire);
@@ -1069,8 +1067,8 @@ void test_sequence_sharded_clear_race(u64_t seed) {
         expect_equal(indexes.shards_count(), round + 2);
         auto const live = indexes.live_shards();
         expect_equal(live.bound - live.first, std::size_t {1});
-        std::array<util::uuid128_t, 4> read_keys;
-        expect_equal(cursor.pull(indexes, std::span<util::uuid128_t> {read_keys}, nullptr, nullptr).status,
+        std::array<uuid128_t, 4> read_keys;
+        expect_equal(cursor.pull(indexes, std::span<uuid128_t> {read_keys}, nullptr, nullptr).status,
                      status_code_t::contended_k);
     }
     expect_equal(foreign_count, std::size_t {0});
@@ -1169,7 +1167,7 @@ void test_sequence_roles(u64_t seed) {
         sequences.push_back(packed_sequence(codes));
     }
     std::vector<sequence_value_t> values;
-    std::vector<util::uuid128_t> keys;
+    std::vector<uuid128_t> keys;
     for (std::size_t entry = 0; entry != entries_k; ++entry) {
         std::string_view const sequence = sequences[entry % pairs_k];
         i8_t const center = entry < pairs_k ? i8_t {-96} : i8_t {96};

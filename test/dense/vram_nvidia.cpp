@@ -28,10 +28,10 @@ using test::dense::counting_cuda_allocator_t;
 template struct vram_nvidia_index<nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>, fu::standard_yield_t,
                                   dummy_cache_hints_t, counting_cuda_allocator_t, counting_cuda_allocator_t,
                                   cuda_device_allocator_t>;
-template struct vram_nvidia_indexes<util::uuid128_t, nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>>;
+template struct vram_nvidia_indexes<uuid128_t, nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>>;
 
 using shapes_index_t = vram_nvidia_index<nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>, fu::standard_yield_t>;
-using shapes_indexes_t = vram_nvidia_indexes<util::uuid128_t, nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>>;
+using shapes_indexes_t = vram_nvidia_indexes<uuid128_t, nk_bf16_k, dense_nvidia_fatbin<cuda_class_k, nk_bf16_k>>;
 static_assert(test::dense::a_dense_shard_searcher<shapes_index_t> &&
                   test::dense::a_dense_shard_multiplier<shapes_index_t> &&
                   test::dense::a_dense_shard_attender<shapes_index_t, test::dense::dense_vram_attend_sink_t> &&
@@ -44,12 +44,12 @@ static_assert(a_writable_sharded_dense_index<shapes_indexes_t>,
 
 namespace unum::usearch::test::dense {
 
-extern "C" util::byte_t const test_vram_attend_bf16_bundle_start[], test_vram_attend_bf16_bundle_end[];
+extern "C" byte_t const test_vram_attend_bf16_bundle_start[], test_vram_attend_bf16_bundle_end[];
 
 /** The suite's bf16 fatbin, its attends over @ref dense_vram_attend_sink_t. */
 struct dense_nvidia_attend_fatbin_t {
     inline static constexpr nk_capability_t capability_k = cuda_class_capabilities_k;
-    static util::bytes_view_t bytes() noexcept {
+    static bytes_view_t bytes() noexcept {
         return {test_vram_attend_bf16_bundle_start, test_vram_attend_bf16_bundle_end};
     }
 };

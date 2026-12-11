@@ -75,8 +75,8 @@ inline std::array<flag_t, 11> algebra_flags(algebra_settings_t& algebra) noexcep
 
 /** One pair a judged multiply scored: the key's global row and its dot, packed without padding. */
 struct scored_pair_t {
-    util::u64_t row;
-    util::f64_t dot;
+    u64_t row;
+    f64_t dot;
 };
 
 /** Multiplies every query against @p index, timing the phase and collecting the pairs of the first
@@ -84,11 +84,11 @@ struct scored_pair_t {
 inline bool run_multiply(handle<dense_verbs_t>& index, usearch_rows_view_t queries, std::size_t queries_count,
                          algebra_settings_t const& algebra, std::size_t judged,
                          std::vector<std::vector<scored_pair_t>>& pairs) {
-    std::size_t const batch = util::max_of<std::size_t>(1, util::min_of(algebra.batch.value, queries_count));
+    std::size_t const batch = max_of<std::size_t>(1, min_of(algebra.batch.value, queries_count));
     std::size_t scored = 0;
     std::chrono::steady_clock::time_point const started = std::chrono::steady_clock::now();
     for (std::size_t first = 0; first < queries_count; first += batch) {
-        std::size_t const count = util::min_of(batch, queries_count - first);
+        std::size_t const count = min_of(batch, queries_count - first);
         usearch_outcome_t outcome {};
         usearch_matches_tape_view_t products {};
         std::size_t written = 0;
@@ -102,7 +102,7 @@ inline bool run_multiply(handle<dense_verbs_t>& index, usearch_rows_view_t queri
         scored += written;
         if (first >= judged) continue;
         // The judged rows' pairs come back off the arena, wherever it lives.
-        std::size_t const kept = util::min_of(count, judged - first);
+        std::size_t const kept = min_of(count, judged - first);
         std::vector<std::size_t> offsets(kept + 1);
         if (!download(offsets.data(), products.offsets, offsets.size() * sizeof(std::size_t))) return false;
         std::vector<usearch_key_t> keys(offsets[kept]);
@@ -112,7 +112,7 @@ inline bool run_multiply(handle<dense_verbs_t>& index, usearch_rows_view_t queri
             return false;
         for (std::size_t row = 0; row != kept; ++row)
             for (std::size_t pair = offsets[row]; pair != offsets[row + 1]; ++pair) {
-                std::optional<util::u64_t> const paired = offset_of_key(index.session->seed, keys[pair]);
+                std::optional<u64_t> const paired = offset_of_key(index.session->seed, keys[pair]);
                 if (!paired) return fmt::println(stderr, "A multiplied pair names a key no row was minted"), false;
                 pairs[first + row].push_back({*paired, dots[pair]});
             }
@@ -132,7 +132,7 @@ inline bool save_scored_pairs(std::string_view path, std::span<std::vector<score
     if (!file) return false;
     bool written = true;
     for (std::vector<scored_pair_t> const& query : pairs) {
-        util::u32_t const count = static_cast<util::u32_t>(query.size());
+        u32_t const count = static_cast<u32_t>(query.size());
         written = written && std::fwrite(&count, sizeof(count), 1, file) == 1;
         written = written && std::fwrite(query.data(), sizeof(scored_pair_t), query.size(), file) == query.size();
     }
@@ -154,7 +154,7 @@ int bench_dense_index_algebra(int argc, char const* const* argv) {
     if (first_row >= base.rows())
         return fmt::println(stderr, "--first-vector {} is past the {} rows", first_row, base.rows()), 1;
     std::size_t const rows = algebra.max_base_vectors.value
-                                 ? util::min_of(algebra.max_base_vectors.value, base.rows() - first_row)
+                                 ? min_of(algebra.max_base_vectors.value, base.rows() - first_row)
                                  : base.rows() - first_row;
     usearch_rows_view_t const vectors = base.view(first_row, rows);
     if (!vectors.data)
@@ -192,7 +192,7 @@ int bench_dense_index_algebra(int argc, char const* const* argv) {
 
     mapped_rows_t query_file;
     usearch_rows_view_t queries = vectors;
-    std::size_t queries_count = util::min_of<std::size_t>(rows, 1000);
+    std::size_t queries_count = min_of<std::size_t>(rows, 1000);
     if (!algebra.query_vectors.empty()) {
         auto [opened, query_status] = mapped_rows_t::open(algebra.query_vectors);
         if (failed(query_status) || opened.columns() != base.columns())
@@ -202,7 +202,7 @@ int bench_dense_index_algebra(int argc, char const* const* argv) {
         query_file = std::move(opened);
         queries = query_file.view(0, query_file.rows()), queries_count = query_file.rows();
     }
-    std::size_t const judged = algebra.pairs.empty() ? 0 : util::min_of(algebra.oracle_queries.value, queries_count);
+    std::size_t const judged = algebra.pairs.empty() ? 0 : min_of(algebra.oracle_queries.value, queries_count);
 
     std::vector<std::vector<scored_pair_t>> pairs(judged);
     if (!run_multiply(index, queries, queries_count, algebra, judged, pairs)) return 1;

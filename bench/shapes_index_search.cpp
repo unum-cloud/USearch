@@ -28,6 +28,7 @@
 
 namespace unum::usearch::bench {
 using namespace unum::usearch::tools;
+using namespace unum::usearch::utilities;
 
 /** Runs the shapes search benchmark over the flags in @p argv. */
 int bench_shapes_index_search(int argc, char const* const* argv) {
@@ -55,9 +56,8 @@ int bench_shapes_index_search(int argc, char const* const* argv) {
                             search.queries.value),
                1;
     std::size_t const query_first = shapes - search.queries.value;
-    std::size_t const base_count = search.max_base_entries.value
-                                       ? util::min_of(search.max_base_entries.value, query_first)
-                                       : query_first;
+    std::size_t const base_count = search.max_base_entries.value ? min_of(search.max_base_entries.value, query_first)
+                                                                 : query_first;
     usearch_tape_view_t const tape = clouds.view();
     fmt::println("- Metric: {} · scalar: {} · {} shapes of {} points", metric_name,
                  usearch_scalar_name(clouds.points.scalar()), shapes, clouds.points.rows());

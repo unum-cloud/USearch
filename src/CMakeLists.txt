@@ -69,10 +69,7 @@ function (usearch_union_isa_flags out_)
     endif ()
     list(APPEND collected_ ${msvc_arch_})
     list(REMOVE_DUPLICATES collected_)
-    set(${out_}
-        "${collected_}"
-        PARENT_SCOPE
-    )
+    set(${out_} "${collected_}" PARENT_SCOPE)
 endfunction ()
 
 # Declares the CPU class @p class_, gated as `USEARCH_TARGET_<target_macro>`, over the class named after `OVER` and the
@@ -133,65 +130,19 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR CMAKE_SYSTEM_NAME STREQUAL "WASI"
 endif ()
 
 usearch_cpu_class(intel_haswell INTEL_HASWELL OVER serial haswell)
-usearch_cpu_class(
-    intel_sierra
-    INTEL_SIERRA
-    OVER
-    intel_haswell
-    alder
-    sierra
-    x86_tpause
-    x86_cmpccxadd
-)
+usearch_cpu_class(intel_sierra INTEL_SIERRA OVER intel_haswell alder sierra x86_tpause x86_cmpccxadd)
 usearch_cpu_class(intel_skylake INTEL_SKYLAKE OVER intel_haswell skylake)
 usearch_cpu_class(intel_icelake INTEL_ICELAKE OVER intel_skylake icelake)
 usearch_cpu_class(amd_genoa AMD_GENOA OVER intel_icelake genoa)
 usearch_cpu_class(intel_sapphire INTEL_SAPPHIRE OVER amd_genoa sapphire sapphireamx)
 usearch_cpu_class(intel_granite INTEL_GRANITE OVER intel_sapphire graniteamx)
-usearch_cpu_class(
-    intel_diamond
-    INTEL_DIAMOND
-    OVER
-    intel_granite
-    alder
-    sierra
-    diamond
-    x86_tpause
-    x86_cmpccxadd
-)
+usearch_cpu_class(intel_diamond INTEL_DIAMOND OVER intel_granite alder sierra diamond x86_tpause x86_cmpccxadd)
 usearch_cpu_class(aws_g2 AWS_G2 OVER serial neon)
-usearch_cpu_class(
-    apple_m2
-    APPLE_M2
-    OVER
-    aws_g2
-    neonsdot
-    neonbfdot
-    neonfhm
-    arm64_lse
-    arm64_rcpc
-)
+usearch_cpu_class(apple_m2 APPLE_M2 OVER aws_g2 neonsdot neonbfdot neonfhm arm64_lse arm64_rcpc)
 usearch_cpu_class(apple_m4 APPLE_M4 OVER apple_m2 sme smebi32)
 usearch_cpu_class(nvidia_vera NVIDIA_VERA OVER apple_m2 neonfp8)
-usearch_cpu_class(
-    alibaba_c930
-    ALIBABA_C930
-    OVER
-    serial
-    rvv
-    rvvbb
-    riscv64_wrs
-    riscv64_zacas
-)
-usearch_cpu_class(
-    ibm_power10
-    IBM_POWER10
-    OVER
-    serial
-    powervsx
-    powermma
-    ppc64_pause
-)
+usearch_cpu_class(alibaba_c930 ALIBABA_C930 OVER serial rvv rvvbb riscv64_wrs riscv64_zacas)
+usearch_cpu_class(ibm_power10 IBM_POWER10 OVER serial powervsx powermma ppc64_pause)
 usearch_cpu_class(wasm32_v128 WASM32_V128 OVER serial v128)
 usearch_cpu_class(wasm64_extended WASM64_EXTENDED OVER wasm32_v128 v128relaxed)
 
@@ -209,11 +160,7 @@ if (NOT USEARCH_MULTIVERSIONED)
                 continue()
             endif ()
             if (NOT ${library_}_target_${capability_}_implied)
-                get_property(
-                    capability_flags_
-                    CACHE ${library_}_target_${capability_}_flags
-                    PROPERTY VALUE
-                )
+                get_property(capability_flags_ CACHE ${library_}_target_${capability_}_flags PROPERTY VALUE)
                 list(APPEND flags_ ${capability_flags_})
             endif ()
             if (NOT "${usearch_monoversioned_capabilities_} " MATCHES " ${capability_} ")
@@ -294,25 +241,42 @@ function (usearch_gpu_bundle target_ vendor_ name_ source_)
         set(dependencies_ -MD -MF ${bundle_}.d)
         set(dependencies_only_)
     else ()
-        set(device_only_ "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c;$<$<BOOL:${USEARCH_WERROR}>:-Werror=pass-failed>")
+        set(device_only_
+            "${CMAKE_CXX_COMPILER};-x;hip;--cuda-device-only;-c;$<$<BOOL:${USEARCH_WERROR}>:-Werror=pass-failed>"
+        )
         set(optimization_ "$<$<CONFIG:Debug>:-O0>" "$<$<NOT:$<CONFIG:Debug>>:-O3>")
         set(host_only_ "-xhip;--cuda-host-only;-nogpulib")
         # ROCm's Clang ignores `-MF` under `--cuda-device-only`, so a preprocessing pass writes the depfile first.
         set(dependencies_)
-        set(dependencies_only_ COMMAND ${CMAKE_CXX_COMPILER} -x hip -M -MT ${bundle_} -MF ${bundle_}.d)
+        set(dependencies_only_
+            COMMAND
+            ${CMAKE_CXX_COMPILER}
+            -x
+            hip
+            -M
+            -MT
+            ${bundle_}
+            -MF
+            ${bundle_}.d
+        )
     endif ()
     set_source_files_properties(${source_} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${host_only_}")
     if (arg_UNPARSED_ARGUMENTS)
         set(includes_ "-I$<JOIN:$<TARGET_PROPERTY:${target_},INCLUDE_DIRECTORIES>,$<SEMICOLON>-I>")
         set(definitions_ "-D$<JOIN:$<TARGET_PROPERTY:${target_},COMPILE_DEFINITIONS>,$<SEMICOLON>-D>")
         if (dependencies_only_)
-            list(APPEND dependencies_only_ -std=c++23 ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
-                 ${device_source_}
+            list(
+                APPEND
+                dependencies_only_
+                -std=c++23
+                ${arg_UNPARSED_ARGUMENTS}
+                ${includes_}
+                ${definitions_}
+                ${device_source_}
             )
         endif ()
         add_custom_command(
-            OUTPUT ${bundle_}
-            ${dependencies_only_}
+            OUTPUT ${bundle_} ${dependencies_only_}
             COMMAND ${device_only_} -std=c++23 ${optimization_} ${arg_UNPARSED_ARGUMENTS} ${includes_} ${definitions_}
                     ${device_flags_} ${dependencies_} ${device_source_} -o ${bundle_}
             DEPENDS ${device_source_}
@@ -360,10 +324,7 @@ function (usearch_cuda_codes output_ architectures_)
             )
         endif ()
     endforeach ()
-    set(${output_}
-        "${codes_}"
-        PARENT_SCOPE
-    )
+    set(${output_} "${codes_}" PARENT_SCOPE)
 endfunction ()
 
 # Sets @p output_ to the codes of the resolved `USEARCH_CUDA_ARCH` that name any of the codes after it, with or without
@@ -377,10 +338,7 @@ function (usearch_cuda_names output_)
             endif ()
         endif ()
     endforeach ()
-    set(${output_}
-        "${named_}"
-        PARENT_SCOPE
-    )
+    set(${output_} "${named_}" PARENT_SCOPE)
 endfunction ()
 
 # Sets @p output_ to the `--offload-arch` codes of the processors after it that `USEARCH_ROCM_ARCH` resolves to.
@@ -391,10 +349,7 @@ function (usearch_rocm_codes output_)
             list(APPEND codes_ --offload-arch=${processor_})
         endif ()
     endforeach ()
-    set(${output_}
-        "${codes_}"
-        PARENT_SCOPE
-    )
+    set(${output_} "${codes_}" PARENT_SCOPE)
 endfunction ()
 
 # The NVIDIA classes: one per GPU generation, its fatbin compiled for its own codes alone - the device twin of the CPU
@@ -428,37 +383,16 @@ if (USEARCH_CUDA_ARCH)
         endif ()
         if (named_ AND NOT USEARCH_MULTIVERSIONED)
             foreach (older_ IN LISTS usearch_nvidia_classes_)
-                set(usearch_class_${older_}_kept_
-                    FALSE
-                    PARENT_SCOPE
-                )
+                set(usearch_class_${older_}_kept_ FALSE PARENT_SCOPE)
             endforeach ()
-            set(usearch_nvidia_kept_
-                ${class_}
-                PARENT_SCOPE
-            )
+            set(usearch_nvidia_kept_ ${class_} PARENT_SCOPE)
         endif ()
         usearch_cuda_codes(codes_ "${architectures_}")
-        set(usearch_class_${class_}_kept_
-            ${kept_}
-            PARENT_SCOPE
-        )
-        set(usearch_class_${class_}_macro_
-            NVIDIA_${target_macro_}
-            PARENT_SCOPE
-        )
-        set(usearch_class_${class_}_flags_
-            "${codes_}"
-            PARENT_SCOPE
-        )
-        set(usearch_nvidia_classes_
-            ${usearch_nvidia_classes_} ${class_}
-            PARENT_SCOPE
-        )
-        set(usearch_nvidia_architectures_
-            ${usearch_nvidia_architectures_} ${named_}
-            PARENT_SCOPE
-        )
+        set(usearch_class_${class_}_kept_ ${kept_} PARENT_SCOPE)
+        set(usearch_class_${class_}_macro_ NVIDIA_${target_macro_} PARENT_SCOPE)
+        set(usearch_class_${class_}_flags_ "${codes_}" PARENT_SCOPE)
+        set(usearch_nvidia_classes_ ${usearch_nvidia_classes_} ${class_} PARENT_SCOPE)
+        set(usearch_nvidia_architectures_ ${usearch_nvidia_architectures_} ${named_} PARENT_SCOPE)
     endfunction ()
     usearch_nvidia_class(nvidia_ampere AMPERE 80 86 80-virtual)
     usearch_nvidia_class(nvidia_ada ADA 89)
@@ -514,32 +448,14 @@ if (USEARCH_ROCM_ARCH)
         endif ()
         if (named_ AND NOT USEARCH_MULTIVERSIONED)
             foreach (older_ IN LISTS usearch_amd_classes_)
-                set(usearch_class_${older_}_kept_
-                    FALSE
-                    PARENT_SCOPE
-                )
+                set(usearch_class_${older_}_kept_ FALSE PARENT_SCOPE)
             endforeach ()
         endif ()
-        set(usearch_class_${class_}_kept_
-            ${named_}
-            PARENT_SCOPE
-        )
-        set(usearch_class_${class_}_macro_
-            AMD_${target_macro_}
-            PARENT_SCOPE
-        )
-        set(usearch_class_${class_}_flags_
-            "${codes_}"
-            PARENT_SCOPE
-        )
-        set(usearch_amd_classes_
-            ${usearch_amd_classes_} ${class_}
-            PARENT_SCOPE
-        )
-        set(usearch_amd_architectures_
-            ${usearch_amd_architectures_} ${processors_}
-            PARENT_SCOPE
-        )
+        set(usearch_class_${class_}_kept_ ${named_} PARENT_SCOPE)
+        set(usearch_class_${class_}_macro_ AMD_${target_macro_} PARENT_SCOPE)
+        set(usearch_class_${class_}_flags_ "${codes_}" PARENT_SCOPE)
+        set(usearch_amd_classes_ ${usearch_amd_classes_} ${class_} PARENT_SCOPE)
+        set(usearch_amd_architectures_ ${usearch_amd_architectures_} ${processors_} PARENT_SCOPE)
     endfunction ()
     usearch_amd_class(amd_cdna3 CDNA3 gfx942 gfx950)
     usearch_amd_class(amd_cdna4 CDNA4 gfx950)
@@ -567,24 +483,12 @@ if (USEARCH_METAL_ARCH)
         endif ()
         if (named_ AND NOT USEARCH_MULTIVERSIONED)
             foreach (older_ IN LISTS usearch_apple_classes_)
-                set(usearch_class_${older_}_kept_
-                    FALSE
-                    PARENT_SCOPE
-                )
+                set(usearch_class_${older_}_kept_ FALSE PARENT_SCOPE)
             endforeach ()
         endif ()
-        set(usearch_class_${class_}_kept_
-            ${named_}
-            PARENT_SCOPE
-        )
-        set(usearch_class_${class_}_macro_
-            APPLE_${target_macro_}
-            PARENT_SCOPE
-        )
-        set(usearch_apple_classes_
-            ${usearch_apple_classes_} ${class_}
-            PARENT_SCOPE
-        )
+        set(usearch_class_${class_}_kept_ ${named_} PARENT_SCOPE)
+        set(usearch_class_${class_}_macro_ APPLE_${target_macro_} PARENT_SCOPE)
+        set(usearch_apple_classes_ ${usearch_apple_classes_} ${class_} PARENT_SCOPE)
     endfunction ()
     usearch_apple_class(apple_metal7 METAL7 apple7)
     usearch_apple_class(apple_metal9 METAL9 apple9)
@@ -651,10 +555,7 @@ function (usearch_object_library target_)
     # A shared library or Python module built of these objects exports only the `USEARCH_EXPORT` entry points, which
     # `USEARCH_EXPORTING` turns from imports into exports on Windows.
     set_target_properties(
-        ${target_}
-        PROPERTIES C_VISIBILITY_PRESET hidden
-                   CXX_VISIBILITY_PRESET hidden
-                   VISIBILITY_INLINES_HIDDEN ON
+        ${target_} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
     )
     target_include_directories(${target_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions(${target_} PRIVATE USEARCH_EXPORTING=1 ${arg_DEFINITIONS})
@@ -703,11 +604,7 @@ function (usearch_variants modality_ residency_ backend_)
                     list(APPEND gates_ "USEARCH_TARGET_${arg_GATE}_${usearch_class_${class_}_macro_}=0")
                 endif ()
             endforeach ()
-            set_property(
-                SOURCE ${modality_}_index.cpp
-                APPEND
-                PROPERTY COMPILE_DEFINITIONS ${gates_}
-            )
+            set_property(SOURCE ${modality_}_index.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${gates_})
         endif ()
     else ()
         set(gates_)
@@ -720,11 +617,7 @@ function (usearch_variants modality_ residency_ backend_)
             endif ()
         endforeach ()
         if (arg_GATE)
-            set_property(
-                SOURCE ${modality_}_index.cpp
-                APPEND
-                PROPERTY COMPILE_DEFINITIONS ${gates_}
-            )
+            set_property(SOURCE ${modality_}_index.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${gates_})
         endif ()
     endif ()
     if (NOT classes_)
@@ -736,9 +629,7 @@ function (usearch_variants modality_ residency_ backend_)
             set(library_ ${library_}_apple)
         endif ()
         usearch_object_library(
-            ${library_}
-            DEFINITIONS ${usearch_${backend_}_definitions_} ${arg_DEFINITIONS}
-            LIBRARIES ${arg_LIBRARIES}
+            ${library_} DEFINITIONS ${usearch_${backend_}_definitions_} ${arg_DEFINITIONS} LIBRARIES ${arg_LIBRARIES}
         )
         foreach (class_ IN LISTS classes_)
             target_sources(${library_} PRIVATE ${unit_}_${class_}.cpp)
@@ -783,13 +674,10 @@ function (usearch_variants modality_ residency_ backend_)
             endif ()
             foreach (kernel_ IN LISTS arg_KERNELS)
                 usearch_gpu_bundle(
-                    ${target_}
-                    ${backend_}
-                    ${modality_}_${class_}_${kernel_}
-                    ${source_}
+                    ${target_} ${backend_} ${modality_}_${class_}_${kernel_} ${source_}
                     ${usearch_class_${class_}_flags_}
                     DEVICE
-                    ${CMAKE_CURRENT_SOURCE_DIR}/${modality_}/${residency_}_kernels_${backend_}_${kernel_}.${extension_}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/${modality_}/${residency_}_kernels_${backend_}_${kernel_}.${extension_}
                 )
                 string(
                     APPEND
@@ -808,10 +696,7 @@ function (usearch_variants modality_ residency_ backend_)
             list(APPEND libraries_ ${target_})
         endforeach ()
     endif ()
-    set(usearch_${backend_}_variants_
-        ${usearch_${backend_}_variants_} ${libraries_}
-        PARENT_SCOPE
-    )
+    set(usearch_${backend_}_variants_ ${usearch_${backend_}_variants_} ${libraries_} PARENT_SCOPE)
 endfunction ()
 
 # The dense NVMe variants compile for the CPU classes whose 4-way or tiles kits a storage walk or scan tells apart: they
@@ -877,9 +762,9 @@ foreach (vendor_ IN ITEMS nvidia amd)
                 ${usearch_class_${class_}_flags_}
             )
             set(table_ ${CMAKE_CURRENT_BINARY_DIR}/bundles/${target_}/${target_}.S)
-            file(WRITE ${table_} ".section .data.rel.ro\n.balign 8\n.globl ${target_}\n${target_}:\n"
-                                 ".quad ${target_}_bundle_start, ${target_}_bundle_end\n"
-                                 ".section .note.GNU-stack,\"\",@progbits\n"
+            file(WRITE ${table_}
+                 ".section .data.rel.ro\n.balign 8\n.globl ${target_}\n${target_}:\n"
+                 ".quad ${target_}_bundle_start, ${target_}_bundle_end\n" ".section .note.GNU-stack,\"\",@progbits\n"
             )
             set_source_files_properties(${table_} PROPERTIES LANGUAGE ASM)
             target_sources(${target_} PRIVATE ${table_})
@@ -897,7 +782,8 @@ if (usearch_DENSE_DTYPES_kept_)
 endif ()
 if (usearch_SEQUENCE_METRICS_kept_)
     usearch_variants(
-        sequence cpu cpu ${usearch_basic_cpu_classes_} GATE BASIC
+        sequence cpu cpu ${usearch_basic_cpu_classes_}
+        GATE BASIC
         DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
         LIBRARIES stringzilla::header
     )
@@ -919,7 +805,8 @@ else ()
 endif ()
 if (usearch_SEQUENCE_METRICS_kept_)
     usearch_variants(
-        sequence vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC
+        sequence vram nvidia ${usearch_basic_nvidia_classes_}
+        GATE BASIC
         KERNELS ${usearch_SEQUENCE_METRICS_bundles_}
         DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
         LIBRARIES stringzilla::header
@@ -948,10 +835,7 @@ foreach (family_ IN LISTS usearch_SHAPES_METRICS_families_)
     endforeach ()
 endforeach ()
 if (usearch_shapes_bundles_)
-    usearch_variants(
-        shapes vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC
-        KERNELS ${usearch_shapes_bundles_}
-    )
+    usearch_variants(shapes vram nvidia ${usearch_basic_nvidia_classes_} GATE BASIC KERNELS ${usearch_shapes_bundles_})
 endif ()
 if (usearch_shapes_nearest_f16_bundles_ AND usearch_shapes_nvidia_f16_classes_)
     usearch_variants(
@@ -967,17 +851,15 @@ usearch_variants(basic vram nvidia ${usearch_basic_nvidia_classes_})
 # every kept class compiles every modality, multiversioned or not.
 if (usearch_SEQUENCE_METRICS_kept_)
     usearch_variants(
-        sequence vram amd ${usearch_amd_classes_} GATE BASIC
+        sequence vram amd ${usearch_amd_classes_}
+        GATE BASIC
         KERNELS ${usearch_SEQUENCE_METRICS_bundles_}
         DEFINITIONS "STRINGZILLA_HEADER_ONLY=1"
         LIBRARIES stringzilla::header
     )
 endif ()
 if (usearch_shapes_bundles_)
-    usearch_variants(
-        shapes vram amd ${usearch_amd_classes_} GATE BASIC
-        KERNELS ${usearch_shapes_bundles_}
-    )
+    usearch_variants(shapes vram amd ${usearch_amd_classes_} GATE BASIC KERNELS ${usearch_shapes_bundles_})
 endif ()
 if (usearch_GEOSPATIAL_RELATIONS_kept_)
     usearch_variants(geospatial vram amd ${usearch_amd_classes_} GATE BASIC)
@@ -989,14 +871,16 @@ usearch_variants(basic vram amd ${usearch_amd_classes_})
 # units splice StringZilla's and NumKong's Metal sources, which those headers embed by their include paths.
 if (usearch_SEQUENCE_METRICS_kept_)
     usearch_variants(
-        sequence vram apple apple_metal7 GATE BASIC
+        sequence vram apple apple_metal7
+        GATE BASIC
         DEFINITIONS "STRINGZILLA_HEADER_ONLY=1" "STRINGZILLA_ARCH_METAL_=1"
         LIBRARIES stringzilla::header
     )
 endif ()
 if (usearch_SHAPES_METRICS_bundles_ AND "f16" IN_LIST usearch_SHAPES_DTYPES_kept_)
     usearch_variants(
-        shapes vram apple apple_metal7 GATE BASIC
+        shapes vram apple apple_metal7
+        GATE BASIC
         DEFINITIONS "NUMKONG_ARCH_METAL_=1"
         LIBRARIES stringzilla::header
     )
@@ -1081,10 +965,7 @@ else ()
     # The objects compile with hidden visibility, so the shared flavor exports the `USEARCH_EXPORT` entry points alone,
     # and the static siblings it links, ForkUnion and yyjson, stay inside it too.
     set_target_properties(
-        usearch_shared
-        PROPERTIES C_VISIBILITY_PRESET hidden
-                   CXX_VISIBILITY_PRESET hidden
-                   VISIBILITY_INLINES_HIDDEN ON
+        usearch_shared PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
     )
     if (APPLE)
         target_link_options(usearch_shared PRIVATE "LINKER:-exported_symbol,_usearch_*")

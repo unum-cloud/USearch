@@ -95,6 +95,8 @@ namespace us = unum::usearch;
 
 namespace unum::usearch::test {
 
+using namespace unum::usearch::utilities;
+
 /** Stops in an attached debugger, or dumps core without one; no crash handler catches SIGTRAP. */
 inline void trap_into_debugger() noexcept {
 #if USEARCH_OS_WINDOWS_
@@ -837,12 +839,12 @@ struct scratch_directory_t {
 };
 
 /** The relative error a @c -ffast-math build leaves, which @c expect_errors allows. */
-inline constexpr util::f64_t approximate_tolerance_k = 1e-3;
+inline constexpr f64_t approximate_tolerance_k = 1e-3;
 
 /** Recall an index may lose against its reference - a rewritten, refined, re-sharded or stopped
  *  graph against its source, a VRAM index against its RAM twin - as a share of the results, one
  *  bound for every modality and residency. */
-inline constexpr util::f64_t recall_margin_k = 0.05;
+inline constexpr f64_t recall_margin_k = 0.05;
 
 /** Queries every recall is measured over, enough that @ref recall_margin_k spans three standard
  *  deviations of a 95% recall: 3 * sqrt(0.95 * 0.05 / 192) is about 0.047. A test holding fewer
@@ -866,42 +868,41 @@ enum class comparison_verdict_t { assert_k, warn_k };
  *  @c f32 units in the last place. */
 struct error_stats_t {
     std::size_t count = 0;
-    util::f64_t max_absolute_error = 0;
-    util::f64_t max_relative_error = 0;
-    util::f64_t max_reference = 0;
-    util::f64_t mean = 0;
-    util::f64_t sum_of_squares = 0;
-    util::u64_t max_ulp = 0;
+    f64_t max_absolute_error = 0;
+    f64_t max_relative_error = 0;
+    f64_t max_reference = 0;
+    f64_t mean = 0;
+    f64_t sum_of_squares = 0;
+    u64_t max_ulp = 0;
     std::size_t exact_matches = 0;
 
-    void add(util::f64_t actual, util::f64_t reference) noexcept {
-        util::f64_t const difference = actual == reference ? 0.0 : std::fabs(actual - reference);
+    void add(f64_t actual, f64_t reference) noexcept {
+        f64_t const difference = actual == reference ? 0.0 : std::fabs(actual - reference);
         // NaN counts as the largest error, which every family's bound refuses.
-        util::f64_t const error = std::isnan(difference) ? std::numeric_limits<util::f64_t>::infinity() : difference;
+        f64_t const error = std::isnan(difference) ? std::numeric_limits<f64_t>::infinity() : difference;
         ++count;
         exact_matches += error == 0;
         max_absolute_error = std::fmax(max_absolute_error, error);
         max_relative_error = std::fmax(max_relative_error,
                                        error / std::fmax(std::fmax(std::fabs(actual), std::fabs(reference)), 1.0));
         max_reference = std::fmax(max_reference, std::fabs(reference));
-        util::f64_t const delta = error - mean;
-        mean += delta / static_cast<util::f64_t>(count);
+        f64_t const delta = error - mean;
+        mean += delta / static_cast<f64_t>(count);
         sum_of_squares += delta * (error - mean);
-        max_ulp = util::max_of(max_ulp,
-                               ulp_distance(static_cast<util::f32_t>(actual), static_cast<util::f32_t>(reference)));
+        max_ulp = max_of(max_ulp, ulp_distance(static_cast<f32_t>(actual), static_cast<f32_t>(reference)));
     }
 
-    util::f64_t deviation() const noexcept {
-        return count > 1 ? std::sqrt(sum_of_squares / static_cast<util::f64_t>(count - 1)) : 0.0;
+    f64_t deviation() const noexcept {
+        return count > 1 ? std::sqrt(sum_of_squares / static_cast<f64_t>(count - 1)) : 0.0;
     }
 
-    static util::u64_t ulp_distance(util::f32_t first, util::f32_t second) noexcept {
-        auto const ordered = [](util::f32_t value) noexcept {
-            util::u32_t const bits = std::bit_cast<util::u32_t>(value);
-            return bits >> 31 ? -static_cast<util::i64_t>(bits & 0x7FFFFFFFu) : static_cast<util::i64_t>(bits);
+    static u64_t ulp_distance(f32_t first, f32_t second) noexcept {
+        auto const ordered = [](f32_t value) noexcept {
+            u32_t const bits = std::bit_cast<u32_t>(value);
+            return bits >> 31 ? -static_cast<i64_t>(bits & 0x7FFFFFFFu) : static_cast<i64_t>(bits);
         };
-        util::i64_t const gap = ordered(first) - ordered(second);
-        return static_cast<util::u64_t>(gap < 0 ? -gap : gap);
+        i64_t const gap = ordered(first) - ordered(second);
+        return static_cast<u64_t>(gap < 0 ? -gap : gap);
     }
 };
 
@@ -941,8 +942,8 @@ inline bool expect_errors(char const* cell, comparison_family_t family, comparis
 /** A per-item test filter in the quad shape the engines ask, each item answered on its own. */
 template <typename per_item_type_>
 auto quad_predicate(per_item_type_ per_item) noexcept {
-    return [per_item]<typename item_type_, std::size_t extent_>(
-               std::span<item_type_ const, extent_> items, std::span<util::admission_t, extent_> admissions) noexcept {
+    return [per_item]<typename item_type_, std::size_t extent_>(std::span<item_type_ const, extent_> items,
+                                                                std::span<admission_t, extent_> admissions) noexcept {
         for (std::size_t lane = 0; lane != items.size(); ++lane) admissions[lane] = per_item(items[lane]);
     };
 }
@@ -955,10 +956,10 @@ struct gathering_predicate {
     std::vector<item_type_> items;
     std::vector<payload_type_> payloads;
 
-    util::status_t reserve(std::size_t capacity) noexcept {
+    status_t reserve(std::size_t capacity) noexcept {
         items.reserve(capacity);
         payloads.reserve(capacity);
-        return util::status_code_t::success_k;
+        return status_code_t::success_k;
     }
 
     template <std::size_t extent_>
@@ -970,7 +971,7 @@ struct gathering_predicate {
     template <typename on_admitted_type_>
     void drain(on_admitted_type_&& on_admitted) noexcept {
         for (std::size_t position = 0; position != items.size(); ++position)
-            if (per_item(items[position]) == util::admission_t::admit_k) on_admitted(payloads[position]);
+            if (per_item(items[position]) == admission_t::admit_k) on_admitted(payloads[position]);
         items.clear();
         payloads.clear();
     }
@@ -998,16 +999,16 @@ gathering_predicates<per_item_type_, item_type_, payload_type_> gathering_per_th
  *  device of that vendor, or a host unit's under @c gpu_vendor_t::unknown_k , run once with no
  *  device, so the runner names neither the vendors nor the dtypes a build compiled. */
 struct registered_suite_t {
-    util::gpu_vendor_t vendor = util::gpu_vendor_t::unknown_k;
-    void (*run_cases)(util::gpu_device_t const& device) = nullptr;
+    gpu_vendor_t vendor = gpu_vendor_t::unknown_k;
+    void (*run_cases)(gpu_device_t const& device) = nullptr;
 };
 
 /** The exact spelling of @p vendor 's constant, for the labels of the cases that run on it. */
-constexpr char const* constant_of(util::gpu_vendor_t vendor) noexcept {
+constexpr char const* constant_of(gpu_vendor_t vendor) noexcept {
     switch (vendor) {
-    case util::gpu_vendor_t::nvidia_k: return "gpu_vendor_t::nvidia_k";
-    case util::gpu_vendor_t::amd_k: return "gpu_vendor_t::amd_k";
-    case util::gpu_vendor_t::apple_k: return "gpu_vendor_t::apple_k";
+    case gpu_vendor_t::nvidia_k: return "gpu_vendor_t::nvidia_k";
+    case gpu_vendor_t::amd_k: return "gpu_vendor_t::amd_k";
+    case gpu_vendor_t::apple_k: return "gpu_vendor_t::apple_k";
     default: return "gpu_vendor_t::unknown_k";
     }
 }
@@ -1017,11 +1018,11 @@ using us::tools::gpu_drivers;
 using us::tools::spawn_harness_executor;
 
 /** Every device the C interface numbers, in its order, which @c USEARCH_DEVICES indexes. */
-std::span<util::gpu_device_t const> gpu_devices() noexcept;
+std::span<gpu_device_t const> gpu_devices() noexcept;
 
 /** The class the library lists for @p device, the one its kernels run, matched by vendor and
  *  ordinal. */
-inline usearch_gpu_class_t listed_class(util::gpu_device_t const& device) noexcept {
+inline usearch_gpu_class_t listed_class(gpu_device_t const& device) noexcept {
     for (usearch_gpu_device_t const& entry : tools::listed_devices())
         if (entry.vendor == static_cast<usearch_gpu_vendor_t>(device.vendor) &&
             entry.vendor_ordinal == device.vendor_ordinal)
@@ -1131,7 +1132,7 @@ struct counting_allocator {
 };
 
 /** The byte specialization every fixture places its index through. */
-using counting_allocator_t = counting_allocator<util::byte_t>;
+using counting_allocator_t = counting_allocator<byte_t>;
 
 /**
  *  @brief Distinct levels one component of @p scalar_ draws from: a packed bit has two, since
@@ -1140,7 +1141,7 @@ using counting_allocator_t = counting_allocator<util::byte_t>;
  *  @sa @c nk::fill_uniform, which ranges every dtype by its own @c finite_min & @c finite_max.
  */
 template <typename scalar_>
-constexpr util::u32_t random_component_levels() noexcept {
+constexpr u32_t random_component_levels() noexcept {
     if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) return 2;
     else return 8;
 }
@@ -1185,15 +1186,15 @@ scalar_ f32_to_narrow(float value) noexcept {
 /** One element of a @p scalar_ vector as an @c f64: narrow floats through @ref narrow_to_f32, the
  *  rest through the value their wrapper or bit proxy reads. */
 template <typename scalar_, typename element_type_ = scalar_>
-util::f64_t widened_value(element_type_ const& element) noexcept {
+f64_t widened_value(element_type_ const& element) noexcept {
     if constexpr (is_narrow_float<scalar_>()) return narrow_to_f32<scalar_>(element);
-    else return static_cast<util::f64_t>(element);
+    else return static_cast<f64_t>(element);
 }
 
 /** One @c f64 rounded into @p scalar_: narrow floats through @ref f32_to_narrow, the rest through
  *  their constructors. */
 template <typename scalar_>
-scalar_ narrowed_value(util::f64_t value) noexcept {
+scalar_ narrowed_value(f64_t value) noexcept {
     if constexpr (is_narrow_float<scalar_>()) return f32_to_narrow<scalar_>(static_cast<float>(value));
     else return scalar_(value);
 }
@@ -1202,7 +1203,7 @@ scalar_ narrowed_value(util::f64_t value) noexcept {
  *  floats through @ref f32_to_narrow, wider ones and integers through their constructors. */
 template <typename scalar_>
 auto make_scalar(unsigned value) noexcept {
-    if constexpr (nk::dimensions_per_value<scalar_>() > 1) return static_cast<util::i8_t>(value);
+    if constexpr (nk::dimensions_per_value<scalar_>() > 1) return static_cast<i8_t>(value);
     else if constexpr (is_narrow_float<scalar_>()) return f32_to_narrow<scalar_>(static_cast<float>(value));
     else return scalar_(value);
 }
@@ -1212,12 +1213,12 @@ auto make_scalar(unsigned value) noexcept {
  *  produces - a poor man's schedule fuzzer. The draw hashes the watched word, its value and the
  *  thread, so a stalled wait stays stalled on every retry until another thread moves the word. */
 struct flaky_waiter_t {
-    template <typename value_type_, typename thread_index_type_, typename bound_type_ = util::wait_capped_t>
+    template <typename value_type_, typename thread_index_type_, typename bound_type_ = wait_capped_t>
     static void operator()(value_type_ const* watched, value_type_ observed, thread_index_type_ thread,
                            bound_type_ = {}) noexcept {
-        split_mix_generator_t draw {reinterpret_cast<util::u64_t>(watched) ^ static_cast<util::u64_t>(observed) ^
-                                    (static_cast<util::u64_t>(thread) << 48)};
-        std::size_t const yields = util::uniform_below<util::u32_t> {64}(draw) == 0 ? 4096 : 1;
+        split_mix_generator_t draw {reinterpret_cast<u64_t>(watched) ^ static_cast<u64_t>(observed) ^
+                                    (static_cast<u64_t>(thread) << 48)};
+        std::size_t const yields = uniform_below<u32_t> {64}(draw) == 0 ? 4096 : 1;
         for (std::size_t yielded = 0; yielded != yields; ++yielded) std::this_thread::yield();
     }
 };
@@ -1229,13 +1230,13 @@ template <typename real_type_>
 struct uniform_between;
 
 template <>
-struct uniform_between<util::f64_t> {
-    util::f64_t lower = 0, upper = 1;
+struct uniform_between<f64_t> {
+    f64_t lower = 0, upper = 1;
 
     /** One draw from the top 53 random bits, the double's whole mantissa. */
     template <typename generator_type_>
-    constexpr util::f64_t operator()(generator_type_& generator) const noexcept {
-        return lower + static_cast<util::f64_t>(generator() >> 11) * 0x1p-53 * (upper - lower);
+    constexpr f64_t operator()(generator_type_& generator) const noexcept {
+        return lower + static_cast<f64_t>(generator() >> 11) * 0x1p-53 * (upper - lower);
     }
 };
 
@@ -1262,23 +1263,23 @@ template <typename type_>
  *  near-equidistant and no walk can navigate. Eight latent dimensions keep neighboring rows
  *  distinct at the scenarios' row counts. */
 template <typename scalar_>
-nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensions, util::u64_t seed) {
+nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
     constexpr std::size_t latent_dimensions_k = 8;
     split_mix_generator_t points_generator {seed};
-    uniform_between<util::f64_t> const centered {-1, 1};
+    uniform_between<f64_t> const centered {-1, 1};
     auto [made, status] = nk::matrix<scalar_>::zeros({count, dimensions});
     if (nk::failed(status)) std::abort();
-    std::array<util::f64_t, latent_dimensions_k> point;
+    std::array<f64_t, latent_dimensions_k> point;
     // Filled before the move, as in `make_vectors`, past the same MSVC 14.51 `/O2` miscompile.
     for (auto row : made.rows()) {
-        for (util::f64_t& coordinate : point) coordinate = centered(points_generator);
+        for (f64_t& coordinate : point) coordinate = centered(points_generator);
         // One set of hyperplanes for every call, as one embedding model serves every batch: slices
         // drawn under different seeds, like the concurrent builds', still fall in one sketch space.
         // Redrawn per row in the same order, so nothing holds them.
         split_mix_generator_t hyperplanes_generator {0x5E7C4ull};
         auto bits = row.as_vector();
         for (std::size_t dimension = 0; dimension != dimensions; ++dimension) {
-            util::f64_t side = 0;
+            f64_t side = 0;
             for (std::size_t latent = 0; latent != latent_dimensions_k; ++latent)
                 side += centered(hyperplanes_generator) * point[latent];
             bits[dimension] = make_scalar<scalar_>(side > 0);
@@ -1291,12 +1292,12 @@ nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensi
  *  representable in every supported scalar type down to i4 nibbles. Binary vectors
  *  route through the sign-sketch generator: their flat draw has no navigable structure. */
 template <typename scalar_>
-nk::matrix<scalar_> make_vectors(std::size_t count, std::size_t dimensions, util::u64_t seed) {
+nk::matrix<scalar_> make_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
     if constexpr (std::is_same_v<scalar_, nk::u1x8_t>) return make_sketched_vectors<scalar_>(count, dimensions, seed);
     auto [made, status] = nk::matrix<scalar_>::zeros({count, dimensions});
     if (nk::failed(status)) std::abort();
     split_mix_generator_t random_generator {seed};
-    util::uniform_below<util::u32_t> component_distribution {random_component_levels<scalar_>()};
+    uniform_below<u32_t> component_distribution {random_component_levels<scalar_>()};
     // Filled before the move: MSVC 14.51 `/O2` reads the moved rank from `rcx`, not `xmm1`.
     for (auto row : made.rows()) {
         auto values = row.as_vector();
@@ -1312,14 +1313,14 @@ nk::matrix<scalar_> make_vectors(std::size_t count, std::size_t dimensions, util
  *  or a byte-wide float folds the short rows into one. */
 template <typename scalar_>
     requires(sizeof(scalar_) >= 2 && is_narrow_float<scalar_>())
-nk::matrix<scalar_> make_spread_vectors(std::size_t count, std::size_t dimensions, util::u64_t seed) {
+nk::matrix<scalar_> make_spread_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
     auto [made, status] = nk::matrix<scalar_>::zeros({count, dimensions});
     if (nk::failed(status)) std::abort();
     split_mix_generator_t random_generator {seed};
-    uniform_between<util::f64_t> const centered {-1, 1}, decades {0, 2};
+    uniform_between<f64_t> const centered {-1, 1}, decades {0, 2};
     // Filled before the move, as in `make_vectors`, past the same MSVC 14.51 `/O2` miscompile.
     for (auto row : made.rows()) {
-        util::f64_t const length = std::pow(10.0, decades(random_generator));
+        f64_t const length = std::pow(10.0, decades(random_generator));
         auto values = row.as_vector();
         for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
             values[dimension] = f32_to_narrow<scalar_>(static_cast<float>(length * centered(random_generator)));
@@ -1336,17 +1337,17 @@ void expect_sharded_cursor(indexes_type_& indexes, typename indexes_type_::key_t
     using key_t = typename indexes_type_::key_t;
     using cursor_t = typename indexes_type_::cursor_t;
     for (std::span<key_t const> const starts : {std::span<key_t const> {}, std::span<key_t const> {&start, 1}}) {
-        util::growing_arena<util::forkunion_allocator_t> arena {util::forkunion_allocator_t {util::no_memory_domain_k}};
+        growing_arena<forkunion_allocator_t> arena {forkunion_allocator_t {no_memory_domain_k}};
         typename cursor_t::links_allocator_t const links_allocator {arena};
         typename cursor_t::links_keys_t links {links_allocator};
         typename cursor_t::links_offsets_t offsets {links_allocator};
-        cursor_t cursor {util::forkunion_allocator_t {util::no_memory_domain_k}};
-        expect_equal(cursor.open(indexes, starts), util::status_code_t::success_k);
+        cursor_t cursor {forkunion_allocator_t {no_memory_domain_k}};
+        expect_equal(cursor.open(indexes, starts), status_code_t::success_k);
         nk::vector<key_t> pulled_keys = make_vector<key_t>(chunk);
         std::vector<key_t> pulled;
         while (true) {
-            auto const [read, status] = cursor.pull(indexes, util::to_writable_span(pulled_keys), &links, &offsets);
-            expect_equal(status, util::status_code_t::success_k);
+            auto const [read, status] = cursor.pull(indexes, to_writable_span(pulled_keys), &links, &offsets);
+            expect_equal(status, status_code_t::success_k);
             if (!read || failed(status)) break;
             pulled.insert(pulled.end(), pulled_keys.data(), pulled_keys.data() + read);
         }
@@ -1390,7 +1391,7 @@ void run_sequence_cases();
 /** The sequence VRAM cases on @p device , of the vendor of @p executor_type_ , which each
  *  vendor's units specialize. */
 template <typename executor_type_>
-void run_sequence_vram_cases(util::gpu_device_t const& device);
+void run_sequence_vram_cases(gpu_device_t const& device);
 } // namespace sequence
 
 namespace shapes {
@@ -1399,7 +1400,7 @@ void run_shapes_cases();
 /** The shapes VRAM cases on @p device , of the vendor of @p executor_type_ , which each vendor's
  *  units specialize. */
 template <typename executor_type_>
-void run_shapes_vram_cases(util::gpu_device_t const& device);
+void run_shapes_vram_cases(gpu_device_t const& device);
 } // namespace shapes
 
 namespace geospatial {
@@ -1408,7 +1409,7 @@ void run_geospatial_cases();
 /** The geospatial VRAM cases on @p device , of the vendor of @p executor_type_ , which each
  *  vendor's units specialize. */
 template <typename executor_type_>
-void run_geospatial_vram_cases(util::gpu_device_t const& device);
+void run_geospatial_vram_cases(gpu_device_t const& device);
 } // namespace geospatial
 
 /** The suites over the C interface, each sweeping its modality's diagonal, and the checks every
@@ -1457,9 +1458,9 @@ inline bool equivalent_matches(copied_matches_t const& first, copied_matches_t c
 
 /** Whether the files at @p first and @p second both open and hold the same bytes. */
 inline bool same_file_bytes(std::string_view first, std::string_view second) {
-    auto [first_file, first_status] = util::mapped_file_t::read(first);
-    auto [second_file, second_status] = util::mapped_file_t::read(second);
-    return util::succeeded(first_status) && util::succeeded(second_status) &&
+    auto [first_file, first_status] = mapped_file_t::read(first);
+    auto [second_file, second_status] = mapped_file_t::read(second);
+    return succeeded(first_status) && succeeded(second_status) &&
            std::ranges::equal(first_file.view(), second_file.view());
 }
 
@@ -1651,7 +1652,7 @@ void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::querie
                                        usearch_traversal_scan_k, host_stats, on_host)))
         return;
     // An exact scan fills every query, else two empty answers would compare as equal.
-    std::size_t const filled = util::min_of<std::size_t>(cell_wanted_k, describe(index).size);
+    std::size_t const filled = min_of<std::size_t>(cell_wanted_k, describe(index).size);
     if (!expect_true(on_host.counts.size() == count &&
                      std::ranges::all_of(on_host.counts, [filled](std::size_t found) { return found == filled; })))
         return;
@@ -1683,7 +1684,7 @@ void expect_walk_recall(handle<verbs_type_>& index, typename verbs_type_::querie
 template <typename verbs_type_>
 void expect_wide_breadth_refused(handle<verbs_type_>& index, typename verbs_type_::values_t inputs,
                                  typename verbs_type_::queries_t queries) {
-    if constexpr (sizeof(std::size_t) > sizeof(util::u32_t)) {
+    if constexpr (sizeof(std::size_t) > sizeof(u32_t)) {
         constexpr std::size_t breadth_k = std::size_t {1} << 32;
         std::size_t const size = describe(index).size;
         usearch_traversal_stats_t stats {};
@@ -1717,15 +1718,15 @@ void expect_hints(handle<verbs_type_>& index, typename verbs_type_::queries_t qu
     std::fill_n(counts.data(), count, 2);
     for (std::size_t query = 0; query != count; ++query) {
         keys[query, 0] = std::bit_cast<usearch_key_t>(found.keys[offsets[query]]);
-        keys[query, 1] = key_of_offset(index.session->seed, (std::numeric_limits<util::u64_t>::max)() - query);
+        keys[query, 1] = key_of_offset(index.session->seed, (std::numeric_limits<u64_t>::max)() - query);
     }
     usearch_matches_view_t const hints {keys.data(), nullptr, counts.data(), 2};
     copied_matches_t hinted;
     usearch_traversal_stats_t hinted_stats {};
     // Several batches, so each takes its own rows of the hints.
-    usearch_outcome_t const outcome = search_queries(index, queries, count,
-                                                     util::divide_round_up<std::size_t>(count, 4), cell_wanted_k,
-                                                     expansion, usearch_traversal_walk_k, hinted_stats, hinted, &hints);
+    usearch_outcome_t const outcome = search_queries(index, queries, count, divide_round_up<std::size_t>(count, 4),
+                                                     cell_wanted_k, expansion, usearch_traversal_walk_k, hinted_stats,
+                                                     hinted, &hints);
     if (accepted != usearch_status_success_k) return void(expect_status(outcome, accepted));
     if (!expect_success(outcome)) return;
     st::vector<std::size_t> const hinted_offsets = match_offsets(hinted);
@@ -1735,7 +1736,7 @@ void expect_hints(handle<verbs_type_>& index, typename verbs_type_::queries_t qu
     // A warm second call, its scratch already sized, ranks alike.
     copied_matches_t warm;
     usearch_traversal_stats_t warm_stats {};
-    expect_success(search_queries(index, queries, count, util::divide_round_up<std::size_t>(count, 4), cell_wanted_k,
+    expect_success(search_queries(index, queries, count, divide_round_up<std::size_t>(count, 4), cell_wanted_k,
                                   expansion, usearch_traversal_walk_k, warm_stats, warm, &hints));
     expect_true(std::ranges::equal(warm.counts, hinted.counts) && warm_stats.missing_hints == count);
     expect_true(hinted_stats.missing_hints == count);
@@ -1782,7 +1783,7 @@ void expect_cursor(handle<verbs_type_>& index, std::size_t count) {
             expect_true(download(linked.data(), links.keys, linked.size() * sizeof(usearch_key_t)));
             if (!pulled && !starts.empty()) started = same_key(batch[0], start);
             for (std::size_t entry = 0; entry != written; ++entry) {
-                std::optional<util::u64_t> const offset = offset_of_key(index.session->seed, batch[entry]);
+                std::optional<u64_t> const offset = offset_of_key(index.session->seed, batch[entry]);
                 unminted += !offset || *offset >= count;
                 if (offset && *offset < count) repeated += yielded[*offset], yielded[*offset] = true;
                 unordered += offsets[entry] > offsets[entry + 1];
@@ -1805,7 +1806,7 @@ void expect_cursor(handle<verbs_type_>& index, std::size_t count) {
  *  and an equal seed draws the same keys again; a GPU index refuses it and says why. */
 template <typename verbs_type_>
 void expect_sample(handle<verbs_type_>& index, std::size_t count) {
-    std::size_t const wanted = util::min_of(cell_wanted_k, count);
+    std::size_t const wanted = min_of(cell_wanted_k, count);
     std::array<std::vector<usearch_key_t>, 2> drawn;
     for (std::vector<usearch_key_t>& keys : drawn) {
         usearch_outcome_t outcome {};
@@ -1820,20 +1821,19 @@ void expect_sample(handle<verbs_type_>& index, std::size_t count) {
         nk::vector<std::size_t> ordinals = make_vector<std::size_t>(outputs.written);
         nk::vector<std::size_t> parented = make_vector<std::size_t>(outputs.written);
         nk::matrix<usearch_key_t> parents = make_matrix<usearch_key_t>(outputs.written, outputs.parents.columns);
-        nk::matrix<util::f32_t> coordinates = make_matrix<util::f32_t>(
-            outputs.written, outputs.coordinates.stride / sizeof(util::f32_t));
+        nk::matrix<f32_t> coordinates = make_matrix<f32_t>(outputs.written, outputs.coordinates.stride / sizeof(f32_t));
         expect_true(download(keys.data(), outputs.keys.data, keys.size() * sizeof(usearch_key_t)));
         expect_true(download(ordinals.data(), outputs.entry_ordinals, ordinals.size() * sizeof(std::size_t)));
         expect_true(download(parented.data(), outputs.parents.counts, parented.size() * sizeof(std::size_t)));
         expect_true(download(parents.data(), outputs.parents.keys, parents.size() * sizeof(usearch_key_t)));
-        expect_true(download(coordinates.data(), outputs.coordinates.data, coordinates.size() * sizeof(util::f32_t)));
+        expect_true(download(coordinates.data(), outputs.coordinates.data, coordinates.size() * sizeof(f32_t)));
         auto const drawn_before = [&](usearch_key_t const& key, std::size_t draw) {
             return std::any_of(keys.begin(), keys.begin() + draw,
                                [&](usearch_key_t const& earlier) { return same_key(earlier, key); });
         };
         std::size_t misdrawn = 0;
         for (std::size_t draw = 0; draw != keys.size(); ++draw) {
-            std::optional<util::u64_t> const offset = offset_of_key(index.session->seed, keys[draw]);
+            std::optional<u64_t> const offset = offset_of_key(index.session->seed, keys[draw]);
             misdrawn += !offset || *offset >= count || ordinals[draw] != 0 || drawn_before(keys[draw], draw);
             misdrawn += parented[draw] && !drawn_before(parents[draw, 0], draw);
             misdrawn += !std::isfinite(coordinates[draw, 0]) || !std::isfinite(coordinates[draw, 1]) ||
@@ -1998,8 +1998,8 @@ void expect_buffer_round_trip(handle<verbs_type_>& index, typename verbs_type_::
 /** The offsets each entry of @p index links to, sorted, under the entry's own offset, as a cursor
  *  over the whole index reads them. */
 template <typename verbs_type_>
-std::map<util::u64_t, std::vector<util::u64_t>> links_by_offset(handle<verbs_type_>& index) {
-    std::map<util::u64_t, std::vector<util::u64_t>> rows;
+std::map<u64_t, std::vector<u64_t>> links_by_offset(handle<verbs_type_>& index) {
+    std::map<u64_t, std::vector<u64_t>> rows;
     usearch_outcome_t outcome {};
     typename verbs_type_::cursor_t cursor = nullptr;
     verbs_type_::cursor_init(index.get(), index.executor(), std::span<usearch_key_t const> {}, &cursor, &outcome);
@@ -2019,11 +2019,11 @@ std::map<util::u64_t, std::vector<util::u64_t>> links_by_offset(handle<verbs_typ
         std::vector<usearch_key_t> linked(offsets.back());
         expect_true(download(linked.data(), links.keys, linked.size() * sizeof(usearch_key_t)));
         for (std::size_t entry = 0; entry != written; ++entry) {
-            std::optional<util::u64_t> const offset = offset_of_key(index.session->seed, batch[entry]);
+            std::optional<u64_t> const offset = offset_of_key(index.session->seed, batch[entry]);
             if (!expect_true(offset.has_value())) continue;
-            std::vector<util::u64_t>& row = rows[*offset];
+            std::vector<u64_t>& row = rows[*offset];
             for (std::size_t link = offsets[entry]; link != offsets[entry + 1]; ++link)
-                row.push_back(offset_of_key(index.session->seed, linked[link]).value_or(~util::u64_t {}));
+                row.push_back(offset_of_key(index.session->seed, linked[link]).value_or(~u64_t {}));
             std::sort(row.begin(), row.end());
         }
     }
@@ -2033,8 +2033,8 @@ std::map<util::u64_t, std::vector<util::u64_t>> links_by_offset(handle<verbs_typ
 
 /** How many entries of @p reloaded hold other links than the same entry of @p original, or are
  *  missing from one of them. */
-inline std::size_t rows_that_differ(std::map<util::u64_t, std::vector<util::u64_t>> const& original,
-                                    std::map<util::u64_t, std::vector<util::u64_t>> const& reloaded) {
+inline std::size_t rows_that_differ(std::map<u64_t, std::vector<u64_t>> const& original,
+                                    std::map<u64_t, std::vector<u64_t>> const& reloaded) {
     std::size_t differing = 0;
     for (auto const& [offset, row] : original) {
         auto const found = reloaded.find(offset);
@@ -2060,7 +2060,7 @@ void expect_widened(handle<verbs_type_>& index, std::string const& stem) {
     if (!expect_success(outcome) || !expect_true(stored.connectivity > 1)) return;
     std::size_t const parts = describe(index).shards_count;
     std::size_t const widened_degree = 2 * stored.connectivity;
-    std::map<util::u64_t, std::vector<util::u64_t>> const original = links_by_offset(index);
+    std::map<u64_t, std::vector<u64_t>> const original = links_by_offset(index);
 
     st::vector<std::int32_t> placement;
     auto const load_at = [&](std::size_t connectivity, usearch_residency_t residency, sz::string_t const& from,
@@ -2082,7 +2082,7 @@ void expect_widened(handle<verbs_type_>& index, std::string const& stem) {
 
     handle<verbs_type_> widened;
     if (expect_success(load_at(widened_degree, usearch_residency_ram_k, path, widened)) && widened) {
-        std::map<util::u64_t, std::vector<util::u64_t>> const kept = links_by_offset(widened);
+        std::map<u64_t, std::vector<u64_t>> const kept = links_by_offset(widened);
         std::size_t const differing = rows_that_differ(original, kept);
         expect_true(differing == 0, "{} of {} rows changed or grew past their stored links on load_ram at {}",
                     differing, original.size(), widened_degree);
@@ -2146,7 +2146,7 @@ void test_metric_names() {
     expect_true(std::string_view {verbs_type_::metric_name(static_cast<metric_t>(0))} == "unknown");
     expect_true(std::string_view {verbs_type_::metric_name(static_cast<metric_t>(1))} != "unrecognized");
     // Every kind fits three bits, and a number no kind takes reads "unrecognized".
-    for (util::u32_t kind = 0; kind != 8; ++kind) {
+    for (u32_t kind = 0; kind != 8; ++kind) {
         metric_t const metric = static_cast<metric_t>(kind);
         if (std::string_view {verbs_type_::metric_name(metric)} == "unrecognized") continue;
         metric_t parsed = static_cast<metric_t>(1);
@@ -2249,7 +2249,7 @@ void expect_refined(handle<verbs_type_>& index, typename verbs_type_::queries_t 
     expect_success(walk_recall(index, queries, count, breadth, oracle, recall_after, &spent_after));
     while (recall_after + recall_margin_k < recall_before &&
            spent_after.computed_distances < spent_before.computed_distances && breadth < 2 * expansion) {
-        breadth += util::max_of<std::size_t>(expansion / 8, 1);
+        breadth += max_of<std::size_t>(expansion / 8, 1);
         expect_success(walk_recall(index, queries, count, breadth, oracle, recall_after, &spent_after));
     }
     if (recall_after + recall_margin_k < recall_before)

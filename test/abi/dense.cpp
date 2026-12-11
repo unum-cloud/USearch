@@ -49,7 +49,7 @@ static usearch_rows_view_t rows_of(nk::matrix<nk::f32_t> const& vectors) noexcep
 
 /** @p count rows from @p seed: sign sketches for bits, any of the 64 codes for the fp6 floats, so
  *  their signs and subnormals reach every decode, and small integers for every other scalar. */
-static nk::matrix<nk::f32_t> dense_rows(usearch_scalar_t scalar, std::size_t count, util::u64_t seed) {
+static nk::matrix<nk::f32_t> dense_rows(usearch_scalar_t scalar, std::size_t count, u64_t seed) {
     if (scalar == usearch_scalar_u1x8_k) return make_sketched_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
     nk::matrix<nk::f32_t> vectors = make_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
     if (scalar != usearch_scalar_e3m2_k && scalar != usearch_scalar_e2m3_k) return vectors;
@@ -78,8 +78,8 @@ static void expect_self_recall(handle<dense_verbs_t>& index, usearch_rows_view_t
     for (std::size_t query = 0; query != count; ++query) {
         std::size_t const first = offsets[query], last = offsets[query + 1];
         for (std::size_t match = first; match != last; ++match) {
-            std::optional<util::u64_t> const minted = offset_of_key(index.session->seed,
-                                                                    std::bit_cast<usearch_key_t>(found.keys[match]));
+            std::optional<u64_t> const minted = offset_of_key(index.session->seed,
+                                                              std::bit_cast<usearch_key_t>(found.keys[match]));
             unminted += !minted;
             found_first += match == first && minted == query;
             if (match != first) descending += found.scores[match] < found.scores[match - 1];
@@ -142,7 +142,7 @@ static void expect_predicate(handle<dense_verbs_t>& index, usearch_rows_view_t r
     if (!expect_success(outcome)) return;
     copied_matches_t const found = copy_matches(matches, recall_samples_k);
     std::size_t outside = 0;
-    for (util::uuid128_t const& key : found.keys)
+    for (uuid128_t const& key : found.keys)
         outside += !std::binary_search(admitted.begin(), admitted.end(), std::bit_cast<usearch_key_t>(key),
                                        key_precedes);
     expect_true(outside == 0 && !found.keys.empty());
@@ -207,7 +207,7 @@ static void test_dense_foreign_magic() {
 
 /** An executor whose threads may hold a page of scratch refuses an insert that needs more as out
  *  of memory, rather than growing past it. */
-static void test_scratch_limit(usearch_scalar_t scalar, util::u64_t seed) {
+static void test_scratch_limit(usearch_scalar_t scalar, u64_t seed) {
     usearch_outcome_t outcome {};
     usearch_executor_t executor = nullptr;
     usearch_executor_for_ram_t spawn {};
@@ -259,7 +259,7 @@ static case_result_t test_dense_dtypes_left_out() {
 }
 
 /** One cell of the dense diagonal, as the file's docblock describes. */
-static void test_dense_behaviors(sweep_cell_t const& cell, util::u64_t seed) {
+static void test_dense_behaviors(sweep_cell_t const& cell, u64_t seed) {
     // A view holds a key table, so its key verbs and hints probe it rather than scan.
     settings_t cell_settings = settings_of(session_settings(), cell);
     if (cell.residency == usearch_residency_nvme_k)

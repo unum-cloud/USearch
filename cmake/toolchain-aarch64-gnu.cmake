@@ -34,10 +34,7 @@ elseif (CMAKE_SYSROOT AND NOT CMAKE_SYSROOT STREQUAL "/")
 else ()
     set(cross_loader_ "/usr/aarch64-linux-gnu")
 endif ()
-set(AARCH64_QEMU_CPU
-    "max"
-    CACHE STRING "The CPU `qemu-aarch64` emulates"
-)
+set(AARCH64_QEMU_CPU "max" CACHE STRING "The CPU `qemu-aarch64` emulates")
 find_program(cross_runner_ qemu-aarch64)
 if (cross_runner_)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${cross_runner_};-L;${cross_loader_};-cpu;${AARCH64_QEMU_CPU}")

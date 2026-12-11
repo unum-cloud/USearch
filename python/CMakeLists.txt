@@ -50,9 +50,5 @@ endif ()
 # Named, or every dependency's own install rules land in the wheel beside the extension. A wheel build is the top-level
 # project, so `USEARCH_INSTALL` holds there, and a parent project or a build without installs leaves it out.
 if (USEARCH_INSTALL)
-    install(
-        TARGETS usearch_python
-        DESTINATION usearch
-        COMPONENT usearch_python
-    )
+    install(TARGETS usearch_python DESTINATION usearch COMPONENT usearch_python)
 endif ()

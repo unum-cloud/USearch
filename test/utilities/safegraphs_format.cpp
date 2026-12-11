@@ -31,8 +31,6 @@
 #include "usearch/basic/nvme_indexes.hpp" // `basic::nvme_indexes` - the UUID-keyed view on storage
 #include "usearch/utilities/safegraphs_format.hpp"
 
-namespace util = unum::usearch::utilities;
-
 using namespace unum::usearch;
 using namespace unum::usearch::test;
 
@@ -152,12 +150,12 @@ static_assert(an_interchange_value_codec<embedding_codec_t>,
               "The embedding codec writes the interchange format SafeGraphs files carry");
 
 /** A UUID-keyed RAM index over the embeddings, the target every narrower key column widens into. */
-using widened_index_t = ram_index<embedding_t, util::uuid128_t, u32_t, f32_t, dummy_waiter_t, fu::standard_atomic_ref,
-                                  counting_allocator_t>;
+using widened_index_t =
+    ram_index<embedding_t, uuid128_t, u32_t, f32_t, dummy_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
 
 /** A UUID-keyed view of the embeddings on storage. */
-using widened_view_t = us::basic::nvme_indexes<embedding_codec_t, util::uuid128_t, u32_t, f32_t,
-                                               blocking_files_queue<fu::standard_yield_t>>;
+using widened_view_t =
+    us::basic::nvme_indexes<embedding_codec_t, uuid128_t, u32_t, f32_t, blocking_files_queue<fu::standard_yield_t>>;
 
 /**
  *  @brief A monolith of @p fixture_type_ 's keys widens into UUID keys on every reader.
@@ -176,16 +174,15 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
     std::string const path = scratch.path("widen.safegraphs");
     std::vector<embedding_t> values = fixture_type_::make_values(nodes_k, stream_key(seed, label),
                                                                  counting_allocator_t {ledger});
-    nk::matrix<util::uuid128_t> expected_keys = make_matrix<util::uuid128_t>(nodes_k, wanted_k);
+    nk::matrix<uuid128_t> expected_keys = make_matrix<uuid128_t>(nodes_k, wanted_k);
     nk::matrix<f32_t> expected_distances = make_matrix<f32_t>(nodes_k, wanted_k);
     serial_executor_t serial;
     // A query ranks alike when its distances agree within noise and every key nearer than the
     // query's last distance is one the saved index ranked there too: ties at the cut may swap keys.
     error_stats_t distance_errors;
-    auto ranked_alike = [&](std::size_t query, std::span<util::uuid128_t const> keys,
-                            std::span<f32_t const> distances) {
+    auto ranked_alike = [&](std::size_t query, std::span<uuid128_t const> keys, std::span<f32_t const> distances) {
         std::size_t mismatches = 0;
-        std::span<util::uuid128_t const> const wanted_keys = to_span(expected_keys.view().row(query).as_vector());
+        std::span<uuid128_t const> const wanted_keys = to_span(expected_keys.view().row(query).as_vector());
         f32_t const last = expected_distances[query, wanted_k - 1];
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
             distance_errors.add(distances[rank], expected_distances[query, rank]);
@@ -226,7 +223,7 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
         expect_equal(widened.size(), nodes_k);
         angular_metric_t metric;
         widened_index_t::traversal_context_t context {stream_key(seed, label), counting_allocator_t {ledger}};
-        nk::vector<util::uuid128_t> keys = make_vector<util::uuid128_t>(wanted_k);
+        nk::vector<uuid128_t> keys = make_vector<uuid128_t>(wanted_k);
         nk::vector<f32_t> distances = make_vector<f32_t>(wanted_k);
         for (std::size_t query = 0; query != nodes_k; ++query) {
             expect_equal(widened.search(values[query], {nodes_k}, metric, context).status, status_code_t::success_k);
@@ -266,7 +263,7 @@ static void test_keys_widen(u64_t seed, std::string_view label) {
         };
         widened_view_t::search_config_t search_config;
         search_config.expansion_factor = nodes_k;
-        nk::matrix<util::uuid128_t> keys = make_matrix<util::uuid128_t>(nodes_k, wanted_k);
+        nk::matrix<uuid128_t> keys = make_matrix<uuid128_t>(nodes_k, wanted_k);
         nk::matrix<f32_t> distances = make_matrix<f32_t>(nodes_k, wanted_k);
         nk::vector<std::size_t> counts = make_vector<std::size_t>(nodes_k);
         auto const [found, search_status] = viewed.search(nodes_k, make_metric, query_of, to_writable_span(keys),
@@ -448,31 +445,31 @@ static void test_view_reads_headers_alone(u64_t seed) {
  *  naming a column scale other than one is refused, as its rows decode at a tensor scale of one. */
 static void test_nvfp4_columns() {
     constexpr std::size_t nodes_k = 4, width_k = 144;
-    util::safegraphs_header_t header;
-    header.key.dtype = util::dtype_t::u64_k;
+    safegraphs_header_t header;
+    header.key.dtype = dtype_t::u64_k;
     header.key.data = {0, nodes_k * sizeof(u64_t)};
-    header.value.dtype = util::dtype_t::nvfp4_k;
-    header.value.shape = util::vector_shape_t {width_k};
+    header.value.dtype = dtype_t::nvfp4_k;
+    header.value.shape = vector_shape_t {width_k};
     header.value.data.first = round_up_to_multiple(header.key.data.bound, header.alignment);
     header.value.data.bound = header.value.data.first + nodes_k * header.value.row_bytes();
-    header.neighbors.dtype = util::dtype_t::u32_k;
-    header.neighbors.shape = util::vector_shape_t {2};
+    header.neighbors.dtype = dtype_t::u32_k;
+    header.neighbors.shape = vector_shape_t {2};
     header.neighbors.data.first = round_up_to_multiple(header.value.data.bound, header.alignment);
     header.neighbors.data.bound = header.neighbors.data.first + nodes_k * header.neighbors.row_bytes();
-    auto const [data_offset, offset_status] = util::safegraphs_data_offset(header);
+    auto const [data_offset, offset_status] = safegraphs_data_offset(header);
     expect_equal(offset_status, status_code_t::success_k);
     header.data_offset = data_offset;
     expect_equal(header.value.row_bytes(), width_k / 2 + width_k / 16);
 
     std::vector<byte_t> monolith(header.data_offset + header.neighbors.data.bound);
-    expect_equal(util::safegraphs_write_header(bytes_span_t {monolith}, header), status_code_t::success_k);
-    auto const [read, read_status] = util::safegraphs_read_header(bytes_view_t {monolith});
+    expect_equal(safegraphs_write_header(bytes_span_t {monolith}, header), status_code_t::success_k);
+    auto const [read, read_status] = safegraphs_read_header(bytes_view_t {monolith});
     expect_equal(read_status, status_code_t::success_k);
-    expect_true(read.value.dtype == util::dtype_t::nvfp4_k && read.value.shape == header.value.shape);
+    expect_true(read.value.dtype == dtype_t::nvfp4_k && read.value.shape == header.value.shape);
     expect_equal(read.value.nodes(), nodes_k);
 
     // The same header naming a scale, its JSON shifted into the space padding before the data.
-    constexpr std::size_t json_offset = sizeof(util::safegraphs_prefix_t);
+    constexpr std::size_t json_offset = sizeof(safegraphs_prefix_t);
     std::string_view const scale_field = "\"scale\":0.5,";
     std::string json(header.data_offset - json_offset, ' ');
     std::memcpy(json.data(), monolith.data() + json_offset, json.size());
@@ -480,7 +477,7 @@ static void test_nvfp4_columns() {
     expect_true(value_dtype != std::string::npos);
     json.insert(value_dtype, scale_field);
     std::memcpy(monolith.data() + json_offset, json.data(), json.size() - scale_field.size());
-    expect_equal(util::safegraphs_read_header(bytes_view_t {monolith}).status, status_code_t::unsupported_k);
+    expect_equal(safegraphs_read_header(bytes_view_t {monolith}).status, status_code_t::unsupported_k);
 }
 
 /** A manifest replaces the one before it whole, through a sibling that never stays behind, while

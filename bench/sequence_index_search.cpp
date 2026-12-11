@@ -37,6 +37,7 @@
 
 namespace unum::usearch::bench {
 using namespace unum::usearch::tools;
+using namespace unum::usearch::utilities;
 
 /** Runs the sequence search benchmark over the flags in @p argv. */
 int bench_sequence_index_search(int argc, char const* const* argv) {
@@ -72,7 +73,7 @@ int bench_sequence_index_search(int argc, char const* const* argv) {
     std::optional<byte_costs_t> costs;
     if (named && !(costs = read_costs(costs_path))) return 1;
     usearch_sequence_costs_t const costs_view = costs ? costs->view() : usearch_sequence_costs_t {};
-    auto [file, read_status] = util::mapped_file_t::read(base_texts_path);
+    auto [file, read_status] = mapped_file_t::read(base_texts_path);
     if (failed(read_status)) return fmt::println(stderr, "--base-texts=\"{}\" could not be read", base_texts_path), 1;
     byte_tape_t const tape = lines_of(file.view());
     if (tape.size() <= search.queries.value)
@@ -80,20 +81,19 @@ int bench_sequence_index_search(int argc, char const* const* argv) {
                             search.queries.value),
                1;
     std::size_t const query_first = tape.size() - search.queries.value;
-    std::size_t const base_count = search.max_base_entries.value
-                                       ? util::min_of(search.max_base_entries.value, query_first)
-                                       : query_first;
+    std::size_t const base_count = search.max_base_entries.value ? min_of(search.max_base_entries.value, query_first)
+                                                                 : query_first;
     if (named) fmt::println("- Costs: {}", costs_path);
 
     // The base row each held-out query intends, judged by key at rank 1 and among the top-k.
-    std::vector<util::u64_t> query_targets;
+    std::vector<u64_t> query_targets;
     if (!query_targets_path.empty()) {
-        auto [targets_file, targets_status] = util::mapped_file_t::read(query_targets_path);
+        auto [targets_file, targets_status] = mapped_file_t::read(query_targets_path);
         if (failed(targets_status))
             return fmt::println(stderr, "--query-targets=\"{}\" could not be read", query_targets_path), 1;
         byte_tape_t const targets = lines_of(targets_file.view());
         for (std::size_t row = 0; row != targets.size(); ++row) {
-            util::u64_t target = 0;
+            u64_t target = 0;
             std::from_chars(targets.bytes.data() + targets.offsets[row],
                             targets.bytes.data() + targets.offsets[row + 1], target);
             query_targets.push_back(target);
@@ -112,7 +112,7 @@ int bench_sequence_index_search(int argc, char const* const* argv) {
                     if (match != offsets[query]) rows += ' ';
                     rows += fmt::format("{}",
                                         offset_of_key(settings.seed, std::bit_cast<usearch_key_t>(found.keys[match]))
-                                            .value_or(~util::u64_t {0}));
+                                            .value_or(~u64_t {0}));
                 }
                 rows += '\n';
             }

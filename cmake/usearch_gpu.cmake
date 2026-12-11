@@ -2,11 +2,7 @@
 
 # Clang keeps a unit's host and device halves apart, through the host-only passes of its CUDA and HIP modes, where other
 # host compilers trip over mixed units.
-if ((USEARCH_CUDA_ARCH
-     OR USEARCH_ROCM_ARCH
-     OR USEARCH_METAL_ARCH)
-    AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang"
-)
+if ((USEARCH_CUDA_ARCH OR USEARCH_ROCM_ARCH OR USEARCH_METAL_ARCH) AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(
         FATAL_ERROR
             "Every GPU build compiles its host code with Clang, found ${CMAKE_CXX_COMPILER_ID} - set CMAKE_CXX_COMPILER to clang++, and to ROCm's own clang++ for USEARCH_ROCM_ARCH"
@@ -25,8 +21,7 @@ if (USEARCH_CUDA_ARCH STREQUAL "all")
     set(usearch_cuda_architectures_ 80-virtual 89-virtual 90a-real 100f-real 120-virtual)
 elseif (USEARCH_CUDA_ARCH STREQUAL "native")
     execute_process(
-        COMMAND nvidia-smi --query-gpu=compute_cap --format=csv,noheader
-        OUTPUT_VARIABLE usearch_cuda_visible_
+        COMMAND nvidia-smi --query-gpu=compute_cap --format=csv,noheader OUTPUT_VARIABLE usearch_cuda_visible_
         ERROR_QUIET
     )
     separate_arguments(usearch_cuda_visible_ UNIX_COMMAND "${usearch_cuda_visible_}")
@@ -69,11 +64,7 @@ set(usearch_rocm_architectures_)
 if (USEARCH_ROCM_ARCH STREQUAL "all")
     set(usearch_rocm_architectures_ gfx942 gfx950 gfx1250 gfx1251)
 elseif (USEARCH_ROCM_ARCH STREQUAL "native")
-    execute_process(
-        COMMAND rocm_agent_enumerator
-        OUTPUT_VARIABLE usearch_rocm_visible_
-        ERROR_QUIET
-    )
+    execute_process(COMMAND rocm_agent_enumerator OUTPUT_VARIABLE usearch_rocm_visible_ ERROR_QUIET)
     separate_arguments(usearch_rocm_visible_ UNIX_COMMAND "${usearch_rocm_visible_}")
     foreach (visible_ IN LISTS usearch_rocm_visible_)
         if (visible_ MATCHES "^gfx[1-9]" AND NOT visible_ IN_LIST usearch_rocm_architectures_)

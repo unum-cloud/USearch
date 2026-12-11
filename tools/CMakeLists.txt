@@ -23,11 +23,7 @@ if (USEARCH_INSTALL)
     install(TARGETS usearch_tools RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT tools)
 endif ()
 
-find_package(
-    MPI
-    COMPONENTS C
-    QUIET
-)
+find_package(MPI COMPONENTS C QUIET)
 if (MPI_C_FOUND)
     add_executable(
         usearch_tools_mpi

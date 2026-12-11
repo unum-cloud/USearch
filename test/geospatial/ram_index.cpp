@@ -65,8 +65,7 @@ struct positions_handmade_t {
 };
 
 struct positions_fixture_t {
-    using index_t =
-        geospatial::ram_index<util::uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
+    using index_t = geospatial::ram_index<uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, counting_allocator_t>;
     using value_t = typename index_t::value_t;
     using allocator_t = typename index_t::allocator_t;
     using metric_t = chord_metric_t;
@@ -76,9 +75,8 @@ struct positions_fixture_t {
     }
     static metric_t make_metric() { return make_chord_metric(); }
     static earth_observation_codec_t make_codec() { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) {
-        return std::bit_cast<util::uuid128_t>(
-            std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x6E0ull), 0x6E05ull ^ ordinal});
+    static uuid128_t make_key(std::size_t ordinal) {
+        return std::bit_cast<uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x6E0ull), 0x6E05ull ^ ordinal});
     }
     static nk_u64_t oracle(earth_observation_t const& query, earth_observation_t const& stored) noexcept {
         return scalar_chord_squared(query.position, stored.position);
@@ -439,10 +437,10 @@ static void test_observations_admits() {
 struct positions_nvme_fixture_t {
     using ram_fixture_t = positions_fixture_t;
     using shard_index_t =
-        geospatial::ram_index<util::uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+        geospatial::ram_index<uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     template <typename engine_type_, typename node_id_type_ = u32_t>
-    using nvme_t = us::basic::nvme_indexes<earth_observation_codec_t, util::uuid128_t, node_id_type_, nk_u64_t,
-                                           engine_type_, fu::pool_t>;
+    using nvme_t = us::basic::nvme_indexes<earth_observation_codec_t, uuid128_t, node_id_type_, nk_u64_t, engine_type_,
+                                           fu::pool_t>;
     using scratch_metric_t = chord_metric<i32_serial_geospatial_kit_t, basic_nvme_scratch_t>;
     using query_t = earth_observation_t;
     static constexpr std::string_view metric_token_k = "chord";
@@ -486,11 +484,10 @@ struct positions_nvme_fixture_t {
 /** Positions sampled from two shards, as @c test_basic_sharded_sample checks, each placed by its
  *  own position. */
 static void test_positions_sample(u64_t seed) {
-    using index_t =
-        geospatial::ram_index<util::uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
+    using index_t = geospatial::ram_index<uuid128_t, flaky_waiter_t, fu::standard_atomic_ref, forkunion_allocator_t>;
     constexpr std::size_t entries_k = basic_growth_nodes_k;
     allocation_ledger_t ledger;
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = positions_fixture_t::make_key(entry);
     auto make_values = [&] {
         return positions_fixture_t::make_values(entries_k, stream_key(seed, "plural_sample"),
@@ -498,7 +495,7 @@ static void test_positions_sample(u64_t seed) {
     };
     chord_metric_t metric = make_chord_metric();
     return test_basic_sharded_sample<us::basic::ram_indexes<index_t>>(
-        seed, metric, std::span<util::uuid128_t const> {keys}, make_values, positions_nvme_fixture_t::coordinates_t {});
+        seed, metric, std::span<uuid128_t const> {keys}, make_values, positions_nvme_fixture_t::coordinates_t {});
 }
 
 /** Containment over storage finds what the radius walk finds in RAM: for every probe and radius, a
@@ -506,7 +503,7 @@ static void test_positions_sample(u64_t seed) {
 static void test_positions_nvme_within(u64_t seed) {
     using scratch_t = arena_allocator<byte_t, forkunion_allocator_t>;
     using metric_t = chord_metric<i32_serial_geospatial_kit_t, scratch_t>;
-    using nvme_indexes_t = us::basic::nvme_indexes<earth_observation_codec_t, util::uuid128_t, u32_t, nk_u64_t,
+    using nvme_indexes_t = us::basic::nvme_indexes<earth_observation_codec_t, uuid128_t, u32_t, nk_u64_t,
                                                    blocking_files_queue<fu::standard_yield_t>>;
     using index_t = positions_fixture_t::index_t;
     using key_t = index_t::key_t;

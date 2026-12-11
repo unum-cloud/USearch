@@ -33,10 +33,7 @@ elseif (CMAKE_SYSROOT AND NOT CMAKE_SYSROOT STREQUAL "/")
 else ()
     set(cross_loader_ "/usr/arm-linux-gnueabihf")
 endif ()
-set(ARMV7_QEMU_CPU
-    "max"
-    CACHE STRING "The CPU `qemu-arm` emulates"
-)
+set(ARMV7_QEMU_CPU "max" CACHE STRING "The CPU `qemu-arm` emulates")
 find_program(cross_runner_ qemu-arm)
 if (cross_runner_)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${cross_runner_};-L;${cross_loader_};-cpu;${ARMV7_QEMU_CPU}")

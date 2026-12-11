@@ -28,8 +28,8 @@ template <typename from_type_, typename to_type_>
 nk::expected<float> downcast_scale(nk::vector_view<from_type_> payload) noexcept {
     auto const [extremes, status] = nk::reduce_minmax<from_type_>(payload);
     if (nk::failed(status)) return {1.0f, status};
-    float const max_amplitude = util::max_of(std::abs(nk::to_f32(extremes.min_value)),
-                                             std::abs(nk::to_f32(extremes.max_value)));
+    float const max_amplitude = max_of(std::abs(nk::to_f32(extremes.min_value)),
+                                       std::abs(nk::to_f32(extremes.max_value)));
     // The stored dtype's largest magnitude; not a constant expression for nvcc's byte floats.
     float const target_amplitude = component_max<to_type_>();
     return {max_amplitude > 0 ? target_amplitude / max_amplitude : 1.0f, nk::status_t::success_k};

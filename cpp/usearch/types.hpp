@@ -879,7 +879,7 @@ struct sample_t {
 
     /** The three coordinates of the draw at @p position, below @c written. */
     float const* coordinate(std::size_t position) const noexcept {
-        return reinterpret_cast<float const*>(static_cast<char const*>(coordinates.data) +
+        return reinterpret_cast<float const*>(static_cast<usearch_byte_t const*>(coordinates.data) +
                                               position * coordinates.stride);
     }
 };

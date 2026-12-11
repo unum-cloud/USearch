@@ -33,10 +33,7 @@ elseif (CMAKE_SYSROOT AND NOT CMAKE_SYSROOT STREQUAL "/")
 else ()
     set(cross_loader_ "/usr/powerpc64le-linux-gnu")
 endif ()
-set(PPC_QEMU_CPU
-    "power10"
-    CACHE STRING "The CPU `qemu-ppc64le` emulates"
-)
+set(PPC_QEMU_CPU "power10" CACHE STRING "The CPU `qemu-ppc64le` emulates")
 find_program(cross_runner_ qemu-ppc64le)
 if (cross_runner_)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${cross_runner_};-L;${cross_loader_};-cpu;${PPC_QEMU_CPU}")

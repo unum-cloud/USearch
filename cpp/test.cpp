@@ -601,8 +601,8 @@ struct flat_terrain_t {
     void operator()(std::size_t, std::size_t, std::size_t rows, std::size_t columns, float* heights,
                     std::size_t heights_stride) const noexcept {
         for (std::size_t row = 0; row != rows; ++row)
-            std::fill_n(reinterpret_cast<float*>(reinterpret_cast<char*>(heights) + row * heights_stride), columns,
-                        0.f);
+            std::fill_n(reinterpret_cast<float*>(reinterpret_cast<usearch_byte_t*>(heights) + row * heights_stride),
+                        columns, 0.f);
     }
 };
 

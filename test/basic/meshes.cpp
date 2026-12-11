@@ -26,8 +26,6 @@
 
 #include "basic.hpp"
 
-namespace util = unum::usearch::utilities;
-
 using namespace unum::usearch;
 using namespace unum::usearch::test;
 
@@ -169,15 +167,15 @@ struct meshes_handmade_t {
 template <typename wait_type_ = fu::standard_yield_t>
 struct meshes_fixture {
     using index_t =
-        ram_index<mesh_t, util::uuid128_t, u64_t, f64_t, wait_type_, fu::standard_atomic_ref, counting_allocator_t>;
+        ram_index<mesh_t, uuid128_t, u64_t, f64_t, wait_type_, fu::standard_atomic_ref, counting_allocator_t>;
 
     static std::unique_ptr<index_t> make_index(allocation_ledger_t& ledger) {
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(counting_allocator_t {ledger}));
     }
     static spectra_metric_t make_metric() { return {}; }
     static mesh_codec_t make_codec() { return {}; }
-    static util::uuid128_t make_key(std::size_t ordinal) {
-        return std::bit_cast<util::uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x3D3D3Dull), ordinal});
+    static uuid128_t make_key(std::size_t ordinal) {
+        return std::bit_cast<uuid128_t>(std::array<u64_t, 2> {split_mix_bits(ordinal ^ 0x3D3D3Dull), ordinal});
     }
     static f64_t oracle(mesh_t const& query, mesh_t const& stored) noexcept {
         return spectra_distance_reference(query.spectrum, stored.spectrum);

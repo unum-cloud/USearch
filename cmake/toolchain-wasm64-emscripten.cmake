@@ -17,9 +17,8 @@ if (NOT DEFINED ENV{EMSDK})
 endif ()
 set(EMSCRIPTEN_SYSTEM_PROCESSOR wasm64)
 # Emscripten's file reads the address width off CMAKE_C_FLAGS at each load, before CMake would seed it from `_INIT`.
-set(CMAKE_C_FLAGS
-    "$ENV{CFLAGS} -pthread --target=wasm64"
-    CACHE STRING "Flags used by the C compiler during all build types."
+set(CMAKE_C_FLAGS "$ENV{CFLAGS} -pthread --target=wasm64" CACHE STRING
+                                                                "Flags used by the C compiler during all build types."
 )
 # Emscripten's own file also names the runner: `node` from the `PATH`.
 include("$ENV{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake")

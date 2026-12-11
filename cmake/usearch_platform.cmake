@@ -35,8 +35,7 @@ elseif (MSVC AND USEARCH_MARCH STREQUAL "native")
     foreach (capability_ IN LISTS usearch_native_probe_capabilities_)
         if (${usearch_native_probe_library_}_target_${capability_}_runs AND NOT usearch_target_arch_flags_)
             get_property(
-                usearch_target_arch_flags_
-                CACHE ${usearch_native_probe_library_}_target_${capability_}_flags
+                usearch_target_arch_flags_ CACHE ${usearch_native_probe_library_}_target_${capability_}_flags
                 PROPERTY VALUE
             )
         endif ()
@@ -73,10 +72,7 @@ endif ()
 # Apple Clang's `-march=native` advertises only a subset of the host's features, while `-mcpu=native` is the complete
 # AArch64 knob.
 set(usearch_host_tuning_ "")
-if (USEARCH_MARCH
-    OR MSVC
-    OR CMAKE_CROSSCOMPILING
-)
+if (USEARCH_MARCH OR MSVC OR CMAKE_CROSSCOMPILING)
     # The floor already says what the suites run on.
 elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|AARCH64|arm64|ARM64)$")
     set(usearch_host_tuning_ -mcpu=native)

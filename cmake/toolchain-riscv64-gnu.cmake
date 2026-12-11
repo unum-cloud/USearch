@@ -34,10 +34,7 @@ else ()
     set(cross_loader_ "/usr/riscv64-linux-gnu")
 endif ()
 # QEMU's user mode reports Zicbom yet traps `cbo.clean`, so the default core leaves it out.
-set(RISCV_QEMU_CPU
-    "rva23s64,zacas=true,vlen=256,zicbom=false"
-    CACHE STRING "The CPU `qemu-riscv64` emulates"
-)
+set(RISCV_QEMU_CPU "rva23s64,zacas=true,vlen=256,zicbom=false" CACHE STRING "The CPU `qemu-riscv64` emulates")
 find_program(cross_runner_ qemu-riscv64)
 if (cross_runner_)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${cross_runner_};-L;${cross_loader_};-cpu;${RISCV_QEMU_CPU}")

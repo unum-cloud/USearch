@@ -8,8 +8,8 @@ foreach (name_ IN ITEMS dense_index_search dense_index_algebra sequence_index_se
     usearch_setup_target(usearch_bench_${name_} HOST)
     target_include_directories(usearch_bench_${name_} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tools)
     target_link_libraries(
-        usearch_bench_${name_} PRIVATE fmt::fmt yyjson forkunion::cpp stringzilla::types
-                                       ${USEARCH_PUNNED_LIBRARIES} ${CMAKE_DL_LIBS}
+        usearch_bench_${name_} PRIVATE fmt::fmt yyjson forkunion::cpp stringzilla::types ${USEARCH_PUNNED_LIBRARIES}
+                                       ${CMAKE_DL_LIBS}
     )
 endforeach ()
 
@@ -18,7 +18,9 @@ endforeach ()
 # NumKong header-only, so the dataset streaming, which calls NumKong's C++ SDK, is a unit of its own in the binary.
 add_library(usearch_bench_dense_streaming OBJECT dense_streaming.cpp)
 usearch_setup_target(usearch_bench_dense_streaming HOST SDK)
-target_include_directories(usearch_bench_dense_streaming PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tools)
+target_include_directories(
+    usearch_bench_dense_streaming PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tools
+)
 target_link_libraries(usearch_bench_dense_streaming PRIVATE fmt::fmt yyjson forkunion::cpp stringzilla::types)
 add_executable(usearch_bench_dense_ram_index_search dense_ram_index_search.cpp)
 usearch_setup_target(usearch_bench_dense_ram_index_search HOST)

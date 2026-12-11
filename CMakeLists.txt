@@ -18,11 +18,7 @@ foreach (language_ C CXX)
     set(version_ "${CMAKE_${language_}_COMPILER_VERSION}")
     if (compiler_ STREQUAL "GNU" AND version_ VERSION_LESS 15)
         message(FATAL_ERROR "${language_} needs GCC 15 or newer, not ${version_}")
-    elseif (
-        compiler_ STREQUAL "Clang"
-        AND NOT ANDROID
-        AND version_ VERSION_LESS 22
-    )
+    elseif (compiler_ STREQUAL "Clang" AND NOT ANDROID AND version_ VERSION_LESS 22)
         message(FATAL_ERROR "${language_} needs Clang 22 or newer, not ${version_}")
     elseif (compiler_ STREQUAL "MSVC" AND MSVC_VERSION VERSION_LESS 1950)
         message(FATAL_ERROR "${language_} needs Visual Studio 2026 or newer, not MSVC ${version_}")
@@ -53,30 +49,25 @@ option(USEARCH_BUILD_PYTHON "Compile the CPython extension; `scikit-build-core` 
 option(USEARCH_BUILD_NODE "Compile the Node addon; `cmake-js` switches it on" OFF)
 option(USEARCH_BUILD_SWIFT "Package the static library for SwiftPM, as an XCFramework or an artifact bundle" OFF)
 option(USEARCH_BUILD_TOOLS "Compile the command-line tools in tools/, and their MPI build where MPI is found" OFF)
-set(USEARCH_CUDA_ARCH
-    ""
+set(USEARCH_CUDA_ARCH ""
     CACHE STRING "NVIDIA code the index variants, tests and benchmarks build for: empty, all, native or one like 100f"
 )
-set(USEARCH_ROCM_ARCH
-    ""
+set(USEARCH_ROCM_ARCH ""
     CACHE STRING "AMD processor the index variants and tests build for: empty, all, native or one like gfx942"
 )
-set(USEARCH_METAL_ARCH
-    ""
-    CACHE STRING "Apple GPU family the index variants and tests serve: empty, all or one like apple9"
+set(USEARCH_METAL_ARCH "" CACHE STRING
+                                "Apple GPU family the index variants and tests serve: empty, all or one like apple9"
 )
 option(USEARCH_WITH_LINUX_SPDK "Compile the SPDK engine into every target, finding SPDK through pkg-config" OFF)
 option(USEARCH_WERROR "Treat compiler warnings as errors" OFF)
-set(USEARCH_BUILD_SANITIZERS
-    "off"
+set(USEARCH_BUILD_SANITIZERS "off"
     CACHE STRING "Sanitizers for USearch's own targets: off, address (with leak and undefined) or thread"
 )
 set_property(CACHE USEARCH_BUILD_SANITIZERS PROPERTY STRINGS off address thread)
 
 # Seeded from the environment at the first configure, so `cargo`, `cmake-js` and `scikit-build-core` honour
 # `USEARCH_MARCH=native` and `USEARCH_MULTIVERSIONED=OFF`.
-set(USEARCH_MARCH
-    "$ENV{USEARCH_MARCH}"
+set(USEARCH_MARCH "$ENV{USEARCH_MARCH}"
     CACHE STRING
           "The `-march` floor: empty for the architecture floor, an ISA level, native, or a CPU like graniterapids"
 )
@@ -100,10 +91,7 @@ usearch_members_option(GEOSPATIAL_RELATIONS "" "Geospatial relations to compile,
 configure_file(cmake/usearch_features.h.in ${PROJECT_BINARY_DIR}/generated/usearch_features.h @ONLY)
 
 # One diagnostic is what an iteration wants; surveying a tree that has drifted wants the whole list at once.
-set(USEARCH_MAX_ERRORS
-    "1"
-    CACHE STRING "Diagnostics a compiler emits before giving up on a translation unit"
-)
+set(USEARCH_MAX_ERRORS "1" CACHE STRING "Diagnostics a compiler emits before giving up on a translation unit")
 
 # Enable the in-repo Git hooks. Git will not auto-run hooks shipped inside a clone (that would let any cloned repo
 # execute code), so point `core.hooksPath` at `.githooks` here - configuring the build arms the `pre-commit` checks.
@@ -143,10 +131,7 @@ endforeach ()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # An installed core's imported targets would collide with in-tree ones, so a binding over it builds nothing else.
-set(USEARCH_LIBRARY_DIR
-    ""
-    CACHE PATH "The lib/ of an installed portable core, which bindings wrap instead of a build"
-)
+set(USEARCH_LIBRARY_DIR "" CACHE PATH "The lib/ of an installed portable core, which bindings wrap instead of a build")
 if (USEARCH_LIBRARY_DIR)
     find_package(usearch CONFIG REQUIRED PATHS "${USEARCH_LIBRARY_DIR}/cmake/usearch" NO_DEFAULT_PATH)
     if (USEARCH_BUILD_PYTHON)
@@ -401,16 +386,9 @@ include(cmake/usearch_install.cmake)
 # by NumKong's script beside the C headers and their module map. Each build adds its target to the artifact in
 # USEARCH_SWIFT_DIRECTORY, so a release fills one artifact from a build per target.
 if (USEARCH_BUILD_SWIFT)
-    set(USEARCH_SWIFT_DIRECTORY
-        "${PROJECT_BINARY_DIR}"
-        CACHE PATH "Where the Swift artifact lands"
-    )
-    set(USEARCH_SWIFT_SDK
-        ""
-        CACHE STRING "The Apple SDK the archive targets, like `macosx` or `iphonesimulator`"
-    )
-    set(USEARCH_SWIFT_TRIPLES
-        "${CMAKE_SYSTEM_PROCESSOR}-unknown-linux-gnu"
+    set(USEARCH_SWIFT_DIRECTORY "${PROJECT_BINARY_DIR}" CACHE PATH "Where the Swift artifact lands")
+    set(USEARCH_SWIFT_SDK "" CACHE STRING "The Apple SDK the archive targets, like `macosx` or `iphonesimulator`")
+    set(USEARCH_SWIFT_TRIPLES "${CMAKE_SYSTEM_PROCESSOR}-unknown-linux-gnu"
         CACHE STRING "Swift target triples the artifact bundle serves"
     )
     if (APPLE)

@@ -54,12 +54,12 @@ static constexpr std::string_view nucleotides_k = "ACGT";
 
 /** @p count sequences of about @p length nucleotides from eight templates, an eighth of every
  *  sequence's symbols substituted, inserted or erased. */
-static std::vector<std::string> generate_nucleotides(std::size_t count, std::size_t length, util::u64_t seed) {
+static std::vector<std::string> generate_nucleotides(std::size_t count, std::size_t length, u64_t seed) {
     constexpr std::size_t templates_k = 8;
     split_mix_generator_t random_generator {seed};
-    util::uniform_below<util::u32_t> const symbol_distribution {static_cast<util::u32_t>(nucleotides_k.size())};
-    util::uniform_below<util::u32_t> const template_distribution {templates_k};
-    util::uniform_below<util::u32_t> const edit_kind_distribution {3};
+    uniform_below<u32_t> const symbol_distribution {static_cast<u32_t>(nucleotides_k.size())};
+    uniform_below<u32_t> const template_distribution {templates_k};
+    uniform_below<u32_t> const edit_kind_distribution {3};
     std::array<std::string, templates_k> templates;
     for (std::string& symbols : templates)
         for (std::size_t symbol = 0; symbol != length; ++symbol)
@@ -68,8 +68,7 @@ static std::vector<std::string> generate_nucleotides(std::size_t count, std::siz
     for (std::string& symbols : strings) {
         symbols = templates[template_distribution(random_generator)];
         for (std::size_t edit = 0; edit != length / 8; ++edit) {
-            std::size_t const position = util::uniform_below<util::u32_t> {static_cast<util::u32_t>(symbols.size())}(
-                random_generator);
+            std::size_t const position = uniform_below<u32_t> {static_cast<u32_t>(symbols.size())}(random_generator);
             char const symbol = nucleotides_k[symbol_distribution(random_generator)];
             switch (edit_kind_distribution(random_generator)) {
             case 0: symbols[position] = symbol; break;
@@ -135,7 +134,7 @@ static void test_sequence_metric_spellings() {
 }
 
 /** One metric of one cell, as the file's docblock describes. */
-static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t geometry, util::u64_t seed) {
+static void test_sequence_metric(sweep_cell_t const& cell, sequence_geometry_t geometry, u64_t seed) {
     // A view holds a key table, so its key verbs probe it rather than refuse.
     settings_t cell_settings = settings_of(session_settings(), cell);
     if (cell.residency == usearch_residency_nvme_k)
@@ -292,8 +291,7 @@ static case_result_t test_sequence_metrics_left_out() {
 
 /** A checkpoint recording its classes twice is refused as malformed by a metadata read and by a
  *  load, where the same bytes with the second copy under a name no reader knows read back. */
-static void test_sequence_metric_repeated_field(sweep_cell_t const& cell, sequence_geometry_t geometry,
-                                                util::u64_t seed) {
+static void test_sequence_metric_repeated_field(sweep_cell_t const& cell, sequence_geometry_t geometry, u64_t seed) {
     constexpr std::size_t count_k = 16, length_k = 64;
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return;
@@ -317,8 +315,8 @@ static void test_sequence_metric_repeated_field(sweep_cell_t const& cell, sequen
     std::size_t const value = saved.find('"', first + key_k.size());
     std::string entry = saved.substr(first, saved.find('"', value + 1) + 1 - first) + ',';
     // Spaces keep the bytes behind the header on the alignment the header declares.
-    entry.resize(util::round_up_to_multiple(entry.size(), padded_to_k), ' ');
-    util::u64_t header_length = 0;
+    entry.resize(round_up_to_multiple(entry.size(), padded_to_k), ' ');
+    u64_t header_length = 0;
     std::memcpy(&header_length, saved.data() + length_at_k, sizeof(header_length));
     header_length += entry.size();
     std::string repeated = saved.substr(0, first) + entry + saved.substr(first);
@@ -343,7 +341,7 @@ static void test_sequence_metric_repeated_field(sweep_cell_t const& cell, sequen
 
 /** A VRAM index's exact scan under every metric scores as the same index reloaded on RAM scans
  *  it. */
-static void test_sequence_device_scan(sweep_cell_t const& cell, util::u64_t seed) {
+static void test_sequence_device_scan(sweep_cell_t const& cell, u64_t seed) {
     constexpr std::size_t sequences_k = 256, queries_k = 16, length_k = 64;
     session_t session = open_session(settings_of(session_settings(), cell), cell.cpu_class);
     if (!expect_true(bool(session))) return;

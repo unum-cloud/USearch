@@ -295,7 +295,7 @@ struct nvidia_cells_t {
     /** The sharded collections' shards, their storage on a device alone, and the runtime opening
      *  the executor. */
     template <typename index_type_, typename build_type_>
-    using indexes_t = us::basic::vram_nvidia_indexes<index_type_, util::uuid128_t, build_type_>;
+    using indexes_t = us::basic::vram_nvidia_indexes<index_type_, uuid128_t, build_type_>;
     static cuda_virtual_memory_allocator<byte_t> storage(int device) noexcept {
         return cuda_virtual_memory_allocator<byte_t> {test::gpu_drivers().cuda, test::gpu_drivers().extensions.cuda,
                                                       device};
@@ -362,7 +362,7 @@ struct amd_cells_t {
     /** The sharded collections' shards, their storage on a device alone, and the runtime opening
      *  the executor. */
     template <typename index_type_, typename build_type_>
-    using indexes_t = us::basic::vram_amd_indexes<index_type_, util::uuid128_t, build_type_>;
+    using indexes_t = us::basic::vram_amd_indexes<index_type_, uuid128_t, build_type_>;
     static hip_virtual_memory_allocator<byte_t> storage(int device) noexcept {
         return hip_virtual_memory_allocator<byte_t> {test::gpu_drivers().hip, test::gpu_drivers().extensions.hip,
                                                      device};
@@ -525,7 +525,7 @@ template <usearch_sequence_metric_t metric_, typename node_id_type_ = u32_t>
 static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t& executor, std::size_t count,
                                           std::size_t length, std::size_t queries_count,
                                           recall_reference_t reference = recall_reference_t::ram_index_k) {
-    using ram_index_t = ram_index<util::uuid128_t, u32_t>;
+    using ram_index_t = ram_index<uuid128_t, u32_t>;
     using vram_index_t = typename cell_vendor_t::template index_t<metric_, node_id_type_>;
     constexpr std::size_t wanted_k = 10, expansion_k = 64, batches_k = 3, origin_k = 3;
     checks_held_t const held;
@@ -567,7 +567,7 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
         for (std::size_t entry = 0; entry != count; ++entry) {
             ram_index_t::value_t value;
             [[maybe_unused]] sz::status_t const assigned = value.assign(strings[entry]);
-            util::uuid128_t const key = uuid_of(entry);
+            uuid128_t const key = uuid_of(entry);
             expect_equal(ram_index
                              .insert({&value, 1}, {&key, 1}, metric, {}, ram_context,
                                      us::basic::keep_diverse_t {connectivity_32_k}, {expansion_k})
@@ -593,7 +593,7 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
                                 origin_k};
     expect_equal(vram_index.reserve({count, connectivity_32_k, stored.bytes()}).status, status_code_t::success_k);
     typename vram_index_t::insert_config_t const insert_config {expansion_k};
-    nk::vector<util::uuid128_t> keys = make_vector<util::uuid128_t>(count);
+    nk::vector<uuid128_t> keys = make_vector<uuid128_t>(count);
     for (std::size_t entry = 0; entry != count; ++entry) keys[entry] = uuid_of(entry);
     for (std::size_t batch = 0; batch != batches_k && held(); ++batch) {
         std::size_t const first = count * batch / batches_k, bound = count * (batch + 1) / batches_k;
@@ -701,7 +701,7 @@ static void expect_sequence_vram_reloaded(indexes_type_& saved, std::size_t shar
         std::string const second_name {parts == 1 ? std::string_view {second_path} : second_named};
         auto const [first_mapping, first_map_status] = mapped_file_t::read(first_name);
         auto const [second_mapping, second_map_status] = mapped_file_t::read(second_name);
-        util::bytes_view_t const first_bytes = first_mapping.view(), second_bytes = second_mapping.view();
+        bytes_view_t const first_bytes = first_mapping.view(), second_bytes = second_mapping.view();
         expect_true(succeeded(first_map_status) && succeeded(second_map_status) &&
                     first_bytes.size() == second_bytes.size() &&
                     std::memcmp(first_bytes.data(), second_bytes.data(), first_bytes.size()) == 0);
@@ -739,7 +739,7 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
         nk::vector_span<sz_size_t> const distances = exact.span().row(query).as_vector();
         serial_metric.drain(to_writable_span(distances), us::basic::unbounded_radius<sz_size_t>());
     }
-    nk::vector<util::uuid128_t> keys = make_vector<util::uuid128_t>(entries_k);
+    nk::vector<uuid128_t> keys = make_vector<uuid128_t>(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
 
     indexes_t indexes {forkunion_allocator_t {no_memory_domain_k}, sequence_vram_shards_t {}};
@@ -753,14 +753,14 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
     expect_equal(indexes.shards_count(), std::size_t {6});
     expect_equal(indexes.size(), entries_k);
     std::size_t miscounted = 0;
-    for (util::uuid128_t const& key : keys) miscounted += indexes.count(key) != 1;
+    for (uuid128_t const& key : keys) miscounted += indexes.count(key) != 1;
     expect_equal(miscounted, std::size_t {0});
     auto const [health, health_status] = indexes.health(executor);
     expect_equal(health_status, status_code_t::success_k);
     expect_equal(health.audited_nodes, entries_k);
     expect_equal(health.reachable_nodes, entries_k);
 
-    nk::matrix<util::uuid128_t> found_keys = make_matrix<util::uuid128_t>(recall_samples_k, wanted_k);
+    nk::matrix<uuid128_t> found_keys = make_matrix<uuid128_t>(recall_samples_k, wanted_k);
     nk::matrix<f32_t> found_distances = make_matrix<f32_t>(recall_samples_k, wanted_k);
     nk::vector<std::size_t> counts = make_vector<std::size_t>(recall_samples_k);
     typename index_t::search_config_t const search_config {expansion_k, wanted_k};
@@ -786,7 +786,7 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
                  status_code_t::success_k);
     typename index_t::traversal_context_t context {cell_vendor_t::arena(executor)};
     expect_equal(single.insert(to_span(keys), sequences, context, insert_config).status, status_code_t::success_k);
-    for (util::uuid128_t const& key : keys) miscounted += single.count(key) != 1;
+    for (uuid128_t const& key : keys) miscounted += single.count(key) != 1;
     expect_equal(miscounted, std::size_t {0});
     nk::matrix<u32_t> ids = make_matrix<u32_t>(recall_samples_k, wanted_k);
     expect_equal(single.search(queries, ids.span(), found_distances.span(), search_config, context).status,
@@ -818,7 +818,7 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
     store_as_cell<usearch_sequence_metric_protein_alignment_k>(strings);
     stored_tape_t const stored {strings, default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
     tape_view<byte_t const> const sequences = stored.view(0, entries_k);
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
 
     auto placed = [&]() {
@@ -839,7 +839,7 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
     store_as_cell<usearch_sequence_metric_protein_alignment_k>(lone_strings);
     stored_tape_t const lone_stored {lone_strings, default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
     tape_view<byte_t const> const lone_sequences = lone_stored.view(0, lone_k);
-    std::vector<util::uuid128_t> lone_keys(lone_k);
+    std::vector<uuid128_t> lone_keys(lone_k);
     for (std::size_t entry = 0; entry != lone_k; ++entry) lone_keys[entry] = uuid_of(entries_k + entry);
     expect_equal(lone->reserve({lone_k, connectivity_32_k, lone_stored.bytes()}).status, status_code_t::success_k);
     expect_equal(lone->insert(lone_keys, lone_sequences, executor, {expansion_k}).status, status_code_t::success_k);
@@ -848,9 +848,8 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
         auto [plan, plan_status] = source->plan_refine({}, executor);
         expect_equal(plan_status, status_code_t::success_k);
         expect_equal(plan.run(executor), status_code_t::success_k);
-        util::refine_report_t const round = plan.running();
-        expect_true(round.verdict == util::refine_verdict_t::improved_k ||
-                    round.verdict == util::refine_verdict_t::converged_k);
+        refine_report_t const round = plan.running();
+        expect_true(round.verdict == refine_verdict_t::improved_k || round.verdict == refine_verdict_t::converged_k);
         expect_true(round.neighborhoods != 0 && round.opening.audited_nodes == entries_k);
         plan.next_round();
         expect_equal(plan.run(executor), status_code_t::success_k);
@@ -881,7 +880,7 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
 
     auto const [cut, cut_status] = source->reshard(listed_t {several}, listed_t {targets}, {}, executor);
     expect_equal(cut_status, status_code_t::success_k);
-    expect_true(cut.verdict != util::refine_verdict_t::none_k && cut.neighborhoods != 0);
+    expect_true(cut.verdict != refine_verdict_t::none_k && cut.neighborhoods != 0);
     expect_equal(source->size() + lone->size(), std::size_t {0});
     expect_equal(first->size() + second->size(), entries_k + lone_k);
 
@@ -892,11 +891,11 @@ static void test_sequence_vram_rounds(u64_t seed, cell_vendor_t::executor_t& exe
     expect_equal(first->size(), std::size_t {0});
     expect_equal(source->size() + lone->size() + second->size(), entries_k + lone_k);
     std::size_t miscounted = 0;
-    auto const landed = [&](util::uuid128_t const& key) {
+    auto const landed = [&](uuid128_t const& key) {
         return source->count(key) + lone->count(key) + second->count(key);
     };
-    for (util::uuid128_t const& key : keys) miscounted += landed(key) != 1;
-    for (util::uuid128_t const& key : lone_keys) miscounted += landed(key) != 1;
+    for (uuid128_t const& key : keys) miscounted += landed(key) != 1;
+    for (uuid128_t const& key : lone_keys) miscounted += landed(key) != 1;
     expect_equal(miscounted, std::size_t {0});
 }
 
@@ -911,7 +910,7 @@ static void test_sequence_vram_cut_refused(u64_t seed, cell_vendor_t::executor_t
     store_as_cell<usearch_sequence_metric_protein_alignment_k>(strings);
     stored_tape_t const stored {strings, default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
     tape_view<byte_t const> const sequences = stored.view(0, entries_k);
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
 
     indexes_t source {forkunion_allocator_t {no_memory_domain_k}, sequence_vram_shards_t {}};
@@ -931,7 +930,7 @@ static void test_sequence_vram_cut_refused(u64_t seed, cell_vendor_t::executor_t
         status_code_t::config_mismatch_k);
     expect_equal(source.size(), entries_k);
     std::size_t miscounted = 0;
-    for (util::uuid128_t const& key : keys) miscounted += source.count(key) != 1;
+    for (uuid128_t const& key : keys) miscounted += source.count(key) != 1;
     expect_equal(miscounted, std::size_t {0});
 }
 
@@ -1048,7 +1047,7 @@ static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
     store_as_cell<usearch_sequence_metric_protein_alignment_k>(strings);
     stored_tape_t const stored {strings, default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
     tape_view<byte_t const> const sequences = stored.view(0, entries_k);
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
 
     vram_index_t index {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
@@ -1112,7 +1111,7 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
         strings.push_back(generate_nucleotides(1, 3 * entry, seed + entry).front());
     store_as_cell<metric_>(strings);
     stored_tape_t const stored {strings, sketched};
-    std::vector<util::uuid128_t> keys(entries_k);
+    std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
     vram_cell_tables<metric_, vram_index_t> const tables {sketched};
     cuda_api_t const& api = executor.stream(0).handle.api();
@@ -1192,7 +1191,7 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
     std::size_t sequences_bytes = 0;
     for (std::string const& sequence : strings) sequences_bytes += sequence.size();
     expect_equal(extents.value_bytes, sequences_bytes);
-    std::vector<util::uuid128_t> saved_keys(extents.nodes);
+    std::vector<uuid128_t> saved_keys(extents.nodes);
     std::vector<u64_t> saved_neighbor_offsets(extents.nodes + 1), saved_value_offsets(extents.nodes + 1);
     std::vector<u32_t> saved_neighbors(extents.neighbors);
     std::vector<byte_t> saved_values(extents.value_bytes);
@@ -1200,7 +1199,7 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
         index.save({saved_keys, saved_neighbor_offsets, saved_neighbors, saved_value_offsets, saved_values}, context),
         status_code_t::success_k);
     safegraphs_saved_columns<u32_t> columns;
-    columns.keys = std::as_bytes(std::span<util::uuid128_t const> {saved_keys});
+    columns.keys = std::as_bytes(std::span<uuid128_t const> {saved_keys});
     columns.key_dtype = dtype_t::uuid_k;
     columns.neighbor_ids = saved_neighbors, columns.neighbor_offsets = saved_neighbor_offsets;
     columns.value_offsets = saved_value_offsets, columns.values = saved_values;
