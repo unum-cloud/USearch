@@ -915,11 +915,14 @@ struct vram_shard_core {
         if (failed(claim_status)) return {{}, claim_status};
         auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config);
         if (failed(insert_status)) {
+            drain_failed_(context);
             unclaim_(first_id, rows_count);
             return {inserted, insert_status};
         }
-        if (status_t const drained = context.wait(); failed(drained))
+        if (status_t const drained = context.wait(); failed(drained)) {
+            drain_failed_(context);
             return {{inserted.new_size, inserted.first_id}, fail_(drained)};
+        }
         publish_keys_({first_id, static_cast<node_id_t>(first_id + rows_count)});
         if (status_t const published = publish_(inserted.first_id, rows_count); failed(published))
             return {{inserted.new_size, inserted.first_id}, published};
@@ -1234,12 +1237,10 @@ struct vram_shard_core {
         vram_arguments_t arguments {};
         arguments.attend.heads_count = static_cast<u32_t>(heads_count);
         std::memcpy(arguments.attend.sink_bytes, &sink, sizeof(sink_type_));
-        if (status_t const launched = kernels_.template submit_attend_<sink_type_>(
-                *this, *kernels, first_heads, vram_attend_heads_t {queries, heads_count},
-                static_cast<u32_t>(attend_scratch_bytes), arguments, context, vram_search_config_t {config, 0}, size());
-            failed(launched))
-            return {{}, launched};
-        return settle_({{rows_count}, status_code_t::success_k}, rows_count, {}, context, completion);
+        status_t const launched = kernels_.template submit_attend_<sink_type_>(
+            *this, *kernels, first_heads, vram_attend_heads_t {queries, heads_count},
+            static_cast<u32_t>(attend_scratch_bytes), arguments, context, vram_search_config_t {config, 0}, size());
+        return settle_({{rows_count}, launched}, rows_count, {}, context, completion);
     }
 
     /** The latency form of @c attend: one token, every row of @p heads one of its query heads. */
@@ -3177,16 +3178,27 @@ struct vram_shard_core {
 
     /** Blocking drains the context's stream, adds the telemetry the walks spent and sums the
      *  @p counts the walks wrote, when any; deferred records the submission for
-     *  @c context.finished and returns it as queued. */
+     *  @c context.finished and returns it as queued. A failure drains the stream first, so no
+     *  transfer queued ahead of it still reads or writes the caller's buffers. */
     expected<search_result_t> settle_(expected<search_result_t> submitted, std::size_t rows,
                                       std::span<u32_t const> counts, traversal_context_t& context,
                                       completion_t completion) noexcept {
-        if (!submitted || !rows) return submitted;
+        if (!submitted) {
+            drain_failed_(context);
+            return {{}, submitted.status};
+        }
+        if (!rows) return submitted;
         if (completion == completion_t::deferred_k) {
-            if (status_t const recorded = context.record(); failed(recorded)) return {{}, recorded};
+            if (status_t const recorded = context.record(); failed(recorded)) {
+                drain_failed_(context);
+                return {{}, recorded};
+            }
             return submitted;
         }
-        if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
+        if (status_t const drained = context.wait(); failed(drained)) {
+            drain_failed_(context);
+            return {{}, drained};
+        }
         vram_telemetry_block_t const spent = context.spent();
         submitted.value.visited_members = spent.hops;
         submitted.value.computed_distances = spent.scored;
@@ -3196,6 +3208,13 @@ struct vram_shard_core {
         submitted.value.visited_saturations = spent.visited_saturations;
         for (u32_t const count : counts) submitted.value.count += count;
         return submitted;
+    }
+
+    /** Waits out the stream of @p context, when it rides this device, after a failed submission,
+     *  straight on the stream so the wait queues no copy or event of its own. */
+    void drain_failed_(traversal_context_t& context) const noexcept {
+        if (context && context.device() == device_.ordinal && succeeded(vendor_t::select(api(), device_.ordinal)))
+            static_cast<void>(api().stream_synchronize(context.stream()));
     }
 
 #pragma endregion Search
