@@ -29,7 +29,6 @@
 
 #include <algorithm> // `std::sort`, `std::unique`, `std::all_of`, `std::rotate`
 #include <array>     // `std::array`
-#include <bit>       // `std::bit_cast` - the ULP distance of the oracle audits; `std::bit_floor` - a cell's ceiling
 #include <chrono>    // `std::chrono::microseconds`
 #include <memory>    // `std::allocator` - the part path buffer, `std::unique_ptr` - every scenario's index
 #include <thread>    // `std::this_thread::sleep_for`
@@ -124,13 +123,15 @@ constexpr nk_capability_t dense_reference_capability() noexcept {
     else return nk_cap_serial_k;
 }
 
-/** Gate: a cell's kit is compiled once its requested ceiling is a bit some ladder actually
- *  picked - a build without the kit must not pass its serial floor under a SIMD name. */
+/** Gate: a cell's kit is compiled once the build compiles every requested capability and some
+ *  ladder picked a rung above the serial floor or a tiles kit - a build without the requested tier
+ *  must not pass a lower rung or its serial floor under the tier's name. */
 template <nk_dtype_t dtype_, nk_capability_t caps_>
-concept a_compiled_dense_cell =
-    caps_ == nk_cap_serial_k ||
-    std::bit_floor(caps_) == quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t::capability_k ||
-    std::bit_floor(caps_) == tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t::capability_k;
+concept a_compiled_dense_cell = (nk_capabilities_compiled_cpu_mask() & caps_) == caps_ &&
+                                (caps_ == nk_cap_serial_k ||
+                                 quads_ladder<typename nk::type_for<dtype_>::type, caps_>::kit_t::capability_k !=
+                                     nk_cap_serial_k ||
+                                 tiles_ladder<typename nk::type_for<dtype_>::type, caps_>::has_tiles_k);
 
 /** Gate: a cell runs once its serial kit finalizes the kernel and its requested ceiling picked a
  *  kit. */

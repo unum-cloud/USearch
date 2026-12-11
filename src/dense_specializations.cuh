@@ -762,12 +762,12 @@ struct specialized_index {
 /**
  *  @brief Whether a class compiles its own variant of @p dtype_ in @p residency_.
  *
- *  On RAM it does where its 4-way or tiles kit differs from the class it degrades to, or its
- *  ForkUnion mask does; on NVMe where its kit alone differs, as a storage walk shares a few
- *  counters and never waits, so its parent's reference serves; on a device always, since each
- *  class's unit alone holds kernels for its generation. The serial floor always compiles its
- *  variants, and so does the monoversioned class, which has no parent; elsewhere a variant a class
- *  drops is its parent's, which the ladder reaches on the next rung.
+ *  On RAM it does where any kit its indexes take differs from the class it degrades to, or its
+ *  ForkUnion mask does; on NVMe where a kit alone differs, as a storage walk shares a few counters
+ *  and never waits, so its parent's reference serves; on a device always, since each class's unit
+ *  alone holds kernels for its generation. The serial floor always compiles its variants, and so
+ *  does the monoversioned class, which has no parent; elsewhere a variant a class drops is its
+ *  parent's, which the ladder reaches on the next rung.
  */
 template <vendored_residency_t residency_, nk_dtype_t dtype_, auto class_>
 static consteval bool variant_advances() noexcept {
@@ -775,8 +775,12 @@ static consteval bool variant_advances() noexcept {
         if constexpr (class_ == cpu_class_t::serial_k || class_ == cpu_class_t::monoversioned_k) return true;
         else {
             constexpr cpu_class_t parent_k = parent_class_of(class_);
-            bool const kits_differ = !std::is_same_v<quads_kit_of<dtype_, class_>, quads_kit_of<dtype_, parent_k>> ||
-                                     !std::is_same_v<tiles_kit_of<dtype_, class_>, tiles_kit_of<dtype_, parent_k>>;
+            bool const kits_differ =
+                !std::is_same_v<quads_kit_of<dtype_, class_>, quads_kit_of<dtype_, parent_k>> ||
+                !std::is_same_v<tiles_kit_of<dtype_, class_>, tiles_kit_of<dtype_, parent_k>> ||
+                !std::is_same_v<elementwise_kit_of<class_>, elementwise_kit_of<parent_k>> ||
+                !std::is_same_v<rmscast_kit_of<dtype_, class_>, rmscast_kit_of<dtype_, parent_k>> ||
+                !std::is_same_v<visits_kit_of<class_>, visits_kit_of<parent_k>>;
             if constexpr (residency_ == vendored_residency_t::nvme_k) return kits_differ;
             else return kits_differ || forkunion_capabilities_of<class_>() != forkunion_capabilities_of<parent_k>();
         }
