@@ -114,60 +114,9 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
     }
 }
 
-/** One instantiated kernel of @p kernel_enum_type_: the kernel and its register rung, zero where it
- *  keeps no ladder or walks the arena frontier. */
-template <typename kernel_enum_type_>
-struct cuda_rung {
-    kernel_enum_type_ kernel;
-    u32_t slots;
-};
-
-/** Every instantiation of the shared @c cuda_kernel one dtype exports, which the device pass
- *  instantiates and the host looks up as it loads the fatbin. */
-inline constexpr cuda_rung<vram_kernel_t> cuda_rungs[] = {
-    {vram_kernel_t::insert_k, 0},
-    {vram_kernel_t::insert_k, 2},
-    {vram_kernel_t::insert_k, 4},
-    {vram_kernel_t::insert_k, 8},
-    {vram_kernel_t::insert_k, 16},
-    {vram_kernel_t::back_link_k, 0},
-    {vram_kernel_t::search_k, 0},
-    {vram_kernel_t::search_k, 2},
-    {vram_kernel_t::search_k, 4},
-    {vram_kernel_t::search_k, 8},
-    {vram_kernel_t::search_k, 16},
-    {vram_kernel_t::rebase_links_k, 0},
-    {vram_kernel_t::gather_neighborhoods_k, 0},
-    {vram_kernel_t::restitch_k, 0},
-    {vram_kernel_t::health_expand_k, 0},
-    {vram_kernel_t::health_recheck_k, 0},
-    {vram_kernel_t::order_islands_k, 0},
-    {vram_kernel_t::health_islands_k, 0},
-    {vram_kernel_t::island_components_k, 0},
-    {vram_kernel_t::health_count_links_k, 0},
-    {vram_kernel_t::label_islands_k, 0},
-    {vram_kernel_t::heal_islands_k, 0},
-    {vram_kernel_t::partition_roots_k, 0},
-    {vram_kernel_t::partition_propose_k, 0},
-    {vram_kernel_t::partition_count_k, 0},
-    {vram_kernel_t::partition_accept_k, 0},
-    {vram_kernel_t::partition_fill_k, 0},
-    {vram_kernel_t::partition_islands_k, 0},
-    {vram_kernel_t::split_links_k, 0},
-    {vram_kernel_t::split_nodes_k, 0},
-    {vram_kernel_t::gather_vectors_k, 0},
-    {vram_kernel_t::sum_counts_k, 0},
-    {vram_kernel_t::resolve_products_k, 0},
-    {vram_kernel_t::compact_products_k, 0},
-    {vram_kernel_t::nominate_keys_k, 0},
-    {vram_kernel_t::maxsim_rescore_k, 0},
-    {vram_kernel_t::maxsim_fold_k, 0},
-    {vram_kernel_t::top_k_k, 0},
-};
-
 /** Every instantiation of @c cuda_dense_kernel one dtype exports bar the attends, which the device
  *  pass instantiates and the host looks up as it loads the fatbin. */
-inline constexpr cuda_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
+inline constexpr vram_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
     {vram_dense_kernel_t::search_indexer_k, 0},  {vram_dense_kernel_t::search_indexer_k, 2},
     {vram_dense_kernel_t::search_indexer_k, 4},  {vram_dense_kernel_t::search_indexer_k, 8},
     {vram_dense_kernel_t::search_indexer_k, 16}, {vram_dense_kernel_t::scan_k, 0},
@@ -256,11 +205,11 @@ struct cuda_dense_kernel_speller_t {
     /** Whether the device pass instantiates the kernel at @p position. */
     static constexpr bool required(std::size_t position) noexcept {
         if (position < shared_count_k) {
-            for (cuda_rung<vram_kernel_t> const rung : cuda_rungs)
+            for (vram_rung<vram_kernel_t> const rung : vram_rungs)
                 if (index(rung.kernel, rung.slots) == position) return true;
             return false;
         }
-        for (cuda_rung<vram_dense_kernel_t> const rung : cuda_dense_rungs)
+        for (vram_rung<vram_dense_kernel_t> const rung : cuda_dense_rungs)
             if (index(rung.kernel, rung.slots) == position) return true;
         return false;
     }

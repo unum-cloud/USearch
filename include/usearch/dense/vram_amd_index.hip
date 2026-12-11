@@ -121,7 +121,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_kernel_t::rebase_links_k)
-        vram_rebase_links<warp_t>(graph.neighbors, graph.first_id, graph.rows_count, graph.connectivity,
+        vram_rebase_links<warp_t>(graph.storage.neighbors, graph.first_id, graph.rows_count, graph.storage.connectivity,
                                   graph.source_first, graph.source_bound, graph.shift);
     else if constexpr (kernel_ == vram_kernel_t::gather_neighborhoods_k)
         vram_gather_neighborhoods<kit_t, warp_t>(vram_view<kit_t>(arguments.gather_neighborhoods));
@@ -200,7 +200,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
         warp_t::copy_bytes(&sink, arguments.attend.sink_bytes, sizeof(sink_type_));
         vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
+            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, rescoring.heads_count},
             vram_attend_heads_rescoring<kit_t, warp_t> {
                 reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
                 view.storage.geometry.fragments_per_row});
@@ -236,7 +236,8 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>
 void amd_instantiate_rungs(std::index_sequence<rungs_...>) {
-    (static_cast<void>(&amd_kernel<amd_rungs[rungs_].kernel, capability_, dtype_, amd_rungs[rungs_].slots, void>), ...);
+    (static_cast<void>(&amd_kernel<vram_rungs[rungs_].kernel, capability_, dtype_, vram_rungs[rungs_].slots, void>),
+     ...);
 }
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>
@@ -261,7 +262,7 @@ void amd_instantiate_attends(std::index_sequence<rungs_...>) {
  *  code object itself. */
 template <nk_capability_t capability_, nk_dtype_t dtype_, typename... sink_types_>
 void amd_instantiate() {
-    amd_instantiate_rungs<capability_, dtype_>(std::make_index_sequence<sizeof(amd_rungs) / sizeof(amd_rungs[0])> {});
+    amd_instantiate_rungs<capability_, dtype_>(std::make_index_sequence<sizeof(vram_rungs) / sizeof(vram_rungs[0])> {});
     amd_instantiate_dense_rungs<capability_, dtype_>(
         std::make_index_sequence<sizeof(amd_dense_rungs) / sizeof(amd_dense_rungs[0])> {});
     (amd_instantiate_attends<capability_, dtype_, sink_types_>(

@@ -80,11 +80,11 @@ struct metal_walk_t {
     device uint4* vector_for(uint node_id) { return metal_row(vectors, node_id, fragments_per_row); }
     device uint4* cache_row(uint row) { return cache + row * fragments_per_row; }
 
-    /** The row holding flattened @p word, exact for every word under 2^31: the reciprocal never undershoots, and
-     *  overshoots by at most one there. */
-    uint row_of_word(uint word) {
-        uint const row = uint((ulong(word) * fragments_per_row_magic) >> 31);
-        return row - uint(row * fragments_per_row > word);
+    /** The row holding @p flat_fragment, a fragment's index across all rows, exact for every index
+     *  under 2^31: the reciprocal never undershoots, and overshoots by at most one there. */
+    uint row_of_fragment(uint flat_fragment) {
+        uint const row = uint((ulong(flat_fragment) * fragments_per_row_magic) >> 31);
+        return row - uint(row * fragments_per_row > flat_fragment);
     }
 
     /** Adds operand @p index of @p stored against the query's: a row read as rows are, or a walk's
@@ -295,7 +295,7 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
     frontier.for_each_rank(walk.selection_nodes, walk.lane, stage);
     warp_t::sync();
     for (uint word = walk.lane; word < candidates * walk.fragments_per_row; word += warp_t::width_k) {
-        uint const row = walk.row_of_word(word), fragment_index = word - row * walk.fragments_per_row;
+        uint const row = walk.row_of_fragment(word), fragment_index = word - row * walk.fragments_per_row;
         walk.cache_row(row)[fragment_index] = walk.vector_for(walk.candidate_ids[row])[fragment_index];
     }
     for (uint row = walk.lane; row < candidates; row += warp_t::width_k)
@@ -355,7 +355,7 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
 
     // Cache the candidate vectors & norms for the pairwise diversity checks, and the node's own row.
     for (uint word = walk.lane; word < candidates_count * walk.fragments_per_row; word += warp_t::width_k) {
-        uint const cache_row = walk.row_of_word(word), fragment_index = word - cache_row * walk.fragments_per_row;
+        uint const cache_row = walk.row_of_fragment(word), fragment_index = word - cache_row * walk.fragments_per_row;
         walk.cache_row(cache_row)[fragment_index] = walk.vector_for(candidate_ids[cache_row])[fragment_index];
     }
     for (uint fragment_index = walk.lane; fragment_index < walk.fragments_per_row; fragment_index += warp_t::width_k)
@@ -640,9 +640,9 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
         metal_fold_t fold {};
         if (keeps) {
             fold.keeps = true;
-            fold.ids = metal_row(result_ids, query, arguments.count);
-            fold.products = metal_row(products, query, arguments.count);
-            fold.wanted = arguments.count;
+            fold.ids = metal_row(result_ids, query, arguments.wanted);
+            fold.products = metal_row(products, query, arguments.wanted);
+            fold.wanted = arguments.wanted;
         }
         if (arguments.heads_count) {
             fold.heads = metal_row(heads, query, arguments.heads_count * walk.fragments_per_row);
@@ -654,14 +654,14 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
         walk.tail_compactions += frontier.compactions();
         walk.tail_dropped += frontier.dropped();
         if (keeps) {
-            for (uint slot = fold.written + lane; slot < arguments.count; slot += warp_t::width_k)
+            for (uint slot = fold.written + lane; slot < arguments.wanted; slot += warp_t::width_k)
                 fold.ids[slot] = metal_unknown_k;
             if (lane == 0) scored_counts[query] = fold.scored;
             continue;
         }
-        device uint* const ids_row = metal_row(result_ids, query, arguments.count);
-        device float* const distances_row = metal_row(result_distances, query, arguments.count);
-        uint const metric = walk.metric, count = arguments.count;
+        device uint* const ids_row = metal_row(result_ids, query, arguments.wanted);
+        device float* const distances_row = metal_row(result_distances, query, arguments.wanted);
+        uint const metric = walk.metric, count = arguments.wanted;
         // Every lane emits each rank together, so a ballot counts the live ranks of each batch.
         uint ranked = 0;
         auto write_rank = [&](uint rank, ulong entry) {
@@ -860,8 +860,9 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         // The node first, then its output row, as the host's eight-byte entries lay them.
         uint2 const row = rows[entry];
         device uchar const* const from = (device uchar const*)metal_row(vectors, row.x, arguments.fragments_per_row);
-        device uchar* const into = outputs + ulong(row.y) * arguments.packed_bytes;
-        for (uint byte = lane; byte < arguments.packed_bytes; byte += metal_simdgroup_width_k) into[byte] = from[byte];
+        device uchar* const into = outputs + ulong(row.y) * arguments.packed_row_bytes;
+        for (uint byte = lane; byte < arguments.packed_row_bytes; byte += metal_simdgroup_width_k)
+            into[byte] = from[byte];
     }
 }
 
@@ -1400,7 +1401,7 @@ inline metal_health_t metal_health(constant metal_arguments_t& arguments, device
     uint lane [[thread_index_in_simdgroup]]) {
     metal_health_t health = metal_health(arguments, neighbors, counters, depths_from_root, depths_to_root, in_links,
                                          shallower_in_links, reached, reaches_root, two_ways_to_root);
-    for (uint rank = group * metal_simdgroups_k + simdgroup; rank < arguments.islands;
+    for (uint rank = group * metal_simdgroups_k + simdgroup; rank < arguments.islands_count;
          rank += groups * metal_simdgroups_k) {
         uint const node = island_nodes[rank];
         bool links = false;
@@ -1450,7 +1451,7 @@ inline metal_health_t metal_health(constant metal_arguments_t& arguments, device
     uint threads [[threads_per_grid]]) {
     metal_health_t health = metal_health(arguments, neighbors, counters, depths_from_root, depths_to_root, in_links,
                                          shallower_in_links, reached, reaches_root, two_ways_to_root);
-    uint const islands = arguments.islands;
+    uint const islands = arguments.islands_count;
     uint changed = 0;
     if (arguments.pass == 1) {
         for (uint rank = position; rank < islands; rank += threads) {
@@ -1519,8 +1520,8 @@ inline metal_health_t metal_health(constant metal_arguments_t& arguments, device
             ++out_links;
             way.note(health.depth_to_root(target));
             if (!member || health.in_component(target)) return;
-            uint const rank = metal_island_rank(island_nodes, arguments.islands, target);
-            if (rank != arguments.islands) warp_t::fetch_min_relaxed(island_parents + rank, row);
+            uint const rank = metal_island_rank(island_nodes, arguments.islands_count, target);
+            if (rank != arguments.islands_count) warp_t::fetch_min_relaxed(island_parents + rank, row);
         });
         out_links = warp_t::reduce_add(out_links);
         way = way.reduced();
@@ -1563,7 +1564,7 @@ inline metal_health_t metal_health(constant metal_arguments_t& arguments, device
     uint threads [[threads_per_grid]]) {
     metal_health_t health = metal_health(arguments, neighbors, counters, depths_from_root, depths_to_root, in_links,
                                          shallower_in_links, reached, reaches_root, two_ways_to_root);
-    uint const islands = arguments.islands;
+    uint const islands = arguments.islands_count;
     // The forward and backward labels served the components; the union-find takes their slots.
     device uint* const weak = island_labels;
     uint const component_roles = metal_unreached_island_k | metal_stranded_island_k;
@@ -1721,7 +1722,7 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
                                          shallower_in_links, reached, reaches_root, two_ways_to_root);
     uint healed = 0, changed_rows = 0;
     auto keeps_none = [](uint) { return false; };
-    for (uint rank = 0; rank != arguments.islands; ++rank) {
+    for (uint rank = 0; rank != arguments.islands_count; ++rank) {
         if (island_components[rank] != rank) continue;
         uint const roles = island_roles[rank], member = island_entries[2 * rank], entry = island_nodes[member];
         if (roles & metal_unreached_island_k) {
@@ -1927,7 +1928,7 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
         if (thread_index == 0) claimed = warp_t::fetch_add_relaxed(counters + metal_round_claimed_k, 1u);
         threadgroup_barrier(mem_flags::mem_threadgroup);
         uint const neighborhood = claimed;
-        if (neighborhood >= arguments.neighborhoods) break;
+        if (neighborhood >= arguments.neighborhoods_count) break;
         uint const first = neighborhood_offsets[neighborhood], count = neighborhood_offsets[neighborhood + 1] - first;
         device uint* const entries = neighborhood_entries + first;
         bool const staging = count * (fragments * metal_fragment_bytes_k + 8) <= metal_round_staged_bytes_k;

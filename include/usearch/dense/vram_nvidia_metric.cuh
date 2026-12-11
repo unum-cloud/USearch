@@ -2001,8 +2001,8 @@ struct ampere_cp_async_schedule_t {
             u32_t const end_word = min_of((stage + 1) * rows_per_stage_, rows) * storage.geometry.fragments_per_row;
             for (u32_t word = min_of(stage * rows_per_stage_, rows) * storage.geometry.fragments_per_row + lane;
                  word < end_word; word += cuda_warp_t::width_k) {
-                u32_t const row = storage.geometry.row_of_word(word),
-                            fragment = storage.geometry.fragment_of_word(word, row);
+                u32_t const row = storage.geometry.row_of_fragment(word),
+                            fragment = storage.geometry.fragment_in_row(word, row);
                 __pipeline_memcpy_async(&cache.at(row, fragment), storage.vector_span_for(ids[row]) + fragment,
                                         sizeof(typename storage_::fragment_t));
             }

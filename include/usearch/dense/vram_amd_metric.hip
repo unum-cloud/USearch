@@ -1493,7 +1493,8 @@ template <typename storage_, typename cache_>
 __device__ __forceinline__ void hip_copy_rows(storage_ const& storage, cache_ cache, u32_t const* ids, u32_t rows,
                                               u32_t lane, u32_t lanes) noexcept {
     for (u32_t word = lane; word < rows * storage.geometry.fragments_per_row; word += lanes) {
-        u32_t const row = storage.geometry.row_of_word(word), fragment = storage.geometry.fragment_of_word(word, row);
+        u32_t const row = storage.geometry.row_of_fragment(word),
+                    fragment = storage.geometry.fragment_in_row(word, row);
         cache.at(row, fragment) = storage.vector_for(ids[row], fragment);
     }
 }
@@ -1670,7 +1671,7 @@ struct cdna3_lds_schedule_t {
         for (u32_t base = 0; base < units; base += warp_t::width_k) {
             u32_t const unit = base + lane;
             if (unit >= units) break;
-            u32_t const row = storage.geometry.row_of_word(unit / units_per_fragment_k);
+            u32_t const row = storage.geometry.row_of_fragment(unit / units_per_fragment_k);
             byte_t* const source = reinterpret_cast<byte_t*>(storage.vector_span_for(ids[row])) +
                                    (unit - row * row_units) * lane_bytes_k;
             __builtin_amdgcn_global_load_lds(hip_global_pointer(source),
@@ -1733,7 +1734,7 @@ struct cdna4_lds_schedule_t {
         for (u32_t base = 0; base < units; base += warp_t::width_k) {
             u32_t const unit = base + lane;
             if (unit >= units) break;
-            u32_t const row = storage.geometry.row_of_word(unit / units_per_fragment_k);
+            u32_t const row = storage.geometry.row_of_fragment(unit / units_per_fragment_k);
             byte_t* const source = reinterpret_cast<byte_t*>(storage.vector_span_for(ids[row])) +
                                    (unit - row * row_units) * lane_bytes_k;
             __builtin_amdgcn_global_load_lds(hip_global_pointer(source),

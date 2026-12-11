@@ -298,22 +298,22 @@ struct vram_row_geometry_t {
     u32_t code_fragments_per_lane;
 
     /** Fixed-point reciprocal of @c fragments_per_row, @c ceil(2^31/fragments_per_row), so
-     *  flattened word indices split without division; never below the quotient, and at most one
-     *  above it for every word under 2^31, which @c row_of_word corrects. */
+     *  flat fragment indices split without division; never below the quotient, and at most one
+     *  above it for every index under 2^31, which @c row_of_fragment corrects. */
     u32_t fragments_per_row_magic;
 
     /** The metric the kit's epilogue finalizes dots into - runtime, so one kernel serves every
      *  metric. */
     nk_kernel_kind_t kernel;
 
-    /** The staged row holding flattened @p word, exact for every word under 2^31, so for any cache
-     *  a slice under 4 GB fits. */
-    __device__ __forceinline__ u32_t row_of_word(u32_t word) const noexcept {
-        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(word) * fragments_per_row_magic) >> 31);
-        return row - (row * fragments_per_row > word);
+    /** The staged row holding @p flat_fragment, a fragment's index across all rows, exact for every
+     *  index under 2^31, so for any cache a slice under 4 GB fits. */
+    __device__ __forceinline__ u32_t row_of_fragment(u32_t flat_fragment) const noexcept {
+        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(flat_fragment) * fragments_per_row_magic) >> 31);
+        return row - (row * fragments_per_row > flat_fragment);
     }
-    __device__ __forceinline__ u32_t fragment_of_word(u32_t word, u32_t row) const noexcept {
-        return word - row * fragments_per_row;
+    __device__ __forceinline__ u32_t fragment_in_row(u32_t flat_fragment, u32_t row) const noexcept {
+        return flat_fragment - row * fragments_per_row;
     }
 };
 
@@ -1491,7 +1491,7 @@ struct vram_fold_view {
     /** Where the chains of the shard at @p source onto the rows of the shard at @p target start in
      *  its heads: past the runs of every shard before @p target, its own aside. */
     __device__ __forceinline__ u32_t heads_offset(u32_t target, u32_t source) const noexcept {
-        return bin.shards[target].first - (target > source ? bin.shards[source].rows : 0u);
+        return bin.shards[target].first_id - (target > source ? bin.shards[source].rows_count : 0u);
     }
 };
 
@@ -1625,7 +1625,7 @@ __device__ __forceinline__ bool vram_fold_merge_one( //
     vram_neighbors_ref<warp_t, node_id_t> const folded {bin.neighbors_for(node_id), connectivity};
     for (u32_t slot = lane; slot < connectivity; slot += warp_t::width_k)
         if (node_id_t const member = folded.load_slot(slot); member != node_id_unknown_k)
-            folded.store_slot(slot, bin.shards[bin.shard_of(member)].first + bin.row_of(member));
+            folded.store_slot(slot, bin.shards[bin.shard_of(member)].first_id + bin.row_of(member));
     warp_t::sync();
     return gained;
 }
@@ -1636,17 +1636,17 @@ template <a_vram_quads_kit kit_>
 struct vram_search_sink {
     using fold_t = dummy_fold_t;
 
-    /** The outputs for the matched IDs, @b [queries,count]. */
+    /** The outputs for the matched IDs, @b [queries,wanted]. */
     node_id_t* result_ids;
 
-    /** The outputs for the matched distances, @b [queries,count]; null skips the writes. */
+    /** The outputs for the matched distances, @b [queries,wanted]; null skips the writes. */
     distance_t* result_distances;
 
     /** The matches each query found, one per query; null skips the writes. */
     u32_t* counts;
 
     /** Matches kept per query. */
-    u32_t count;
+    u32_t wanted;
 
     /** The metric the ranked distances convert out of. */
     nk_kernel_kind_t kernel;
@@ -1661,12 +1661,12 @@ struct vram_search_sink {
                                           u32_t lane) const noexcept {
         using warp_t = typename frontier_::warp_t;
         // The rank extraction shuffles - every lane participates, only in-range ones store.
-        node_id_t* const ids_row = vram_row(result_ids, query_index, count);
-        distance_t* const distances_row = result_distances ? vram_row(result_distances, query_index, count) : nullptr;
+        node_id_t* const ids_row = vram_row(result_ids, query_index, wanted);
+        distance_t* const distances_row = result_distances ? vram_row(result_distances, query_index, wanted) : nullptr;
         u32_t found = 0;
-        context.frontier.for_each_rank(count, lane, [&](u32_t rank, vram_scored_node<node_id_t> entry) noexcept {
-            found += warp_t::count(warp_t::ballot(rank < count && entry.id() != node_id_unknown_k));
-            if (rank >= count) return;
+        context.frontier.for_each_rank(wanted, lane, [&](u32_t rank, vram_scored_node<node_id_t> entry) noexcept {
+            found += warp_t::count(warp_t::ballot(rank < wanted && entry.id() != node_id_unknown_k));
+            if (rank >= wanted) return;
             ids_row[rank] = entry.id();
             if (distances_row) distances_row[rank] = kit_::convert_to_distance(kernel, entry.distance());
         });
@@ -2349,7 +2349,7 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
 }
 template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_search_sink<kit_> vram_view(vram_search_sink_t const& sink) noexcept {
-    return {sink.result_ids, sink.result_distances, sink.counts, sink.count, sink.kernel};
+    return {sink.result_ids, sink.result_distances, sink.counts, sink.wanted, sink.kernel};
 }
 template <a_vram_quads_kit kit_, typename warp_type_>
 __device__ __forceinline__ vram_multiply_sink<kit_, warp_type_> vram_view(vram_multiply_sink_t const& sink) noexcept {
@@ -2509,7 +2509,7 @@ __device__ __forceinline__ void vram_fold(vram_fold_view<kit_> const& view) {
     typename kit_::norms_t* const candidate_norms = reinterpret_cast<typename kit_::norms_t*>(
         selection.end(selection_nodes));
     schedule_ schedule {schedule_states[warp], lane};
-    u32_t const rows = view.bin.shards[view.shard].rows;
+    u32_t const rows = view.bin.shards[view.shard].rows_count;
     node_id_t const base = view.shard << view.bin.row_bits;
     auto const assign = [&]() noexcept -> u32_t {
         u32_t const row = lane == 0 ? warp_t::fetch_add_relaxed(*view.assigned_nodes, 1u) : 0;
@@ -4267,9 +4267,9 @@ __device__ __forceinline__ void vram_split_pass(vram_graph_t const& graph) noexc
         vram_partition_roots<warp_type_>(graph.roots, graph.seed_count, graph.node_parts, graph.frontier,
                                          graph.part_sizes);
     else if constexpr (kernel_ == vram_kernel_t::partition_propose_k)
-        vram_partition_propose<warp_type_>(graph.neighbors, graph.rows_count, graph.connectivity, graph.node_parts,
-                                           graph.proposals, graph.frontier, graph.part_sizes, graph.part_capacity,
-                                           graph.previous_counter);
+        vram_partition_propose<warp_type_>(graph.storage.neighbors, graph.rows_count, graph.storage.connectivity,
+                                           graph.node_parts, graph.proposals, graph.frontier, graph.part_sizes,
+                                           graph.part_capacity, graph.previous_counter);
     else if constexpr (kernel_ == vram_kernel_t::partition_count_k)
         vram_partition_count<warp_type_>(graph.node_parts, graph.proposals, graph.rows_count, graph.round_counts,
                                          graph.previous_counter);
@@ -4284,11 +4284,11 @@ __device__ __forceinline__ void vram_split_pass(vram_graph_t const& graph) noexc
     else if constexpr (kernel_ == vram_kernel_t::partition_islands_k)
         vram_partition_islands<warp_type_>(graph.node_parts, graph.rows_count, graph.part_sizes, graph.parts_count);
     else if constexpr (kernel_ == vram_kernel_t::partition_picked_k)
-        vram_partition_picked<warp_type_>(graph.neighbors, graph.rows_count, graph.connectivity, graph.node_parts,
-                                          graph.picked);
+        vram_partition_picked<warp_type_>(graph.storage.neighbors, graph.rows_count, graph.storage.connectivity,
+                                          graph.node_parts, graph.picked);
     else if constexpr (kernel_ == vram_kernel_t::split_links_k)
-        vram_split_links<warp_type_>(graph.neighbors, graph.rows_count, graph.connectivity, graph.node_parts,
-                                     graph.part_capacity, graph.part_columns);
+        vram_split_links<warp_type_>(graph.storage.neighbors, graph.rows_count, graph.storage.connectivity,
+                                     graph.node_parts, graph.part_capacity, graph.part_columns);
     else
         vram_split_nodes<warp_type_>(reinterpret_cast<u32_t const*>(graph.storage.vectors), graph.vector_words,
                                      reinterpret_cast<u32_t const*>(graph.storage.norms), graph.norm_words, graph.keys,

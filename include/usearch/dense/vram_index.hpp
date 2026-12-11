@@ -106,8 +106,8 @@ struct vram_bin_shard_t {
     byte_t* vectors = nullptr;
     byte_t* norms = nullptr;
     u32_t* neighbors = nullptr;
-    u32_t first = 0;
-    u32_t rows = 0;
+    u32_t first_id = 0;
+    u32_t rows_count = 0;
 };
 static_assert(sizeof(vram_bin_shard_t) == 32, "Every vector a fold scores reads its shard's entry");
 
@@ -152,7 +152,7 @@ struct vram_search_sink_t {
     node_id_t* result_ids = nullptr;
     distance_t* result_distances = nullptr;
     u32_t* counts = nullptr;
-    u32_t count = 0;
+    u32_t wanted = 0;
     nk_kernel_kind_t kernel = nk_kernel_dot_k;
 };
 
@@ -176,9 +176,7 @@ struct vram_rescoring_t {
 /** What the graph kernels read: the norms, the rebase and the audits. */
 struct vram_graph_t {
     vram_flat_storage_t storage;
-    u32_t* neighbors = nullptr;
     u32_t rows_count = 0;
-    u32_t connectivity = 0;
     u32_t first_id = 0;
     u32_t source_first = 0;
     u32_t source_bound = 0;
@@ -258,9 +256,8 @@ struct vram_restitch_t {
     vram_telemetry_block_t* telemetry = nullptr;
 };
 
-/** An attend's heads per token and the caller's sink, passed as the sink's own bytes. */
+/** An attend's sink, as the caller's own bytes; its heads per token ride in its rescoring. */
 struct vram_attend_t {
-    u32_t heads_count = 0;
     alignas(16) byte_t sink_bytes[vram_attend_sink_capacity_k] = {};
 };
 
@@ -400,6 +397,57 @@ struct vram_arguments_t {
     vram_sum_counts_t counts;
     vram_multiply_t products;
     vram_maxsim_t maxsim;
+};
+
+/** One instantiated kernel of @p kernel_enum_type_: the kernel and its register rung, zero where it
+ *  keeps no ladder or walks the arena frontier. */
+template <typename kernel_enum_type_>
+struct vram_rung {
+    kernel_enum_type_ kernel;
+    u32_t slots;
+};
+
+/** Every instantiation of the shared kernel one dtype exports on CUDA and HIP, which the device
+ *  pass instantiates and the host looks up as it loads the code object. */
+inline constexpr vram_rung<vram_kernel_t> vram_rungs[] = {
+    {vram_kernel_t::insert_k, 0},
+    {vram_kernel_t::insert_k, 2},
+    {vram_kernel_t::insert_k, 4},
+    {vram_kernel_t::insert_k, 8},
+    {vram_kernel_t::insert_k, 16},
+    {vram_kernel_t::back_link_k, 0},
+    {vram_kernel_t::search_k, 0},
+    {vram_kernel_t::search_k, 2},
+    {vram_kernel_t::search_k, 4},
+    {vram_kernel_t::search_k, 8},
+    {vram_kernel_t::search_k, 16},
+    {vram_kernel_t::rebase_links_k, 0},
+    {vram_kernel_t::gather_neighborhoods_k, 0},
+    {vram_kernel_t::restitch_k, 0},
+    {vram_kernel_t::health_expand_k, 0},
+    {vram_kernel_t::health_recheck_k, 0},
+    {vram_kernel_t::order_islands_k, 0},
+    {vram_kernel_t::health_islands_k, 0},
+    {vram_kernel_t::island_components_k, 0},
+    {vram_kernel_t::health_count_links_k, 0},
+    {vram_kernel_t::label_islands_k, 0},
+    {vram_kernel_t::heal_islands_k, 0},
+    {vram_kernel_t::partition_roots_k, 0},
+    {vram_kernel_t::partition_propose_k, 0},
+    {vram_kernel_t::partition_count_k, 0},
+    {vram_kernel_t::partition_accept_k, 0},
+    {vram_kernel_t::partition_fill_k, 0},
+    {vram_kernel_t::partition_islands_k, 0},
+    {vram_kernel_t::split_links_k, 0},
+    {vram_kernel_t::split_nodes_k, 0},
+    {vram_kernel_t::gather_vectors_k, 0},
+    {vram_kernel_t::sum_counts_k, 0},
+    {vram_kernel_t::resolve_products_k, 0},
+    {vram_kernel_t::compact_products_k, 0},
+    {vram_kernel_t::nominate_keys_k, 0},
+    {vram_kernel_t::maxsim_rescore_k, 0},
+    {vram_kernel_t::maxsim_fold_k, 0},
+    {vram_kernel_t::top_k_k, 0},
 };
 
 #pragma endregion Kernel Records
@@ -1257,7 +1305,6 @@ struct vram_shard_core {
         rows_view_t const first_heads {queries.start, rows_count / heads_count, queries.columns,
                                        queries.stride * heads_count, queries.dtype};
         vram_arguments_t arguments {};
-        arguments.attend.heads_count = static_cast<u32_t>(heads_count);
         std::memcpy(arguments.attend.sink_bytes, &sink, sizeof(sink_type_));
         status_t const launched = kernels_.template submit_attend_<sink_type_>(
             *this, *kernels, first_heads, vram_attend_heads_t {queries, heads_count},
@@ -3796,9 +3843,7 @@ struct vram_shard_core {
         vram_arguments_t arguments {};
         vram_graph_t& graph = arguments.graph;
         graph.storage = storage();
-        graph.neighbors = neighbor_rows_();
         graph.rows_count = static_cast<u32_t>(split.entries);
-        graph.connectivity = static_cast<u32_t>(connectivity());
         graph.seed_count = static_cast<u32_t>(min_of(parts, split.entries));
         graph.frontier = carved.frontier;
         graph.next_frontier = carved.next_frontier;
@@ -4232,8 +4277,7 @@ struct vram_shard_core {
                                   iota_view<node_id_t> source_range, node_id_t shift, stream_handle_t stream) noexcept {
         vram_arguments_t arguments {};
         vram_graph_t& graph = arguments.graph;
-        graph.neighbors = neighbor_rows_();
-        graph.connectivity = static_cast<u32_t>(connectivity());
+        graph.storage = storage();
         graph.first_id = rows.first;
         graph.rows_count = static_cast<u32_t>(rows.size());
         graph.source_first = source_range.first;

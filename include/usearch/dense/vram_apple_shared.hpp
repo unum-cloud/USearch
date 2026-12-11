@@ -169,12 +169,12 @@ struct metal_arguments_t {
     unsigned int fragments_per_row, code_fragments_per_row, scales_offset, lanes_per_row, code_fragments_per_lane,
         connectivity;
     unsigned int metric, has_norms, first_id, end_id;
-    unsigned int sampling_bound, queries_count, count, epoch_base;
+    unsigned int sampling_bound, queries_count, wanted, epoch_base;
     unsigned int visited_slots, hash_shift, selection_nodes, slice_bytes;
     unsigned int heads_count, fragments_per_row_magic, expansion, tail_entries;
-    unsigned int round, concurrent_walks, filling_nodes, packed_bytes;
-    unsigned int part_capacity, depth, islands, pass;
-    unsigned int runs_count, neighborhoods, attend_scratch_bytes;
+    unsigned int round, concurrent_walks, filling_nodes, packed_row_bytes;
+    unsigned int part_capacity, depth, islands_count, pass;
+    unsigned int runs_count, neighborhoods_count, attend_scratch_bytes;
 };
 
 } // namespace unum::usearch::dense

@@ -366,7 +366,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
     u32_t const group = lane / 4, quarter = lane % 4;
     u32_t const warp_queries = (warp >> 1) * 32, warp_rows = (warp & 1) * 32;
     u32_t const blocks = divide_round_up(view.queries_count, tile_k);
-    u32_t const visible = view.sampling_bound, count = sink.count;
+    u32_t const visible = view.sampling_bound, count = sink.wanted;
     u32_t const ranges = cuda_scan_ranges(gridDim.x, resident_blocks_, blocks, visible);
     u32_t const range_rows = round_up_to_multiple(divide_round_up(visible, ranges), tile_k);
     u32_t* const finished_ranges = reinterpret_cast<u32_t*>(view.arena);
@@ -693,19 +693,20 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_gather_neighborho
     telemetry.template flush<cuda_warp_t, vram_traversal_t::searching_k>(view.telemetry, lane);
 }
 
-/** The tile gather under the metric of @p view 's storage, fixed per instantiation, as the scan
- *  picks its own: each kit's last metric is the one its @c distance falls back to. */
-template <a_vram_quads_kit kit_>
-__device__ __forceinline__ void cuda_gather_by_metric(vram_gather_neighborhoods_view<kit_> const& view) {
-    if constexpr (std::is_same_v<typename kit_::scalar_t, nk::u1x8_t>) switch (view.storage.geometry.kernel) {
-        case nk_kernel_dot_k: cuda_gather_neighborhoods<kit_, nk_kernel_dot_k>(view); break;
-        case nk_kernel_hamming_k: cuda_gather_neighborhoods<kit_, nk_kernel_hamming_k>(view); break;
-        default: cuda_gather_neighborhoods<kit_, nk_kernel_jaccard_k>(view); break;
+/** Calls @p body with the metric of @p kernel as a compile-time constant, among the metrics the
+ *  kit's scalar scores by: each kit's last metric is the one its @c distance falls back to. */
+template <a_vram_quads_kit kit_, typename body_type_>
+__device__ __forceinline__ void cuda_dispatch_metric(nk_kernel_kind_t kernel, body_type_&& body) {
+    using dot_k = std::integral_constant<nk_kernel_kind_t, nk_kernel_dot_k>;
+    if constexpr (std::is_same_v<typename kit_::scalar_t, nk::u1x8_t>) switch (kernel) {
+        case nk_kernel_dot_k: body(dot_k {}); break;
+        case nk_kernel_hamming_k: body(std::integral_constant<nk_kernel_kind_t, nk_kernel_hamming_k> {}); break;
+        default: body(std::integral_constant<nk_kernel_kind_t, nk_kernel_jaccard_k> {}); break;
         }
-    else switch (view.storage.geometry.kernel) {
-        case nk_kernel_dot_k: cuda_gather_neighborhoods<kit_, nk_kernel_dot_k>(view); break;
-        case nk_kernel_angular_k: cuda_gather_neighborhoods<kit_, nk_kernel_angular_k>(view); break;
-        default: cuda_gather_neighborhoods<kit_, nk_kernel_euclidean_k>(view); break;
+    else switch (kernel) {
+        case nk_kernel_dot_k: body(dot_k {}); break;
+        case nk_kernel_angular_k: body(std::integral_constant<nk_kernel_kind_t, nk_kernel_angular_k> {}); break;
+        default: body(std::integral_constant<nk_kernel_kind_t, nk_kernel_euclidean_k> {}); break;
         }
 }
 
@@ -865,30 +866,6 @@ struct cuda_tile_mates {
     }
 };
 
-/** The restitch with tile mates under the metric of @p view 's storage, picked as
- *  @ref cuda_gather_by_metric picks it. */
-template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_>
-__device__ __forceinline__ void cuda_restitch(vram_restitch_view<kit_> const& view) {
-    if constexpr (std::is_same_v<typename kit_::scalar_t, nk::u1x8_t>) switch (view.storage.geometry.kernel) {
-        case nk_kernel_dot_k:
-            vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_dot_k>>(view);
-            break;
-        case nk_kernel_hamming_k:
-            vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_hamming_k>>(view);
-            break;
-        default: vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_jaccard_k>>(view); break;
-        }
-    else switch (view.storage.geometry.kernel) {
-        case nk_kernel_dot_k:
-            vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_dot_k>>(view);
-            break;
-        case nk_kernel_angular_k:
-            vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_angular_k>>(view);
-            break;
-        default: vram_restitch<kit_, schedule_, resident_blocks_, cuda_tile_mates<nk_kernel_euclidean_k>>(view); break;
-        }
-}
-
 #pragma region Kernels
 
 /** What every NVIDIA dense kernel @p kernel_ does first under @p capability_: waits on its stream
@@ -930,12 +907,19 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
     else if constexpr (kernel_ == vram_kernel_t::rebase_links_k)
-        vram_rebase_links<cuda_warp_t>(graph.neighbors, graph.first_id, graph.rows_count, graph.connectivity,
-                                       graph.source_first, graph.source_bound, graph.shift);
-    else if constexpr (kernel_ == vram_kernel_t::gather_neighborhoods_k)
-        cuda_gather_by_metric<kit_t>(vram_view<kit_t>(arguments.gather_neighborhoods));
-    else if constexpr (kernel_ == vram_kernel_t::restitch_k)
-        cuda_restitch<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.restitch));
+        vram_rebase_links<cuda_warp_t>(graph.storage.neighbors, graph.first_id, graph.rows_count,
+                                       graph.storage.connectivity, graph.source_first, graph.source_bound, graph.shift);
+    else if constexpr (kernel_ == vram_kernel_t::gather_neighborhoods_k) {
+        vram_gather_neighborhoods_view<kit_t> const view = vram_view<kit_t>(arguments.gather_neighborhoods);
+        cuda_dispatch_metric<kit_t>(view.storage.geometry.kernel,
+                                    [&](auto metric) { cuda_gather_neighborhoods<kit_t, metric()>(view); });
+    }
+    else if constexpr (kernel_ == vram_kernel_t::restitch_k) {
+        vram_restitch_view<kit_t> const view = vram_view<kit_t>(arguments.restitch);
+        cuda_dispatch_metric<kit_t>(view.storage.geometry.kernel, [&](auto metric) {
+            vram_restitch<kit_t, schedule_t, resident_blocks, cuda_tile_mates<metric()>>(view);
+        });
+    }
     else if constexpr (vram_health_kernel(kernel_))
         vram_health_pass<kernel_, cuda_warp_t, ampere_scan_t>(arguments.health);
     else if constexpr (vram_split_kernel(kernel_)) vram_split_pass<kernel_, cuda_warp_t>(graph);
@@ -1005,17 +989,8 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     else if constexpr (kernel_ == vram_dense_kernel_t::scan_k) {
         vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_search_sink<kit_t> const sink = vram_view<kit_t>(arguments.search_sink);
-        // Each kit's last metric is the one its `distance` falls back to.
-        if constexpr (std::is_same_v<typename kit_t::scalar_t, nk::u1x8_t>) switch (sink.kernel) {
-            case nk_kernel_dot_k: cuda_scan<kit_t, nk_kernel_dot_k, resident_blocks>(view, sink); break;
-            case nk_kernel_hamming_k: cuda_scan<kit_t, nk_kernel_hamming_k, resident_blocks>(view, sink); break;
-            default: cuda_scan<kit_t, nk_kernel_jaccard_k, resident_blocks>(view, sink); break;
-            }
-        else switch (sink.kernel) {
-            case nk_kernel_dot_k: cuda_scan<kit_t, nk_kernel_dot_k, resident_blocks>(view, sink); break;
-            case nk_kernel_angular_k: cuda_scan<kit_t, nk_kernel_angular_k, resident_blocks>(view, sink); break;
-            default: cuda_scan<kit_t, nk_kernel_euclidean_k, resident_blocks>(view, sink); break;
-            }
+        cuda_dispatch_metric<kit_t>(sink.kernel,
+                                    [&](auto metric) { cuda_scan<kit_t, metric(), resident_blocks>(view, sink); });
     }
     else if constexpr (kernel_ == vram_dense_kernel_t::multiply_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
@@ -1027,7 +1002,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         std::memcpy(&sink, arguments.attend.sink_bytes, sizeof(sink_type_));
         vram_search_view<kit_t> const view = vram_view<kit_t>(arguments.search);
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
-            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
+            view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.rescoring.heads_count},
             vram_attend_heads_rescoring<kit_t, warp_t> {
                 reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
                 view.storage.geometry.fragments_per_row});
@@ -1064,7 +1039,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>
 __device__ void cuda_instantiate_rungs(std::index_sequence<rungs_...>) noexcept {
-    (static_cast<void>(&cuda_kernel<cuda_rungs[rungs_].kernel, capability_, dtype_, cuda_rungs[rungs_].slots, void>),
+    (static_cast<void>(&cuda_kernel<vram_rungs[rungs_].kernel, capability_, dtype_, vram_rungs[rungs_].slots, void>),
      ...);
 }
 
@@ -1089,7 +1064,7 @@ __device__ void cuda_instantiate_attends(std::index_sequence<rungs_...>) noexcep
 template <nk_capability_t capability_, nk_dtype_t dtype_, typename... sink_types_>
 __device__ void cuda_instantiate() noexcept {
     cuda_instantiate_rungs<capability_, dtype_>(
-        std::make_index_sequence<sizeof(cuda_rungs) / sizeof(cuda_rungs[0])> {});
+        std::make_index_sequence<sizeof(vram_rungs) / sizeof(vram_rungs[0])> {});
     cuda_instantiate_dense_rungs<capability_, dtype_>(
         std::make_index_sequence<sizeof(cuda_dense_rungs) / sizeof(cuda_dense_rungs[0])> {});
     (cuda_instantiate_attends<capability_, dtype_, sink_types_>(

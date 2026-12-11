@@ -1236,7 +1236,7 @@ struct vram_apple_index {
             metal_arguments_t arguments = index_->arguments_();
             arguments.end_id = visible;
             arguments.depth = static_cast<u32_t>(depth_);
-            arguments.islands = static_cast<u32_t>(islands_);
+            arguments.islands_count = static_cast<u32_t>(islands_);
             arguments.pass = pass_;
             u32_t* const words = counters();
             vram_apple_index& index = *index_;
@@ -1767,7 +1767,7 @@ struct vram_apple_index {
         status_t queue_restitch_(traversal_context_t& context) noexcept {
             metal_arguments_t arguments = index_->arguments_();
             arguments.end_id = health.visible;
-            arguments.neighborhoods = static_cast<u32_t>(neighborhoods_);
+            arguments.neighborhoods_count = static_cast<u32_t>(neighborhoods_);
             arguments.slice_bytes = static_cast<u32_t>(index_->stitch_slice_bytes_());
             u32_t* const words = health.counters();
             words[metal_round_claimed_k] = 0;
@@ -3060,7 +3060,7 @@ struct vram_apple_index {
         auto staged = stage_walk_(queries, context, expansion, candidate_slots, staging_bytes, visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
-        arguments.count = width;
+        arguments.wanted = width;
         arguments.heads_count = static_cast<u32_t>(heads_count);
         byte_t* const staging = context.staging_.host;
         if constexpr (indexer_k) {
@@ -3099,7 +3099,7 @@ struct vram_apple_index {
                                   visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
-        arguments.count = static_cast<u32_t>(wanted);
+        arguments.wanted = static_cast<u32_t>(wanted);
         if (status_t const walked = launch_walk_(context, arguments, candidate_slots, ids_offset, products_offset,
                                                  counts_offset, 0, 0, metal_output_t::products_k);
             failed(walked))
@@ -3188,7 +3188,7 @@ struct vram_apple_index {
         if (!arguments.sampling_bound) {
             // An empty index matches nothing: every rank is a sentinel and every row scored none.
             auto* const ids = reinterpret_cast<node_id_t*>(context.staging_.host + ids_offset);
-            for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.count; ++slot)
+            for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.wanted; ++slot)
                 ids[slot] = node_id_unknown_k;
             std::memset(context.staging_.host + third_offset, 0, arguments.queries_count * sizeof(u32_t));
             return status_code_t::success_k;
@@ -3392,7 +3392,7 @@ struct vram_apple_index {
         if (!health.islands()) return status_code_t::success_k;
         metal_arguments_t arguments = arguments_();
         arguments.end_id = health.visible;
-        arguments.islands = static_cast<u32_t>(health.islands());
+        arguments.islands_count = static_cast<u32_t>(health.islands());
         return launch_round_(vram_kernel_t::heal_islands_k, arguments, health.layout, 1, context);
     }
 
@@ -3566,7 +3566,7 @@ struct vram_apple_index {
         if (rows.empty()) return {context.staging_.host + outputs_offset, status_code_t::success_k};
         metal_arguments_t arguments = arguments_();
         arguments.queries_count = static_cast<u32_t>(rows.size());
-        arguments.packed_bytes = static_cast<u32_t>(packed_row_bytes());
+        arguments.packed_row_bytes = static_cast<u32_t>(packed_row_bytes());
         shared_lock_t storage {storage_};
         metal_launch_t launch {context.api(), context.commands(),
                                pipeline_(vram_kernel_t::gather_vectors_k, 0).pipeline};
