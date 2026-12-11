@@ -1056,7 +1056,9 @@ struct vram_amd_ragged_graph {
         if constexpr (sketching_k)
             if (status_t const queued = kits_.queue_sketches_(step); failed(queued)) return refuse(queued);
         // Every node walks twice, to insert and to re-select, each walk under an epoch of its own.
-        auto const [epoch_base, epochs_status] = context.take_epochs(2 * entries, arena_bytes_before);
+        auto const [epoch_base, epochs_status] = context.take_epochs(2 * entries, arena_bytes_before,
+                                                                     shape.arena_shape.slice_bytes<node_id_t>(),
+                                                                     shape.arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return refuse(epochs_status);
 
         vram_build<node_id_t> build;
@@ -1266,8 +1268,9 @@ struct vram_amd_ragged_graph {
         u32_t* const finished_ranges = reinterpret_cast<u32_t*>(range_matches + queries_count * ranges * config.count *
                                                                                     gpu_scored_node_bytes<node_id_t>);
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
-        auto const [epoch_base, epochs_status] = context.take_epochs((seeds_count ? 2 : 1) * queries_count,
-                                                                     arena_bytes_before);
+        auto const [epoch_base, epochs_status] = context.take_epochs(
+            (seeds_count ? 2 : 1) * queries_count, arena_bytes_before, searching.arena_shape.slice_bytes<node_id_t>(),
+            searching.arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         if ((scanning &&
              failed(hip_vendor_t::fill(api(), finished_ranges, 0, queries_count * sizeof(u32_t), stream))) ||
@@ -4191,7 +4194,8 @@ struct vram_amd_ragged_graph {
         build.assigned_nodes = context.assigned_nodes_.get();
         lay_out_reach_(plan.shape_.entries, plan.health.columns_.bytes.get() + lay_out_round_(plan.shape_, 0).reach,
                        &build);
-        auto const [epoch_base, epochs_status] = context.take_epochs(rows, 0);
+        auto const [epoch_base, epochs_status] = context.take_epochs(
+            rows, 0, shape.arena_shape.slice_bytes<node_id_t>(), shape.arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return epochs_status;
         build.epoch_base = epoch_base;
         // Every chain starts empty, and each back-link launch empties the ones it merged.

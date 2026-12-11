@@ -375,7 +375,9 @@ struct vram_amd_kernels {
         byte_t* const staging = context.ensure_staging(rows_bytes + import_bytes + weights_bytes + outputs_bytes);
         if (!staging) return {{}, status_code_t::out_of_memory_k};
         byte_t* const window = staging + rows_bytes;
-        auto const [epoch_base, epochs_status] = context.take_epochs(queries_count, arena_bytes_before);
+        auto const [epoch_base, epochs_status] = context.take_epochs(queries_count, arena_bytes_before,
+                                                                     arena_shape.slice_bytes<node_id_t>(),
+                                                                     arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         // Pitched uploads: device rows pad to whole fragments, and the pad bytes must be zero for
         // the zero-tail distance identity to hold.

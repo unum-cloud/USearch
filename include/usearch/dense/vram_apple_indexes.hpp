@@ -353,8 +353,9 @@ struct vram_apple_indexes {
      *  @brief One batch in flight across the device shards.
      *
      *  The executor and every shard's claim over the rows it takes are held for the plan's whole
-     *  life, one context per shard opened for the whole batch, and every shard's storage and keys
-     *  grown to the rows it takes, so a task fails only on its devices.
+     *  life, one of the executor's persistent contexts paired per shard for the whole batch, and
+     *  every shard's storage and keys grown to the rows it takes, so a task can fail only on the
+     *  devices it launches on.
      *
      *  Row @c t of the batch goes to shard @c (rotation+t) mod S. Tasks run one after another on
      *  one host thread, each writing its rows' keys and launching the rows, every launch finishing
@@ -500,7 +501,7 @@ struct vram_apple_indexes {
             auto const [inserted, inserted_status] = slot.index->submit_insert_(
                 keys[nk::range(first, count, shards)],
                 {rows.row(first), taking, rows.columns, rows.stride * shards, rows.dtype}, first_node, {},
-                traversals_[shard], config_);
+                *traversals_[shard], config_);
             if (failed(inserted_status)) return inserted_status;
             share.launched += taking;
             result_.visited_members += inserted.visited_members;
@@ -517,8 +518,8 @@ struct vram_apple_indexes {
          *  back every claim that launched none, spending the plan. */
         status_t abandon_(status_t failure) noexcept {
             // A launch refused after it queued may still be running on its stream.
-            for (traversal_context_t& traversal : traversals_) [[maybe_unused]]
-                status_t const drained = traversal.wait();
+            for (traversal_context_t* traversal : traversals_) [[maybe_unused]]
+                status_t const drained = traversal->wait();
             for (std::size_t shard = 0; shard != shares_.size(); ++shard)
                 if (shares_[shard].launched) [[maybe_unused]]
                     status_t const kept = owner_->shards_[shard].index->fail_(failure);
@@ -528,8 +529,9 @@ struct vram_apple_indexes {
             return failure;
         }
 
-        /** One context per shard: the batch's launches stay in flight on it until @ref finish. */
-        growing_buffer<traversal_context_t, forkunion_allocator_t> traversals_;
+        /** One of the executor's persistent contexts per shard, valid while the plan holds the
+         *  executor: the batch's launches stay in flight on it until @ref finish. */
+        growing_buffer<traversal_context_t*, forkunion_allocator_t> traversals_;
 
         /** One part per shard, in placement order. */
         growing_buffer<share_t, forkunion_allocator_t> shares_;
@@ -560,9 +562,9 @@ struct vram_apple_indexes {
     };
 
     /**
-     *  @brief Opens a batch of @p rows: takes the executor, opens one context per shard, claims
-     *      every shard's rows from its watermark, grows every shard's storage and key column to
-     *      them,.
+     *  @brief Opens a batch of @p rows: takes the executor, pairs each shard with one of its
+     *      persistent contexts, claims every shard's rows from its watermark, and grows every
+     *      shard's storage and key column to them.
      *
      *  A shard with a batch, load, refine, reshard or save in flight refuses its claim, and the
      *  whole plan with @c contended_k. Every shard must fit its build launch before any row is
@@ -634,7 +636,7 @@ struct vram_apple_indexes {
                 return {{}, reserved};
         }
         // Every shard grew, binding its pipelines, so the contexts size for what its walks hold.
-        if (status_t const readied = fanout_t::reserve_traversals(shards_, plan.traversals_, executor); failed(readied))
+        if (status_t const readied = fanout_t::pair_persistent(shards_, plan.traversals_, executor); failed(readied))
             return {{}, readied};
         for (shard_t const& shard : shards_)
             if (!shard.index->build_scratch_fits()) return {{}, status_code_t::config_mismatch_k};
@@ -1236,14 +1238,19 @@ struct vram_apple_indexes {
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
 
-            growing_buffer<traversal_context_t, forkunion_allocator_t> traversals {shards_.allocator()};
-            if (status_t const ready = fanout_t::reserve_traversals(shards_, traversals, executor); failed(ready))
+            growing_buffer<traversal_context_t*, forkunion_allocator_t> traversals {shards_.allocator()};
+            if (status_t const ready = fanout_t::pair_persistent(shards_, traversals, executor); failed(ready))
                 return {{}, ready};
 
             reachability_t result;
-            for (std::size_t shard = 0; shard != shards; ++shard) {
-                auto const [shard_health, status] = shards_[shard].index->health(traversals[shard]);
-                if (failed(status)) return {{}, status};
+            for (std::size_t shard = 0; shard != traversals.size(); ++shard) {
+                auto const [shard_health, status] = shards_[shard].index->health(*traversals[shard]);
+                if (failed(status)) {
+                    // The contexts serve the next call, so whatever this one opened finishes first.
+                    for (traversal_context_t* traversal : traversals) [[maybe_unused]]
+                        status_t const drained = traversal->wait();
+                    return {{}, status};
+                }
                 result += shard_health;
             }
             return {result, status_code_t::success_k};
@@ -1317,7 +1324,7 @@ struct vram_apple_indexes {
      *      keys, their distances in any score type, and per-query merged hit counts.
      *  @param[in] config The per-shard search configuration, applied uniformly.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
-     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
+     *  @param[in] traversals Nothing: every shard walks on the executor's own contexts.
      *  @param[in] hints Refused unless empty, until device walks seed from keys.
      *  @return The merged hits summed over queries, and the telemetry summed over shards.
      *
@@ -1461,7 +1468,7 @@ struct vram_apple_indexes {
      *      truncated.
      *  @param[in] config The per-shard walk configuration, applied uniformly.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
-     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
+     *  @param[in] traversals Nothing: every shard walks on the executor's own contexts.
      *
      *  Each window's rows stage their runs at their strides, and the offsets publish once every
      *  window is merged. A full row keeps whichever pairs came first. The rows cross
@@ -1601,7 +1608,7 @@ struct vram_apple_indexes {
      *  @param[in] config The per-shard walk configuration, applied uniformly, each row ranking as
      *      many tokens as its expansion factor; and the keys kept per query.
      *  @param[in,out] executor The contexts and streams, paired positionally with the shards.
-     *  @param[in] traversals Nothing: every fan-out opens one context per shard.
+     *  @param[in] traversals Nothing: every shard walks on the executor's own contexts.
      *  @param[in] hints Refused unless empty, until device walks seed from keys.
      *
      *  Each window's queries stage their runs at their strides, and the offsets publish once every
@@ -2175,20 +2182,24 @@ struct vram_apple_indexes {
   private:
 
     /**
-     *  @brief One batched read over every shard: the executor's claim, one context per shard over
-     *      its device's stream, and one snapshot of the shards' visible rows, so every window reads
-     *      the same rows.
+     *  @brief One batched read over every shard: the executor's claim, one of its persistent
+     *      contexts per shard over its device's stream, and one snapshot of the shards' visible
+     *      rows, so every window reads the same rows.
      *
-     *  Each context grows its buffers at its first verb, and each shard's outputs land in the
-     *  fan-out's host staging once its context finished, so nothing is sized ahead.
+     *  Each context keeps the buffers its earlier calls grew, and each shard's outputs land in the
+     *  fan-out's host staging, carved from the executor's host arena, once its context finished.
      */
     struct fanout_t {
         using contexts_t = growing_buffer<traversal_context_t, forkunion_allocator_t>;
 
         /** A fan-out of @p shards over @p executor, claimed by @c begin. */
         fanout_t(shards_t const& shards, executor_t& executor) noexcept
-            : shards_(shards), executor_(executor), traversals_(shards.allocator()), visible_(shards.allocator()),
-              shard_ids_(shards.allocator()), shard_distances_(shards.allocator()), frame_(shards.allocator()) {}
+            : shards_(shards), executor_(executor),
+              traversals_(arena_allocator<traversal_context_t*, forkunion_allocator_t> {executor.host_arena}),
+              visible_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
+              shard_ids_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
+              shard_distances_(arena_allocator<distance_t, forkunion_allocator_t> {executor.host_arena}),
+              frame_(arena_allocator<scored_node_t, forkunion_allocator_t> {executor.host_arena}) {}
 
         /** Whether @p executor drives a stream on every shard's device - shards sharing a device
          *  share its stream, and queue on it in order. */
@@ -2211,17 +2222,54 @@ struct vram_apple_indexes {
             return status_code_t::success_k;
         }
 
-        /** Claims the executor, opens one context per shard, and snapshots the shards' visible
-         *  rows. */
+        /**
+         *  @brief Points @p traversals at the executor's persistent contexts, one per shard.
+         *
+         *  The k-th shard on a stream takes that stream's k-th context, so no two shards share one
+         *  and a warm call opens none.
+         *
+         *  Safe only under the executor's claim, which keeps any other call from reserving, and so
+         *  from moving, those persistent contexts.
+         *
+         *  @par Statuses:
+         *  - @c config_mismatch_k The @p executor drives no stream on some shard's device.
+         */
+        template <typename allocator_type_>
+        static status_t pair_persistent(shards_t const& shards,
+                                        growing_buffer<traversal_context_t*, allocator_type_>& traversals,
+                                        executor_t& executor) noexcept {
+            // Counted once, so a shard generation opening meanwhile gets no context here.
+            std::size_t const count = shards.size();
+            std::size_t served[gpu_devices_capacity_k + 1] = {};
+            for (std::size_t shard = 0; shard != count; ++shard) ++served[util::stream_of(shards, executor, shard)];
+            if (served[executor.size()]) return status_code_t::config_mismatch_k;
+            for (std::size_t stream = 0; stream != executor.size(); ++stream)
+                if (served[stream])
+                    if (status_t const grown = reserve_scratch(executor.stream(stream), 0, served[stream]);
+                        failed(grown))
+                        return grown;
+            traversals.clear();
+            if (failed(traversals.reserve_exactly(count))) return status_code_t::out_of_memory_k;
+            std::size_t paired_before[gpu_devices_capacity_k] = {};
+            for (std::size_t shard = 0; shard != count; ++shard) {
+                std::size_t const stream = util::stream_of(shards, executor, shard);
+                traversals.push_back_reserved(&executor.stream(stream).memory.contexts[paired_before[stream]++]);
+            }
+            return status_code_t::success_k;
+        }
+
+        /** Claims the executor, rewinds its host arena, pairs one of its persistent contexts per
+         *  shard, and snapshots the shards' visible rows. */
         status_t begin() noexcept {
             // The executor serializes, never the index: a second caller with its own executor
             // searches concurrently.
             auto [claim, claim_status] = executor_.claim();
             if (failed(claim_status)) return claim_status;
             claim_ = std::move(claim);
-            if (status_t const readied = reserve_traversals(shards_, traversals_, executor_); failed(readied))
+            executor_.host_arena.clear();
+            if (status_t const readied = pair_persistent(shards_, traversals_, executor_); failed(readied))
                 return readied;
-            if (failed(visible_.resize(shards_.size()))) return status_code_t::out_of_memory_k;
+            if (failed(visible_.resize(traversals_.size()))) return status_code_t::out_of_memory_k;
             return shards_.snapshot(to_writable_span(visible_)).status;
         }
 
@@ -2233,37 +2281,40 @@ struct vram_apple_indexes {
         template <typename submit_type_, typename merge_type_>
         expected<search_result_t> for_each_shard(submit_type_&& submit, merge_type_&& merge,
                                                  std::span<std::size_t> counts) noexcept {
-            std::size_t const shards = shards_.size();
+            std::size_t const shards = visible_.size();
             status_t first_refusal = status_code_t::success_k;
             std::size_t queued = 0;
             for (; queued != shards; ++queued) {
-                if (status_t const submitted = submit(queued, traversals_[queued], visible_[queued]);
+                if (status_t const submitted = submit(queued, *traversals_[queued], visible_[queued]);
                     failed(submitted)) {
                     first_refusal = submitted;
                     break;
                 }
-                traversals_[queued].record();
+                traversals_[queued]->record();
             }
 
             // The refuser is awaited too, since it may have committed work before refusing.
             std::size_t const awaited = failed(first_refusal) ? queued + 1 : queued;
             search_result_t merged;
             for (std::size_t shard = 0; shard != awaited; ++shard) {
-                if (status_t const finished = traversals_[shard].wait(); failed(finished)) {
+                if (status_t const finished = traversals_[shard]->wait(); failed(finished)) {
                     if (succeeded(first_refusal)) first_refusal = finished;
                     // An unfinished submission is unreadable - this shard merges nothing.
                     continue;
                 }
-                // A finished context's counters hold this call's spend on its shard.
-                vram_telemetry_block_t const spent = traversals_[shard].spent();
-                merged.visited_members += spent.hops;
-                merged.computed_distances += spent.scored;
-                merged.restarts += spent.restarts;
-                merged.tail_compactions += spent.tail_compactions;
-                merged.tail_dropped += spent.tail_dropped;
-                merged.visited_saturations += spent.visited_saturations;
+                // A finished context's counters hold this call's spend on its shard, unless the
+                // shard held nothing to walk and its context kept an earlier call's.
+                if (visible_[shard]) {
+                    vram_telemetry_block_t const spent = traversals_[shard]->spent();
+                    merged.visited_members += spent.hops;
+                    merged.computed_distances += spent.scored;
+                    merged.restarts += spent.restarts;
+                    merged.tail_compactions += spent.tail_compactions;
+                    merged.tail_dropped += spent.tail_dropped;
+                    merged.visited_saturations += spent.visited_saturations;
+                }
                 // The refuser wrote nothing to merge.
-                if (shard != queued) merge(shard, traversals_[shard]);
+                if (shard != queued) merge(shard, *traversals_[shard]);
             }
             if (failed(first_refusal)) {
                 for (std::size_t& count : counts) count = 0;
@@ -2282,11 +2333,11 @@ struct vram_apple_indexes {
                                                 nk::matrix_span<key_t> keys, nk::matrix_span<score_type_> distances,
                                                 std::span<std::size_t> counts,
                                                 heads_types_ const&... indexer) noexcept {
-            std::size_t const queries_count = queries.rows, shards = shards_.size(), width = keys.extent(1);
+            std::size_t const queries_count = queries.rows, shards = visible_.size(), width = keys.extent(1);
             std::size_t const staged_entries = queries_count * shards * width;
             frame_.clear();
-            if (failed(shard_ids_.reserve_exactly(staged_entries)) ||
-                failed(shard_distances_.reserve_exactly(staged_entries)) || failed(frame_.reserve_exactly(width)))
+            if (failed(shard_ids_.resize_uninitialized(staged_entries)) ||
+                failed(shard_distances_.resize_uninitialized(staged_entries)) || failed(frame_.reserve_exactly(width)))
                 return {{}, status_code_t::out_of_memory_k};
             frame_.extend_uninitialized(width);
             nk::matrix_span<node_id_t> const ids_wide {shard_ids_.data(), queries_count, shards * width};
@@ -2334,17 +2385,18 @@ struct vram_apple_indexes {
         /** The executor's hold, from @c begin until the fan-out dies. */
         typename executor_t::claim_t claim_;
 
-        /** One context per shard. */
-        contexts_t traversals_;
+        /** One of the executor's persistent contexts per shard, listed in its host arena like the
+         *  lists below, so all of them stay valid while the claim holds. */
+        growing_buffer<traversal_context_t*, arena_allocator<traversal_context_t*, forkunion_allocator_t>> traversals_;
 
         /** Every shard's visible rows in the one snapshot every window reads below. */
-        growing_buffer<node_id_t, forkunion_allocator_t> visible_;
+        growing_buffer<node_id_t, arena_allocator<node_id_t, forkunion_allocator_t>> visible_;
 
         /** The host staging every window's matches are copied into, and the frame one row of them
          *  repacks into, grown to the widest window and reused by the rest. */
-        growing_buffer<node_id_t, forkunion_allocator_t> shard_ids_;
-        growing_buffer<distance_t, forkunion_allocator_t> shard_distances_;
-        growing_buffer<scored_node_t, forkunion_allocator_t> frame_;
+        growing_buffer<node_id_t, arena_allocator<node_id_t, forkunion_allocator_t>> shard_ids_;
+        growing_buffer<distance_t, arena_allocator<distance_t, forkunion_allocator_t>> shard_distances_;
+        growing_buffer<scored_node_t, arena_allocator<scored_node_t, forkunion_allocator_t>> frame_;
     };
 
     /** One unreserved shard placed on the device of @p stream; null when the allocation fails. */

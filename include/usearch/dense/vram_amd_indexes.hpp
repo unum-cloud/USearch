@@ -385,8 +385,9 @@ struct vram_amd_indexes {
      *  @brief One batch in flight across the device shards.
      *
      *  The executor and every shard's claim over the rows it takes are held for the plan's whole
-     *  life, one context per shard opened for the whole batch, and every shard's storage and keys
-     *  grown to the rows it takes, so a task fails only on its devices.
+     *  life, one of the executor's persistent contexts paired per shard for the whole batch, and
+     *  every shard's storage and keys grown to the rows it takes, so a task can fail only on the
+     *  devices it launches on.
      *
      *  Row @c t of the batch goes to shard @c (rotation+t) mod S. Tasks run one after another on
      *  one host thread, each writing its rows' keys and launching the rows as deferred inserts;
@@ -404,8 +405,8 @@ struct vram_amd_indexes {
         explicit insert_plan_t(forkunion_allocator_t allocator) noexcept : traversals_(allocator), shares_(allocator) {}
         insert_plan_t(insert_plan_t&& other) noexcept
             : traversals_(std::move(other.traversals_)), shares_(std::move(other.shares_)), config_(other.config_),
-              batch_split_(other.batch_split_), result_(other.result_), status_(other.status_),
-              streams_(std::move(other.streams_)), owner_(std::exchange(other.owner_, nullptr)) {}
+              batch_split_(other.batch_split_), status_(other.status_), streams_(std::move(other.streams_)),
+              owner_(std::exchange(other.owner_, nullptr)) {}
         insert_plan_t& operator=(insert_plan_t&&) = delete;
         insert_plan_t(insert_plan_t const&) = delete;
         insert_plan_t& operator=(insert_plan_t const&) = delete;
@@ -495,7 +496,7 @@ struct vram_amd_indexes {
             if (succeeded(status_) && launched != batch_split_.batch_entries)
                 return {{owner_->size()}, status_code_t::config_mismatch_k};
             shared_lock_t const held {owner_->gate_};
-            insert_result_t result = result_;
+            insert_result_t result {};
             status_t status = settle_(result);
             vram_amd_indexes& owner = *owner_;
             if (failed(status)) {
@@ -551,30 +552,36 @@ struct vram_amd_indexes {
             if (share.launched + taking > share.rows) return status_code_t::config_mismatch_k;
             std::size_t const placed = batch_split_.open_shard_generation.first + shard;
             shard_t& slot = owner_->shards_[placed];
-            traversal_context_t& traversal = traversals_[placed];
+            traversal_context_t& traversal = *traversals_[shard];
             if (status_t const entered = fanout_t::enter(owner_->shards_, placed); failed(entered)) return entered;
+            // A context keeps earlier calls' counters, so a shard's first launch zeroes it.
+            if (!share.launched)
+                if (status_t const zeroed = slot.index->zero_telemetry_(traversal); failed(zeroed)) return zeroed;
             node_id_t const first_node = static_cast<node_id_t>(share.first_id + share.launched);
-            auto const [inserted, inserted_status] = slot.index->submit_insert_(
-                keys[nk::range(first, count, width)],
-                {rows.row(first), taking, rows.columns, rows.stride * width, rows.dtype}, first_node, {}, traversal,
-                config_);
-            if (failed(inserted_status)) return inserted_status;
+            status_t const submitted = slot.index
+                                           ->submit_insert_(
+                                               keys[nk::range(first, count, width)],
+                                               {rows.row(first), taking, rows.columns, rows.stride * width, rows.dtype},
+                                               first_node, {}, traversal, config_)
+                                           .status;
+            if (failed(submitted)) return submitted;
             share.launched += taking;
-            result_ += inserted;
             return status_code_t::success_k;
         }
 
-        /** Drains every context and adds what each spent to @p result, since the launches report
-         *  their telemetry only once finished; answers the plan's status, or the first failed
-         *  drain. */
+        /** Drains every context and adds what each launched shard spent to @p result, since the
+         *  launches report their telemetry only once finished; answers the plan's status, or the
+         *  first failed drain. */
         status_t settle_(insert_result_t& result) noexcept {
             status_t status = status_;
-            for (traversal_context_t& traversal : traversals_)
-                if (status_t const drained = traversal.wait(); failed(drained) && succeeded(status)) status = drained;
-            // Every context was born zeroed for this plan alone, so its sink holds every launch on
-            // its shard.
-            for (traversal_context_t const& traversal : traversals_) {
-                vram_telemetry_block_t const spent = traversal.spent();
+            for (std::size_t shard = 0; shard != shares_.size(); ++shard) {
+                if (status_t const drained = traversals_[shard]->wait(); failed(drained)) {
+                    if (succeeded(status)) status = drained;
+                    continue;
+                }
+                // A shard's first launch zeroed its context, so its sink holds every launch on it.
+                if (!shares_[shard].launched) continue;
+                vram_telemetry_block_t const spent = traversals_[shard]->spent();
                 result.visited_members += spent.hops;
                 result.computed_distances += spent.scored;
                 result.restarts += spent.restarts;
@@ -589,8 +596,8 @@ struct vram_amd_indexes {
         /** Drains every context, keeps @p failure on every shard holding launched rows, and gives
          *  back every claim that launched none, spending the plan. */
         status_t abandon_(status_t failure) noexcept {
-            for (traversal_context_t& traversal : traversals_) [[maybe_unused]]
-                status_t const drained = traversal.wait();
+            for (traversal_context_t* traversal : traversals_) [[maybe_unused]]
+                status_t const drained = traversal->wait();
             for (std::size_t shard = 0; shard != shares_.size(); ++shard)
                 if (shares_[shard].launched) [[maybe_unused]]
                     status_t const kept =
@@ -602,9 +609,9 @@ struct vram_amd_indexes {
             return failure;
         }
 
-        /** One context per shard of the index: the batch's launches stay in flight on it until
-         *  @ref finish. */
-        growing_buffer<traversal_context_t, forkunion_allocator_t> traversals_;
+        /** One of the executor's persistent contexts per shard of the index, valid while the plan
+         *  holds the executor: the batch's launches stay in flight on it until @ref finish. */
+        typename fanout_t::persistent_traversals_t traversals_;
 
         /** One part per shard from the open shard generation's first, in placement order. */
         growing_buffer<share_t, forkunion_allocator_t> shares_;
@@ -615,9 +622,6 @@ struct vram_amd_indexes {
         /** The batch split across the shard generation open at planning, which the parts start
          *  at, and the fresh ones it opened. */
         typename shards_t::batch_split_t batch_split_ {};
-
-        /** The telemetry the launches reported as they returned, summed. */
-        insert_result_t result_ {};
 
         /** The first refusal past a task's arguments, which leaves the whole batch unpublished. */
         status_t status_ = status_code_t::success_k;
@@ -633,9 +637,9 @@ struct vram_amd_indexes {
     };
 
     /**
-     *  @brief Opens a batch of @p rows: takes the executor, opens one context per shard, claims
-     *      every shard's rows from its watermark, and grows every shard's storage and keys to
-     *      them.
+     *  @brief Opens a batch of @p rows: takes the executor, pairs each shard with one of its
+     *      persistent contexts, claims every shard's rows from its watermark, and grows every
+     *      shard's storage and keys to them.
      *
      *  A batch crossing the bound tops the open shard generation up and opens as many fresh shard
      *  generations as its other rows fill, each shard built with its keys on the device its
@@ -715,8 +719,8 @@ struct vram_amd_indexes {
                 return {{}, grown};
         }
         // Every shard is bound now, so the contexts size for what its walks hold.
-        if (status_t const readied = fanout_t::reserve_traversals(
-                shards_, plan.traversals_, executor, min_of(divide_round_up(rows, open.width), window_rows_k), config);
+        // Inserts grow their own staging and visited arena, so the pairing reserves no run.
+        if (status_t const readied = fanout_t::pair_persistent(shards_, open.first, shards, plan.traversals_, executor);
             failed(readied))
             return {{}, readied};
         return {std::move(plan), status_code_t::success_k};
@@ -1332,18 +1336,24 @@ struct vram_amd_indexes {
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
 
-            growing_buffer<traversal_context_t, forkunion_allocator_t> traversals {shards_.allocator()};
-            if (status_t const ready = fanout_t::reserve_traversals(shards_, traversals, executor, 1,
-                                                                    insert_config_t {});
+            // Each shard carves its round columns as it plans, so the pairing reserves no run.
+            typename fanout_t::persistent_traversals_t traversals {shards_.allocator()};
+            if (status_t const ready = fanout_t::pair_persistent(shards_, 0, shards, traversals, executor);
                 failed(ready))
                 return {{}, ready};
+            // The contexts serve the next call, so a refusal drains whatever this one queued first.
+            auto drained_failure = [&](status_t failure) noexcept -> expected<reachability_t> {
+                for (std::size_t stream = 0; stream != executor.size(); ++stream) [[maybe_unused]]
+                    status_t const drained = executor.stream(stream).wait();
+                return {{}, failure};
+            };
 
             using health_plan_t = typename index_t::health_plan_t;
             growing_buffer<health_plan_t, forkunion_allocator_t> plans {shards_.allocator()};
             if (failed(plans.reserve_exactly(traversals.size()))) return {{}, status_code_t::out_of_memory_k};
             for (std::size_t shard = 0; shard != traversals.size(); ++shard) {
                 if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered)) return {{}, entered};
-                auto [plan, status] = shards_[shard].index->plan_health(traversals[shard]);
+                auto [plan, status] = shards_[shard].index->plan_health(*traversals[shard]);
                 if (failed(status)) return {{}, status};
                 plans.push_back_reserved(std::move(plan));
             }
@@ -1353,13 +1363,14 @@ struct vram_amd_indexes {
                 running = false;
                 for (std::size_t shard = 0; shard != plans.size(); ++shard) {
                     if (!plans[shard].running()) continue;
-                    if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered)) return {{}, entered};
-                    if (status_t const queued = plans[shard].queue(traversals[shard]); failed(queued))
-                        return {{}, queued};
+                    if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered))
+                        return drained_failure(entered);
+                    if (status_t const queued = plans[shard].queue(*traversals[shard]); failed(queued))
+                        return drained_failure(queued);
                 }
                 for (std::size_t shard = 0; shard != plans.size(); ++shard) {
-                    if (status_t const waited = plans[shard].wait(traversals[shard]); failed(waited))
-                        return {{}, waited};
+                    if (status_t const waited = plans[shard].wait(*traversals[shard]); failed(waited))
+                        return drained_failure(waited);
                     running |= plans[shard].advance();
                 }
             }

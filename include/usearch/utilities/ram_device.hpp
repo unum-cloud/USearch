@@ -281,6 +281,20 @@ struct ram_executor {
         return status_code_t::success_k;
     }
 
+    /**
+     *  @brief Frees every thread's arena, so memory a large call grew returns until the next call
+     *      grows it again.
+     *
+     *  @par Statuses:
+     *  - @c contended_k Another call holds the executor.
+     */
+    status_t release_scratch() noexcept {
+        auto [claim, claim_status] = this->claim();
+        if (failed(claim_status)) return claim_status;
+        for (arena_t& arena : arenas_per_thread_) arena.reset();
+        return status_code_t::success_k;
+    }
+
     /** Thread @p thread 's own arena; no two threads share one. */
     arena_t& arena(std::size_t thread) noexcept { return arenas_per_thread_[thread]; }
 

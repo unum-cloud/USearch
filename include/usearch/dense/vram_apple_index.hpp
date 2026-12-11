@@ -2794,9 +2794,14 @@ struct vram_apple_index {
                                                    fresh);
             failed(sized))
             return sized;
-        if (fresh || context.epoch_floor_ + work > 0xFFFFFFFEull) {
+        u32_t const slice_bytes = shape.template slice_bytes<node_id_t>(),
+                    visited_bytes = shape.template visited_bytes<node_id_t>();
+        // Slices laid out anew could read an earlier call's tails as visited, so they zero too.
+        if (fresh || slice_bytes != context.slice_bytes_ || visited_bytes != context.visited_bytes_ ||
+            context.epoch_floor_ + work > 0xFFFFFFFEull) {
             if (!fresh) std::memset(context.arena_.host, 0, context.arena_.bytes);
             context.epoch_floor_ = 0;
+            context.slice_bytes_ = slice_bytes, context.visited_bytes_ = visited_bytes;
         }
         arguments.visited_slots = shape.visited_slots;
         arguments.hash_shift = shape.visited_hash_shift;

@@ -61,13 +61,15 @@ struct vram_shard_fanout {
     using node_id_t = typename shards_t::node_id_t;
     using executor_t = typename vendor_t::executor_t;
     using traversal_context_t = typename index_t::traversal_context_t;
-    using traversals_t = growing_buffer<traversal_context_t, forkunion_allocator_t>;
+    using persistent_traversals_t = growing_buffer<traversal_context_t*, forkunion_allocator_t>;
     using search_result_t = typename index_t::search_result_t;
 
     /** A fan-out of @p shards over @p executor, claimed and sized by @ref begin. */
     vram_shard_fanout(shards_t const& shards, executor_t& executor) noexcept
-        : shards_(shards), executor_(executor), traversals_(shards.allocator()), visible_(shards.allocator()),
-          frame_(shards.allocator()) {}
+        : shards_(shards), executor_(executor),
+          traversals_(arena_allocator<traversal_context_t*, forkunion_allocator_t> {executor.host_arena}),
+          visible_(arena_allocator<node_id_t, forkunion_allocator_t> {executor.host_arena}),
+          frame_(arena_allocator<shard_match_t, forkunion_allocator_t> {executor.host_arena}) {}
 
 #pragma region Pairing
 
@@ -88,33 +90,24 @@ struct vram_shard_fanout {
     }
 
     /**
-     *  @brief Builds one traversal context per shard over its device's stream and run, for a plan
-     *      that owns its own rather than pointing at the executor's, so it never shares scratch.
+     *  @brief Points @p traversals at the executor's persistent contexts for the @p count shards
+     *      from @p first, the k-th of them on a stream taking its k-th context, each stream's run
+     *      sized for @p usage, so no two shards share scratch and a warm call opens none.
      *
-     *  @p usage, the arguments of a shard's @c traversal_memory_usage, sizes them for the widest
-     *  shard, and every stream holds a context for each shard it serves.
+     *  @p usage is the arguments of a shard's @c traversal_memory_usage. Safe only under the
+     *  executor's claim, which keeps any other call from reserving, and so from moving, those
+     *  persistent contexts.
      *
      *  @par Statuses:
      *  - @c uninitialized_k The @p executor has no streams.
      */
-    template <typename... usage_types_>
-    static status_t reserve_traversals(shards_t const& shards, traversals_t& traversals, executor_t& executor,
-                                       usage_types_ const&... usage) noexcept {
-        // Counted once, so a shard generation opening meanwhile gets no context and no scratch
-        // here.
-        std::size_t const count = shards.size();
+    template <typename allocator_type_, typename... usage_types_>
+    static status_t pair_persistent(shards_t const& shards, std::size_t first, std::size_t count,
+                                    growing_buffer<traversal_context_t*, allocator_type_>& traversals,
+                                    executor_t& executor, usage_types_ const&... usage) noexcept {
         std::size_t stream_at[gpu_devices_capacity_k];
-        if (status_t const sized = reserve_paired_(shards, executor, walk_bytes_(shards, usage...), 0, stream_at);
-            failed(sized))
-            return sized;
-        if (failed(traversals.reserve_exactly(count))) return status_code_t::out_of_memory_k;
-        for (std::size_t shard = 0; shard != count; ++shard) {
-            typename executor_t::stream_t& stream = executor.stream(stream_at[device_of_(shards, shard)]);
-            traversals.push_back_reserved(
-                traversal_context_t {typename traversal_context_t::allocator_t {stream.memory.arena, stream}});
-            if (!traversals.back()) return status_code_t::out_of_memory_k;
-        }
-        return status_code_t::success_k;
+        return pair_(shards, first, count, traversals, executor, walk_bytes_(shards, first, count, usage...),
+                     stream_at);
     }
 
 #pragma endregion Pairing
@@ -149,6 +142,7 @@ struct vram_shard_fanout {
         auto [claim, claim_status] = executor_.claim();
         if (failed(claim_status)) return claim_status;
         claim_ = std::move(claim);
+        executor_.host_arena.clear();
         while (true) {
             if (status_t const paired = pair_executor_traversals_(usage...); failed(paired)) return paired;
             std::size_t const shards = traversals_.size(), staged_bytes = widest * (2 * wanted + 1) * sizeof(u64_t);
@@ -202,8 +196,8 @@ struct vram_shard_fanout {
     template <typename submit_type_, typename merge_type_>
     submitted_shards_t submit_every_shard(std::size_t outputs_bytes, submit_type_&& submit,
                                           merge_type_&& merge) noexcept {
-        if (status_t const sized = reserve_paired_(shards_, executor_, walk_bytes_per_shard_ + outputs_bytes, 0,
-                                                   stream_at_);
+        if (status_t const sized = reserve_paired_(shards_, 0, traversals_.size(), executor_,
+                                                   walk_bytes_per_shard_ + outputs_bytes, 0, stream_at_);
             failed(sized))
             return {0, sized, sized};
         auto [queued, queued_status] = queue_every_shard_(submit);
@@ -236,7 +230,8 @@ struct vram_shard_fanout {
 
         search_result_t merged;
         if (succeeded(awaited))
-            for (std::size_t shard = 0; shard != submission.shards; ++shard) add_spent_(merged, *traversals_[shard]);
+            for (std::size_t shard = 0; shard != submission.shards; ++shard)
+                if (visible_[shard]) add_spent_(merged, *traversals_[shard]);
         return {merged, status};
     }
 
@@ -374,10 +369,11 @@ struct vram_shard_fanout {
     /** The widest shard's traversal bytes for @p usage, which every shard's context is sized for;
      *  a call that walks nothing, such as a gather, passes none and needs none. */
     template <typename... usage_types_>
-    static std::size_t walk_bytes_(shards_t const& shards, usage_types_ const&... usage) noexcept {
+    static std::size_t walk_bytes_(shards_t const& shards, std::size_t first, std::size_t count,
+                                   usage_types_ const&... usage) noexcept {
         std::size_t bytes_per_shard = 0;
         if constexpr (sizeof...(usage_types_) != 0)
-            for (std::size_t shard = 0; shard != shards.size(); ++shard)
+            for (std::size_t shard = first; shard != first + count; ++shard)
                 bytes_per_shard = max_of(bytes_per_shard, shards[shard].index->traversal_memory_usage(usage...));
         return bytes_per_shard;
     }
@@ -393,11 +389,11 @@ struct vram_shard_fanout {
      *  @par Statuses:
      *  - @c config_mismatch_k A shard's device has no stream in @p executor.
      */
-    static status_t reserve_paired_(shards_t const& shards, executor_t& executor, std::size_t bytes_per_shard,
-                                    std::size_t contexts_per_shard,
+    static status_t reserve_paired_(shards_t const& shards, std::size_t first, std::size_t count, executor_t& executor,
+                                    std::size_t bytes_per_shard, std::size_t contexts_per_shard,
                                     std::size_t (&stream_at)[gpu_devices_capacity_k]) noexcept {
         std::size_t served[gpu_devices_capacity_k + 1] = {};
-        for (std::size_t shard = 0; shard != shards.size(); ++shard) {
+        for (std::size_t shard = first; shard != first + count; ++shard) {
             std::size_t const stream = stream_of(shards, executor, shard);
             stream_at[device_of_(shards, shard)] = stream;
             ++served[stream];
@@ -425,34 +421,34 @@ struct vram_shard_fanout {
         return static_cast<std::size_t>(shards[shard].index->device_specs().ordinal);
     }
 
-    /**
-     *  @brief Sizes every stream's run for @p usage and points at the executor's persistent
-     *      contexts, the k-th shard paired with a stream taking that stream's k-th context, so no
-     *      two shards share scratch and a warm call opens none.
-     *
-     *  Safe only under the claim, which keeps any other call from reserving, and so from moving,
-     *  those persistent contexts.
-     *
-     *  @par Statuses:
-     *  - @c uninitialized_k The executor has no streams.
-     */
-    template <typename... usage_types_>
-    status_t pair_executor_traversals_(usage_types_ const&... usage) noexcept {
-        // Counted once, so a shard generation opening meanwhile gets no context here.
-        std::size_t const count = shards_.size();
-        walk_bytes_per_shard_ = walk_bytes_(shards_, usage...);
-        if (status_t const sized = reserve_paired_(shards_, executor_, walk_bytes_per_shard_, 1, stream_at_);
+    /** Sizes every stream serving the @p count shards from @p first for @p bytes_per_shard and one
+     *  persistent context per shard, writes their streams into @p stream_at, and points
+     *  @p traversals at those contexts in shard order. */
+    template <typename allocator_type_>
+    static status_t pair_(shards_t const& shards, std::size_t first, std::size_t count,
+                          growing_buffer<traversal_context_t*, allocator_type_>& traversals, executor_t& executor,
+                          std::size_t bytes_per_shard, std::size_t (&stream_at)[gpu_devices_capacity_k]) noexcept {
+        if (status_t const sized = reserve_paired_(shards, first, count, executor, bytes_per_shard, 1, stream_at);
             failed(sized))
             return sized;
-        traversals_.clear();
-        if (failed(traversals_.reserve_exactly(count))) return status_code_t::out_of_memory_k;
-        // Each shard is paired once, taking the next context of its stream.
+        traversals.clear();
+        if (failed(traversals.reserve_exactly(count))) return status_code_t::out_of_memory_k;
         std::size_t paired_before[gpu_devices_capacity_k] = {};
-        for (std::size_t shard = 0; shard != count; ++shard) {
-            std::size_t const stream = stream_at_[device_of_(shards_, shard)];
-            traversals_.push_back_reserved(&executor_.stream(stream).memory.contexts[paired_before[stream]++]);
+        for (std::size_t shard = first; shard != first + count; ++shard) {
+            std::size_t const stream = stream_at[device_of_(shards, shard)];
+            traversals.push_back_reserved(&executor.stream(stream).memory.contexts[paired_before[stream]++]);
         }
         return status_code_t::success_k;
+    }
+
+    /** Pairs every shard under the fan-out's own claim, counted once, so a shard published later
+     *  gets no context this call, keeping each shard's stream for the joins and the walk bytes
+     *  every submission sizes from. */
+    template <typename... usage_types_>
+    status_t pair_executor_traversals_(usage_types_ const&... usage) noexcept {
+        std::size_t const count = shards_.size();
+        walk_bytes_per_shard_ = walk_bytes_(shards_, 0, count, usage...);
+        return pair_(shards_, 0, count, traversals_, executor_, walk_bytes_per_shard_, stream_at_);
     }
 
     /** Adds the counters @p traversal copied home behind its last submission to @p merged; read
@@ -476,8 +472,9 @@ struct vram_shard_fanout {
     /** The executor's hold, from @ref begin until the fan-out dies. */
     typename executor_t::claim_t claim_;
 
-    /** One of the executor's persistent contexts per shard, valid while the claim holds. */
-    growing_buffer<traversal_context_t*, forkunion_allocator_t> traversals_;
+    /** One of the executor's persistent contexts per shard, listed in its host arena like the
+     *  lists below, so all three stay valid while the claim holds. */
+    growing_buffer<traversal_context_t*, arena_allocator<traversal_context_t*, forkunion_allocator_t>> traversals_;
 
     /** The position of the stream on each device in the executor, as @ref reserve_paired_ found it
      *  once per call, which pairing and the fan-outs read. */
@@ -488,10 +485,10 @@ struct vram_shard_fanout {
     std::size_t walk_bytes_per_shard_ = 0;
 
     /** Every shard's visible entries in the one snapshot every window reads below. */
-    growing_buffer<node_id_t, forkunion_allocator_t> visible_;
+    growing_buffer<node_id_t, arena_allocator<node_id_t, forkunion_allocator_t>> visible_;
 
     /** The frame one query's staged matches repack into. */
-    growing_buffer<shard_match_t, forkunion_allocator_t> frame_;
+    growing_buffer<shard_match_t, arena_allocator<shard_match_t, forkunion_allocator_t>> frame_;
 };
 
 } // namespace unum::usearch::utilities

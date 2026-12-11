@@ -538,7 +538,9 @@ struct vram_nvidia_kernels {
         byte_t* const window = staging + rows_bytes;
         u32_t epoch_base = 0;
         if (walks) {
-            auto const [first_epoch, epochs_status] = context.take_epochs(queries_count, arena_bytes_before);
+            auto const [first_epoch, epochs_status] = context.take_epochs(queries_count, arena_bytes_before,
+                                                                          arena_shape.slice_bytes<node_id_t>(),
+                                                                          arena_shape.visited_bytes<node_id_t>());
             if (failed(epochs_status)) return {{}, epochs_status};
             epoch_base = first_epoch;
         }

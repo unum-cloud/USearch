@@ -1831,9 +1831,7 @@ struct cuda_traversal_context {
           host_counters_ {take_counters_(allocator_.pinned_slots())},
           arena_ {nullptr, cuda_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           staging_ {nullptr, cuda_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
-          event_ {allocator_.api()} {
-        if (telemetry_) cuda_fill_async(api(), telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream());
-    }
+          event_ {allocator_.api()} {}
 
     cuda_traversal_context(cuda_traversal_context const&) = delete;
     cuda_traversal_context& operator=(cuda_traversal_context const&) = delete;
@@ -1962,8 +1960,12 @@ struct cuda_traversal_context {
     allocator_t allocator_;
 
     /** Monotone epoch floor over the arena's visited slots, so the arena is zeroed only when
-     *  freshly allocated or when the 32-bit epoch space wraps, never per launch. */
+     *  freshly allocated, laid out anew or when the 32-bit epoch space wraps, never per launch. */
     u64_t epoch_floor_ = 0;
+
+    /** The slice and visited-set widths the arena was last zeroed for, see @ref take_epochs. */
+    u32_t slice_bytes_ = 0;
+    u32_t visited_bytes_ = 0;
 
     /** The device-side counters of the last submission, zeroed when it was queued. */
     cuda_unique_ptr<vram_telemetry_block_t, telemetry_allocator_t> telemetry_;
@@ -1989,19 +1991,23 @@ struct cuda_traversal_context {
     byte_t* ensure_arena(std::size_t bytes) noexcept { return ensure_(arena_, arena_bytes_, bytes); }
 
     /**
-     *  Takes @p count epochs off the floor for one launch's walks, zeroing the arena first when it
-     *  grew past the @p before bytes it held or the 32-bit epoch space would wrap, never per
-     *  launch; a refused zeroing spends the arena, so a retry zeroes it again.
+     *  @brief Takes @p count epochs off the floor for one launch's walks, answering the first.
      *
-     *  @return The first epoch.
+     *  Zeroes the arena first when it grew past the @p before bytes it held, when its slices of
+     *  @p slice_bytes lead with a visited set of @p visited_bytes laid out unlike the last zeroed
+     *  ones, whose old tails could read as visited, or when the 32-bit epoch space would wrap,
+     *  never per launch; a refused zeroing spends the arena, so a retry zeroes it again.
      */
-    expected<u32_t> take_epochs(std::size_t count, std::size_t before) noexcept {
-        if (arena_bytes_ != before || epoch_floor_ + count > 0xFFFFFFFEull) {
+    expected<u32_t> take_epochs(std::size_t count, std::size_t before, u32_t slice_bytes,
+                                u32_t visited_bytes) noexcept {
+        if (arena_bytes_ != before || slice_bytes != slice_bytes_ || visited_bytes != visited_bytes_ ||
+            epoch_floor_ + count > 0xFFFFFFFEull) {
             if (cuda_fill_async(api(), arena_.get(), 0, arena_bytes_, stream()) != cuda_success_k) {
                 arena_bytes_ = 0;
                 return {0, status_code_t::device_k};
             }
             epoch_floor_ = 0;
+            slice_bytes_ = slice_bytes, visited_bytes_ = visited_bytes;
         }
         u32_t const first = static_cast<u32_t>(epoch_floor_);
         epoch_floor_ += count;
@@ -2076,7 +2082,7 @@ struct cuda_scratch_t {
 
     /** The contexts @ref reserve keeps over @c arena, one per shard this stream serves, alive
      *  across calls with their buffers, events and pinned slots. */
-    growing_buffer<traversal_context_t> contexts {global_allocator};
+    growing_buffer<traversal_context_t, forkunion_allocator_t> contexts {forkunion_allocator_t {no_memory_domain_k}};
 
     /**
      *  @brief Binds the scratch to @p stream, whose device is current, pointing its kernels
@@ -2117,8 +2123,9 @@ struct cuda_scratch_t {
         if (contexts.size() >= contexts_count) return status_code_t::success_k;
         if (failed(contexts.reserve_exactly(contexts_count))) return status_code_t::out_of_memory_k;
         while (contexts.size() != contexts_count) {
-            contexts.push_back_reserved(traversal_context_t {cuda_arena_allocator_t {arena, stream}});
-            if (!contexts.back()) return status_code_t::out_of_memory_k;
+            traversal_context_t context {cuda_arena_allocator_t {arena, stream}};
+            if (!context) return status_code_t::out_of_memory_k;
+            contexts.push_back_reserved(std::move(context));
         }
         return status_code_t::success_k;
     }
@@ -2313,11 +2320,12 @@ struct cuda_executor_t {
     cuda_executor_t(cuda_executor_t const&) = delete;
     cuda_executor_t& operator=(cuda_executor_t const&) = delete;
 
-    /** Exchanges the stream records and the ceiling, none of which moves in memory; the hold
-     *  stays, since a move with a call in flight is misuse. */
+    /** Exchanges the stream records, the ceiling and the host arena, none of which moves in
+     *  memory; the hold stays, since a move with a call in flight is misuse. */
     void swap(cuda_executor_t& other) noexcept {
         std::swap(streams_, other.streams_);
         std::swap(streams_count_, other.streams_count_);
+        std::swap(host_arena, other.host_arena);
     }
 
     /**
@@ -2418,6 +2426,30 @@ struct cuda_executor_t {
                 return {{}, opened_memory};
         }
         return {std::move(executor), status_code_t::success_k};
+    }
+
+    /** The host bytes a call's fan-out carves its per-shard lists from, rewound by each call under
+     *  the claim and only grown, so a warm call allocates nothing; placed by first touch, like the
+     *  calling thread's RAM arena, as only that thread reads them. */
+    growing_arena<forkunion_allocator_t> host_arena {forkunion_allocator_t {no_memory_domain_k}};
+
+    /**
+     *  @brief Frees every stream's contexts and run, once that stream drained, and the host arena,
+     *      so memory a large call grew returns until the next call grows it again.
+     *
+     *  @par Statuses:
+     *  - @c contended_k Another call holds the executor.
+     */
+    status_t release_scratch() noexcept {
+        auto [claim, claim_status] = this->claim();
+        if (failed(claim_status)) return claim_status;
+        for (std::size_t index = 0; index != streams_count_; ++index) {
+            stream_t& opened = *streams_[index];
+            if (status_t const ready = opened.handle ? opened.wait() : opened.bind(); failed(ready)) return ready;
+            opened.memory.release(opened);
+        }
+        host_arena.reset();
+        return status_code_t::success_k;
     }
 
   private:

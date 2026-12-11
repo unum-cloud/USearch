@@ -38,13 +38,18 @@ struct gpu_arena_shape_t {
     u32_t tail_entries;
     u32_t scratch_bytes;
 
+    /** Bytes of the exact visited set leading each slice, for a walk over @p node_id_type_ IDs. */
+    template <typename node_id_type_>
+    constexpr u32_t visited_bytes() const noexcept {
+        return saturating_multiply(visited_slots, static_cast<u32_t>(gpu_visited_slot_bytes<node_id_type_>));
+    }
+
     /** A multiple of 16, as the kernels' twin rounds it, for a walk over @p node_id_type_ IDs, or
      *  the largest @c u32_t for a slice past what 32 bits address, which every planner refuses. */
     template <typename node_id_type_>
     constexpr u32_t slice_bytes() const noexcept {
         constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
-        u32_t const visited_bytes = saturating_multiply(visited_slots,
-                                                        static_cast<u32_t>(gpu_visited_slot_bytes<node_id_type_>));
+        u32_t const visited_bytes = this->visited_bytes<node_id_type_>();
         u32_t const tail_bytes = saturating_multiply(tail_entries,
                                                      static_cast<u32_t>(gpu_scored_node_bytes<node_id_type_>));
         u32_t const bytes = saturating_add(saturating_add(visited_bytes, tail_bytes), scratch_bytes);

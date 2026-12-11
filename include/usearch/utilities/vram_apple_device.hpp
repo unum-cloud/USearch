@@ -576,51 +576,6 @@ inline void metal_free_block(metal_context_t&, std::uintptr_t) noexcept {}
 /** The kernels a stream launches: the process's pipeline tables, which the GPU runtime owns. */
 using metal_kernels_t = kernel_tables<metal_module_t>*;
 
-/**
- *  @brief USearch's memory on one Apple stream: the one shared buffer a walk carves its state from,
- *      sized by @ref reserve and replaced whole when a call asks for more.
- *
- *  The pipelines it launches sit in the process's tables, which every device's context points at.
- */
-struct metal_scratch_t {
-
-    /** One device's run of scratch: one shared buffer. */
-    metal_buffer_t arena;
-
-    /** The ceiling on the run's bytes, zero for none. */
-    std::size_t limit = 0;
-
-    /** Keeps @p scratch_limit as the ceiling on the run, which waits for the first @ref reserve,
-     *  and points the stream's kernels at the @c metal_kernels of @p runtime, which each device's
-     *  context points at too. */
-    template <typename stream_type_, typename runtime_type_>
-    status_t open(stream_type_& stream, runtime_type_& runtime, std::size_t& scratch_limit) noexcept {
-        stream.kernels = &runtime.metal_kernels;
-        limit = scratch_limit;
-        return status_code_t::success_k;
-    }
-
-    /**
-     *  @brief Replaces the run with @p bytes of shared storage on @p stream 's device; the old run
-     *      lives on in whichever command buffer still binds it.
-     *
-     *  @par Statuses:
-     *  - @c out_of_memory_k The device refused the buffer.
-     */
-    template <typename stream_type_>
-    status_t reserve(stream_type_ const& stream, std::size_t bytes) noexcept {
-        arena = metal_allocate(*stream.handle.context(), bytes);
-        if (bytes && !arena) return status_code_t::out_of_memory_k;
-        return status_code_t::success_k;
-    }
-
-    /** Releases the run once @p stream drained. */
-    template <typename stream_type_>
-    void release(stream_type_ const&) noexcept {
-        arena = {};
-    }
-};
-
 /** One compute encoder for one pipeline in the command buffer a caller's launches encode into:
  *  binds buffers and bytes and dispatches, which the caller commits with the rest of its call.
  *  Encoders live on the caller's stack, so any number of threads encode at once, and one never
@@ -776,6 +731,337 @@ struct metal_stream_t {
     /** The command buffer this call's launches encode into, opened by the first launch; null when
      *  none. */
     void* open_ = nullptr;
+};
+
+/** The command buffer one caller's launches encode into on one queue until it records them, then
+ *  committed and kept retained as Apple's event, the twin of @c cuda_event_t: a queue runs its
+ *  command buffers in commit order, so the last one finishing means every earlier one did.
+ *  Move-only, and it commits the buffer it holds open when it dies. */
+struct metal_event_t {
+
+    /** An event on no queue, which records nothing. */
+    metal_event_t() noexcept = default;
+
+    /** Encodes into command buffers of @p queue through @p api. */
+    metal_event_t(metal_api_t const& api, void* queue) noexcept : api_(&api), queue_(queue) {}
+    metal_event_t(metal_event_t&& other) noexcept
+        : api_(other.api_), queue_(other.queue_), open_(std::exchange(other.open_, nullptr)),
+          committed_(std::exchange(other.committed_, nullptr)) {}
+    metal_event_t& operator=(metal_event_t&& other) noexcept {
+        std::swap(api_, other.api_), std::swap(queue_, other.queue_);
+        std::swap(open_, other.open_), std::swap(committed_, other.committed_);
+        return *this;
+    }
+    metal_event_t(metal_event_t const&) = delete;
+    metal_event_t& operator=(metal_event_t const&) = delete;
+    ~metal_event_t() noexcept {
+        record();
+        if (committed_) metal_send<void>(*api_, committed_, "release");
+    }
+
+    /** The command buffer launches encode into, opened and retained on the queue by the first one
+     *  since the last @ref record; null on no queue or when the queue refuses one. */
+    void* commands() noexcept {
+        if (open_ || !queue_) return open_;
+        void* const autoreleased = api_->autorelease_push();
+        open_ = metal_send(*api_, queue_, "commandBuffer");
+        if (open_) metal_send<void>(*api_, open_, "retain");
+        api_->autorelease_pop(autoreleased);
+        return open_;
+    }
+
+    /** Commits the open command buffer without waiting and keeps it as the one @ref finished and
+     *  @ref wait await; with none open, the last committed one stays. */
+    void record() noexcept {
+        if (!open_) return;
+        metal_send<void>(*api_, open_, "commit");
+        if (committed_) metal_send<void>(*api_, committed_, "release");
+        committed_ = std::exchange(open_, nullptr);
+    }
+
+    /**
+     *  @brief Polls the recorded command buffer without blocking; nothing recorded has
+     *      nothing to run.
+     *
+     *  @par Statuses:
+     *  - @c deferred_k The recorded work still runs.
+     *  - @c device_k The device failed the recorded work.
+     */
+    status_t finished() const noexcept {
+        if (!committed_) return status_code_t::success_k;
+
+        /** The state of a command buffer the device failed, @c MTLCommandBufferStatusError. */
+        constexpr std::size_t error_k = 5;
+        std::size_t const state = metal_send<std::size_t>(*api_, committed_, "status");
+        return state == metal_completed_k ? status_code_t::success_k
+               : state == error_k         ? status_code_t::device_k
+                                          : status_code_t::deferred_k;
+    }
+
+    /** Records the open command buffer, sleeps until it finishes, answers whether the device
+     *  finished it, and releases it, so a later call reusing the context reports its own. */
+    status_t wait() noexcept {
+        record();
+        if (!committed_) return status_code_t::success_k;
+        metal_send<void>(*api_, committed_, "waitUntilCompleted");
+        status_t const waited = finished();
+        metal_send<void>(*api_, std::exchange(committed_, nullptr), "release");
+        return waited;
+    }
+
+  private:
+    metal_api_t const* api_ = nullptr;
+    void* queue_ = nullptr;
+
+    /** The command buffer launches encode into, opened by the first one; null when none. */
+    void* open_ = nullptr;
+
+    /** The last command buffer @ref record committed; null before the first. */
+    void* committed_ = nullptr;
+};
+
+/** The storage backend of the Apple index and the scratch of its walks: shared buffers on one
+ *  device, each allocation its own @c MTLBuffer, so a matrix grows by allocating a wider one and
+ *  copying. It names the queue work is committed to, pointing at an executor's stream owner, which
+ *  never moves, or the device's default queue, and the pipeline tables launches read. */
+struct metal_shared_allocator_t {
+    metal_shared_allocator_t() noexcept = default;
+
+    /** Allocates on the Apple GPU @p device, whose context is @p context, committing to its
+     *  default queue and launching through @p kernels. */
+    metal_shared_allocator_t(metal_context_t& context, int device, kernel_tables<metal_module_t>& kernels) noexcept
+        : context_(&context), device_(device), kernels_(&kernels) {}
+
+    /** Allocates on the device of an executor's @p stream and commits to its queue; a template only
+     *  because that @c stream_t is declared after it. */
+    template <typename stream_type_>
+    explicit metal_shared_allocator_t(stream_type_ const& stream) noexcept
+        : context_(stream.handle.context()), stream_(&stream.handle), device_(static_cast<int>(stream.ordinal)),
+          kernels_(stream.kernels) {}
+
+    metal_buffer_t allocate(std::size_t bytes) noexcept {
+        return context_ ? metal_allocate(*context_, bytes) : metal_buffer_t {};
+    }
+    void deallocate(metal_buffer_t& buffer) noexcept { buffer = {}; }
+    int device() const noexcept { return device_; }
+
+    /** The context of the allocator's device, or null for a default-built one. */
+    metal_context_t* context() const noexcept { return context_; }
+
+    /** The queue work is committed to: the stream's own, or the device's default one. */
+    void* queue() const noexcept { return stream_ ? stream_->queue() : context_->queue; }
+
+    /** The pipelines the process built, which launches read; null for a default-built one. */
+    kernel_tables<metal_module_t>* kernels() const noexcept { return kernels_; }
+
+  private:
+    metal_context_t* context_ = nullptr;
+    metal_stream_t const* stream_ = nullptr;
+    int device_ = 0;
+    kernel_tables<metal_module_t>* kernels_ = nullptr;
+};
+
+/** The tally at @p counter in @p words: its low word joined with the high word it carries into. */
+inline u64_t metal_tally(u32_t const* words, u32_t counter) noexcept {
+    return words[counter] | u64_t {words[counter + 1]} << 32;
+}
+
+/** The counter words @p counters holds, @c metal_counter_words_k of them. */
+inline u32_t* metal_words(metal_buffer_t const& counters) noexcept { return reinterpret_cast<u32_t*>(counters.host); }
+
+/** One caller's scratch for driving an Apple index: the walks' arena, the staging of one batch,
+ *  the telemetry counters, and where a deferred walk's outputs land at its @ref wait. Two contexts
+ *  on one index share only the storage; one context holds one call in flight. */
+template <typename buffers_allocator_type_ = metal_shared_allocator_t>
+struct metal_traversal_context {
+
+    /** The device, queue and pipeline tables the context submits through, an allocator because the
+     *  residency-level harnesses build every context from its @c allocator_t. */
+    using allocator_t = metal_shared_allocator_t;
+
+    /** The backend of the arena, the staging and the counters, on the stream's device. */
+    using buffers_allocator_t = buffers_allocator_type_;
+
+    /** Binds the context to @p allocator's device and queue; buffers wait for the first verb. */
+    metal_traversal_context(allocator_t allocator = {}) noexcept
+        : stream_(allocator), context_(allocator.context()), buffers_allocator_(allocator) {
+        if (!context_) return;
+        counters_ = buffers_allocator_.allocate(metal_counter_words_k * sizeof(u32_t));
+        event_ = metal_event_t {*context_->api, stream_.queue()};
+    }
+    metal_traversal_context(metal_traversal_context&&) noexcept = default;
+    metal_traversal_context(metal_traversal_context const&) = delete;
+    metal_traversal_context& operator=(metal_traversal_context const&) = delete;
+
+    int device() const noexcept { return stream_.device(); }
+
+    /** The command buffer every launch of this context's call encodes into, until @ref record. */
+    void* commands() noexcept { return event_.commands(); }
+
+    /** The device, queue and pipeline tables this context submits through. */
+    allocator_t const& allocator() const noexcept { return stream_; }
+
+    /** The table every launch of this context goes through. */
+    metal_api_t const& api() const noexcept { return *context_->api; }
+    explicit operator bool() const noexcept { return context_ && counters_; }
+
+    /** Records the call's command buffer and waits for it, one stream's completion, the
+     *  executor's @c wait being the fleet's; once it finished, copies every pending output of the
+     *  walk out of the staging. */
+    status_t wait() noexcept {
+        status_t const waited = event_.wait();
+        for (pending_output_t& pending : pending_outputs_) {
+            std::size_t const run_bytes = pending.runs.extent(1) * sizeof(u32_t);
+            if (succeeded(waited))
+                for (std::size_t run = 0; run != pending.runs.extent(0); ++run)
+                    std::memcpy(pending.runs.byte_data() + run * pending.runs.stride_bytes(0),
+                                staging_.host + pending.offset + run * run_bytes, run_bytes);
+            pending = {};
+        }
+        return waited;
+    }
+
+    /** Commits the call's command buffer without waiting, handing its launches to the device, as
+     *  the submission @ref finished polls. */
+    void record() noexcept { event_.record(); }
+
+    /** Polls whether the submission @ref record captured finished without blocking, so one host
+     *  thread awaits whichever of several streams finishes first. */
+    status_t finished() const noexcept { return event_.finished(); }
+
+    /** The telemetry of the last submission, zeroed when it was staged; read once it finished. */
+    vram_telemetry_block_t spent() const noexcept {
+        u32_t const* const words = metal_words(counters_);
+        vram_telemetry_block_t block {};
+        block.hops = metal_tally(words, metal_hops_k);
+        block.scored = metal_tally(words, metal_scored_k);
+        block.restarts = metal_tally(words, metal_restarts_k);
+        block.lock_attempts = metal_tally(words, metal_lock_attempts_k);
+        block.lock_skips = metal_tally(words, metal_lock_skips_k);
+        block.reselections = metal_tally(words, metal_reselections_k);
+        block.locked_drops = metal_tally(words, metal_locked_drops_k);
+        block.visited_saturations = metal_tally(words, metal_saturations_k);
+        block.changed_nodes = words[metal_changed_k];
+        block.tail_compactions = metal_tally(words, metal_tail_compactions_k);
+        block.tail_dropped = metal_tally(words, metal_tail_dropped_k);
+        block.sketched = metal_tally(words, metal_sketched_k);
+        return block;
+    }
+
+    /** The sum a count-sum launch on this context wrote, such as the matches a batch found; read
+     *  once it finished. */
+    std::size_t matched() const noexcept {
+        u32_t const* const words = metal_words(counters_);
+        return std::size_t {words[metal_matched_k]} | std::size_t {words[metal_matched_k + 1]} << 32;
+    }
+
+    /** One output of a walk in flight: its runs of 32-bit words packed from @c offset in the
+     *  staging, and the caller's runs, each contiguous, they land in once the context finished. */
+    struct pending_output_t {
+        std::size_t offset = 0;
+        nk::matrix_span<u32_t> runs;
+    };
+
+    [[no_unique_address]] allocator_t stream_;
+    metal_context_t* context_ = nullptr;
+    [[no_unique_address]] buffers_allocator_t buffers_allocator_;
+    metal_buffer_t counters_;
+    metal_buffer_t arena_;
+    metal_buffer_t staging_;
+
+    /** The IDs, the distances or dots, and the per-query counts the last walk writes, which
+     *  @ref wait copies back; empty runs land nowhere. */
+    pending_output_t pending_outputs_[3];
+
+    /** The columns a health check and a round keep on the device, grown like the staging. */
+    metal_buffer_t round_;
+
+    /** The command buffer this context's launches encode into, and the last one it committed. */
+    metal_event_t event_;
+
+    /** Monotone epoch floor over the arena's visited slots, so the arena zeroes only when fresh,
+     *  laid out anew or wrapped. */
+    u64_t epoch_floor_ = 0;
+
+    /** The slice and visited-set widths the arena was last zeroed for. */
+    u32_t slice_bytes_ = 0;
+    u32_t visited_bytes_ = 0;
+
+    /** Grows @p buffer to at least @p bytes; answers whether it was reallocated, zeroed by
+     *  Metal. */
+    status_t ensure_(metal_buffer_t& buffer, std::size_t bytes, bool& fresh) noexcept {
+        fresh = false;
+        if (bytes <= buffer.bytes) return status_code_t::success_k;
+        buffer = buffers_allocator_.allocate(bytes);
+        fresh = true;
+        return buffer ? status_code_t::success_k : status_code_t::out_of_memory_k;
+    }
+};
+
+/**
+ *  @brief USearch's memory on one Apple stream: the one shared buffer a walk carves its state from,
+ *      sized by @ref reserve and replaced whole when a call asks for more, and the contexts kept
+ *      over the stream.
+ *
+ *  The pipelines it launches sit in the process's tables, which every device's context points at.
+ */
+struct metal_scratch_t {
+
+    /** A walk's context on one stream, growing its own buffers on the stream's device. */
+    using traversal_context_t = metal_traversal_context<>;
+
+    /** One device's run of scratch: one shared buffer. */
+    metal_buffer_t arena;
+
+    /** The ceiling on the run's bytes, zero for none. */
+    std::size_t limit = 0;
+
+    /** The contexts @ref reserve keeps, one per shard this stream serves, alive across calls with
+     *  their buffers and events. */
+    growing_buffer<traversal_context_t, forkunion_allocator_t> contexts {forkunion_allocator_t {no_memory_domain_k}};
+
+    /** Keeps @p scratch_limit as the ceiling on the run, which waits for the first @ref reserve,
+     *  and points the stream's kernels at the @c metal_kernels of @p runtime, which each device's
+     *  context points at too. */
+    template <typename stream_type_, typename runtime_type_>
+    status_t open(stream_type_& stream, runtime_type_& runtime, std::size_t& scratch_limit) noexcept {
+        stream.kernels = &runtime.metal_kernels;
+        limit = scratch_limit;
+        return status_code_t::success_k;
+    }
+
+    /**
+     *  @brief Grows the run to @p bytes of shared storage on @p stream 's device, the old run
+     *      living on in whichever command buffer still binds it, and keeps @p contexts_count
+     *      contexts over @p stream, opening only the missing ones.
+     *
+     *  A warm call asks no more and allocates nothing.
+     *
+     *  @par Statuses:
+     *  - @c out_of_memory_k The device refused the buffer, or a context could not open.
+     */
+    template <typename stream_type_>
+    status_t reserve(stream_type_ const& stream, std::size_t bytes, std::size_t contexts_count = 0) noexcept {
+        if (arena.bytes < bytes) {
+            arena = metal_allocate(*stream.handle.context(), bytes);
+            if (!arena) return status_code_t::out_of_memory_k;
+        }
+        if (contexts.size() >= contexts_count) return status_code_t::success_k;
+        if (failed(contexts.reserve_exactly(contexts_count))) return status_code_t::out_of_memory_k;
+        while (contexts.size() != contexts_count) {
+            traversal_context_t context {metal_shared_allocator_t {stream}};
+            if (!context) return status_code_t::out_of_memory_k;
+            contexts.push_back_reserved(std::move(context));
+        }
+        return status_code_t::success_k;
+    }
+
+    /** Releases the contexts, then the run, once @p stream drained. */
+    template <typename stream_type_>
+    void release(stream_type_ const&) noexcept {
+        contexts.reset();
+        arena = {};
+    }
 };
 
 /**
@@ -934,11 +1220,12 @@ struct metal_executor_t {
     metal_executor_t(metal_executor_t const&) = delete;
     metal_executor_t& operator=(metal_executor_t const&) = delete;
 
-    /** Exchanges the stream records and the ceiling, none of which moves in memory; the hold
-     *  stays, since a move with a call in flight is misuse. */
+    /** Exchanges the stream records, the ceiling and the host arena, none of which moves in
+     *  memory; the hold stays, since a move with a call in flight is misuse. */
     void swap(metal_executor_t& other) noexcept {
         std::swap(streams_, other.streams_);
         std::swap(streams_count_, other.streams_count_);
+        std::swap(host_arena, other.host_arena);
     }
 
     /**
@@ -1040,6 +1327,31 @@ struct metal_executor_t {
         return {std::move(executor), status_code_t::success_k};
     }
 
+    /** The host bytes a call's fan-out carves its per-shard lists from, rewound by each call under
+     *  the claim and only grown, so a warm call allocates nothing; placed by first touch, like the
+     *  calling thread's RAM arena, as only that thread reads them. */
+    growing_arena<forkunion_allocator_t> host_arena {forkunion_allocator_t {no_memory_domain_k}};
+
+    /**
+     *  @brief Frees every stream's contexts and run, once that stream drained, and the host arena,
+     *      so memory a large call grew returns until the next call grows it again.
+     *
+     *  @par Statuses:
+     *  - @c contended_k Another call holds the executor.
+     */
+    status_t release_scratch() noexcept {
+        auto [claim, claim_status] = this->claim();
+        if (failed(claim_status)) return claim_status;
+        for (std::size_t index = 0; index != streams_count_; ++index) {
+            stream_t& opened = *streams_[index];
+            if (status_t const ready = opened.handle.owned() ? opened.wait() : opened.bind(); failed(ready))
+                return ready;
+            opened.memory.release(opened);
+        }
+        host_arena.reset();
+        return status_code_t::success_k;
+    }
+
   private:
     /** One record per named entry, in the caller's order, each on the heap so it never moves. */
     std::unique_ptr<stream_t> streams_[gpu_devices_capacity_k];
@@ -1051,90 +1363,6 @@ struct metal_executor_t {
 };
 
 #pragma endregion Shared VRAM Executor
-
-/** The command buffer one caller's launches encode into on one queue until it records them, then
- *  committed and kept retained as Apple's event, the twin of @c cuda_event_t: a queue runs its
- *  command buffers in commit order, so the last one finishing means every earlier one did.
- *  Move-only, and it commits the buffer it holds open when it dies. */
-struct metal_event_t {
-
-    /** An event on no queue, which records nothing. */
-    metal_event_t() noexcept = default;
-
-    /** Encodes into command buffers of @p queue through @p api. */
-    metal_event_t(metal_api_t const& api, void* queue) noexcept : api_(&api), queue_(queue) {}
-    metal_event_t(metal_event_t&& other) noexcept
-        : api_(other.api_), queue_(other.queue_), open_(std::exchange(other.open_, nullptr)),
-          committed_(std::exchange(other.committed_, nullptr)) {}
-    metal_event_t& operator=(metal_event_t&& other) noexcept {
-        std::swap(api_, other.api_), std::swap(queue_, other.queue_);
-        std::swap(open_, other.open_), std::swap(committed_, other.committed_);
-        return *this;
-    }
-    metal_event_t(metal_event_t const&) = delete;
-    metal_event_t& operator=(metal_event_t const&) = delete;
-    ~metal_event_t() noexcept {
-        record();
-        if (committed_) metal_send<void>(*api_, committed_, "release");
-    }
-
-    /** The command buffer launches encode into, opened and retained on the queue by the first one
-     *  since the last @ref record; null on no queue or when the queue refuses one. */
-    void* commands() noexcept {
-        if (open_ || !queue_) return open_;
-        void* const autoreleased = api_->autorelease_push();
-        open_ = metal_send(*api_, queue_, "commandBuffer");
-        if (open_) metal_send<void>(*api_, open_, "retain");
-        api_->autorelease_pop(autoreleased);
-        return open_;
-    }
-
-    /** Commits the open command buffer without waiting and keeps it as the one @ref finished and
-     *  @ref wait await; with none open, the last committed one stays. */
-    void record() noexcept {
-        if (!open_) return;
-        metal_send<void>(*api_, open_, "commit");
-        if (committed_) metal_send<void>(*api_, committed_, "release");
-        committed_ = std::exchange(open_, nullptr);
-    }
-
-    /**
-     *  @brief Polls the recorded command buffer without blocking; nothing recorded has
-     *      nothing to run.
-     *
-     *  @par Statuses:
-     *  - @c deferred_k The recorded work still runs.
-     *  - @c device_k The device failed the recorded work.
-     */
-    status_t finished() const noexcept {
-        if (!committed_) return status_code_t::success_k;
-
-        /** The state of a command buffer the device failed, @c MTLCommandBufferStatusError. */
-        constexpr std::size_t error_k = 5;
-        std::size_t const state = metal_send<std::size_t>(*api_, committed_, "status");
-        return state == metal_completed_k ? status_code_t::success_k
-               : state == error_k         ? status_code_t::device_k
-                                          : status_code_t::deferred_k;
-    }
-
-    /** Records the open command buffer, sleeps until it finishes, and answers whether the device
-     *  finished it. */
-    status_t wait() noexcept {
-        record();
-        if (committed_) metal_send<void>(*api_, committed_, "waitUntilCompleted");
-        return finished();
-    }
-
-  private:
-    metal_api_t const* api_ = nullptr;
-    void* queue_ = nullptr;
-
-    /** The command buffer launches encode into, opened by the first one; null when none. */
-    void* open_ = nullptr;
-
-    /** The last command buffer @ref record committed; null before the first. */
-    void* committed_ = nullptr;
-};
 
 /** The default queue of the device of @p context, which the context made when the process listed
  *  the device and keeps, for a call without an executor; it owns nothing. */
@@ -1160,58 +1388,22 @@ expected<metal_executor_t> on_default_streams(metal_contexts_t& contexts, std::s
 }
 
 /**
- *  @brief Claims @p bytes of scratch on @p stream ahead of the fan-out that maps state onto it.
+ *  @brief Claims @p bytes of scratch on @p stream ahead of the fan-out that maps state onto it,
+ *      and keeps @p contexts_count contexts over it.
+ *
+ *  Only missing contexts open, so a warm call asks no more and allocates nothing.
  *
  *  @par Statuses:
- *  - @c out_of_memory_k The @p bytes pass the stream's ceiling, or its memory could not grow.
+ *  - @c out_of_memory_k The @p bytes pass the stream's ceiling, or its memory or a context could
+ *    not grow.
  *  - @c device_k The stream names no device.
  */
-inline status_t reserve_scratch(metal_executor_t::stream_t& stream, std::size_t bytes) noexcept {
+inline status_t reserve_scratch(metal_executor_t::stream_t& stream, std::size_t bytes,
+                                std::size_t contexts_count = 0) noexcept {
     if (stream.memory.limit && bytes > stream.memory.limit) return status_code_t::out_of_memory_k;
     if (status_t const bound = stream.bind(); failed(bound)) return bound;
-    return stream.memory.reserve(stream, bytes);
+    return stream.memory.reserve(stream, bytes, contexts_count);
 }
-
-/** The storage backend of the Apple index and the scratch of its walks: shared buffers on one
- *  device, each allocation its own @c MTLBuffer, so a matrix grows by allocating a wider one and
- *  copying. It names the queue work is committed to, pointing at an executor's stream owner, which
- *  never moves, or the device's default queue, and the pipeline tables launches read. */
-struct metal_shared_allocator_t {
-    metal_shared_allocator_t() noexcept = default;
-
-    /** Allocates on the Apple GPU @p device, whose context is @p context, committing to its
-     *  default queue and launching through @p kernels. */
-    metal_shared_allocator_t(metal_context_t& context, int device, kernel_tables<metal_module_t>& kernels) noexcept
-        : context_(&context), device_(device), kernels_(&kernels) {}
-
-    /** Allocates on the device of an executor's @p stream and commits to its queue; a template only
-     *  because that @c stream_t is declared after it. */
-    template <typename stream_type_>
-    explicit metal_shared_allocator_t(stream_type_ const& stream) noexcept
-        : context_(stream.handle.context()), stream_(&stream.handle), device_(static_cast<int>(stream.ordinal)),
-          kernels_(stream.kernels) {}
-
-    metal_buffer_t allocate(std::size_t bytes) noexcept {
-        return context_ ? metal_allocate(*context_, bytes) : metal_buffer_t {};
-    }
-    void deallocate(metal_buffer_t& buffer) noexcept { buffer = {}; }
-    int device() const noexcept { return device_; }
-
-    /** The context of the allocator's device, or null for a default-built one. */
-    metal_context_t* context() const noexcept { return context_; }
-
-    /** The queue work is committed to: the stream's own, or the device's default one. */
-    void* queue() const noexcept { return stream_ ? stream_->queue() : context_->queue; }
-
-    /** The pipelines the process built, which launches read; null for a default-built one. */
-    kernel_tables<metal_module_t>* kernels() const noexcept { return kernels_; }
-
-  private:
-    metal_context_t* context_ = nullptr;
-    metal_stream_t const* stream_ = nullptr;
-    int device_ = 0;
-    kernel_tables<metal_module_t>* kernels_ = nullptr;
-};
 
 /** Memory that one call at a time rewinds and refills for one Apple device: the Apple alternative
  *  of @ref gpu_arena_t. It grows Shared @c MTLBuffer chunks on the device, each at least twice the
@@ -1295,138 +1487,5 @@ inline std::size_t cache_bytes_per_core(metal_executor_t const& executor) noexce
     }
     return smallest;
 }
-
-/** The tally at @p counter in @p words: its low word joined with the high word it carries into. */
-inline u64_t metal_tally(u32_t const* words, u32_t counter) noexcept {
-    return words[counter] | u64_t {words[counter + 1]} << 32;
-}
-
-/** The counter words @p counters holds, @c metal_counter_words_k of them. */
-inline u32_t* metal_words(metal_buffer_t const& counters) noexcept { return reinterpret_cast<u32_t*>(counters.host); }
-
-/** One caller's scratch for driving an Apple index: the walks' arena, the staging of one batch,
- *  the telemetry counters, and where a deferred walk's outputs land at its @ref wait. Two contexts
- *  on one index share only the storage; one context holds one call in flight. */
-template <typename buffers_allocator_type_ = metal_shared_allocator_t>
-struct metal_traversal_context {
-
-    /** The device, queue and pipeline tables the context submits through, an allocator because the
-     *  residency-level harnesses build every context from its @c allocator_t. */
-    using allocator_t = metal_shared_allocator_t;
-
-    /** The backend of the arena, the staging and the counters, on the stream's device. */
-    using buffers_allocator_t = buffers_allocator_type_;
-
-    /** Binds the context to @p allocator's device and queue; buffers wait for the first verb. */
-    metal_traversal_context(allocator_t allocator = {}) noexcept
-        : stream_(allocator), context_(allocator.context()), buffers_allocator_(allocator) {
-        if (!context_) return;
-        counters_ = buffers_allocator_.allocate(metal_counter_words_k * sizeof(u32_t));
-        event_ = metal_event_t {*context_->api, stream_.queue()};
-    }
-    metal_traversal_context(metal_traversal_context&&) noexcept = default;
-    metal_traversal_context(metal_traversal_context const&) = delete;
-    metal_traversal_context& operator=(metal_traversal_context const&) = delete;
-
-    int device() const noexcept { return stream_.device(); }
-
-    /** The command buffer every launch of this context's call encodes into, until @ref record. */
-    void* commands() noexcept { return event_.commands(); }
-
-    /** The device, queue and pipeline tables this context submits through. */
-    allocator_t const& allocator() const noexcept { return stream_; }
-
-    /** The table every launch of this context goes through. */
-    metal_api_t const& api() const noexcept { return *context_->api; }
-    explicit operator bool() const noexcept { return context_ && counters_; }
-
-    /** Records the call's command buffer and waits for it, one stream's completion, the
-     *  executor's @c wait being the fleet's; once it finished, copies every pending output of the
-     *  walk out of the staging. */
-    status_t wait() noexcept {
-        status_t const waited = event_.wait();
-        for (pending_output_t& pending : pending_outputs_) {
-            std::size_t const run_bytes = pending.runs.extent(1) * sizeof(u32_t);
-            if (succeeded(waited))
-                for (std::size_t run = 0; run != pending.runs.extent(0); ++run)
-                    std::memcpy(pending.runs.byte_data() + run * pending.runs.stride_bytes(0),
-                                staging_.host + pending.offset + run * run_bytes, run_bytes);
-            pending = {};
-        }
-        return waited;
-    }
-
-    /** Commits the call's command buffer without waiting, handing its launches to the device, as
-     *  the submission @ref finished polls. */
-    void record() noexcept { event_.record(); }
-
-    /** Polls whether the submission @ref record captured finished without blocking, so one host
-     *  thread awaits whichever of several streams finishes first. */
-    status_t finished() const noexcept { return event_.finished(); }
-
-    /** The telemetry of the last submission, zeroed when it was staged; read once it finished. */
-    vram_telemetry_block_t spent() const noexcept {
-        u32_t const* const words = metal_words(counters_);
-        vram_telemetry_block_t block {};
-        block.hops = metal_tally(words, metal_hops_k);
-        block.scored = metal_tally(words, metal_scored_k);
-        block.restarts = metal_tally(words, metal_restarts_k);
-        block.lock_attempts = metal_tally(words, metal_lock_attempts_k);
-        block.lock_skips = metal_tally(words, metal_lock_skips_k);
-        block.reselections = metal_tally(words, metal_reselections_k);
-        block.locked_drops = metal_tally(words, metal_locked_drops_k);
-        block.visited_saturations = metal_tally(words, metal_saturations_k);
-        block.changed_nodes = words[metal_changed_k];
-        block.tail_compactions = metal_tally(words, metal_tail_compactions_k);
-        block.tail_dropped = metal_tally(words, metal_tail_dropped_k);
-        block.sketched = metal_tally(words, metal_sketched_k);
-        return block;
-    }
-
-    /** The sum a count-sum launch on this context wrote, such as the matches a batch found; read
-     *  once it finished. */
-    std::size_t matched() const noexcept {
-        u32_t const* const words = metal_words(counters_);
-        return std::size_t {words[metal_matched_k]} | std::size_t {words[metal_matched_k + 1]} << 32;
-    }
-
-    /** One output of a walk in flight: its runs of 32-bit words packed from @c offset in the
-     *  staging, and the caller's runs, each contiguous, they land in once the context finished. */
-    struct pending_output_t {
-        std::size_t offset = 0;
-        nk::matrix_span<u32_t> runs;
-    };
-
-    allocator_t stream_;
-    metal_context_t* context_ = nullptr;
-    buffers_allocator_t buffers_allocator_;
-    metal_buffer_t counters_;
-    metal_buffer_t arena_;
-    metal_buffer_t staging_;
-
-    /** The IDs, the distances or dots, and the per-query counts the last walk writes, which
-     *  @ref wait copies back; empty runs land nowhere. */
-    pending_output_t pending_outputs_[3];
-
-    /** The columns a health check and a round keep on the device, grown like the staging. */
-    metal_buffer_t round_;
-
-    /** The command buffer this context's launches encode into, and the last one it committed. */
-    metal_event_t event_;
-
-    /** Monotone epoch floor over the arena's visited slots, so the arena zeroes only when fresh or
-     *  wrapped. */
-    u64_t epoch_floor_ = 0;
-
-    /** Grows @p buffer to at least @p bytes; answers whether it was reallocated, zeroed by
-     *  Metal. */
-    status_t ensure_(metal_buffer_t& buffer, std::size_t bytes, bool& fresh) noexcept {
-        fresh = false;
-        if (bytes <= buffer.bytes) return status_code_t::success_k;
-        buffer = buffers_allocator_.allocate(bytes);
-        fresh = true;
-        return buffer ? status_code_t::success_k : status_code_t::out_of_memory_k;
-    }
-};
 
 } // namespace unum::usearch::utilities

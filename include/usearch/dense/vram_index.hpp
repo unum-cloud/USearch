@@ -3090,7 +3090,8 @@ struct vram_shard_core {
         if (!arena) return {{}, {status_code_t::out_of_memory_k, "No room for the insert arena"}};
 
         // Monotone, so an un-claim below only forfeits epoch space.
-        auto const [epoch_base, epochs_status] = context.take_epochs(rows, arena_bytes_before);
+        auto const [epoch_base, epochs_status] = context.take_epochs(
+            rows, arena_bytes_before, arena_shape.slice_bytes<node_id_t>(), arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         vram_build_t const build {storage(),
                                   staging,
