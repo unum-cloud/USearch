@@ -384,8 +384,8 @@ struct vram_shard_fanout {
 
     /**
      *  @brief Pairs each shard of @p shards with its device's stream in @p executor once per call,
-     *      and grows each paired stream's scratch for the most shards one stream serves, by
-     *      @p bytes_per_shard and @p contexts_per_shard each.
+     *      and grows each paired stream's scratch for the shards it serves, by @p bytes_per_shard
+     *      and @p contexts_per_shard each.
      *
      *  Writes each paired stream's position at its device's ordinal in @p stream_at, which the
      *  caller pairs through; a stream no shard pairs with keeps what it holds.
@@ -396,19 +396,22 @@ struct vram_shard_fanout {
     static status_t reserve_paired_(shards_t const& shards, executor_t& executor, std::size_t bytes_per_shard,
                                     std::size_t contexts_per_shard,
                                     std::size_t (&stream_at)[gpu_devices_capacity_k]) noexcept {
-        std::size_t served[gpu_devices_capacity_k + 1] = {}, most = 0;
+        std::size_t served[gpu_devices_capacity_k + 1] = {};
         for (std::size_t shard = 0; shard != shards.size(); ++shard) {
             std::size_t const stream = stream_of(shards, executor, shard);
             stream_at[device_of_(shards, shard)] = stream;
-            most = max_of(most, ++served[stream]);
+            ++served[stream];
         }
         if (served[executor.size()]) return status_code_t::config_mismatch_k;
-        for (std::size_t stream = 0; stream != executor.size(); ++stream)
-            if (served[stream])
-                if (status_t const grown = reserve_scratch(executor.stream(stream), bytes_per_shard * most,
-                                                           contexts_per_shard * most);
-                    failed(grown))
-                    return grown;
+        // Each carve after a stream's first starts on the arena's next boundary.
+        std::size_t const padded_bytes = round_up_to_multiple<std::size_t>(bytes_per_shard, default_alignment_k);
+        for (std::size_t stream = 0; stream != executor.size(); ++stream) {
+            if (!served[stream]) continue;
+            if (status_t const grown = reserve_scratch(executor.stream(stream), padded_bytes * served[stream],
+                                                       contexts_per_shard * served[stream]);
+                failed(grown))
+                return grown;
+        }
         return status_code_t::success_k;
     }
 
