@@ -229,6 +229,7 @@ constexpr bool stored_dtype_compiled(nk_dtype_t dtype) noexcept {
     case nk_u4_k: return dense_dtype_compiled(usearch_scalar_u4x2_k);
     case nk_e3m2_k: return dense_dtype_compiled(usearch_scalar_e3m2_k);
     case nk_e2m3_k: return dense_dtype_compiled(usearch_scalar_e2m3_k);
+    case nk_nvfp4_k: return dense_dtype_compiled(usearch_scalar_nvfp4_k);
     default: return false;
     }
 }
@@ -253,7 +254,8 @@ int dispatch_stored_value(nk_dtype_t dtype, auto on_dtype, auto on_unknown) {
 template <typename dataset_scalar_type_>
 int dispatch_stored_dtype(nk_dtype_t dtype, auto on_dtype, auto on_unknown) {
     return dispatch_stored_value<dataset_scalar_type_, nk_f32_k, nk_bf16_k, nk_f16_k, nk_e5m2_k, nk_e4m3_k, nk_e3m2_k,
-                                 nk_e2m3_k, nk_i8_k, nk_i4_k, nk_u8_k, nk_u4_k, nk_u1_k>(dtype, on_dtype, on_unknown);
+                                 nk_e2m3_k, nk_nvfp4_k, nk_i8_k, nk_i4_k, nk_u8_k, nk_u4_k, nk_u1_k>(dtype, on_dtype,
+                                                                                                     on_unknown);
 }
 
 /** The kernels one stored dtype adapts: bit-packed vectors take the bit kernels. */
@@ -271,8 +273,9 @@ int dispatch_kernel(nk_kernel_kind_t kernel, auto on_kernel, auto on_unknown) {
 }
 
 /** The stored dtypes a flag may name, by shrinking dynamic range. */
-inline constexpr nk_dtype_t stored_dtypes_k[] = {nk_f32_k,  nk_bf16_k, nk_f16_k, nk_e5m2_k, nk_e4m3_k, nk_e3m2_k,
-                                                 nk_e2m3_k, nk_i8_k,   nk_i4_k,  nk_u8_k,   nk_u4_k,   nk_u1_k};
+inline constexpr nk_dtype_t stored_dtypes_k[] = {nk_f32_k,  nk_bf16_k, nk_f16_k,   nk_e5m2_k, nk_e4m3_k,
+                                                 nk_e3m2_k, nk_e2m3_k, nk_nvfp4_k, nk_i8_k,   nk_i4_k,
+                                                 nk_u8_k,   nk_u4_k,   nk_u1_k};
 
 /** The distance kernels a flag may name. */
 inline constexpr nk_kernel_kind_t metrics_k[] = {nk_kernel_dot_k, nk_kernel_angular_k, nk_kernel_euclidean_k,

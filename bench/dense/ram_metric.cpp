@@ -243,13 +243,25 @@ static auto make_scalar(unsigned value) noexcept {
     }
 }
 
-/** Populates @p vec with cyclic small representable values at @p rotation. */
+/** Populates @p vec with cyclic small representable values at @p rotation; a block-scaled row,
+ *  which has no element of its own to assign, casts them in whole. */
 template <typename scalar_>
 static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noexcept {
     constexpr std::array<unsigned, 8> universally_representable_values = {0, 1, 2, 3, 4, 5, 6, 7};
-    for (std::size_t dimension_index = 0; dimension_index < vec.size(); ++dimension_index)
-        vec[dimension_index] = make_scalar<scalar_>(
-            universally_representable_values[(dimension_index + rotation) % universally_representable_values.size()]);
+    auto const value_at = [&](std::size_t dimension_index) noexcept -> unsigned {
+        return universally_representable_values[(dimension_index + rotation) % universally_representable_values.size()];
+    };
+    if constexpr (nk::a_block_scaled_dtype<scalar_>) {
+        std::vector<f32_t> wide(vec.size());
+        for (std::size_t dimension_index = 0; dimension_index < vec.size(); ++dimension_index)
+            wide[dimension_index] = static_cast<f32_t>(value_at(dimension_index));
+        typename scalar_::ref_t planar = vec.ref();
+        [[maybe_unused]] nk_status_t const status = elementwise_ladder<nk_cap_serial_k>::kit_t::cast(
+            wide.data(), nk_f32_k, &planar, scalar_::dtype(), vec.size(), nullptr);
+    }
+    else
+        for (std::size_t dimension_index = 0; dimension_index < vec.size(); ++dimension_index)
+            vec[dimension_index] = make_scalar<scalar_>(value_at(dimension_index));
 }
 
 /** Pool footprint target - well above any current x86 L3 (16-128 MB), so candidate

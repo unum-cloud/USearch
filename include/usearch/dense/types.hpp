@@ -119,6 +119,7 @@ constexpr nk_dtype_t nk_dtype_of(dtype_t dtype) noexcept {
     case dtype_t::e4m3_k: return nk_e4m3_k;
     case dtype_t::e3m2_k: return nk_e3m2_k;
     case dtype_t::e2m3_k: return nk_e2m3_k;
+    case dtype_t::nvfp4_k: return nk_nvfp4_k;
     case dtype_t::i64_k: return nk_i64_k;
     case dtype_t::i32_k: return nk_i32_k;
     case dtype_t::i16_k: return nk_i16_k;
@@ -146,6 +147,7 @@ constexpr dtype_t dtype_of(nk_dtype_t dtype) noexcept {
     case nk_e4m3_k: return dtype_t::e4m3_k;
     case nk_e3m2_k: return dtype_t::e3m2_k;
     case nk_e2m3_k: return dtype_t::e2m3_k;
+    case nk_nvfp4_k: return dtype_t::nvfp4_k;
     case nk_i64_k: return dtype_t::i64_k;
     case nk_i32_k: return dtype_t::i32_k;
     case nk_i16_k: return dtype_t::i16_k;

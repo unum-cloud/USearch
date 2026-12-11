@@ -46,8 +46,11 @@
 #include <cuda_fp16.h>     // `__half2` packed math
 #include <cuda_pipeline.h> // `__pipeline_memcpy_async` - the Ampere schedule's register-free copies
 
-#include <numkong/capabilities.h> // `nk_kernel_kind_t` - the epilogues switch on it
-#include <numkong/types.hpp>      // `nk::bf16_t` & the other scalars the kits load
+#include <numkong/capabilities.h>     // `nk_kernel_kind_t` - the epilogues switch on it
+#include <numkong/types.hpp>          // `nk::bf16_t` & the other scalars the kits load
+#include <numkong/dots/ampere.cuh>    // `nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_` - the NVFP4 kits' decode
+#include <numkong/dots/blackwell.cuh> // `nk_e2m1x2_to_f16x2_blackwell_` - the Blackwell NVFP4 kit's decode
+#include <numkong/cast/ada.cuh>       // `nk_e4m3x2_to_f16x2_ada_` - its scale pairs
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/dense/types.hpp"
@@ -783,6 +786,12 @@ __device__ __forceinline__ float2 cuda_e4m3x2_to_f32x2_ada(u32_t packed_pair) no
     return __half22float2(cuda_bits_to_f16x2(half_pair));
 }
 
+/** Both UE4M3 block scales of @p scales in f32 through one @c F2FP.F16.E4M3 : the code 0x7F is NaN
+ *  and every finite scale, subnormals included, is exact in half. */
+__device__ __forceinline__ float2 cuda_ue4m3x2_to_f32x2_ada(u32_t scales) noexcept {
+    return cuda_e4m3x2_to_f32x2_ada(scales & 0x7F7Fu);
+}
+
 /** The @c e5m2 twin of @ref cuda_e4m3x2_to_f16x2_ada, through @c cvt.rn.f16x2.e5m2x2. */
 __device__ __forceinline__ u32_t cuda_e5m2x2_to_f16x2_ada(u32_t packed_pair) noexcept {
     u32_t half_pair;
@@ -1371,6 +1380,240 @@ struct u1x8_ampere_quads_kit_t {
 };
 
 #pragma endregion Packed Bits
+
+#pragma region Block Scaled
+
+/** NVFP4 kit - the sm_80 floor: a row's positive codes as twice their magnitude through one
+ *  @c PRMT table, its negative ones through the same table on their flipped signs, two @c IDP4A
+ *  against the widened query and its negation, and each block's exact integer sum weighed by both
+ *  scales in f32. */
+struct nvfp4_ampere_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+
+    /** A walk's NVFP4 query on the @c IDP4A kit, widened once: its 32 codes as i8 at twice their
+     *  value, four a word, their negations, and each block's scale over four to undo both. */
+    struct query_step_vec_t {
+        u32_t codes[8];
+        u32_t negated[8];
+        f32_t scales[2];
+    };
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t operand) noexcept {
+        u32_t const words[4] = {operand.codes.x, operand.codes.y, operand.codes.z, operand.codes.w};
+        query_step_vec_t query;
+#pragma unroll 4
+        for (u32_t word = 0; word != 4; ++word)
+            nk_e2m1x8_to_i8x8_ampere_(words[word], &query.codes[word * 2], &query.codes[word * 2 + 1]);
+#pragma unroll 8
+        for (u32_t quad = 0; quad != 8; ++quad) query.negated[quad] = __vneg4(query.codes[quad]);
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block)
+            query.scales[block] = vram_ue4m3_to_f32(operand.scales, block) * 0.25f;
+        return query;
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        u32_t const words[4] = {row.codes.x, row.codes.y, row.codes.z, row.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            int products = 0;
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                u32_t const codes = words[block * 2 + half], flipped = codes ^ 0x88888888u;
+                u32_t const query_word = block * 4 + half * 2;
+                products = __dp4a(static_cast<int>(nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_(codes)),
+                                  static_cast<int>(query.codes[query_word]), products);
+                products = __dp4a(static_cast<int>(nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_(flipped)),
+                                  static_cast<int>(query.negated[query_word]), products);
+                products = __dp4a(static_cast<int>(nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_(codes >> 16)),
+                                  static_cast<int>(query.codes[query_word + 1]), products);
+                products = __dp4a(static_cast<int>(nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_(flipped >> 16)),
+                                  static_cast<int>(query.negated[query_word + 1]), products);
+            }
+            sum = fmaf(static_cast<f32_t>(products), vram_ue4m3_to_f32(row.scales, block) * query.scales[block], sum);
+        }
+        return sum;
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        u32_t const first_words[4] = {first.codes.x, first.codes.y, first.codes.z, first.codes.w};
+        u32_t const second_words[4] = {second.codes.x, second.codes.y, second.codes.z, second.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            int products = 0;
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                u32_t first_low, first_high, second_low, second_high;
+                nk_e2m1x8_to_i8x8_ampere_(first_words[block * 2 + half], &first_low, &first_high);
+                nk_e2m1x8_to_i8x8_ampere_(second_words[block * 2 + half], &second_low, &second_high);
+                products = __dp4a(static_cast<int>(first_low), static_cast<int>(second_low), products);
+                products = __dp4a(static_cast<int>(first_high), static_cast<int>(second_high), products);
+            }
+            f32_t const scales = vram_ue4m3_to_f32(first.scales, block) * vram_ue4m3_to_f32(second.scales, block);
+            sum = fmaf(static_cast<f32_t>(products), scales * 0.25f, sum);
+        }
+        return sum;
+    }
+
+    /** Values are codes as i8 twice their value times half their block's scale. */
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t a, float2 moments) noexcept {
+        u32_t const words[4] = {a.codes.x, a.codes.y, a.codes.z, a.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            int codes = 0, squares = 0;
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                u32_t low, high;
+                nk_e2m1x8_to_i8x8_ampere_(words[block * 2 + half], &low, &high);
+                codes = __dp4a(static_cast<int>(low), 0x01010101, __dp4a(static_cast<int>(high), 0x01010101, codes));
+                squares = __dp4a(static_cast<int>(low), static_cast<int>(low),
+                                 __dp4a(static_cast<int>(high), static_cast<int>(high), squares));
+            }
+            f32_t const half_scale = vram_ue4m3_to_f32(a.scales, block) * 0.5f;
+            moments.x = fmaf(static_cast<f32_t>(codes), half_scale, moments.x);
+            moments.y = fmaf(static_cast<f32_t>(squares), half_scale * half_scale, moments.y);
+        }
+        return moments;
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return cuda_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return cuda_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** NVFP4 kit - Blackwell: a row's code pairs through @c F2FP.F16.E2M1, eight @c HFMA2 a block
+ *  against the widened query, each product a multiple of 2^-16 below 2^-8, so a block's half sums
+ *  stay exact, then weighed by both scales in f32. */
+struct nvfp4_blackwell_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_blackwell_k | nk_cap_blackwellrtx_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+
+    /** A walk's NVFP4 query on the Blackwell kit, widened once: its 32 codes as half pairs times
+     *  2^-14, so eight products of a block sum exactly in half, and each block's scale times
+     *  2^14 to restore them. */
+    struct query_step_vec_t {
+        __half2 halves[16];
+        f32_t scales[2];
+    };
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    /** The eight code pairs of @p block of @p operand as half pairs, pair @b k from byte @b k. */
+    static __device__ __forceinline__ void decode_block(step_vec_t const& operand, u32_t block,
+                                                        __half2 (&pairs)[8]) noexcept {
+        u32_t const words[4] = {operand.codes.x, operand.codes.y, operand.codes.z, operand.codes.w};
+#pragma unroll 8
+        for (u32_t pair = 0; pair != 8; ++pair) {
+            pairs[pair] = cuda_bits_to_f16x2(
+                nk_e2m1x2_to_f16x2_blackwell_(words[block * 2 + pair / 4] >> (8 * (pair % 4))));
+        }
+    }
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t operand) noexcept {
+        query_step_vec_t query;
+        __half2 const downscale = __float2half2_rn(0x1p-14f);
+        float2 const scales = cuda_ue4m3x2_to_f32x2_ada(operand.scales);
+        query.scales[0] = scales.x * 0x1p14f, query.scales[1] = scales.y * 0x1p14f;
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            __half2 pairs[8];
+            decode_block(operand, block, pairs);
+#pragma unroll 8
+            for (u32_t pair = 0; pair != 8; ++pair) query.halves[block * 8 + pair] = __hmul2(pairs[pair], downscale);
+        }
+        return query;
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        float2 const row_scales = cuda_ue4m3x2_to_f32x2_ada(row.scales);
+        f32_t const scales[2] = {row_scales.x, row_scales.y};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            __half2 pairs[8];
+            decode_block(row, block, pairs);
+            __half2 products = __float2half2_rn(0.0f);
+#pragma unroll 8
+            for (u32_t pair = 0; pair != 8; ++pair)
+                products = __hfma2(pairs[pair], query.halves[block * 8 + pair], products);
+            float2 const halves = __half22float2(products);
+            sum = fmaf(halves.x + halves.y, scales[block] * query.scales[block], sum);
+        }
+        return sum;
+    }
+
+    /** Eight products of two codes per half reach at most 288 in steps of 0.25, exact in half. */
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        float2 const first_scales = cuda_ue4m3x2_to_f32x2_ada(first.scales);
+        float2 const second_scales = cuda_ue4m3x2_to_f32x2_ada(second.scales);
+        f32_t const scales[2] = {first_scales.x * second_scales.x, first_scales.y * second_scales.y};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            __half2 first_pairs[8], second_pairs[8];
+            decode_block(first, block, first_pairs);
+            decode_block(second, block, second_pairs);
+            __half2 products = __float2half2_rn(0.0f);
+#pragma unroll 8
+            for (u32_t pair = 0; pair != 8; ++pair) products = __hfma2(first_pairs[pair], second_pairs[pair], products);
+            float2 const halves = __half22float2(products);
+            sum = fmaf(halves.x + halves.y, scales[block], sum);
+        }
+        return sum;
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t a, float2 moments) noexcept {
+        float2 const pair_scales = cuda_ue4m3x2_to_f32x2_ada(a.scales);
+        f32_t const scales[2] = {pair_scales.x, pair_scales.y};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            __half2 pairs[8];
+            decode_block(a, block, pairs);
+            float2 block_moments {0.0f, 0.0f};
+#pragma unroll 8
+            for (u32_t pair = 0; pair != 8; ++pair) {
+                float2 const values = __half22float2(pairs[pair]);
+                block_moments.x += values.x + values.y;
+                block_moments.y += values.x * values.x + values.y * values.y;
+            }
+            moments.x = fmaf(block_moments.x, scales[block], moments.x);
+            moments.y = fmaf(block_moments.y, scales[block] * scales[block], moments.y);
+        }
+        return moments;
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return cuda_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return cuda_convert_to_distance(kernel, ranked);
+    }
+};
+
+#pragma endregion Block Scaled
 
 #pragma region Schedules
 
@@ -2362,6 +2605,16 @@ template <nk_capability_t caps_>
     requires((caps_ & nk_cap_cuda_k) != 0)
 struct quads_ladder<nk::u1x8_t, caps_> {
     using kit_t = typename highest_kit<caps_, u1x8_ampere_quads_kit_t>::type;
+};
+
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cuda_k) != 0)
+struct quads_ladder<nk::nvfp4_t, caps_> {
+    using kit_t = typename highest_kit< //
+        caps_,                          //
+        nvfp4_ampere_quads_kit_t,       //
+        nvfp4_blackwell_quads_kit_t     //
+        >::type;
 };
 
 /** The staging schedule under @p caps_: whole-row Tensor Memory Accelerator copies on every class

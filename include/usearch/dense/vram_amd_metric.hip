@@ -33,6 +33,7 @@
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the epilogues switch on it
 #include <numkong/types.hpp>      // `nk::bf16_t` & the other scalars the kits load
+#include <numkong/dots/cdna5.cuh> // `nk_e2m1x8_to_f{16x8_cdna4,32x8_cdna5}_`, `nk_dot_f16x2_cdna3_` - NVFP4 kits
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/dense/types.hpp"
@@ -1189,6 +1190,301 @@ struct u1x8_rocm_quads_kit_t {
 
 #pragma endregion Packed Bits
 
+#pragma region Block Scaled
+
+/** The half-pair arithmetic the ROCm, CDNA3 and CDNA4 NVFP4 kits share: each eight codes through
+ *  the kit's @p decode_ , NumKong's widening into four half pairs, a block's unscaled partial
+ *  through its @p dot_ , NumKong's half-pair dot into f32, exact, and each block weighed by the
+ *  row's scale once. */
+struct nvfp4_half_pairs_t {
+
+    /** A walk's NVFP4 query on the ROCm half-pair kits, widened once: its 32 values as half pairs
+     *  in the order its kit decodes rows in, each code times its block's scale, which needs at most
+     *  six significant bits and so is exact in half. */
+    struct query_step_vec_t {
+        u32_t pairs[16];
+    };
+
+    template <auto decode_>
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(nvfp4_step_vec_t operand) noexcept {
+        u32_t const words[4] = {operand.codes.x, operand.codes.y, operand.codes.z, operand.codes.w};
+        query_step_vec_t query;
+#pragma unroll 4
+        for (u32_t word = 0; word != 4; ++word) {
+            _Float16 const scale = static_cast<_Float16>(vram_ue4m3_to_f32(operand.scales, word / 2));
+            decode_(words[word], query.pairs + word * 4);
+#pragma unroll 4
+            for (u32_t pair = 0; pair != 4; ++pair)
+                query.pairs[word * 4 + pair] = std::bit_cast<u32_t>(
+                    std::bit_cast<hip_f16x2_t>(query.pairs[word * 4 + pair]) * hip_f16x2_t {scale, scale});
+        }
+        return query;
+    }
+    template <auto decode_, auto dot_>
+    static __device__ __forceinline__ f32_t accumulate_dot(nvfp4_step_vec_t row, query_step_vec_t const& query,
+                                                           f32_t sum) noexcept {
+        u32_t const words[4] = {row.codes.x, row.codes.y, row.codes.z, row.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            f32_t partial = 0;
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                u32_t pairs[4];
+                decode_(words[block * 2 + half], pairs);
+#pragma unroll 4
+                for (u32_t pair = 0; pair != 4; ++pair)
+                    partial = dot_(pairs[pair], query.pairs[block * 8 + half * 4 + pair], partial);
+            }
+            sum = fmaf(partial, vram_ue4m3_to_f32(row.scales, block), sum);
+        }
+        return sum;
+    }
+    template <auto decode_>
+    static __device__ __forceinline__ float2 accumulate_norms(nvfp4_step_vec_t a, float2 moments) noexcept {
+        u32_t const words[4] = {a.codes.x, a.codes.y, a.codes.z, a.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            float2 block_moments {0.0f, 0.0f};
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                u32_t pairs[4];
+                decode_(words[block * 2 + half], pairs);
+#pragma unroll 4
+                for (u32_t pair = 0; pair != 4; ++pair) {
+                    hip_f16x2_t const values = std::bit_cast<hip_f16x2_t>(pairs[pair]);
+                    f32_t const first = static_cast<f32_t>(values.x), second = static_cast<f32_t>(values.y);
+                    block_moments.x += first + second;
+                    block_moments.y += first * first + second * second;
+                }
+            }
+            f32_t const scale = vram_ue4m3_to_f32(a.scales, block);
+            moments.x = fmaf(block_moments.x, scale, moments.x);
+            moments.y = fmaf(block_moments.y, scale * scale, moments.y);
+        }
+        return moments;
+    }
+};
+
+/** NVFP4 kit - every ROCm device: codes as half pairs by @c v_perm_b32 and NumKong's portable
+ *  half-pair dot, as MI400 has no @c v_dot2_f32_f16 . */
+struct nvfp4_rocm_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_rocm_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+    using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t step) noexcept {
+        return nvfp4_half_pairs_t::widen_query_step<nk_e2m1x8_to_f16x8_cdna3_>(step);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        return nvfp4_half_pairs_t::accumulate_dot<nk_e2m1x8_to_f16x8_cdna3_, nk_dot_f16x2_rocm_>(row, query, sum);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        return accumulate_dot(first, widen_query_step(second), sum);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t step, float2 moments) noexcept {
+        return nvfp4_half_pairs_t::accumulate_norms<nk_e2m1x8_to_f16x8_cdna3_>(step, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** NVFP4 kit - CDNA3: codes as half pairs by @c v_perm_b32 into a block partial through
+ *  @c v_dot2_f32_f16 . */
+struct nvfp4_cdna3_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+    using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t step) noexcept {
+        return nvfp4_half_pairs_t::widen_query_step<nk_e2m1x8_to_f16x8_cdna3_>(step);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        return nvfp4_half_pairs_t::accumulate_dot<nk_e2m1x8_to_f16x8_cdna3_, nk_dot_f16x2_cdna3_>(row, query, sum);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        return accumulate_dot(first, widen_query_step(second), sum);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t step, float2 moments) noexcept {
+        return nvfp4_half_pairs_t::accumulate_norms<nk_e2m1x8_to_f16x8_cdna3_>(step, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** NVFP4 kit - CDNA4: codes as half pairs by @c v_cvt_scalef32_pk_f16_fp4 , one a byte, into a
+ *  block partial through @c v_dot2_f32_f16 . */
+struct nvfp4_cdna4_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+    using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t step) noexcept {
+        return nvfp4_half_pairs_t::widen_query_step<nk_e2m1x8_to_f16x8_cdna4_>(step);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        return nvfp4_half_pairs_t::accumulate_dot<nk_e2m1x8_to_f16x8_cdna4_, nk_dot_f16x2_cdna3_>(row, query, sum);
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        return accumulate_dot(first, widen_query_step(second), sum);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t step, float2 moments) noexcept {
+        return nvfp4_half_pairs_t::accumulate_norms<nk_e2m1x8_to_f16x8_cdna4_>(step, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** NVFP4 kit - CDNA5, which has no @c v_dot2_f32_f16 : eight codes a word in f32 through
+ *  @c v_cvt_scale_pk8_f32_fp4 , paired multiply-adds against the widened query, and each block's
+ *  partial weighed by the row's scale once. */
+struct nvfp4_cdna5_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
+    using scalar_t = nk::nvfp4_t;
+    using fragment_t = uint4;
+    using step_vec_t = nvfp4_step_vec_t;
+
+    /** A walk's NVFP4 query on CDNA5, widened once: its 32 values in f32, each code times its
+     *  block's scale. */
+    struct query_step_vec_t {
+        f32_t values[32];
+    };
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return vram_load_nvfp4(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t operand) noexcept {
+        u32_t const words[4] = {operand.codes.x, operand.codes.y, operand.codes.z, operand.codes.w};
+        query_step_vec_t query;
+#pragma unroll 4
+        for (u32_t word = 0; word != 4; ++word) {
+            nk_e2m1x8_to_f32x8_cdna5_(words[word], query.values + word * 8);
+            f32_t const scale = vram_ue4m3_to_f32(operand.scales, word / 2);
+#pragma unroll 8
+            for (u32_t value = 0; value != 8; ++value) query.values[word * 8 + value] *= scale;
+        }
+        return query;
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t row, query_step_vec_t const& query,
+                                                           dot_t sum) noexcept {
+        u32_t const words[4] = {row.codes.x, row.codes.y, row.codes.z, row.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            f32_t even = 0, odd = 0;
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                f32_t codes[8];
+                nk_e2m1x8_to_f32x8_cdna5_(words[block * 2 + half], codes);
+                f32_t const* const values = query.values + block * 16 + half * 8;
+#pragma unroll 4
+                for (u32_t pair = 0; pair != 4; ++pair) {
+                    even = fmaf(codes[2 * pair], values[2 * pair], even);
+                    odd = fmaf(codes[2 * pair + 1], values[2 * pair + 1], odd);
+                }
+            }
+            sum = fmaf(even + odd, vram_ue4m3_to_f32(row.scales, block), sum);
+        }
+        return sum;
+    }
+    static __device__ __forceinline__ dot_t accumulate_dot(step_vec_t first, step_vec_t second, dot_t sum) noexcept {
+        return accumulate_dot(first, widen_query_step(second), sum);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(step_vec_t a, float2 moments) noexcept {
+        u32_t const words[4] = {a.codes.x, a.codes.y, a.codes.z, a.codes.w};
+#pragma unroll 2
+        for (u32_t block = 0; block != 2; ++block) {
+            float2 block_moments {0.0f, 0.0f};
+#pragma unroll 2
+            for (u32_t half = 0; half != 2; ++half) {
+                f32_t codes[8];
+                nk_e2m1x8_to_f32x8_cdna5_(words[block * 2 + half], codes);
+#pragma unroll 8
+                for (u32_t value = 0; value != 8; ++value) {
+                    block_moments.x += codes[value];
+                    block_moments.y = fmaf(codes[value], codes[value], block_moments.y);
+                }
+            }
+            f32_t const scale = vram_ue4m3_to_f32(a.scales, block);
+            moments.x = fmaf(block_moments.x, scale, moments.x);
+            moments.y = fmaf(block_moments.y, scale * scale, moments.y);
+        }
+        return moments;
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+#pragma endregion Block Scaled
+
 #pragma region Schedules
 
 /** Copies the fragments a lane strides over, @p lanes apart, from the rows an ID span names into
@@ -1546,6 +1842,18 @@ template <nk_capability_t caps_>
     requires((caps_ & nk_cap_rocm_k) != 0)
 struct quads_ladder<nk::u1x8_t, caps_> {
     using kit_t = typename highest_kit<caps_, u1x8_rocm_quads_kit_t>::type;
+};
+
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_rocm_k) != 0)
+struct quads_ladder<nk::nvfp4_t, caps_> {
+    using kit_t = typename highest_kit< //
+        caps_,                          //
+        nvfp4_rocm_quads_kit_t,         //
+        nvfp4_cdna5_quads_kit_t,        //
+        nvfp4_cdna4_quads_kit_t,        //
+        nvfp4_cdna3_quads_kit_t         //
+        >::type;
 };
 
 /** The staging schedule under @p caps_: the register copies on MI400 and every ROCm device below

@@ -1243,7 +1243,7 @@ struct ram_index {
         std::size_t total = 0;
         find_each(key, [&](node_id_t node) noexcept {
             if (total < wanted && total < target.rows)
-                export_row<elementwise_kit_t>(vector(node).byte_data(), vector_dtype_k, target, total);
+                export_row<elementwise_kit_t, scalar_t>(vector(node).byte_data(), target, total);
             ++total;
         });
         return total;
@@ -1260,7 +1260,7 @@ struct ram_index {
      *  copies keep the logical @ref stored_row_values. */
     static std::size_t padded_row_values(geometry_t geometry) noexcept {
         // Views span the padded width, while a block-scaled row's scales follow its logical codes.
-        if constexpr (nk_dtype_is_block_scaled(vector_dtype_k)) return stored_row_values(geometry);
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) return stored_row_values(geometry);
         std::size_t const step_values = quads_kit_t::step_dimensions / nk::dimensions_per_value<scalar_t>();
         return round_up_to_multiple(stored_row_values(geometry), step_values);
     }

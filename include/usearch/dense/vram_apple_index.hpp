@@ -122,7 +122,7 @@ char const* metal_source() noexcept {
             source + length, metal_prelude_capacity_k,
             "\nenum nk_dtype_t : uint {\n"                                                                         //
             "    nk_bf16_k = %u, nk_f16_k = %u, nk_e5m2_k = %u, nk_e4m3_k = %u, nk_e3m2_k = %u, nk_e2m3_k = %u,\n" //
-            "    nk_i8_k = %u, nk_i4_k = %u, nk_u8_k = %u, nk_u4_k = %u, nk_u1_k = %u,\n"                          //
+            "    nk_i8_k = %u, nk_i4_k = %u, nk_u8_k = %u, nk_u4_k = %u, nk_u1_k = %u, nk_nvfp4_k = %u,\n"         //
             "};\n"                                                                                                 //
             "using nk_capability_t = ulong;\n"                                                                     //
             "constant constexpr nk_capability_t nk_cap_metal_k = %lluul, nk_cap_apple9_k = %lluul,\n"              //
@@ -133,7 +133,7 @@ char const* metal_source() noexcept {
             "} } }\n",                                                                                             //
             unsigned {nk_bf16_k}, unsigned {nk_f16_k}, unsigned {nk_e5m2_k}, unsigned {nk_e4m3_k}, unsigned {nk_e3m2_k},
             unsigned {nk_e2m3_k}, unsigned {nk_i8_k}, unsigned {nk_i4_k}, unsigned {nk_u8_k}, unsigned {nk_u4_k},
-            unsigned {nk_u1_k}, static_cast<unsigned long long>(nk_cap_metal_k),
+            unsigned {nk_u1_k}, unsigned {nk_nvfp4_k}, static_cast<unsigned long long>(nk_cap_metal_k),
             static_cast<unsigned long long>(nk_cap_apple9_k), static_cast<unsigned long long>(nk_cap_apple10_k),
             unsigned {dtype_}, static_cast<unsigned long long>(capability_)));
         std::memcpy(source + length, metal_metric_source_k, sizeof(metal_metric_source_k) - 1);
@@ -435,10 +435,8 @@ struct vram_apple_index {
     /** Bytes of a walk's query span: its row, or a block-scaled row's operands as its kit widens
      *  them. */
     u32_t query_span_bytes() const noexcept {
-        std::size_t const operand_fragments = nk_dtype_is_block_scaled(vector_dtype_)
-                                                  ? metal_widened_operand_fragments_k
-                                                  : 1;
-        return query_span_bytes_of(code_fragments_per_row(), operand_fragments * fragment_bytes_k, fragment_bytes_k);
+        std::size_t const step_fragments = nk::a_block_scaled_dtype<scalar_t> ? metal_widened_step_fragments_k : 1;
+        return query_span_bytes_of(code_fragments_per_row(), step_fragments * fragment_bytes_k, fragment_bytes_k);
     }
 
     /** Lanes per simdgroup, as every pipeline built for the device reports them; zero before the
@@ -536,8 +534,8 @@ struct vram_apple_index {
         std::size_t total = 0;
         find_each(key, [&](node_id_t node) noexcept {
             if (total < wanted && total < target.rows)
-                export_row<typename elementwise_ladder<import_capability_k>::kit_t>(
-                    vectors_matrix_.host + node * row_bytes(), vector_dtype_k, target, total);
+                export_row<typename elementwise_ladder<import_capability_k>::kit_t, scalar_t>(
+                    vectors_matrix_.host + node * row_bytes(), target, total);
             ++total;
         });
         return total;

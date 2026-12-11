@@ -1134,7 +1134,7 @@ struct nvme_indexes {
         };
         rows_span_t const target {vectors.start, rows_count, dimensions(), vectors.stride, vectors.dtype};
         auto consume = [&](std::size_t, std::size_t read, u64_t, auto const&, auto const& fetched) noexcept {
-            export_row<elementwise_kit_t>(fetched[0], vector_dtype_k, target, read);
+            export_row<elementwise_kit_t, scalar_t>(fetched[0], target, read);
         };
         return scan_reads_(executor, rows_count, describe, consume).status;
     }
@@ -1182,9 +1182,7 @@ struct nvme_indexes {
             for (std::size_t row = 0; row != run.rows; ++row)
                 if (task < key_runs)
                     keys[run.position + row] = safegraphs_widened_key<key_t>(fetched[0] + row * row_bytes, key_dtype);
-                else
-                    export_row<elementwise_kit_t>(fetched[0] + row * row_bytes, vector_dtype_k, target,
-                                                  run.position + row);
+                else export_row<elementwise_kit_t, scalar_t>(fetched[0] + row * row_bytes, target, run.position + row);
         };
         auto const [reads, status] = scan_reads_(executor, key_runs + value_runs, describe, consume);
         search_result_t result;
@@ -2680,7 +2678,7 @@ struct nvme_indexes {
             }
             rows_span_t const target {bytes_of(projected.data(), projected.size()).data(), 1, projected.size(),
                                       projected.size_bytes(), nk_f32_k};
-            export_row<elementwise_kit_t>(row.data(), vector_dtype_k, target, 0);
+            export_row<elementwise_kit_t, scalar_t>(row.data(), target, 0);
             return projected;
         }
 

@@ -173,40 +173,6 @@ concept a_quads_kit = requires {
                           kit_::euclidean_from_dot;
                       });
 
-/** Where a kit's load of @p view starts @p dimensions in: the storage value holding it. */
-template <nk::a_numeric_dtype scalar_type_>
-typename scalar_type_::raw_t const* operand_at(nk::vector_view<scalar_type_> view, std::size_t dimensions) noexcept {
-    return view.raw_values_data() + dimensions / nk::dimensions_per_value<scalar_type_>();
-}
-
-/**
- *  @brief Internal trampoline for using @c nk_reduce_moments NumKong APIs to compute L2 vector norms.
- *
- *  Returns @c vector_norms<dot_result_t> - the same width that downstream finalize and through helpers consume.
- *  For integer scalars this narrows the i64/u64 native output of @c nk_reduce_moments_* to @c i32/u32;
- *  for float scalars the @c static_cast is a no-op identity. Narrowing is safe for any reasonable embedding sizes.
- */
-template <typename function_type_, nk::a_numeric_dtype scalar_type_>
-inline vector_norms<typename scalar_type_::dot_result_t> invoke_dense_norms_( //
-    function_type_ function, nk::vector_view<scalar_type_> vec) noexcept {
-
-    using native_sum_t = typename scalar_type_::reduce_moments_sum_t;
-    using native_sumsq_t = typename scalar_type_::reduce_moments_sumsq_t;
-    using dot_result_t = typename scalar_type_::dot_result_t;
-    using raw_sum_t = typename native_sum_t::raw_t;
-    using raw_sumsq_t = typename native_sumsq_t::raw_t;
-
-    // NumKong's `nk_reduce_moments` take count in dimensions, not number of values, and write the
-    // underlying C-level raw types rather than its own C++ wrappers.
-    native_sum_t native_sum;
-    native_sumsq_t native_sumsq;
-    [[maybe_unused]] nk_status_t const status = function(vec.raw_values_data(), vec.size(), sizeof(scalar_type_),
-                                                         reinterpret_cast<raw_sum_t*>(&native_sum),
-                                                         reinterpret_cast<raw_sumsq_t*>(&native_sumsq), nullptr);
-    assert(status == nk_success_k && "A CPU tier reduces any vector, given no stream");
-    return {static_cast<dot_result_t>(native_sum), static_cast<dot_result_t>(native_sumsq)};
-}
-
 /** bf16 inner-product distance kit - serial reference. */
 struct bf16_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
@@ -1266,6 +1232,231 @@ struct e2m3_v128relaxed_quads_kit_t {
 using e2m3_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
+/** nvfp4 inner-product distance kit - serial reference. */
+struct nvfp4_serial_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_serial_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_serial_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_serial_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_serial;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_serial;
+    static constexpr auto load_step = nk_load_nvfp4x128_serial_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_serial_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_serial;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_serial_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_serial_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_serial;
+    static constexpr std::size_t step_dimensions = 128;
+};
+
+#if NUMKONG_TARGET_NEON
+
+/** nvfp4 inner-product distance kit on Arm NEON: codes doubled into i8 and widened by SMULL. */
+struct nvfp4_neon_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_neon_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_neon_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_neon;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_neon;
+    static constexpr auto load_step = nk_load_nvfp4x128_neon_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_neon_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_neon;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_neon;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_neon_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_NEON
+
+#if NUMKONG_TARGET_NEONSDOT
+
+/** nvfp4 inner-product distance kit on Arm NEON SDOT: i8 codes at twice their value, f32 blocks. */
+struct nvfp4_neonsdot_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_neon_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_neon_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_neon;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_neonsdot;
+    static constexpr auto load_step = nk_load_nvfp4x128_neon_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_neon_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_neon;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_neonsdot;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_neonsdot_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_NEONSDOT
+
+#if NUMKONG_TARGET_HASWELL
+
+/** nvfp4 inner-product distance kit on Haswell, multiplying codes in AVX2. */
+struct nvfp4_haswell_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_haswell_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_haswell_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_haswell;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_haswell;
+    static constexpr auto load_step = nk_load_nvfp4x128_haswell_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_haswell_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_haswell;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_haswell;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_haswell_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_HASWELL
+
+#if NUMKONG_TARGET_SIERRA
+
+/** nvfp4 inner-product distance kit on Sierra Forest, multiplying codes in AVX-VNNI-INT8. */
+struct nvfp4_sierra_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_haswell_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_haswell_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_haswell;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_sierra;
+    static constexpr auto load_step = nk_load_nvfp4x128_haswell_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_haswell_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_haswell;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_sierra;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_sierra_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_SIERRA
+
+#if NUMKONG_TARGET_SKYLAKE
+
+/** nvfp4 inner-product distance kit on Skylake-X, multiplying codes in AVX-512 Foundation. */
+struct nvfp4_skylake_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_skylake;
+    static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_skylake;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_skylake_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_SKYLAKE
+
+#if NUMKONG_TARGET_ICELAKE
+
+/** nvfp4 inner-product distance kit on Ice Lake, multiplying codes through VNNI VPDPBUSD. */
+struct nvfp4_icelake_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_icelake;
+    static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_icelake;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_icelake_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_ICELAKE
+
+#if NUMKONG_TARGET_DIAMOND
+
+/** nvfp4 inner-product distance kit on Diamond Rapids, multiplying through AVX10.2 VPDPBSSD. */
+struct nvfp4_diamond_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_skylake_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_skylake_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_skylake;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_diamond;
+    static constexpr auto load_step = nk_load_nvfp4x128_skylake_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_skylake_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_skylake;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_haswell_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_diamond;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_diamond_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_DIAMOND
+
+#if NUMKONG_TARGET_V128RELAXED
+
+/** nvfp4 inner-product distance kit - WebAssembly relaxed SIMD. */
+struct nvfp4_v128relaxed_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_v128relaxed_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_v128relaxed_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_v128relaxed;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_v128relaxed;
+    static constexpr auto load_step = nk_load_nvfp4x128_v128relaxed_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_v128relaxed_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_v128relaxed;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_v128_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_v128_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_v128relaxed;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_v128relaxed_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_V128RELAXED
+
+#if NUMKONG_TARGET_POWERVSX
+
+/** nvfp4 inner-product distance kit - IBM POWER VSX. */
+struct nvfp4_powervsx_quads_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
+    using scalar_t = nk::nvfp4_t;
+    using accumulator_t = nk_dot_nvfp4x128_state_powervsx_t;
+    using step_vec_t = nk_dot_nvfp4x128_operand_powervsx_t;
+    using finalized_vec_t = nk_b128_vec_t;
+    static constexpr auto init_accumulator = nk_dot_nvfp4x128_init_powervsx;
+    static constexpr auto update_accumulator = nk_dot_nvfp4x128_update_powervsx;
+    static constexpr auto load_step = nk_load_nvfp4x128_powervsx_;
+    static constexpr auto load_tail = nk_partial_load_nvfp4x128_powervsx_;
+    static constexpr auto reduce_accumulators = nk_dot_nvfp4x128_finalize_powervsx;
+    static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_powervsx_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_powervsx_;
+    static constexpr auto compute_norms = nk_reduce_moments_nvfp4_powervsx;
+    static constexpr std::size_t step_dimensions = 128;
+};
+#else
+using nvfp4_powervsx_quads_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_POWERVSX
+
 /** u8 inner-product distance kit - serial reference. */
 struct u8_serial_quads_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
@@ -2199,6 +2390,24 @@ struct quads_ladder<nk::e2m3_t, caps_> {
 
 template <nk_capability_t caps_>
     requires((caps_ & nk_cap_cpus_k) != 0)
+struct quads_ladder<nk::nvfp4_t, caps_> {
+    using kit_t = typename highest_kit< //
+        caps_,                          //
+        nvfp4_serial_quads_kit_t,       //
+        nvfp4_diamond_quads_kit_t,      //
+        nvfp4_icelake_quads_kit_t,      //
+        nvfp4_sierra_quads_kit_t,       //
+        nvfp4_skylake_quads_kit_t,      //
+        nvfp4_haswell_quads_kit_t,      //
+        nvfp4_neonsdot_quads_kit_t,     //
+        nvfp4_neon_quads_kit_t,         //
+        nvfp4_v128relaxed_quads_kit_t,  //
+        nvfp4_powervsx_quads_kit_t      //
+        >::type;
+};
+
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cpus_k) != 0)
 struct quads_ladder<nk::i8_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
@@ -2417,6 +2626,10 @@ struct e3m2_serial_rmscast_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_serial_k;
     static constexpr auto rmscast = nk_each_rmscast_e3m2_serial;
 };
+struct nvfp4_serial_rmscast_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_serial_k;
+    static constexpr auto rmscast = nk_each_rmscast_nvfp4_serial;
+};
 
 #if NUMKONG_TARGET_HASWELL
 struct e4m3_haswell_rmscast_kit_t {
@@ -2450,14 +2663,34 @@ using f16_neon_rmscast_kit_t = uncompiled_kit_t;
 using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
-/** NumKong's cast of a row of @p columns values from @p from into @p to through
- *  @p elementwise_kit_type_, refusing a width that ends mid storage value. */
-template <typename elementwise_kit_type_>
-nk_status_t cast_row(void const* from, nk_dtype_t from_dtype, void* to, nk_dtype_t to_dtype,
-                     std::size_t columns) noexcept {
-    if (columns % nk_dimensions_per_value(from_dtype) || columns % nk_dimensions_per_value(to_dtype))
-        return nk_unexpected_dimensions_k;
-    return elementwise_kit_type_::cast(from, from_dtype, to, to_dtype, columns, nullptr);
+/** Casts the row of @p from_dtype at @p from into the stored @p target through
+ *  @p elementwise_kit_type_: a block-scaled target as its planar reference, any other as its
+ *  values. Refuses a width that ends mid storage value, and a block-scaled source, which only ever
+ *  arrives as the stored scalar itself and is copied. */
+template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<scalar_type_> target) noexcept {
+    std::size_t const dimensions = target.size();
+    if (dimensions % nk_dimensions_per_value(from_dtype)) return nk_unexpected_dimensions_k;
+    if (nk_dtype_is_block_scaled(from_dtype)) return nk_missing_kernel_k;
+    if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
+        typename scalar_type_::ref_t planar = target.ref();
+        return elementwise_kit_type_::cast(from, from_dtype, &planar, scalar_type_::dtype(), dimensions, nullptr);
+    }
+    else
+        return elementwise_kit_type_::cast(from, from_dtype, target.data(), scalar_type_::dtype(), dimensions, nullptr);
+}
+
+/** Casts the stored @p source into the row of @p to_dtype at @p to, mirroring @ref cast_into. */
+template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+nk_status_t cast_from(nk::vector_view<scalar_type_> source, void* to, nk_dtype_t to_dtype) noexcept {
+    std::size_t const dimensions = source.size();
+    if (dimensions % nk_dimensions_per_value(to_dtype)) return nk_unexpected_dimensions_k;
+    if (nk_dtype_is_block_scaled(to_dtype)) return nk_missing_kernel_k;
+    if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
+        typename scalar_type_::cref_t const planar = source.cref();
+        return elementwise_kit_type_::cast(&planar, scalar_type_::dtype(), to, to_dtype, dimensions, nullptr);
+    }
+    else return elementwise_kit_type_::cast(source.data(), scalar_type_::dtype(), to, to_dtype, dimensions, nullptr);
 }
 
 /** Narrows f32 rows into the integer @p scalar_type_ with each row's largest magnitude at the
@@ -2629,12 +2862,25 @@ struct rmscast_ladder<nk::e3m2_t, caps_> {
     using kit_t = e3m2_serial_rmscast_kit_t;
 };
 
-/** RMS-casts the f32 @p row of @p columns values into @p target through @p rmscast_kit_type_. */
+template <nk_capability_t caps_>
+struct rmscast_ladder<nk::nvfp4_t, caps_> {
+    using kit_t = nvfp4_serial_rmscast_kit_t;
+};
+
+/** RMS-casts the f32 @p row of @p dimensions into @p target through @p rmscast_kit_type_: a plain
+ *  row as its values, a block-scaled one as its reference, strided alike by its code bytes. */
 template <typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
-nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t columns) noexcept {
-    return rmscast_kit_type_::rmscast(row, nullptr, target.raw_values_data(), 1, 1, columns, columns * sizeof(f32_t),
-                                      packed_bytes(scalar_type_::dtype(), columns), (std::numeric_limits<f32_t>::min)(),
-                                      nullptr);
+nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t dimensions) noexcept {
+    std::size_t const target_stride = scales_offset(scalar_type_::dtype(), dimensions);
+    if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
+        typename scalar_type_::ref_t const planar = target.ref();
+        return rmscast_kit_type_::rmscast(row, nullptr, &planar, 1, 1, dimensions, dimensions * sizeof(f32_t),
+                                          target_stride, (std::numeric_limits<f32_t>::min)(), nullptr);
+    }
+    else
+        return rmscast_kit_type_::rmscast(row, nullptr, target.raw_values_data(), 1, 1, dimensions,
+                                          dimensions * sizeof(f32_t), target_stride,
+                                          (std::numeric_limits<f32_t>::min)(), nullptr);
 }
 
 /** Writes row @p row of @p source into @p target in @p scalar_type_: a byte move when the scalars
@@ -2662,7 +2908,7 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
             assert(status == nk_success_k && "Every kit RMS-casts from f32");
             return;
         }
-    status = cast_row<elementwise_kit_type_>(from, source.dtype, target.byte_data(), scalar_type_::dtype(), columns);
+    status = cast_into<elementwise_kit_type_>(from, source.dtype, target);
     assert(status == nk_success_k && "Every kit casts every dtype pair");
 }
 
@@ -2679,17 +2925,17 @@ nk::matrix_view<scalar_type_> import_rows(rows_view_t source, std::size_t first,
     return staging[nk::range(0, count), nk::slice];
 }
 
-/** Writes @p native, one row in @p native_dtype, as row @p row of @p target in its scalar: a byte
- *  move when they agree, else a cast. */
-template <typename elementwise_kit_type_>
-void export_row(void const* native, nk_dtype_t native_dtype, rows_span_t target, std::size_t row) noexcept {
-    if (target.dtype == native_dtype) {
+/** Writes the stored row at @p native, one row of @p scalar_type_, as row @p row of @p target in
+ *  its scalar: a byte move when they agree, else a cast. */
+template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
+void export_row(void const* native, rows_span_t target, std::size_t row) noexcept {
+    if (target.dtype == scalar_type_::dtype()) {
         std::memcpy(target.row(row), native, packed_bytes(target.dtype, target.columns));
         return;
     }
-    [[maybe_unused]] nk_status_t const status = cast_row<elementwise_kit_type_>(native, native_dtype, target.row(row),
-                                                                                target.dtype, target.columns);
-    assert(status == nk_success_k && "Every kit casts every dtype pair");
+    nk::vector_view<scalar_type_> const source {static_cast<char const*>(native), target.columns, sizeof(scalar_type_)};
+    [[maybe_unused]] nk_status_t const status = cast_from<elementwise_kit_type_>(source, target.row(row), target.dtype);
+    assert(status == nk_success_k && "Every kit casts every plain dtype pair");
 }
 
 /** One finalize read two ways: the native dots, and the distances derived from them. */
@@ -3209,9 +3455,15 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
 
     alignas(64) step_vec_t query_step_vec, candidate_step_vec;
     for (; passed_dimensions + kit_::step_dimensions <= total_dimensions; passed_dimensions += kit_::step_dimensions) {
-        kit_::load_step(operand_at(query, passed_dimensions), &query_step_vec);
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+            kit_::load_step(query.cref(passed_dimensions), &query_step_vec);
+        else kit_::load_step(query.raw_values_data() + passed_dimensions / dims_per_value, &query_step_vec);
         for (std::size_t lane = 0; lane != fan_out_; ++lane) {
-            kit_::load_step(operand_at(candidates[lane], passed_dimensions), &candidate_step_vec);
+            if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+                kit_::load_step(candidates[lane].cref(passed_dimensions), &candidate_step_vec);
+            else
+                kit_::load_step(candidates[lane].raw_values_data() + passed_dimensions / dims_per_value,
+                                &candidate_step_vec);
             kit_::update_accumulator(&accumulators[lane], query_step_vec, candidate_step_vec, passed_dimensions,
                                      kit_::step_dimensions);
         }
@@ -3226,9 +3478,17 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     }
 
     if (tail_dimensions) {
-        kit_::load_tail(operand_at(query, passed_dimensions), &query_step_vec, tail_dimensions);
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+            kit_::load_tail(query.cref(passed_dimensions), &query_step_vec, tail_dimensions);
+        else
+            kit_::load_tail(query.raw_values_data() + passed_dimensions / dims_per_value, &query_step_vec,
+                            tail_dimensions);
         for (std::size_t lane = 0; lane != fan_out_; ++lane) {
-            kit_::load_tail(operand_at(candidates[lane], passed_dimensions), &candidate_step_vec, tail_dimensions);
+            if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+                kit_::load_tail(candidates[lane].cref(passed_dimensions), &candidate_step_vec, tail_dimensions);
+            else
+                kit_::load_tail(candidates[lane].raw_values_data() + passed_dimensions / dims_per_value,
+                                &candidate_step_vec, tail_dimensions);
             kit_::update_accumulator(&accumulators[lane], query_step_vec, candidate_step_vec, passed_dimensions,
                                      tail_dimensions);
         }
@@ -3280,7 +3540,23 @@ struct scores_loop_ {
 template <a_quads_kit kit_>
 [[gnu::always_inline]] inline vector_norms<typename kit_::scalar_t::dot_result_t> norms(
     nk::vector_view<typename kit_::scalar_t> vec) noexcept {
-    return invoke_dense_norms_(kit_::compute_norms, vec);
+    using scalar_t = typename kit_::scalar_t;
+    using dot_result_t = typename scalar_t::dot_result_t;
+    // NumKong's moments count dimensions and write its raw types; a block-scaled row passes as its
+    // reference, strided by one block's code bytes.
+    typename scalar_t::reduce_moments_sum_t sum;
+    typename scalar_t::reduce_moments_sumsq_t sumsq;
+    [[maybe_unused]] nk_status_t status;
+    if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
+        typename scalar_t::cref_t const row = vec.cref();
+        status = kit_::compute_norms(&row, vec.size(), nk_block_scaled_format_of_dtype(scalar_t::dtype()).block_bytes,
+                                     &sum.raw_, &sumsq.raw_, nullptr);
+    }
+    else
+        status = kit_::compute_norms(vec.raw_values_data(), vec.size(), sizeof(scalar_t), &sum.raw_, &sumsq.raw_,
+                                     nullptr);
+    assert(status == nk_success_k && "A CPU tier reduces any vector, given no stream");
+    return {static_cast<dot_result_t>(sum), static_cast<dot_result_t>(sumsq)};
 }
 
 /**

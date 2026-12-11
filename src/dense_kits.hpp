@@ -40,7 +40,7 @@ inline constexpr scalar_dtype_pair_t scalar_dtype_pairs_k[] = {
     {usearch_scalar_f16_k, nk_f16_k},   {usearch_scalar_e5m2_k, nk_e5m2_k}, {usearch_scalar_e4m3_k, nk_e4m3_k},
     {usearch_scalar_e3m2_k, nk_e3m2_k}, {usearch_scalar_e2m3_k, nk_e2m3_k}, {usearch_scalar_i8_k, nk_i8_k},
     {usearch_scalar_i4x2_k, nk_i4_k},   {usearch_scalar_i32_k, nk_i32_k},   {usearch_scalar_u8_k, nk_u8_k},
-    {usearch_scalar_u4x2_k, nk_u4_k},   {usearch_scalar_u1x8_k, nk_u1_k},
+    {usearch_scalar_u4x2_k, nk_u4_k},   {usearch_scalar_u1x8_k, nk_u1_k},   {usearch_scalar_nvfp4_k, nk_nvfp4_k},
 };
 
 constexpr nk_dtype_t nk_dtype_of(usearch_scalar_t scalar) noexcept {
@@ -86,7 +86,7 @@ struct kept_dtypes<mask_, dtype_list<next_, rest_...>, dtype_list<kept_...>> {
 
 /** Every dense storage dtype, in the order of the variants and of each GPU class's bundles. */
 using dense_ladder_dtypes_t = dtype_list<nk_bf16_k, nk_u1_k, nk_i8_k, nk_e4m3_k, nk_f16_k, nk_u8_k, nk_e5m2_k, nk_i4_k,
-                                         nk_u4_k, nk_e3m2_k, nk_e2m3_k>;
+                                         nk_u4_k, nk_e3m2_k, nk_e2m3_k, nk_nvfp4_k>;
 
 /** The dense storage dtypes this build compiles variants for. */
 using dense_dtypes_t = typename kept_dtypes<dense_dtypes_compiled_k, dense_ladder_dtypes_t>::type;

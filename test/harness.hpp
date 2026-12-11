@@ -622,6 +622,7 @@ constexpr char const* constant_of(usearch_scalar_t value) noexcept {
     case usearch_scalar_u8_k: return "usearch_scalar_u8_k";
     case usearch_scalar_u4x2_k: return "usearch_scalar_u4x2_k";
     case usearch_scalar_u1x8_k: return "usearch_scalar_u1x8_k";
+    case usearch_scalar_nvfp4_k: return "usearch_scalar_nvfp4_k";
     default: return "usearch_scalar_t";
     }
 }

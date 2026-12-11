@@ -36,15 +36,6 @@
 
 namespace unum::usearch::dense {
 
-/** A kit dotting operands of its own, each loaded beside a fragment from more of its row and
- *  widened once as a walk's query, as block-scaled codes with their scales. */
-template <typename kit_>
-concept a_vram_operand_kit = requires(typename kit_::fragment_t const* row, u32_t scales_offset, u32_t index,
-                                      typename kit_::step_vec_t operand) {
-    { kit_::load_step(row, scales_offset, index) } -> std::same_as<typename kit_::step_vec_t>;
-    { kit_::widen_query_step(operand) } -> std::same_as<typename kit_::query_step_vec_t>;
-};
-
 /** What a lane dots of a row and against a walk's query: the fragment, or for a block-scaled kit
  *  its own steps, codes beside their scales. */
 template <typename kit_>
@@ -70,6 +61,35 @@ struct vram_steps<kit_> {
         return kit_::widen_query_step(operand);
     }
 };
+
+/** A lane's NVFP4 step: 32 codes, two per byte, and their two blocks' UE4M3 scales, the first
+ *  block's in the low byte, which every vendor's NVFP4 kits load and dot. */
+struct nvfp4_step_vec_t {
+    uint4 codes;
+    u32_t scales;
+};
+
+/** Operand @p index of a planar NVFP4 @p row, whose scales start @p scales_offset bytes in. A half
+ *  fragment past the last whole pair of blocks would read scales as codes and a pad byte as its
+ *  second scale, so those are zeroed. */
+__device__ __forceinline__ nvfp4_step_vec_t vram_load_nvfp4(uint4 const* row, u32_t scales_offset,
+                                                            u32_t index) noexcept {
+    uint4 codes = row[index];
+    bool const half_fragment = 16 * index + 8 == scales_offset;
+    if (half_fragment) codes.z = 0, codes.w = 0;
+    byte_t const* const scales = reinterpret_cast<byte_t const*>(row) + scales_offset + 2 * index;
+    u32_t const pair = *reinterpret_cast<u16_t const*>(scales);
+    return {codes, half_fragment ? pair & 0xFFu : pair};
+}
+
+/** Block @p block 's UE4M3 scale of @p scales in f32: its seven value bits read as E4M3, so the
+ *  code 0x7F is NaN and subnormal scales stay exact. */
+__device__ __forceinline__ f32_t vram_ue4m3_to_f32(u32_t scales, u32_t block) noexcept {
+    nk_e4m3_t const code = static_cast<nk_e4m3_t>((scales >> (8 * block)) & 0x7Fu);
+    f32_t scale;
+    nk_e4m3_to_f32_simt_(&code, &scale);
+    return scale;
+}
 
 /** What a vendor's quads kit binds: one storage dtype on one GPU generation. */
 template <typename kit_>

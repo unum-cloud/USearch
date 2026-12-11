@@ -546,8 +546,7 @@ struct vram_shard_core {
                                                      vector_dtype_ == nk_e5m2_k || vector_dtype_ == nk_e2m3_k ||
                                                      vector_dtype_ == nk_e3m2_k || vector_dtype_ == nk_i8_k ||
                                                      vector_dtype_ == nk_u8_k || vector_dtype_ == nk_i4_k ||
-                                                     vector_dtype_ == nk_u4_k ||
-                                                     nk_dtype_is_block_scaled(vector_dtype_);
+                                                     vector_dtype_ == nk_u4_k || nk::a_block_scaled_dtype<scalar_t>;
 
     /** The caller-visible identity of every node. */
     using key_t = key_type_;
@@ -4548,7 +4547,7 @@ struct vram_shard_core {
         rmscast.y_stride = row_bytes();
         rmscast.epsilon = (std::numeric_limits<f32_t>::min)();
         // Each row keeps its scales after its own codes, so they step by whole rows too.
-        if constexpr (nk_dtype_is_block_scaled(vector_dtype_)) {
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
             rmscast.y_scales = reinterpret_cast<nk_byte_t*>(to + scales_offset(vector_dtype_, dimensions()));
             rmscast.y_scales_stride = row_bytes();
         }

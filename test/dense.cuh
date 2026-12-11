@@ -75,6 +75,29 @@ std::vector<typename index_type_::key_t> dense_keys(std::size_t count, u64_t fir
     return keys;
 }
 
+/** The block-scaled rows of @ref make_vectors: three times the E2M1 codes 0, 0.5, 1, 2, 3 and 6,
+ *  which every NVFP4 block encodes exactly whichever of them it draws, each row cast whole into its
+ *  codes and the scales after them, as such a row has no element of its own to assign. */
+template <typename scalar_>
+    requires nk::a_block_scaled_dtype<scalar_>
+nk::matrix<scalar_> make_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
+    constexpr float levels_k[] = {0, 1.5f, 3, 6, 9, 18};
+    auto [made, status] = nk::matrix<scalar_>::zeros({count, dimensions});
+    if (nk::failed(status)) std::abort();
+    nk::vector<nk::f32_t> drawn = make_vector<nk::f32_t>(dimensions);
+    split_mix_generator_t random_generator {seed};
+    uniform_below<u32_t> component_distribution {static_cast<u32_t>(std::size(levels_k))};
+    for (auto row : made.rows()) {
+        for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
+            drawn[dimension] = nk::f32_t(levels_k[component_distribution(random_generator)]);
+        auto planar = row.as_vector().ref();
+        if (elementwise_ladder<nk_cap_any_k>::kit_t::cast(drawn.data(), nk_f32_k, &planar, scalar_::dtype(), dimensions,
+                                                          nullptr) != nk_success_k)
+            std::abort();
+    }
+    return std::move(made);
+}
+
 #pragma region Constants
 
 /** Logical dimensions per vector in the larger scenarios, few enough for fast serial kernels. */
@@ -2304,9 +2327,8 @@ void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
                                                               stream_key(seed, "shadow"));
         nk::vector<nk::f32_t> hub = make_vector<nk::f32_t>(dimensions);
         for (std::size_t dimension = 0; dimension != dimensions; ++dimension) hub[dimension] = nk::f32_t(4.0f);
-        expect_true(cast_row<elementwise_ladder<nk_cap_any_k>::kit_t>(hub.data(), nk_f32_k,
-                                                                      vectors.row(0).as_vector().byte_data(),
-                                                                      scalar_t::dtype(), dimensions) == nk_success_k);
+        expect_true(cast_into<elementwise_ladder<nk_cap_any_k>::kit_t>(hub.data(), nk_f32_k,
+                                                                       vectors.row(0).as_vector()) == nk_success_k);
         expect_true(succeeded(index.reserve({dense_growth_nodes_k}).status));
         typename index_type_::insert_config_t cheap;
         cheap.expansion_factor = 4;
@@ -5394,5 +5416,85 @@ void test_dense_overflow_race(make_index_type_ const& make_index, u64_t seed) {
 }
 
 #pragma endregion Allocation Budgets
+
+#pragma region Block Scaled
+
+/**
+ *  @brief NVFP4 over @p placement.
+ *
+ *  A width of whole blocks grows and one ending mid-block is refused. @c f32 rows of an angular
+ *  index store the codes and scales the CPU's unit-RMS import writes, and read back decoded as
+ *  NumKong's cast decodes those codes. Every row finds itself among its nearest.
+ */
+template <typename indexes_type_, typename... placement_types_>
+void test_dense_nvfp4(u64_t seed, placement_types_&... placement) {
+    using key_t = typename indexes_type_::key_t;
+    using distance_t = typename indexes_type_::distance_t;
+    constexpr std::size_t block_dimensions_k = nk::dimensions_per_value<nk::nvfp4_t>();
+    constexpr std::size_t rows = 512, dimensions = 9 * block_dimensions_k;
+    dense_indexes_executor<indexes_type_> driver {placement...};
+    if (failed(driver.status)) return void(expect_true(false));
+    {
+        indexes_type_ refused {nk_kernel_angular_k,
+                               {dimensions - 1, connectivity_16_k},
+                               forkunion_allocator_t {no_memory_domain_k}};
+        if (!expect_true(succeeded(place_shards(refused, placement...)))) return;
+        expect_equal(refused.reserve({rows}).status, status_code_t::config_mismatch_k);
+    }
+
+    nk::matrix<nk::f32_t> const vectors = make_vectors<nk::f32_t>(rows, dimensions, stream_key(seed, "nvfp4"));
+    std::vector<key_t> const keys = dense_keys<indexes_type_>(rows);
+    indexes_type_ indexes {nk_kernel_angular_k,
+                           {dimensions, connectivity_16_k},
+                           forkunion_allocator_t {no_memory_domain_k}};
+    dense_indexes_build(indexes, driver.executor, vectors, keys, placement...);
+
+    std::size_t const row_bytes = packed_bytes(nk_nvfp4_k, dimensions);
+    std::size_t const code_bytes = packed_bytes(nk::nvfp4_t::element_t::dtype(), dimensions);
+    std::size_t const decoded_bytes = packed_bytes(nk_f32_k, dimensions);
+    nk::vector<nk::nvfp4_t> expected = make_vector<nk::nvfp4_t>(dimensions);
+    nk::matrix<nk::nvfp4_t> stored = make_matrix<nk::nvfp4_t>(1, dimensions);
+    nk::matrix<nk::f32_t> decoded = make_matrix<nk::f32_t>(rows, dimensions);
+    nk::matrix<nk::f32_t> fetched = make_matrix<nk::f32_t>(1, dimensions);
+    nk_nvfp4_ref_t const expected_planar = expected.ref();
+    nk_nvfp4_cref_t const expected_input = expected.cref();
+    std::size_t mismatched_codes = 0, mismatched_values = 0;
+    for (std::size_t row = 0; row != rows; ++row) {
+        // Use NumKong's planar references so the oracle bypasses the import and export adapters.
+        f32_t const* const input = vectors.view().row(row).as_vector().raw_values_data();
+        if (!expect_equal(rmscast_ladder<nk::nvfp4_t, nk_cap_any_k>::kit_t::rmscast(
+                              input, nullptr, &expected_planar, 1, 1, dimensions, decoded_bytes, code_bytes,
+                              (std::numeric_limits<f32_t>::min)(), nullptr),
+                          nk_success_k))
+            return;
+        char* const decoded_row = decoded.row(row).byte_data();
+        if (!expect_equal(elementwise_ladder<nk_cap_any_k>::kit_t::cast(&expected_input, nk_nvfp4_k, decoded_row,
+                                                                        nk_f32_k, dimensions, nullptr),
+                          nk_success_k))
+            return;
+        expect_equal(indexes.get(keys[row], stored.span(), 1, driver.executor), 1u);
+        expect_equal(indexes.get(keys[row], fetched.span(), 1, driver.executor), 1u);
+        mismatched_codes += std::memcmp(stored.span().byte_data(), expected.view().byte_data(), row_bytes) != 0;
+        mismatched_values += std::memcmp(fetched.span().byte_data(), decoded_row, decoded_bytes) != 0;
+    }
+    expect_equal(mismatched_codes, 0u);
+    expect_equal(mismatched_values, 0u);
+
+    nk::matrix<key_t> found_keys = make_matrix<key_t>(rows, recall_wanted_k);
+    nk::matrix<distance_t> found_distances = make_matrix<distance_t>(rows, recall_wanted_k);
+    std::vector<std::size_t> counts(rows);
+    ranked_matches_span<key_t, distance_t> const matches {found_keys.span(), found_distances.span(), counts};
+    auto const [result, status] = indexes.search(decoded.view(), matches, {}, driver.executor, driver.traversals());
+    if (!expect_equal(status, status_code_t::success_k)) return;
+    std::size_t hits = 0;
+    for (std::size_t row = 0; row != rows; ++row) {
+        if (!expect_true(counts[row] <= recall_wanted_k)) return;
+        std::span<key_t const> const ranked = to_span(found_keys.view().row(row).as_vector()).first(counts[row]);
+        hits += std::find(ranked.begin(), ranked.end(), keys[row]) != ranked.end();
+    }
+    expect_true(hits * 100 >= rows * 99);
+}
+
+#pragma endregion Block Scaled
 
 } // namespace unum::usearch::test

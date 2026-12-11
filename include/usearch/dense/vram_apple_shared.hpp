@@ -20,7 +20,7 @@ using namespace unum::usearch::utilities;
  *  block-scaled kit's widened query operand spans: 32 halves, each code times its block's scale. */
 enum metal_fragment_t : unsigned int {
     metal_fragment_bytes_k = 16,
-    metal_widened_operand_fragments_k = 4,
+    metal_widened_step_fragments_k = 4,
 };
 
 /** Bytes of the batch spans a walk carves first in its scratch, the CUDA walk's shared

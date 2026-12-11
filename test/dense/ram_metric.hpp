@@ -69,7 +69,7 @@ static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noex
 /** @ref fill_cyclic for a block-scaled @p scalar_, whose row has no element of its own: the same
  *  values drawn in @c f32 and cast whole into its codes and scales through a NumKong view. */
 template <typename scalar_>
-    requires(nk_dtype_is_block_scaled(scalar_::dtype()) != 0)
+    requires nk::a_block_scaled_dtype<scalar_>
 static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noexcept {
     nk::vector<nk::f32_t> values = make_vector<nk::f32_t>(vec.size());
     fill_cyclic(values.span(), rotation);
@@ -113,7 +113,7 @@ static f32_t distance_reference(nk::vector_view<scalar_> first_vector,
 /** @ref distance_reference for a block-scaled @p scalar_, over both rows decoded whole into
  *  @c f32 through NumKong's own planar references. */
 template <nk_kernel_kind_t kernel_, typename scalar_>
-    requires(nk_dtype_is_block_scaled(scalar_::dtype()) != 0)
+    requires nk::a_block_scaled_dtype<scalar_>
 static f32_t distance_reference(nk::vector_view<scalar_> first_vector,
                                 nk::vector_view<scalar_> second_vector) noexcept {
     using cast_kit_t = typename elementwise_ladder<nk_cap_any_k>::kit_t;

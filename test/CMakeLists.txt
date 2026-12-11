@@ -177,6 +177,7 @@ usearch_dense_dtype_sources(
     u4x2 dense/ram_u4.cpp
     e3m2 dense/ram_e3m2.cpp
     e2m3 dense/ram_e2m3.cpp
+    nvfp4 dense/ram_nvfp4.cpp
 )
 usearch_setup_target(usearch_test HOST)
 target_include_directories(

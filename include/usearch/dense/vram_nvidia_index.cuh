@@ -1039,7 +1039,7 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
                                                                       graph.rows_count);
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
         vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
-    // Narrow floats import at unit RMS; other dtypes never launch theirs.
+    // Narrow floats and block-scaled formats import at unit RMS; other dtypes never launch theirs.
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_f16_k)
         nk_each_rmscast_f16_cuda_vectors_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e4m3_k)
@@ -1050,6 +1050,8 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         nk_each_rmscast_e2m3_cuda_vectors_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e3m2_k)
         nk_each_rmscast_e3m2_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_nvfp4_k)
+        nk_each_rmscast_nvfp4_cuda_vectors_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::resolve_matches_k)
         vram_resolve_matches<cuda_warp_t>(arguments.matches.ids, arguments.matches.distances, arguments.matches.walked,
                                           arguments.matches.keys, arguments.matches.queries_count,

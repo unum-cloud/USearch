@@ -1,0 +1,13 @@
+/**
+ *  @file src/dense/vram_kernels_nvidia_nvfp4.cu
+ *  @author Ash Vardanian
+ *  @date December 9, 2026
+ *  @brief The nvfp4 kernels of one NVIDIA class, under that class's ceiling.
+ *
+ *  NVCC compiles it device-only once per class, with the class's codes and class target, into
+ *  the class's nvfp4 fatbin, which @c vram_variants_nvidia_<class>.cpp links beside its own.
+ */
+#include "classes.hpp"                         // `cuda_class_capabilities_k`
+#include "usearch/dense/vram_nvidia_index.cuh" // `dense::cuda_instantiate`
+
+template __device__ void us::dense::cuda_instantiate<cuda_class_capabilities_k, nk_nvfp4_k>();
