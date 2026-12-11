@@ -71,6 +71,17 @@ constexpr u32_t cuda_gather_window_bytes() noexcept {
 template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,
           typename vectors_allocator_type_, typename neighbors_allocator_type_, typename traversals_allocator_type_,
           typename key_type_, typename key_hash_type_>
+u32_t vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
+                          neighbors_allocator_type_, traversals_allocator_type_, key_type_,
+                          key_hash_type_>::query_span_bytes(core_t const& core) const noexcept {
+    using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
+    return query_span_bytes_of(core.code_fragments_per_row(), sizeof(typename vram_steps<kit_t>::query_step_vec_t),
+                               core_t::fragment_bytes_k);
+}
+
+template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,
+          typename vectors_allocator_type_, typename neighbors_allocator_type_, typename traversals_allocator_type_,
+          typename key_type_, typename key_hash_type_>
 bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                          neighbors_allocator_type_, traversals_allocator_type_, key_type_,
                          key_hash_type_>::walk_scratch_fits(core_t const& core,
@@ -83,7 +94,7 @@ bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_t
                       sizeof(fragment_t) == core_t::fragment_bytes_k,
                   "The host sizes walk scratch by the core's norms and fragments, so the kit must use the same");
     return std::size_t {vram_warps_per_block_k} *
-               (core.row_bytes() + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>) +
+               (query_span_bytes(core) + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>) +
                 cuda_gather_bytes_per_warp<schedule_t>()) <=
            core.device_.shared_memory_per_block_bytes;
 }
@@ -197,18 +208,19 @@ bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_t
  *  one past it of each. Per 64 bytes of depth a lane loads one fragment of each of its queries and
  *  rows, its first two words feeding one kit tile step and its last two the next; a kit without a
  *  tile step dots whole fragments instead, gathered from the four lanes holding them. */
-template <a_vram_quads_kit kit_>
+template <a_vram_fragment_kit kit_>
 __device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t const* (&query_rows)[2][2],
-                                                   typename kit_::fragment_t const* (&rows)[4], u32_t row_fragments,
-                                                   u32_t group, u32_t quarter,
+                                                   typename kit_::fragment_t const* (&rows)[4],
+                                                   vram_row_geometry_t const& geometry, u32_t group, u32_t quarter,
                                                    std::array<typename kit_::dot_t, 4> (&tiles)[2][4]) noexcept {
     using fragment_t = typename kit_::fragment_t;
     using dot_t = typename kit_::dot_t;
+    u32_t const fragments_per_row = geometry.fragments_per_row;
     using tile_t = std::array<dot_t, 4>;
-    u32_t const spans = divide_round_up(row_fragments, 4u);
+    u32_t const spans = divide_round_up(fragments_per_row, 4u);
     for (u32_t span = 0; span != spans; ++span) {
         u32_t const fragment = span * 4 + quarter;
-        bool const in_row = fragment < row_fragments;
+        bool const in_row = fragment < fragments_per_row;
         fragment_t query_pieces[2][2], pieces[4];
 #pragma unroll 2
         for (u32_t tile = 0; tile != 2; ++tile)
@@ -265,6 +277,48 @@ __device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t con
             }
         }
     }
+}
+
+/** Adds operand @p index of @p row, widened once, against the four queries of @p query_rows into
+ *  their @p row_tile and @p column entries of @p tiles. */
+template <a_vram_quads_kit kit_>
+__device__ __forceinline__ void cuda_scan_operand_step(typename kit_::fragment_t const* (&query_rows)[2][2],
+                                                       typename kit_::fragment_t const* row, u32_t scales_offset,
+                                                       u32_t index, u32_t row_tile, u32_t column,
+                                                       std::array<typename kit_::dot_t, 4> (&tiles)[2][4]) noexcept {
+    typename vram_steps<kit_>::query_step_vec_t const widened = vram_steps<kit_>::widen_query_step(
+        vram_steps<kit_>::load_step(row, scales_offset, index));
+#pragma unroll 2
+    for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
+#pragma unroll 2
+        for (u32_t half = 0; half != 2; ++half) {
+            typename kit_::dot_t& dot = tiles[query_tile][row_tile][half * 2 + column];
+            dot = kit_::accumulate_dot(vram_steps<kit_>::load_step(query_rows[query_tile][half], scales_offset, index),
+                                       widened, dot);
+        }
+}
+
+/** The products of one scanning step for a kit with its own operands, which a fragment's words
+ *  alone cannot carry across lanes: each lane takes the row pointers its four holders read from
+ *  the lanes of their rows and dots their operands itself, in the same order as the plain kits. */
+template <a_vram_quads_kit kit_>
+    requires nk::a_block_scaled_dtype<typename kit_::scalar_t>
+__device__ __forceinline__ void cuda_scan_products(typename kit_::fragment_t const* (&query_rows)[2][2],
+                                                   typename kit_::fragment_t const* (&rows)[4],
+                                                   vram_row_geometry_t const& geometry, u32_t, u32_t quarter,
+                                                   std::array<typename kit_::dot_t, 4> (&tiles)[2][4]) noexcept {
+    using fragment_t = typename kit_::fragment_t;
+    // Rows `2 * quarter` and one past it of each row tile sit with the lanes of those groups, and
+    // each widens once per operand for the four queries it meets.
+#pragma unroll 4
+    for (u32_t row_tile = 0; row_tile != 4; ++row_tile)
+#pragma unroll 2
+        for (u32_t column = 0; column != 2; ++column) {
+            fragment_t const* const row = reinterpret_cast<fragment_t const*>(
+                cuda_warp_t::shuffle(reinterpret_cast<u64_t>(rows[row_tile]), (quarter * 2 + column) * 4));
+            for (u32_t index = 0; index < geometry.code_fragments_per_row; ++index)
+                cuda_scan_operand_step<kit_>(query_rows, row, geometry.scales_offset, index, row_tile, column, tiles);
+        }
 }
 
 /**
@@ -339,10 +393,11 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
         if (threadIdx.x < 3) staging_full[threadIdx.x] = 0;
         for (u32_t local = warp; local < tile_k; local += vram_warps_per_block_k) {
             fragment_t const* const query_row = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
-                                                         storage.geometry.row_fragments);
+                                                         storage.geometry.fragments_per_row);
             typename kit_::norms_accumulator_t accumulator {};
-            for (u32_t fragment = lane; fragment < storage.geometry.row_fragments; fragment += width_k)
-                accumulator = kit_::accumulate_norms(query_row[fragment], accumulator);
+            for (u32_t operand = lane; operand < storage.geometry.code_fragments_per_row; operand += width_k)
+                accumulator = kit_::accumulate_norms(
+                    vram_steps<kit_>::load_step(query_row, storage.geometry.scales_offset, operand), accumulator);
             accumulator = vram_reduce_norms<cuda_warp_t, ampere_scan_t>(accumulator);
             if (lane == 0) query_norms[local] = kit_::partials_to_norms(accumulator);
         }
@@ -358,7 +413,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
             for (u32_t half = 0; half != 2; ++half) {
                 u32_t const local = warp_queries + tile * 16 + half * 8 + group;
                 query_rows[tile][half] = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
-                                                  storage.geometry.row_fragments);
+                                                  storage.geometry.fragments_per_row);
                 lane_norms[tile][half] = query_norms[local];
             }
 
@@ -435,7 +490,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
                         min_of(base + warp_rows + tile * 8 + quarter * 2 + column, end_row - 1));
             }
             tile_t tiles[2][4] = {};
-            cuda_scan_products<kit_>(query_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
+            cuda_scan_products<kit_>(query_rows, rows, storage.geometry, group, quarter, tiles);
 #pragma unroll 2
             for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
 #pragma unroll 2
@@ -615,7 +670,7 @@ __device__ __forceinline__ void cuda_gather_neighborhoods(vram_gather_neighborho
                         hub_norms[tile][half] = storage.norm_for(hub_nodes[hub]);
                     }
                 tile_t tiles[2][4] = {};
-                cuda_scan_products<kit_>(hub_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
+                cuda_scan_products<kit_>(hub_rows, rows, storage.geometry, group, quarter, tiles);
                 cuda_fold_nearest_hubs<kit_, kernel_>(tiles, row_norms, hub_norms, hub_base + warp_hubs + group,
                                                       run.hubs, group, halves[warp >> 1] + warp_rows + quarter * 2);
                 __syncthreads();
@@ -763,7 +818,7 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
                         entry_of(base + warp_rows + tile * 8 + quarter * 2 + column));
             }
             tile_t tiles[2][4] = {};
-            cuda_scan_products<kit_>(query_rows, rows, storage.geometry.row_fragments, group, quarter, tiles);
+            cuda_scan_products<kit_>(query_rows, rows, storage.geometry, group, quarter, tiles);
 #pragma unroll 2
             for (u32_t query_tile = 0; query_tile != 2; ++query_tile)
 #pragma unroll 2
@@ -941,9 +996,9 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     cuda_kernel_prologue<vram_dense_kernel_t, kernel_, capability_>(launch);
     // Only the floating dtypes take indexer heads; others export a plain walk never launched.
     if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k && a_floating_scalar<typename kit_t::scalar_t>)
-        vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
-                                                                   vram_view<kit_t>(arguments.search_sink),
-                                                                   vram_view<kit_t, schedule_t>(arguments.rescoring));
+        vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink),
+            vram_view<kit_t, schedule_t>(arguments.rescoring, arguments.search.storage));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
@@ -975,29 +1030,26 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
             view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
             vram_attend_heads_rescoring<kit_t, warp_t> {
                 reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
-                rescoring.row_fragments});
+                view.storage.geometry.fragments_per_row});
     }
     else if constexpr (kernel_ == vram_dense_kernel_t::fold_k)
         vram_fold<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.fold));
     else if constexpr (kernel_ == vram_dense_kernel_t::derive_norms_k)
         vram_derive_norms<kit_t, warp_t, typename schedule_t::scan_t>(vram_view<kit_t>(graph.storage), graph.first_id,
                                                                       graph.rows_count);
-    else if constexpr (kernel_ == vram_dense_kernel_t::cast_k) {
-        nk_size_t const threads = static_cast<nk_size_t>(gridDim.x) * blockDim.x;
-        for (nk_size_t unit = static_cast<nk_size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-             unit < arguments.cast.plan.units; unit += threads)
-            nk_cast_unit_simt_(&arguments.cast, unit);
-    }
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
         vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k) {
-        // Narrow floats import at unit RMS; other dtypes never launch theirs.
-        if constexpr (dtype_ == nk_f16_k) nk_each_rmscast_f16_cuda_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e4m3_k) nk_each_rmscast_e4m3_cuda_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e5m2_k) nk_each_rmscast_e5m2_cuda_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e2m3_k) nk_each_rmscast_e2m3_cuda_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e3m2_k) nk_each_rmscast_e3m2_cuda_vectors_(arguments.rmscast);
-    }
+    // Narrow floats import at unit RMS; other dtypes never launch theirs.
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_f16_k)
+        nk_each_rmscast_f16_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e4m3_k)
+        nk_each_rmscast_e4m3_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e5m2_k)
+        nk_each_rmscast_e5m2_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e2m3_k)
+        nk_each_rmscast_e2m3_cuda_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e3m2_k)
+        nk_each_rmscast_e3m2_cuda_vectors_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::resolve_matches_k)
         vram_resolve_matches<cuda_warp_t>(arguments.matches.ids, arguments.matches.distances, arguments.matches.walked,
                                           arguments.matches.keys, arguments.matches.queries_count,

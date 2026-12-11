@@ -18,12 +18,26 @@
 namespace unum::usearch::dense {
 
 using kit_t = typename quads_ladder<metal_dtype_k, metal_capability_k>::kit_t;
+using steps_t = metal_steps<kit_t>;
+using step_vec_t = typename steps_t::step_vec_t;
+using query_step_vec_t = typename steps_t::query_step_vec_t;
 using warp_t = metal_warp_t;
 using dot_t = typename kit_t::dot_t;
 using norms_t = typename kit_t::norms_t;
 using norms_accumulator_t = typename kit_t::norms_accumulator_t;
 
 #pragma region Walk
+
+/** The dot of two rows of @p operands operands, whose block scales, if any, start @p scales_offset
+ *  bytes in, each staged in threadgroup memory or read in place. */
+template <typename left_type_, typename right_type_>
+inline dot_t metal_rows_dot(left_type_ left, right_type_ right, uint operands, uint scales_offset) {
+    dot_t sum = dot_t(0);
+    for (uint operand = 0; operand != operands; ++operand)
+        sum = kit_t::accumulate_dot(steps_t::load_step(left, scales_offset, operand),
+                                    steps_t::load_step(right, scales_offset, operand), sum);
+    return sum;
+}
 
 /** One simdgroup's walk: the flat storage, its slice of scratch, the visited set, the random stream
  *  and the telemetry. */
@@ -33,7 +47,7 @@ struct metal_walk_t {
     device uint* neighbors;
     device atomic_uint* counters;
 
-    device uint4* query;
+    device query_step_vec_t* query;
     device uint4* cache;
     device ulong* visited;
     device ulong* tail;
@@ -49,7 +63,9 @@ struct metal_walk_t {
     device float* candidate_distances;
     device norms_t* candidate_norms;
 
-    uint row_fragments, lanes_per_row, steps_per_row, connectivity, metric, row_fragments_magic;
+    uint fragments_per_row, code_fragments_per_row, scales_offset, lanes_per_row, code_fragments_per_lane, connectivity,
+        metric;
+    uint fragments_per_row_magic;
     uint tail_entries, expansion, selection_nodes, walk_width;
     bool has_norms;
     uint lane;
@@ -61,14 +77,24 @@ struct metal_walk_t {
 
     norms_t norm_for(uint node_id) { return has_norms ? norms[node_id] : norms_t(0); }
     device uint* neighbors_for(uint node_id) { return metal_row(neighbors, node_id, connectivity); }
-    device uint4* vector_for(uint node_id) { return metal_row(vectors, node_id, row_fragments); }
-    device uint4* cache_row(uint row) { return cache + row * row_fragments; }
+    device uint4* vector_for(uint node_id) { return metal_row(vectors, node_id, fragments_per_row); }
+    device uint4* cache_row(uint row) { return cache + row * fragments_per_row; }
 
     /** The row holding flattened @p word, exact for every word under 2^31: the reciprocal never undershoots, and
      *  overshoots by at most one there. */
     uint row_of_word(uint word) {
-        uint const row = uint((ulong(word) * row_fragments_magic) >> 31);
-        return row - uint(row * row_fragments > word);
+        uint const row = uint((ulong(word) * fragments_per_row_magic) >> 31);
+        return row - uint(row * fragments_per_row > word);
+    }
+
+    /** Adds operand @p index of @p stored against the query's: a row read as rows are, or a walk's
+     *  own query as its staging widened it. */
+    template <typename query_type_>
+    dot_t dot_operand(device uint4 const* stored, device query_type_ const* query, uint index, dot_t accumulator) {
+        step_vec_t const operand = steps_t::load_step(stored, scales_offset, index);
+        if constexpr (is_same<query_type_, uint4>::value)
+            return kit_t::accumulate_dot(operand, steps_t::load_step(query, scales_offset, index), accumulator);
+        else return kit_t::accumulate_dot(operand, query[index], accumulator);
     }
 
     /** Scores @p count rows of @p batch_ids against @p query, a sub-group of @c lanes_per_row lanes
@@ -76,7 +102,9 @@ struct metal_walk_t {
      *  node, or the sentinel past @p count. A lane whose row lies past the batch re-reads the
      *  batch's first row instead of taking a guard, and each lane finalizes its own row, so the
      *  metric's epilogue runs once per lane. */
-    ulong score_batch(device uint4 const* query_row, norms_t query_norms, device uint const* batch_ids, uint count) {
+    template <typename query_type_>
+    ulong score_batch(device query_type_ const* query_row, norms_t query_norms, device uint const* batch_ids,
+                      uint count) {
         uint const lanes_log2 = ctz(lanes_per_row);
         uint const rows_per_round = warp_t::width_k >> lanes_log2;
         uint const lane_in_row = lane & (lanes_per_row - 1);
@@ -84,16 +112,14 @@ struct metal_walk_t {
         bool const live = lane < count;
         // Requested before the rows, so the two round trips overlap.
         norms_t const target_norms = live ? norm_for(batch_ids[lane]) : norms_t(0);
-        device uint4 const* const query = query_row + lane_in_row;
         // Simdgroup-uniform, so the reduction's shuffles stay legal: rounds past the batch own no row.
         for (uint round = 0; round != lanes_per_row && round * rows_per_round < count; ++round) {
             uint const row = round * rows_per_round + subgroup;
-            device uint4 const* const stored = vector_for(batch_ids[row < count ? row : 0]) + lane_in_row;
+            device uint4 const* const stored = vector_for(batch_ids[row < count ? row : 0]);
             dot_t accumulator = dot_t(0);
-            for (uint step = 0; step != steps_per_row; ++step) {
-                uint const offset = step << lanes_log2;
-                if (lane_in_row + offset < row_fragments)
-                    accumulator = kit_t::accumulate_dot(stored[offset], query[offset], accumulator);
+            for (uint step = 0; step != code_fragments_per_lane; ++step) {
+                uint const index = lane_in_row + (step << lanes_log2);
+                if (index < code_fragments_per_row) accumulator = dot_operand(stored, query_row, index, accumulator);
             }
             for (uint offset = lanes_per_row >> 1; offset; offset >>= 1)
                 accumulator += warp_t::shuffle_xor(accumulator, offset);
@@ -125,7 +151,7 @@ struct metal_fold_t {
         bool const live = walk.lane < count;
         float indexed = 0;
         for (uint head = 0; head != heads_count; ++head) {
-            walk.score_batch(heads + head * walk.row_fragments, norms_t(0), walk.ids, count);
+            walk.score_batch(heads + head * walk.fragments_per_row, norms_t(0), walk.ids, count);
             if (live) indexed += weights[head] * max(float(walk.dots[walk.lane]), 0.0f);
             warp_t::sync();
         }
@@ -165,7 +191,7 @@ struct metal_attend_fold {
         if (live) head_dots[walk.lane] = best;
         for (uint head = 1; head != heads_count; ++head) {
             warp_t::sync();
-            walk.score_batch(heads + head * walk.row_fragments, norms_t(0), walk.ids, count);
+            walk.score_batch(heads + head * walk.fragments_per_row, norms_t(0), walk.ids, count);
             float const dot = live ? float(walk.dots[walk.lane]) : 0.0f;
             if (live) head_dots[head * warp_t::width_k + walk.lane] = dot;
             best = max(best, dot);
@@ -268,8 +294,8 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
     };
     frontier.for_each_rank(walk.selection_nodes, walk.lane, stage);
     warp_t::sync();
-    for (uint word = walk.lane; word < candidates * walk.row_fragments; word += warp_t::width_k) {
-        uint const row = walk.row_of_word(word), fragment_index = word - row * walk.row_fragments;
+    for (uint word = walk.lane; word < candidates * walk.fragments_per_row; word += warp_t::width_k) {
+        uint const row = walk.row_of_word(word), fragment_index = word - row * walk.fragments_per_row;
         walk.cache_row(row)[fragment_index] = walk.vector_for(walk.candidate_ids[row])[fragment_index];
     }
     for (uint row = walk.lane; row < candidates; row += warp_t::width_k)
@@ -284,10 +310,8 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
             bool lane_diverse = true;
             if (base + walk.lane < selected) {
                 uint const kept = walk.selected_ids[base + walk.lane];
-                dot_t accumulator = dot_t(0);
-                for (uint fragment_index = 0; fragment_index != walk.row_fragments; ++fragment_index)
-                    accumulator = kit_t::accumulate_dot(walk.cache_row(candidate)[fragment_index],
-                                                        walk.cache_row(kept)[fragment_index], accumulator);
+                dot_t const accumulator = metal_rows_dot(walk.cache_row(candidate), walk.cache_row(kept),
+                                                         walk.code_fragments_per_row, walk.scales_offset);
                 lane_diverse = kit_t::distance(walk.metric, accumulator, walk.candidate_norms[candidate],
                                                walk.candidate_norms[kept]) >= to_query;
                 ++walk.scored_count;
@@ -330,11 +354,11 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
     norms_t const query_state = walk.norm_for(node_id);
 
     // Cache the candidate vectors & norms for the pairwise diversity checks, and the node's own row.
-    for (uint word = walk.lane; word < candidates_count * walk.row_fragments; word += warp_t::width_k) {
-        uint const cache_row = walk.row_of_word(word), fragment_index = word - cache_row * walk.row_fragments;
+    for (uint word = walk.lane; word < candidates_count * walk.fragments_per_row; word += warp_t::width_k) {
+        uint const cache_row = walk.row_of_word(word), fragment_index = word - cache_row * walk.fragments_per_row;
         walk.cache_row(cache_row)[fragment_index] = walk.vector_for(candidate_ids[cache_row])[fragment_index];
     }
-    for (uint fragment_index = walk.lane; fragment_index < walk.row_fragments; fragment_index += warp_t::width_k)
+    for (uint fragment_index = walk.lane; fragment_index < walk.fragments_per_row; fragment_index += warp_t::width_k)
         walk.cache_row(query_row)[fragment_index] = walk.vector_for(node_id)[fragment_index];
     for (uint cache_row = walk.lane; cache_row < candidates_count; cache_row += warp_t::width_k)
         walk.candidate_norms[cache_row] = walk.norm_for(candidate_ids[cache_row]);
@@ -365,11 +389,9 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
             bool lane_diverse = true;
             if (base + walk.lane < refined_count) {
                 uint const kept_position = kept_positions[base + walk.lane];
-                dot_t pair_accumulator = dot_t(0);
-                for (uint fragment_index = 0; fragment_index != walk.row_fragments; ++fragment_index)
-                    pair_accumulator = kit_t::accumulate_dot(walk.cache_row(candidate_position)[fragment_index],
-                                                             walk.cache_row(kept_position)[fragment_index],
-                                                             pair_accumulator);
+                dot_t const pair_accumulator = metal_rows_dot(walk.cache_row(candidate_position),
+                                                              walk.cache_row(kept_position),
+                                                              walk.code_fragments_per_row, walk.scales_offset);
                 float const between = kit_t::distance(walk.metric, pair_accumulator,
                                                       walk.candidate_norms[candidate_position],
                                                       walk.candidate_norms[kept_position]);
@@ -457,7 +479,7 @@ inline metal_walk_t metal_open(constant metal_arguments_t& arguments, device uin
         offset += bytes;
         return carved;
     };
-    uint const fragment_bytes = arguments.row_fragments * metal_fragment_bytes_k;
+    uint const fragment_bytes = arguments.fragments_per_row * metal_fragment_bytes_k;
     uint const selection_nodes = arguments.selection_nodes;
     walk.vectors = vectors, walk.norms = norms, walk.neighbors = neighbors, walk.counters = counters;
     // The visited set, the spill tail and the scratch, as the CUDA slice lays them out; the scratch starts on a
@@ -470,7 +492,9 @@ inline metal_walk_t metal_open(constant metal_arguments_t& arguments, device uin
     walk.dots = (device dot_t*)carve(metal_dots_span_bytes_k);
     // The query span while walking, then the candidate cache over it, and past the cache's rows each cached
     // candidate's spans, in the order `vram_selection_scratch` carves them.
-    walk.query = walk.cache = (device uint4*)carve(fragment_bytes * selection_nodes);
+    device uchar* const cache = carve(
+        max(fragment_bytes * selection_nodes, arguments.code_fragments_per_row * uint(sizeof(query_step_vec_t))));
+    walk.query = (device query_step_vec_t*)cache, walk.cache = (device uint4*)cache;
     walk.scored_entries = (device ulong*)carve(selection_nodes * 8);
     walk.selected_ids = (device uint*)carve(selection_nodes * 4);
     walk.candidate_ids = (device uint*)carve(selection_nodes * 4);
@@ -479,9 +503,10 @@ inline metal_walk_t metal_open(constant metal_arguments_t& arguments, device uin
     walk.candidate_norms = (device norms_t*)carve(selection_nodes * 8);
     walk.tail_entries = arguments.tail_entries, walk.expansion = arguments.expansion;
     walk.selection_nodes = selection_nodes, walk.walk_width = 1;
-    walk.row_fragments = arguments.row_fragments, walk.lanes_per_row = arguments.lanes_per_row;
-    walk.steps_per_row = arguments.steps_per_row, walk.connectivity = arguments.connectivity;
-    walk.metric = arguments.metric, walk.row_fragments_magic = arguments.row_fragments_magic;
+    walk.fragments_per_row = arguments.fragments_per_row, walk.lanes_per_row = arguments.lanes_per_row;
+    walk.code_fragments_per_row = arguments.code_fragments_per_row, walk.scales_offset = arguments.scales_offset;
+    walk.code_fragments_per_lane = arguments.code_fragments_per_lane, walk.connectivity = arguments.connectivity;
+    walk.metric = arguments.metric, walk.fragments_per_row_magic = arguments.fragments_per_row_magic;
     walk.has_norms = arguments.has_norms != 0, walk.lane = lane;
     walk.hash_shift = arguments.hash_shift, walk.epoch = 0, walk.saturations = 0, walk.random = 0;
     walk.hops = 0, walk.scored_count = 0, walk.restarts = 0, walk.lock_attempts = 0, walk.lock_skips = 0;
@@ -489,12 +514,13 @@ inline metal_walk_t metal_open(constant metal_arguments_t& arguments, device uin
     return walk;
 }
 
-/** Stages @p row into the walk's query span and answers its norms. */
+/** Stages @p row into the walk's query span, widened as its kit widens a query, and answers its
+ *  norms. */
 inline norms_t metal_stage_query(thread metal_walk_t& walk, device uint4 const* row) {
     norms_accumulator_t moments = norms_accumulator_t(0);
-    for (uint fragment_index = walk.lane; fragment_index < walk.row_fragments; fragment_index += warp_t::width_k) {
-        uint4 const value = row[fragment_index];
-        walk.query[fragment_index] = value;
+    for (uint operand = walk.lane; operand < walk.code_fragments_per_row; operand += warp_t::width_k) {
+        step_vec_t const value = steps_t::load_step(row, walk.scales_offset, operand);
+        walk.query[operand] = steps_t::widen_query_step(value);
         moments = kit_t::accumulate_norms(value, moments);
     }
     warp_t::sync();
@@ -531,9 +557,9 @@ inline void metal_insert(constant metal_arguments_t& arguments, device uint4* ve
         walk.random = metal_lane_generator(new_node_id, lane);
 
         // Write the payload, derive the norms, and park the query in one pass.
-        device uint4 const* const staged = metal_row(staging, new_node_id - arguments.first_id, walk.row_fragments);
+        device uint4 const* const staged = metal_row(staging, new_node_id - arguments.first_id, walk.fragments_per_row);
         device uint4* const owned = walk.vector_for(new_node_id);
-        for (uint fragment_index = lane; fragment_index < walk.row_fragments; fragment_index += warp_t::width_k)
+        for (uint fragment_index = lane; fragment_index < walk.fragments_per_row; fragment_index += warp_t::width_k)
             owned[fragment_index] = staged[fragment_index];
         norms_t const new_norms = metal_stage_query(walk, staged);
         if (lane == 0 && walk.has_norms) norms[new_node_id] = new_norms;
@@ -608,7 +634,7 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + query + 1;
         walk.random = metal_lane_generator(query, lane);
-        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, query, walk.row_fragments));
+        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, query, walk.fragments_per_row));
         typename metal_frontier_of<slots_>::type frontier;
         frontier.clear(walk);
         metal_fold_t fold {};
@@ -619,7 +645,7 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
             fold.wanted = arguments.count;
         }
         if (arguments.heads_count) {
-            fold.heads = metal_row(heads, query, arguments.heads_count * walk.row_fragments);
+            fold.heads = metal_row(heads, query, arguments.heads_count * walk.fragments_per_row);
             fold.weights = metal_row(weights, query, arguments.heads_count);
             fold.heads_count = arguments.heads_count;
         }
@@ -659,10 +685,10 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
     uint const slices = groups * metal_simdgroups_k;
     for (uint row = arguments.first_id + group * metal_simdgroups_k + simdgroup; row < arguments.end_id;
          row += slices) {
-        device uint4 const* const stored = metal_row(vectors, row, arguments.row_fragments);
+        device uint4 const* const stored = metal_row(vectors, row, arguments.fragments_per_row);
         norms_accumulator_t moments = norms_accumulator_t(0);
-        for (uint fragment_index = lane; fragment_index < arguments.row_fragments; fragment_index += warp_t::width_k)
-            moments = kit_t::accumulate_norms(stored[fragment_index], moments);
+        for (uint operand = lane; operand < arguments.code_fragments_per_row; operand += warp_t::width_k)
+            moments = kit_t::accumulate_norms(steps_t::load_step(stored, arguments.scales_offset, operand), moments);
         moments = simd_sum(moments);
         if (lane == 0) norms[row] = kit_t::partials_to_norms(moments);
     }
@@ -787,7 +813,7 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
     uint const slice = group * metal_simdgroups_k + simdgroup;
     metal_walk_t walk = metal_open(arguments, vectors, norms, neighbors, arena, counters, slice, lane);
     sink_ const caller = sink;
-    device uint4 const* const heads = metal_row(queries, arguments.queries_count, walk.row_fragments);
+    device uint4 const* const heads = metal_row(queries, arguments.queries_count, walk.fragments_per_row);
     device uchar* const scratch = metal_row(arena, slice + 1, arguments.slice_bytes) - arguments.attend_scratch_bytes;
     device float* const head_dots = (device float*)scratch;
     device uchar* const sink_scratch = scratch + arguments.heads_count * warp_t::width_k * sizeof(float);
@@ -801,12 +827,12 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + token + 1;
         walk.random = metal_lane_generator(token, lane);
-        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, token, walk.row_fragments));
+        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, token, walk.fragments_per_row));
         typename metal_frontier_of<slots_>::type frontier;
         frontier.clear(walk);
         metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane),
-                                       metal_row(heads, token, arguments.heads_count * walk.row_fragments), head_dots,
-                                       arguments.heads_count};
+                                       metal_row(heads, token, arguments.heads_count * walk.fragments_per_row),
+                                       head_dots, arguments.heads_count};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
         if (lane == 0) atomic_fetch_sub_explicit(counters + metal_live_k, 1u, memory_order_relaxed);
         walk.tail_compactions += frontier.compactions();
@@ -833,7 +859,7 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
     for (uint entry = group * metal_simdgroups_k + simdgroup; entry < arguments.queries_count; entry += slices) {
         // The node first, then its output row, as the host's eight-byte entries lay them.
         uint2 const row = rows[entry];
-        device uchar const* const from = (device uchar const*)metal_row(vectors, row.x, arguments.row_fragments);
+        device uchar const* const from = (device uchar const*)metal_row(vectors, row.x, arguments.fragments_per_row);
         device uchar* const into = outputs + ulong(row.y) * arguments.packed_bytes;
         for (uint byte = lane; byte < arguments.packed_bytes; byte += metal_simdgroup_width_k) into[byte] = from[byte];
     }
@@ -1027,15 +1053,6 @@ inline void metal_tally_add(device uint* counters, uint counter, uint value) {
     if (!value) return;
     uint const low = warp_t::fetch_add_relaxed(counters + counter, value);
     if (low + value < low) warp_t::fetch_add_relaxed(counters + counter + 1, 1u);
-}
-
-/** The dot of two rows of @p fragments, each staged in threadgroup memory or read in place. */
-template <typename left_type_, typename right_type_>
-inline dot_t metal_rows_dot(left_type_ left, right_type_ right, uint fragments) {
-    dot_t sum = dot_t(0);
-    for (uint fragment_index = 0; fragment_index != fragments; ++fragment_index)
-        sum = kit_t::accumulate_dot(left[fragment_index], right[fragment_index], sum);
-    return sum;
 }
 
 /** The columns of one health check, as the RAM audit names them, beside the round's counters:
@@ -1738,7 +1755,8 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
     uint lane [[thread_index_in_simdgroup]]) {
     threadgroup uint4 staged[uint(metal_round_staged_bytes_k) / metal_fragment_bytes_k];
     threadgroup uint claimed;
-    uint const fragments = arguments.row_fragments, items = run_items[arguments.runs_count];
+    uint const fragments = arguments.fragments_per_row, items = run_items[arguments.runs_count];
+    uint const operands = arguments.code_fragments_per_row, scales_offset = arguments.scales_offset;
     bool const has_norms = arguments.has_norms != 0;
     for (;;) {
         if (thread_index == 0) claimed = warp_t::fetch_add_relaxed(counters + metal_round_claimed_k, 1u);
@@ -1771,12 +1789,13 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
             for (uint hub = lane; hub < run.w; hub += warp_t::width_k) {
                 uint const hub_node = hub_nodes[run.z + hub];
                 float const distance =
-                    staging
-                        ? kit_t::distance(arguments.metric, metal_rows_dot(entry, staged + hub * fragments, fragments),
-                                          entry_norms, hub_norms[hub])
-                        : kit_t::distance(arguments.metric,
-                                          metal_rows_dot(entry, metal_row(vectors, hub_node, fragments), fragments),
-                                          entry_norms, has_norms ? norms[hub_node] : norms_t(0));
+                    staging ? kit_t::distance(arguments.metric,
+                                              metal_rows_dot(entry, staged + hub * fragments, operands, scales_offset),
+                                              entry_norms, hub_norms[hub])
+                            : kit_t::distance(arguments.metric,
+                                              metal_rows_dot(entry, metal_row(vectors, hub_node, fragments), operands,
+                                                             scales_offset),
+                                              entry_norms, has_norms ? norms[hub_node] : norms_t(0));
                 ulong const scored = isnan(distance) ? metal_sentinel_k : metal_make(distance, hub);
                 nearest = scored < nearest ? scored : nearest;
             }
@@ -1891,7 +1910,9 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
     threadgroup uint claimed;
     metal_health_t health = metal_health(arguments, neighbors, counters, depths_from_root, depths_to_root, in_links,
                                          shallower_in_links, reached, reaches_root, two_ways_to_root);
-    uint const fragments = arguments.row_fragments, connectivity = arguments.connectivity, metric = arguments.metric;
+    uint const fragments = arguments.fragments_per_row, connectivity = arguments.connectivity,
+               metric = arguments.metric;
+    uint const operands = arguments.code_fragments_per_row, scales_offset = arguments.scales_offset;
     bool const has_norms = arguments.has_norms != 0;
     device uchar* const slice = metal_row(stitch_scratch, group * metal_simdgroups_k + simdgroup,
                                           arguments.slice_bytes);
@@ -1922,10 +1943,26 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
         auto member_norms = [&](uint member) { return staging ? staged_norms[member] : norm_of(entries[member]); };
         auto mate_distance = [&](uint position, uint member) {
             dot_t const dot = staging ? metal_rows_dot(staged + position * fragments, staged + member * fragments,
-                                                       fragments)
+                                                       operands, scales_offset)
                                       : metal_rows_dot(metal_row(vectors, entries[position], fragments),
-                                                       metal_row(vectors, entries[member], fragments), fragments);
+                                                       metal_row(vectors, entries[member], fragments), operands,
+                                                       scales_offset);
             return kit_t::distance(metric, dot, member_norms(position), member_norms(member));
+        };
+        // Whether a candidate is closer to the node than to each of the first `kept`, on all lanes.
+        auto keeps_diverse = [&](uint candidate_id, float to_node, uint kept) {
+            bool diverse = true;
+            for (uint base = 0; base < kept && diverse; base += warp_t::width_k) {
+                bool lane_diverse = true;
+                if (base + lane < kept) {
+                    uint const other_id = stitch.ids[stitch.kept[base + lane]];
+                    dot_t const dot = metal_rows_dot(metal_row(vectors, candidate_id, fragments),
+                                                     metal_row(vectors, other_id, fragments), operands, scales_offset);
+                    lane_diverse = kit_t::distance(metric, dot, norm_of(candidate_id), norm_of(other_id)) >= to_node;
+                }
+                diverse = simd_all(lane_diverse);
+            }
+            return diverse;
         };
         for (uint position = simdgroup; position < count; position += metal_simdgroups_k) {
             uint const node_id = entries[position];
@@ -1960,10 +1997,11 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
             }
             for (uint candidate = lane; candidate < live_count; candidate += warp_t::width_k) {
                 uint const target = stitch.ids[candidate];
-                dot_t const dot = staging ? metal_rows_dot(staged + position * fragments,
-                                                           metal_row(vectors, target, fragments), fragments)
-                                          : metal_rows_dot(metal_row(vectors, node_id, fragments),
-                                                           metal_row(vectors, target, fragments), fragments);
+                dot_t const dot = staging
+                                      ? metal_rows_dot(staged + position * fragments,
+                                                       metal_row(vectors, target, fragments), operands, scales_offset)
+                                      : metal_rows_dot(metal_row(vectors, node_id, fragments),
+                                                       metal_row(vectors, target, fragments), operands, scales_offset);
                 stitch.distances[candidate] = kit_t::distance(metric, dot, node_norms, norm_of(target));
             }
             warp_t::sync();
@@ -1995,19 +2033,7 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
                 uint const candidate = metal_id_of(sorted.at(rank));
                 uint const candidate_id = stitch.ids[candidate];
                 float const to_node = stitch.distances[candidate];
-                bool diverse = true;
-                for (uint base = 0; base < kept && diverse; base += warp_t::width_k) {
-                    bool lane_diverse = true;
-                    if (base + lane < kept) {
-                        uint const other_id = stitch.ids[stitch.kept[base + lane]];
-                        dot_t const dot = metal_rows_dot(metal_row(vectors, candidate_id, fragments),
-                                                         metal_row(vectors, other_id, fragments), fragments);
-                        lane_diverse = kit_t::distance(metric, dot, norm_of(candidate_id), norm_of(other_id)) >=
-                                       to_node;
-                    }
-                    diverse = simd_all(lane_diverse);
-                }
-                if (!diverse) continue;
+                if (!keeps_diverse(candidate_id, to_node, kept)) continue;
                 if (lane == 0) stitch.kept[kept] = candidate;
                 ++kept;
                 warp_t::sync();

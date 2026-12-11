@@ -66,6 +66,18 @@ static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noex
             universally_representable_values[(dimension_index + rotation) % universally_representable_values.size()]);
 }
 
+/** @ref fill_cyclic for a block-scaled @p scalar_, whose row has no element of its own: the same
+ *  values drawn in @c f32 and cast whole into its codes and scales through a NumKong view. */
+template <typename scalar_>
+    requires(nk_dtype_is_block_scaled(scalar_::dtype()) != 0)
+static void fill_cyclic(nk::vector_span<scalar_> vec, std::size_t rotation) noexcept {
+    nk::vector<nk::f32_t> values = make_vector<nk::f32_t>(vec.size());
+    fill_cyclic(values.span(), rotation);
+    auto planar = vec.ref();
+    expect_true(elementwise_ladder<nk_cap_any_k>::kit_t::cast(values.data(), nk_f32_k, &planar, scalar_::dtype(),
+                                                              vec.size(), nullptr) == nk_success_k);
+}
+
 /** The family a kernel's distances compare in: Hamming counts bits exactly, every other kernel
  *  finalizes in floats. */
 template <nk_kernel_kind_t kernel_>
@@ -96,6 +108,23 @@ static f32_t distance_reference(nk::vector_view<scalar_> first_vector,
     else if constexpr (kernel_ == nk_kernel_euclidean_k) return static_cast<f32_t>(std::sqrt(squared_gap));
     else if constexpr (kernel_ == nk_kernel_hamming_k) return static_cast<f32_t>(differing);
     else if constexpr (kernel_ == nk_kernel_jaccard_k) return either != 0 ? static_cast<f32_t>(1 - shared / either) : 0;
+}
+
+/** @ref distance_reference for a block-scaled @p scalar_, over both rows decoded whole into
+ *  @c f32 through NumKong's own planar references. */
+template <nk_kernel_kind_t kernel_, typename scalar_>
+    requires(nk_dtype_is_block_scaled(scalar_::dtype()) != 0)
+static f32_t distance_reference(nk::vector_view<scalar_> first_vector,
+                                nk::vector_view<scalar_> second_vector) noexcept {
+    using cast_kit_t = typename elementwise_ladder<nk_cap_any_k>::kit_t;
+    std::size_t const dimensions = first_vector.size();
+    nk::vector<nk::f32_t> first = make_vector<nk::f32_t>(dimensions), second = make_vector<nk::f32_t>(dimensions);
+    auto const first_planar = first_vector.cref(), second_planar = second_vector.cref();
+    expect_true(cast_kit_t::cast(&first_planar, scalar_::dtype(), first.data(), nk_f32_k, dimensions, nullptr) ==
+                nk_success_k);
+    expect_true(cast_kit_t::cast(&second_planar, scalar_::dtype(), second.data(), nk_f32_k, dimensions, nullptr) ==
+                nk_success_k);
+    return distance_reference<kernel_>(first.view(), second.view());
 }
 
 /** No-op overload picked when the (kernel, scalar, caps) tuple isn't wired up - lets the caller

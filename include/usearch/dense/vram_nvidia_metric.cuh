@@ -102,14 +102,26 @@ __device__ __forceinline__ distance_t cuda_convert_to_distance(nk_kernel_kind_t 
 
 #pragma region Half Precision Floats
 
+/** Two halves from a word's bits, the low half first. */
+__device__ __forceinline__ __half2 cuda_bits_to_f16x2(u32_t bits) noexcept {
+    return __halves2half2(__ushort_as_half(static_cast<unsigned short>(bits)),
+                          __ushort_as_half(static_cast<unsigned short>(bits >> 16)));
+}
+
+/** The word holding two halves' bits, the low half first. */
+__device__ __forceinline__ u32_t cuda_f16x2_to_bits(__half2 halves) noexcept {
+    return static_cast<u32_t>(__half_as_ushort(__low2half(halves))) |
+           (static_cast<u32_t>(__half_as_ushort(__high2half(halves))) << 16);
+}
+
 /** Eight @c f16 products of a fragment pair, each rounded to half by @c hmul2, summed in f32 per
  *  fragment so no half-range overflow can accumulate. */
 __device__ __forceinline__ f32_t cuda_dot_f16x8_ampere(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
-        float2 const products = __half22float2(__hmul2(*reinterpret_cast<__half2 const*>(&words_a[word]),
-                                                       *reinterpret_cast<__half2 const*>(&words_b[word])));
+        float2 const products = __half22float2(
+            __hmul2(cuda_bits_to_f16x2(words_a[word]), cuda_bits_to_f16x2(words_b[word])));
         sum += products.x + products.y;
     }
     return sum;
@@ -120,7 +132,7 @@ __device__ __forceinline__ float2 cuda_moments_f16x8_ampere(uint4 a, float2 mome
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
-        float2 const values = __half22float2(*reinterpret_cast<__half2 const*>(&words[word]));
+        float2 const values = __half22float2(cuda_bits_to_f16x2(words[word]));
         moments.x += values.x + values.y;
         moments.y += values.x * values.x + values.y * values.y;
     }
@@ -501,19 +513,7 @@ __device__ __forceinline__ float2 cuda_e4m3x2_to_f32x2_ampere(u32_t packed_pair)
  *  so shifting each byte up is the whole conversion, infinities and NaNs included. */
 __device__ __forceinline__ float2 cuda_e5m2x2_to_f32x2_ampere(u32_t packed_pair) noexcept {
     u32_t const half_pair = ((packed_pair & 0xFF) << 8) | ((packed_pair & 0xFF00) << 16);
-    return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
-}
-
-/** Two halves from a word's bits, the low half first. */
-__device__ __forceinline__ __half2 cuda_bits_to_f16x2(u32_t bits) noexcept {
-    return __halves2half2(__ushort_as_half(static_cast<unsigned short>(bits)),
-                          __ushort_as_half(static_cast<unsigned short>(bits >> 16)));
-}
-
-/** The word holding two halves' bits, the low half first. */
-__device__ __forceinline__ u32_t cuda_f16x2_to_bits(__half2 halves) noexcept {
-    return static_cast<u32_t>(__half_as_ushort(__low2half(halves))) |
-           (static_cast<u32_t>(__half_as_ushort(__high2half(halves))) << 16);
+    return __half22float2(cuda_bits_to_f16x2(half_pair));
 }
 
 /** A packed @c e3m2 pair widened by hand at the Ampere floor. The OCP fp6 formats sit low in a
@@ -780,7 +780,7 @@ __device__ __forceinline__ u32_t cuda_e4m3x2_to_f16x2_ada(u32_t packed_pair) noe
 /** A packed @c e4m3 pair widened to two floats through @ref cuda_e4m3x2_to_f16x2_ada. */
 __device__ __forceinline__ float2 cuda_e4m3x2_to_f32x2_ada(u32_t packed_pair) noexcept {
     u32_t const half_pair = cuda_e4m3x2_to_f16x2_ada(packed_pair);
-    return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
+    return __half22float2(cuda_bits_to_f16x2(half_pair));
 }
 
 /** The @c e5m2 twin of @ref cuda_e4m3x2_to_f16x2_ada, through @c cvt.rn.f16x2.e5m2x2. */
@@ -793,7 +793,7 @@ __device__ __forceinline__ u32_t cuda_e5m2x2_to_f16x2_ada(u32_t packed_pair) noe
 /** A packed @c e5m2 pair widened to two floats through @ref cuda_e5m2x2_to_f16x2_ada. */
 __device__ __forceinline__ float2 cuda_e5m2x2_to_f32x2_ada(u32_t packed_pair) noexcept {
     u32_t const half_pair = cuda_e5m2x2_to_f16x2_ada(packed_pair);
-    return __half22float2(*reinterpret_cast<__half2 const*>(&half_pair));
+    return __half22float2(cuda_bits_to_f16x2(half_pair));
 }
 
 /** Sixteen @c e5m2 products of a fragment pair, each byte pair widened into f32 through the Ada
@@ -1403,7 +1403,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
     // A pass keeps four pieces in flight per lane, one per tile, the window the scalar batch keeps.
     constexpr u32_t passes_k = lanes_per_row_ / 4, rows_per_pass_k = 4 * rows_per_load_k;
     u32_t const piece = lane % lanes_per_row_, slot = lane / lanes_per_row_;
-    u32_t const row_pieces = storage.geometry.row_fragments / 2;
+    u32_t const row_pieces = storage.geometry.fragments_per_row / 2;
     bool const odd_column = slot & 1;
     bool const live = lane < gathered_count;
     typename kit_::norms_t const target_state = live ? storage.norm_for(gathered.ids[lane]) : typename kit_::norms_t {};
@@ -1489,7 +1489,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
  *  width. */
 template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_>
 __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_batch( //
-    vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, cuda_warp_t>& gathered, u32_t gathered_count,
     u32_t lane) noexcept {
     return vram_score_batch<kit_, schedule_, resident_blocks_>( //
@@ -1505,12 +1505,12 @@ template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_>
         kit_::accumulate_tile(a, b, tile);
     }
 __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_batch( //
-    vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, cuda_warp_t>& gathered, u32_t gathered_count,
     u32_t lane) noexcept {
     if constexpr (!std::is_same_v<typename kit_::scalar_t, nk::u1x8_t>)
-        if (storage.geometry.row_fragments % 2 == 0)
-            return storage.geometry.row_fragments >= 16
+        if (storage.geometry.fragments_per_row % 2 == 0)
+            return storage.geometry.fragments_per_row >= 16
                        ? cuda_score_tiles<kit_, 8>(storage, query_span, query_state, gathered, gathered_count, lane)
                        : cuda_score_tiles<kit_, 4>(storage, query_span, query_state, gathered, gathered_count, lane);
     return vram_score_batch<kit_, schedule_, resident_blocks_>( //
@@ -1536,7 +1536,7 @@ __device__ __forceinline__ std::array<std::array<typename kit_::dot_t, 4>, 2> cu
 
     using fragment_t = typename kit_::fragment_t;
     using tile_t = std::array<typename kit_::dot_t, 4>;
-    u32_t const quarter = lane % 4, spans = divide_round_up(storage.geometry.row_fragments, 4u);
+    u32_t const quarter = lane % 4, spans = divide_round_up(storage.geometry.fragments_per_row, 4u);
     fragment_t const* const top_row = cache.staged_row(storage, top);
     fragment_t const* const bottom_row = cache.staged_row(storage, bottom);
     fragment_t const* const column_rows[2] = {cache.staged_row(storage, columns[0]),
@@ -1545,7 +1545,7 @@ __device__ __forceinline__ std::array<std::array<typename kit_::dot_t, 4>, 2> cu
 #pragma unroll 1
     for (u32_t span = 0; span != spans; ++span) {
         u32_t const fragment = span * 4 + quarter;
-        bool const in_row = fragment < storage.geometry.row_fragments;
+        bool const in_row = fragment < storage.geometry.fragments_per_row;
         fragment_t const upper = in_row ? top_row[fragment] : fragment_t {};
         fragment_t const lower = in_row ? bottom_row[fragment] : fragment_t {};
         fragment_t const first {upper.x, lower.x, upper.y, lower.y}, second {upper.z, lower.z, upper.w, lower.w};
@@ -1727,7 +1727,7 @@ struct ampere_cp_async_schedule_t {
     /** Scores a walk's batch as @ref cuda_score_batch does at this schedule's load width. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return cuda_score_batch<kit_, ampere_cp_async_schedule_t, resident_blocks_>( //
@@ -1755,8 +1755,8 @@ struct ampere_cp_async_schedule_t {
         }
         // Every stage commits, empty or not, so the groups a stage waits behind are a constant.
         for (u32_t stage = 0; stage != stages_k; ++stage) {
-            u32_t const end_word = min_of((stage + 1) * rows_per_stage_, rows) * storage.geometry.row_fragments;
-            for (u32_t word = min_of(stage * rows_per_stage_, rows) * storage.geometry.row_fragments + lane;
+            u32_t const end_word = min_of((stage + 1) * rows_per_stage_, rows) * storage.geometry.fragments_per_row;
+            for (u32_t word = min_of(stage * rows_per_stage_, rows) * storage.geometry.fragments_per_row + lane;
                  word < end_word; word += cuda_warp_t::width_k) {
                 u32_t const row = storage.geometry.row_of_word(word),
                             fragment = storage.geometry.fragment_of_word(word, row);
@@ -1811,7 +1811,7 @@ __device__ __forceinline__ void cuda_tma_initialize_barriers(u64_t* barriers, u3
 template <typename storage_, typename cache_>
 __device__ __forceinline__ void cuda_tma_copy_rows(u64_t* barriers, u32_t rows_per_stage, storage_ const& storage,
                                                    cache_ cache, u32_t const* ids, u32_t rows, u32_t lane) noexcept {
-    u32_t const row_bytes = storage.geometry.row_fragments * sizeof(typename storage_::fragment_t);
+    u32_t const row_bytes = storage.geometry.fragments_per_row * sizeof(typename storage_::fragment_t);
     // The cache rows' earlier generic reads must precede the copies' asynchronous writes.
     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     if (lane == 0)
@@ -1925,7 +1925,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_tma_gather_quads( //
     constexpr u32_t width_k = cuda_warp_t::width_k;
     u32_t const window_bytes = gather.window_bytes;
     u32_t const window_fragments = window_bytes / sizeof(fragment_t);
-    u32_t const windows = divide_round_up(storage.geometry.row_fragments, window_fragments);
+    u32_t const windows = divide_round_up(storage.geometry.fragments_per_row, window_fragments);
     // Every copy writes on a 128-byte boundary, as tensor copies require.
     u32_t const quad_bytes = round_up_to_multiple(4 * window_bytes, 128u);
     u32_t const lanes_per_quad = min_of(1u << (32 - cuda_warp_t::leading_zeros(window_fragments - 1)), width_k);
@@ -1955,7 +1955,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_tma_gather_quads( //
         }
         for (u32_t fragment = column; scoring && fragment < window_fragments; fragment += lanes_per_quad) {
             u32_t const row_fragment = window * window_fragments + fragment;
-            if (row_fragment >= storage.geometry.row_fragments) break;
+            if (row_fragment >= storage.geometry.fragments_per_row) break;
             fragment_t const query_value = query_span[row_fragment];
             byte_t const* const columns = gather.stages[stage] + unit_quad * quad_bytes + fragment * sizeof(fragment_t);
 #pragma unroll 4
@@ -2021,7 +2021,7 @@ struct hopper_tma_schedule_t {
     /** Scores a walk's batch as @ref cuda_score_batch does at this schedule's load width. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return cuda_score_batch<kit_, hopper_tma_schedule_t, resident_blocks_>( //
@@ -2132,15 +2132,22 @@ struct blackwell_tma_schedule_t {
      *  this schedule's load width where the bound map misses any of them. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
-        gather_stages_t& gather = gather_stages_();
-        bool const unmapped = lane < gathered_count && gathered.ids[lane] >= gather.rows_count;
-        if (warp_t::ballot(unmapped))
+        // A kit's own operand reads its scales beside each fragment, past a gather window.
+        if constexpr (nk::a_block_scaled_dtype<typename kit_::scalar_t>)
             return cuda_score_batch<kit_, blackwell_tma_schedule_t, resident_blocks_>( //
                 storage, query_span, query_state, gathered, gathered_count, lane);
-        return cuda_tma_gather_quads<kit_>(gather, storage, query_span, query_state, gathered, gathered_count, lane);
+        else {
+            gather_stages_t& gather = gather_stages_();
+            bool const unmapped = lane < gathered_count && gathered.ids[lane] >= gather.rows_count;
+            if (warp_t::ballot(unmapped))
+                return cuda_score_batch<kit_, blackwell_tma_schedule_t, resident_blocks_>( //
+                    storage, query_span, query_state, gathered, gathered_count, lane);
+            return cuda_tma_gather_quads<kit_>(gather, storage, query_span, query_state, gathered, gathered_count,
+                                               lane);
+        }
     }
 
     /** The greedy diversity prefix as @ref cuda_keep_diverse runs it, on this schedule. */
@@ -2219,7 +2226,7 @@ struct blackwellrtx_tma_schedule_t {
     /** Scores a walk's batch as @ref cuda_score_batch does at this schedule's load width. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return cuda_score_batch<kit_, blackwellrtx_tma_schedule_t, resident_blocks_>( //

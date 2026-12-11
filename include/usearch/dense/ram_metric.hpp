@@ -173,6 +173,12 @@ concept a_quads_kit = requires {
                           kit_::euclidean_from_dot;
                       });
 
+/** Where a kit's load of @p view starts @p dimensions in: the storage value holding it. */
+template <nk::a_numeric_dtype scalar_type_>
+typename scalar_type_::raw_t const* operand_at(nk::vector_view<scalar_type_> view, std::size_t dimensions) noexcept {
+    return view.raw_values_data() + dimensions / nk::dimensions_per_value<scalar_type_>();
+}
+
 /**
  *  @brief Internal trampoline for using @c nk_reduce_moments NumKong APIs to compute L2 vector norms.
  *
@@ -2444,6 +2450,16 @@ using f16_neon_rmscast_kit_t = uncompiled_kit_t;
 using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
+/** NumKong's cast of a row of @p columns values from @p from into @p to through
+ *  @p elementwise_kit_type_, refusing a width that ends mid storage value. */
+template <typename elementwise_kit_type_>
+nk_status_t cast_row(void const* from, nk_dtype_t from_dtype, void* to, nk_dtype_t to_dtype,
+                     std::size_t columns) noexcept {
+    if (columns % nk_dimensions_per_value(from_dtype) || columns % nk_dimensions_per_value(to_dtype))
+        return nk_unexpected_dimensions_k;
+    return elementwise_kit_type_::cast(from, from_dtype, to, to_dtype, columns, nullptr);
+}
+
 /** Narrows f32 rows into the integer @p scalar_type_ with each row's largest magnitude at the
  *  type's top, as an angular index is blind to magnitude and integers hold no fraction; unsigned
  *  types scale by the largest positive value, so negatives saturate at zero. A row of zeros stays
@@ -2581,34 +2597,21 @@ struct rmscast_ladder<nk::e4m3_t, caps_> {
 
 /** The rungs an angular index climbs to narrow into an integer scalar, from the serial one. */
 template <typename scalar_type_, nk_capability_t caps_>
-using integer_rmscast_kit_t = typename highest_kit< //
-    caps_,                                          //
-    integer_serial_rmscast_kit<scalar_type_>,       //
-    integer_skylake_rmscast_kit<scalar_type_>,      //
-    integer_haswell_rmscast_kit<scalar_type_>,      //
-    integer_neon_rmscast_kit<scalar_type_>,         //
-    integer_rvv_rmscast_kit<scalar_type_>,          //
-    integer_v128relaxed_rmscast_kit<scalar_type_>   //
+using integer_rmscast_kit = typename highest_kit< //
+    caps_,                                        //
+    integer_serial_rmscast_kit<scalar_type_>,     //
+    integer_skylake_rmscast_kit<scalar_type_>,    //
+    integer_haswell_rmscast_kit<scalar_type_>,    //
+    integer_neon_rmscast_kit<scalar_type_>,       //
+    integer_rvv_rmscast_kit<scalar_type_>,        //
+    integer_v128relaxed_rmscast_kit<scalar_type_> //
     >::type;
 
-template <nk_capability_t caps_>
-struct rmscast_ladder<nk::i8_t, caps_> {
-    using kit_t = integer_rmscast_kit_t<nk::i8_t, caps_>;
-};
-
-template <nk_capability_t caps_>
-struct rmscast_ladder<nk::u8_t, caps_> {
-    using kit_t = integer_rmscast_kit_t<nk::u8_t, caps_>;
-};
-
-template <nk_capability_t caps_>
-struct rmscast_ladder<nk::i4x2_t, caps_> {
-    using kit_t = integer_rmscast_kit_t<nk::i4x2_t, caps_>;
-};
-
-template <nk_capability_t caps_>
-struct rmscast_ladder<nk::u4x2_t, caps_> {
-    using kit_t = integer_rmscast_kit_t<nk::u4x2_t, caps_>;
+template <typename scalar_type_, nk_capability_t caps_>
+    requires(std::is_same_v<scalar_type_, nk::i8_t> || std::is_same_v<scalar_type_, nk::u8_t> ||
+             std::is_same_v<scalar_type_, nk::i4x2_t> || std::is_same_v<scalar_type_, nk::u4x2_t>)
+struct rmscast_ladder<scalar_type_, caps_> {
+    using kit_t = integer_rmscast_kit<scalar_type_, caps_>;
 };
 
 template <nk_capability_t caps_>
@@ -2625,6 +2628,14 @@ template <nk_capability_t caps_>
 struct rmscast_ladder<nk::e3m2_t, caps_> {
     using kit_t = e3m2_serial_rmscast_kit_t;
 };
+
+/** RMS-casts the f32 @p row of @p columns values into @p target through @p rmscast_kit_type_. */
+template <typename rmscast_kit_type_, nk::a_numeric_dtype scalar_type_>
+nk_status_t rmscast_row(f32_t const* row, nk::vector_span<scalar_type_> target, std::size_t columns) noexcept {
+    return rmscast_kit_type_::rmscast(row, nullptr, target.raw_values_data(), 1, 1, columns, columns * sizeof(f32_t),
+                                      packed_bytes(scalar_type_::dtype(), columns), (std::numeric_limits<f32_t>::min)(),
+                                      nullptr);
+}
 
 /** Writes row @p row of @p source into @p target in @p scalar_type_: a byte move when the scalars
  *  agree, else a cast, at unit RMS from @c f32 or @c f64 when @p kernel is angular and some kit
@@ -2647,14 +2658,11 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
                 status = elementwise_kit_type_::cast(from, nk_f64_k, widened.data(), nk_f32_k, columns, nullptr);
                 wide = widened.data();
             }
-            status = rmscast_kit_type_::rmscast(wide, nullptr, &target.data()->raw_, 1, 1, columns,
-                                                columns * sizeof(f32_t), packed_bytes(scalar_type_::dtype(), columns),
-                                                (std::numeric_limits<f32_t>::min)(), nullptr);
+            status = rmscast_row<rmscast_kit_type_>(wide, target, columns);
             assert(status == nk_success_k && "Every kit RMS-casts from f32");
             return;
         }
-    status = elementwise_kit_type_::cast(from, source.dtype, target.byte_data(), scalar_type_::dtype(), columns,
-                                         nullptr);
+    status = cast_row<elementwise_kit_type_>(from, source.dtype, target.byte_data(), scalar_type_::dtype(), columns);
     assert(status == nk_success_k && "Every kit casts every dtype pair");
 }
 
@@ -2679,8 +2687,8 @@ void export_row(void const* native, nk_dtype_t native_dtype, rows_span_t target,
         std::memcpy(target.row(row), native, packed_bytes(target.dtype, target.columns));
         return;
     }
-    [[maybe_unused]] nk_status_t const status = elementwise_kit_type_::cast(native, native_dtype, target.row(row),
-                                                                            target.dtype, target.columns, nullptr);
+    [[maybe_unused]] nk_status_t const status = cast_row<elementwise_kit_type_>(native, native_dtype, target.row(row),
+                                                                                target.dtype, target.columns);
     assert(status == nk_success_k && "Every kit casts every dtype pair");
 }
 
@@ -3195,24 +3203,22 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     alignas(64) accumulator_t accumulators[quad_lanes_k];
     for (accumulator_t& accumulator : accumulators) kit_::init_accumulator(&accumulator);
 
-    auto const* query_base = query.data();
-
     std::size_t const total_dimensions = query.size();
     std::size_t const tail_dimensions = total_dimensions % kit_::step_dimensions;
     std::size_t passed_dimensions = 0;
 
     alignas(64) step_vec_t query_step_vec, candidate_step_vec;
     for (; passed_dimensions + kit_::step_dimensions <= total_dimensions; passed_dimensions += kit_::step_dimensions) {
-        std::size_t const value_offset = passed_dimensions / dims_per_value;
-        kit_::load_step(query_base + value_offset, &query_step_vec);
+        kit_::load_step(operand_at(query, passed_dimensions), &query_step_vec);
         for (std::size_t lane = 0; lane != fan_out_; ++lane) {
-            kit_::load_step(candidates[lane].data() + value_offset, &candidate_step_vec);
+            kit_::load_step(operand_at(candidates[lane], passed_dimensions), &candidate_step_vec);
             kit_::update_accumulator(&accumulators[lane], query_step_vec, candidate_step_vec, passed_dimensions,
                                      kit_::step_dimensions);
         }
 
         // One prefetch per line of the next quad, at the depth this quad has reached.
         if constexpr (prefetcher_type_::prefetches_k) {
+            std::size_t const value_offset = passed_dimensions / dims_per_value;
             bool const line_starts = value_offset * sizeof(scalar_t) % default_alignment_k == 0;
             for (std::size_t lane = 0; line_starts && lane != fan_out_; ++lane)
                 prefetcher.prefetch(next_candidates[lane].data() + value_offset, default_alignment_k);
@@ -3220,10 +3226,9 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     }
 
     if (tail_dimensions) {
-        std::size_t const value_offset = passed_dimensions / dims_per_value;
-        kit_::load_tail(query_base + value_offset, &query_step_vec, tail_dimensions);
+        kit_::load_tail(operand_at(query, passed_dimensions), &query_step_vec, tail_dimensions);
         for (std::size_t lane = 0; lane != fan_out_; ++lane) {
-            kit_::load_tail(candidates[lane].data() + value_offset, &candidate_step_vec, tail_dimensions);
+            kit_::load_tail(operand_at(candidates[lane], passed_dimensions), &candidate_step_vec, tail_dimensions);
             kit_::update_accumulator(&accumulators[lane], query_step_vec, candidate_step_vec, passed_dimensions,
                                      tail_dimensions);
         }

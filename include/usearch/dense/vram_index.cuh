@@ -36,19 +36,63 @@
 
 namespace unum::usearch::dense {
 
+/** A kit dotting operands of its own, each loaded beside a fragment from more of its row and
+ *  widened once as a walk's query, as block-scaled codes with their scales. */
+template <typename kit_>
+concept a_vram_operand_kit = requires(typename kit_::fragment_t const* row, u32_t scales_offset, u32_t index,
+                                      typename kit_::step_vec_t operand) {
+    { kit_::load_step(row, scales_offset, index) } -> std::same_as<typename kit_::step_vec_t>;
+    { kit_::widen_query_step(operand) } -> std::same_as<typename kit_::query_step_vec_t>;
+};
+
+/** What a lane dots of a row and against a walk's query: the fragment, or for a block-scaled kit
+ *  its own steps, codes beside their scales. */
+template <typename kit_>
+struct vram_steps {
+    using step_vec_t = typename kit_::fragment_t;
+    using query_step_vec_t = typename kit_::fragment_t;
+    static __device__ __forceinline__ step_vec_t load_step(typename kit_::fragment_t const* row, u32_t,
+                                                           u32_t index) noexcept {
+        return row[index];
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t operand) noexcept { return operand; }
+};
+template <typename kit_>
+    requires nk::a_block_scaled_dtype<typename kit_::scalar_t>
+struct vram_steps<kit_> {
+    using step_vec_t = typename kit_::step_vec_t;
+    using query_step_vec_t = typename kit_::query_step_vec_t;
+    static __device__ __forceinline__ step_vec_t load_step(typename kit_::fragment_t const* row, u32_t scales_offset,
+                                                           u32_t index) noexcept {
+        return kit_::load_step(row, scales_offset, index);
+    }
+    static __device__ __forceinline__ query_step_vec_t widen_query_step(step_vec_t operand) noexcept {
+        return kit_::widen_query_step(operand);
+    }
+};
+
 /** What a vendor's quads kit binds: one storage dtype on one GPU generation. */
 template <typename kit_>
-concept a_vram_quads_kit = requires(typename kit_::fragment_t fragment, typename kit_::dot_t dot,
+concept a_vram_quads_kit = requires(typename vram_steps<kit_>::step_vec_t step,
+                                    typename vram_steps<kit_>::query_step_vec_t query_step, typename kit_::dot_t dot,
                                     typename kit_::norms_accumulator_t norms_accumulator, typename kit_::norms_t norms,
                                     distance_t ranked, nk_kernel_kind_t kernel) {
     typename kit_::scalar_t;
+    typename kit_::fragment_t;
     requires std::is_convertible_v<decltype(kit_::capability_k), nk_capability_t>;
-    { kit_::accumulate_dot(fragment, fragment, dot) } -> std::same_as<typename kit_::dot_t>;
-    { kit_::accumulate_norms(fragment, norms_accumulator) } -> std::same_as<typename kit_::norms_accumulator_t>;
+    { kit_::accumulate_dot(step, query_step, dot) } -> std::same_as<typename kit_::dot_t>;
+    { kit_::accumulate_dot(step, step, dot) } -> std::same_as<typename kit_::dot_t>;
+    { kit_::accumulate_norms(step, norms_accumulator) } -> std::same_as<typename kit_::norms_accumulator_t>;
     { kit_::partials_to_norms(norms_accumulator) } -> std::same_as<typename kit_::norms_t>;
     { kit_::distance(kernel, dot, norms, norms) } -> std::same_as<distance_t>;
     { kit_::convert_to_distance(kernel, ranked) } -> std::same_as<distance_t>;
 };
+
+/** A kit dotting whole fragments, with no operands of its own: the other side of a choice between
+ *  two overloads on the kit's scalar being block-scaled, never deduced, so partial ordering
+ *  cannot rank a constrained one over an unconstrained one. */
+template <typename kit_>
+concept a_vram_fragment_kit = a_vram_quads_kit<kit_> && !nk::a_block_scaled_dtype<typename kit_::scalar_t>;
 
 /** Runtime-strided view over the warp's vector cache - rows of @c row_fragments_ fragments each,
  *  aliasing the scratch slice, in shared memory or the warp's arena slice. In the arena the cache
@@ -107,6 +151,41 @@ __device__ __forceinline__ dot_type_ vram_reduce(dot_type_ partial, u32_t lanes_
     return partial;
 }
 
+/** The bits of an f32 infinity, above every finite magnitude's and below every NaN's. */
+constexpr u32_t vram_f32_infinity_bits_k = 0x7F800000u;
+
+/** The largest of every lane's @p value. */
+template <typename warp_type_>
+__device__ __forceinline__ u32_t vram_reduce_max(u32_t value) noexcept {
+    for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1)
+        value = max_of(value, warp_type_::shuffle_xor(value, mask));
+    return value;
+}
+
+/** The bits of the largest magnitude in the f32 @p row across the block that @p dtype_ can hold,
+ *  classified per value before the reduction: a NaN counts as zero, an infinity as
+ *  @ref vram_f32_infinity_bits_k, and for an unsigned @p dtype_ a negative as zero. Every thread of
+ *  the block must call it. */
+template <typename warp_type_, nk_dtype_t dtype_>
+__device__ __forceinline__ u32_t vram_block_absmax(f32_t const* row, std::size_t columns) noexcept {
+    __shared__ u32_t partials[1024 / warp_type_::width_k];
+    constexpr bool unsigned_k = dtype_ == nk_u8_k || dtype_ == nk_u4_k;
+    u32_t const warps = blockDim.x / warp_type_::width_k;
+    u32_t largest = 0;
+    for (std::size_t column = threadIdx.x; column < columns; column += blockDim.x) {
+        u32_t const bits = __float_as_uint(row[column]);
+        u32_t const magnitude = unsigned_k && (bits >> 31) ? 0u : bits & 0x7FFFFFFFu;
+        largest = max_of(largest, magnitude > vram_f32_infinity_bits_k ? 0u : magnitude);
+    }
+    largest = vram_reduce_max<warp_type_>(largest);
+    if (threadIdx.x % warp_type_::width_k == 0) partials[threadIdx.x / warp_type_::width_k] = largest;
+    __syncthreads();
+    largest = partials[0];
+    for (u32_t warp = 1; warp < warps; ++warp) largest = max_of(largest, partials[warp]);
+    __syncthreads();
+    return largest;
+}
+
 /** The integer dtypes an angular VRAM index narrows into through @ref vram_absmax_cast. */
 template <nk_dtype_t dtype_>
 concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtype_ == nk_i4_k || dtype_ == nk_u4_k;
@@ -118,27 +197,16 @@ concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtyp
  *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column low. */
 template <typename warp_type_, nk_dtype_t dtype_>
 __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
-    constexpr bool is_signed_k = dtype_ == nk_i8_k || dtype_ == nk_i4_k;
     constexpr bool packed_k = dtype_ == nk_i4_k || dtype_ == nk_u4_k;
     constexpr f32_t bottom_k = dtype_ == nk_i8_k ? -128.0f : dtype_ == nk_i4_k ? -8.0f : 0.0f;
     constexpr f32_t top_k = dtype_ == nk_i8_k ? 127.0f : dtype_ == nk_u8_k ? 255.0f : dtype_ == nk_i4_k ? 7.0f : 15.0f;
-    __shared__ f32_t partials[1024 / warp_type_::width_k];
-    u32_t const warps = blockDim.x / warp_type_::width_k;
     for (nk_size_t row = blockIdx.x; row < arguments.vectors; row += gridDim.x) {
         f32_t const* const x = reinterpret_cast<f32_t const*>(arguments.x + row * arguments.x_stride);
         nk_u8_t* const y = reinterpret_cast<nk_u8_t*>(arguments.y + row * arguments.y_stride);
-        f32_t largest = 0;
-        for (nk_size_t column = threadIdx.x; column < arguments.columns; column += blockDim.x)
-            largest = fmaxf(largest, is_signed_k ? fabsf(x[column]) : x[column]);
-        for (u32_t offset = warp_type_::width_k / 2; offset; offset >>= 1)
-            largest = fmaxf(largest, warp_type_::shuffle_xor(largest, offset));
-        if (threadIdx.x % warp_type_::width_k == 0) partials[threadIdx.x / warp_type_::width_k] = largest;
-        __syncthreads();
-        largest = partials[0];
-        for (u32_t warp = 1; warp < warps; ++warp) largest = fmaxf(largest, partials[warp]);
-        __syncthreads();
+        u32_t const largest_bits = vram_block_absmax<warp_type_, dtype_>(x, arguments.columns);
+        f32_t const largest = __uint_as_float(largest_bits);
         // Dividing first keeps rows under about 3.7e-37, whose reciprocal overflows, finite
-        bool const spread = largest > 0 && largest < std::numeric_limits<f32_t>::infinity();
+        bool const spread = largest_bits != 0 && largest_bits < vram_f32_infinity_bits_k;
         auto const code = [&](nk_size_t column) noexcept -> nk_i32_t {
             f32_t const scaled = spread ? x[column] / largest * top_k : 0.0f;
             return nk_cast_f32_rint_simt_(scaled, bottom_k, top_k);
@@ -186,25 +254,33 @@ __device__ __forceinline__ pair_type_ vram_broadcast_norms(pair_type_ reduced) n
     return reduced;
 }
 
-/** How every vector row a view reads is laid out and scored: the fragment stride, the lanes and
- *  steps covering one row, and the metric. */
+/** How every vector row a view reads is laid out and scored: the fragment stride, the code
+ *  fragments and the lanes covering one row, and the metric. */
 struct vram_row_geometry_t {
 
-    /** Fragments per vector row - the stride of the vectors; the row's byte length is the dimension
-     *  count rounded up to whole fragments, tail bytes zeroed. */
-    u32_t row_fragments;
+    /** Fragments per vector row - the stride of the vectors: its packed bytes, a block-scaled row's
+     *  scales included, rounded up to whole fragments, tail bytes zeroed. */
+    u32_t fragments_per_row;
+
+    /** Code fragments per vector row a kit dots: its fragments, or a block-scaled row's codes
+     *  alone, the last of them half codes where the dimensions are an odd multiple of 16. */
+    u32_t code_fragments_per_row;
+
+    /** Bytes from a row's start to its block scales, which @ref vram_steps reads beside each code
+     *  fragment; the whole packed row for a scalar without them. */
+    u32_t scales_offset;
 
     /** Lanes cooperating on one row while scoring: the smallest power of two covering
-     *  @c row_fragments, capped at the warp width. */
+     *  @c code_fragments_per_row, capped at the warp width. */
     u32_t lanes_per_row;
 
-    /** Scoring steps each of those lanes takes to cover one full row. */
-    u32_t steps_per_row;
+    /** Code fragments each of those lanes reads to cover one full row. */
+    u32_t code_fragments_per_lane;
 
-    /** Fixed-point reciprocal of @c row_fragments, @c ceil(2^31/row_fragments), so flattened word
-     *  indices split without division; never below the quotient, and at most one above it for every
-     *  word under 2^31, which @c row_of_word corrects. */
-    u32_t row_fragments_magic;
+    /** Fixed-point reciprocal of @c fragments_per_row, @c ceil(2^31/fragments_per_row), so
+     *  flattened word indices split without division; never below the quotient, and at most one
+     *  above it for every word under 2^31, which @c row_of_word corrects. */
+    u32_t fragments_per_row_magic;
 
     /** The metric the kit's epilogue finalizes dots into - runtime, so one kernel serves every
      *  metric. */
@@ -213,11 +289,11 @@ struct vram_row_geometry_t {
     /** The staged row holding flattened @p word, exact for every word under 2^31, so for any cache
      *  a slice under 4 GB fits. */
     __device__ __forceinline__ u32_t row_of_word(u32_t word) const noexcept {
-        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(word) * row_fragments_magic) >> 31);
-        return row - (row * row_fragments > word);
+        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(word) * fragments_per_row_magic) >> 31);
+        return row - (row * fragments_per_row > word);
     }
     __device__ __forceinline__ u32_t fragment_of_word(u32_t word, u32_t row) const noexcept {
-        return word - row * row_fragments;
+        return word - row * fragments_per_row;
     }
 };
 
@@ -229,7 +305,7 @@ struct vram_flat_view {
     using fragment_t = typename kit_::fragment_t;
     using norms_t = typename kit_::norms_t;
 
-    /** Vectors matrix, @b [rows,row_fragments] fragments, one aligned row per node. */
+    /** Vectors matrix, @b [rows,fragments_per_row] fragments, one aligned row per node. */
     fragment_t* vectors;
 
     /** Norms column, @b [rows] records, written once pre-publication; null under dot, which reads
@@ -254,7 +330,7 @@ struct vram_flat_view {
         return row[fragment_index];
     }
     __device__ __forceinline__ fragment_t* vector_span_for(node_id_t node_id) const noexcept {
-        return vram_row(vectors, node_id, geometry.row_fragments);
+        return vram_row(vectors, node_id, geometry.fragments_per_row);
     }
 
     /** A row's norms, or zeros from the empty column - a warp-uniform branch on a launch
@@ -299,7 +375,7 @@ struct vram_bin_view {
     }
     __device__ __forceinline__ fragment_t* vector_span_for(node_id_t node_id) const noexcept {
         return vram_row(reinterpret_cast<fragment_t*>(shards[shard_of(node_id)].vectors), row_of(node_id),
-                        geometry.row_fragments);
+                        geometry.fragments_per_row);
     }
 
     /** A row's norms, or zeros where the shards keep none - every shard alike. */
@@ -362,6 +438,54 @@ struct vram_multiply_fold {
     }
 };
 
+/** This lane's share of the dot of the rows @p first and @p second, laid out as @p geometry says:
+ *  every @p lanes th operand from @p lane on, @p operands_in_flight_ of them unrolled. */
+template <a_vram_quads_kit kit_, u32_t operands_in_flight_>
+__device__ __forceinline__ typename kit_::dot_t vram_rows_dot(typename kit_::fragment_t const* first,
+                                                              typename kit_::fragment_t const* second,
+                                                              vram_row_geometry_t const& geometry, u32_t lane,
+                                                              u32_t lanes) noexcept {
+    using steps_t = vram_steps<kit_>;
+    typename kit_::dot_t dot {};
+#pragma unroll operands_in_flight_
+    for (u32_t operand = lane; operand < geometry.code_fragments_per_row; operand += lanes)
+        dot = kit_::accumulate_dot(steps_t::load_step(first, geometry.scales_offset, operand),
+                                   steps_t::load_step(second, geometry.scales_offset, operand), dot);
+    return dot;
+}
+
+/** One step's operands of @p row from @p first_operand on: the adjacent fragments @p load_type_
+ *  spans in one request, or the kit's own operand. */
+template <typename kit_, typename load_type_>
+__device__ __forceinline__ load_type_ vram_load_step(typename kit_::fragment_t const* row, u32_t scales_offset,
+                                                     u32_t first_operand) noexcept {
+    if constexpr (nk::a_block_scaled_dtype<typename kit_::scalar_t>)
+        return {vram_steps<kit_>::load_step(row, scales_offset, first_operand)};
+    else return *reinterpret_cast<load_type_ const*>(row + first_operand);
+}
+
+/** Adds one step's dots into @p accumulators: each gathered slot's @p loaded operands against the
+ *  query's operands from @p first_operand on, each query operand loaded once for every slot: a
+ *  walk's widened query as it is, or a row as rows read. */
+template <typename kit_, u32_t fragments_per_load_, u32_t slots_, typename load_type_, typename query_type_>
+__device__ __forceinline__ void vram_accumulate_step(load_type_ const (&loaded)[slots_], query_type_ const* query_span,
+                                                     u32_t scales_offset, u32_t first_operand,
+                                                     typename kit_::dot_t (&accumulators)[slots_]) noexcept {
+    using steps_t = vram_steps<kit_>;
+    constexpr bool row_query_k = std::is_same_v<query_type_, typename kit_::fragment_t>;
+    using query_value_t = std::conditional_t<row_query_k, typename steps_t::step_vec_t, query_type_>;
+#pragma unroll fragments_per_load_
+    for (u32_t fragment = 0; fragment != fragments_per_load_; ++fragment) {
+        query_value_t query_value;
+        if constexpr (row_query_k)
+            query_value = steps_t::load_step(query_span, scales_offset, first_operand + fragment);
+        else query_value = query_span[first_operand + fragment];
+#pragma unroll slots_
+        for (u32_t slot = 0; slot != slots_; ++slot)
+            accumulators[slot] = kit_::accumulate_dot(loaded[slot].operands[fragment], query_value, accumulators[slot]);
+    }
+}
+
 /**
  *  @brief Scores the batch @p batch_ids points at, writing each row's scored node and native dot to
  *      @p gathered.
@@ -373,30 +497,37 @@ struct vram_multiply_fold {
  *  so the metric's epilogue runs once per lane. Plain loads are safe: every staged ID came through
  *  an acquiring slot-0 read.
  *
+ *  The query is a walk's own, widened once by its staging, or a row, read as rows are.
+ *
  *  Each lane loads @p fragments_per_load_ adjacent fragments a step, the schedule's load width: the
  *  lanes per row shrink while one step still spans the row, and the steps shrink past it. A wider
- *  load needs every row aligned to it, so rows of another stride score one fragment at a time.
+ *  load needs every row aligned to it, so rows of another stride score one fragment at a time, and
+ *  so do the rows of a kit with its own operand.
  *
  *  @return This lane's scored entry, or the sentinel on lanes past @p gathered_count.
  */
 template <a_vram_quads_kit kit_, typename schedule_, u32_t resident_blocks_,
-          u32_t fragments_per_load_ = schedule_::fragments_per_load_k, typename storage_>
+          u32_t fragments_per_load_ =
+              nk::a_block_scaled_dtype<typename kit_::scalar_t> ? 1u : schedule_::fragments_per_load_k,
+          typename storage_, typename query_type_>
 __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
-    storage_ const& storage, typename kit_::fragment_t const* query_span, typename kit_::norms_t query_state,
-    u32_t const* batch_ids, u32_t gathered_count, vram_gathered<kit_, typename schedule_::warp_t>& gathered,
-    u32_t lane) noexcept {
+    storage_ const& storage, query_type_ const* query_span, typename kit_::norms_t query_state, u32_t const* batch_ids,
+    u32_t gathered_count, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane) noexcept {
 
     using warp_t = typename schedule_::warp_t;
     using fragment_t = typename kit_::fragment_t;
+    using step_vec_t = typename vram_steps<kit_>::step_vec_t;
     using dot_t = typename kit_::dot_t;
+    static_assert(fragments_per_load_ == 1 || !nk::a_block_scaled_dtype<typename kit_::scalar_t>,
+                  "A kit's own operand reads its row beside each fragment, so it loads one fragment at a time");
     if constexpr (fragments_per_load_ != 1)
-        if (storage.geometry.row_fragments % fragments_per_load_ != 0)
+        if (storage.geometry.code_fragments_per_row % fragments_per_load_ != 0)
             return vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, query_span, query_state, batch_ids,
                                                                           gathered_count, gathered, lane);
 
     // Aligned to its own size, so the compiler issues each lane's load as one request.
-    struct alignas(sizeof(fragment_t) * fragments_per_load_) load_t {
-        fragment_t fragments[fragments_per_load_];
+    struct alignas(alignof(step_vec_t) * fragments_per_load_) load_t {
+        step_vec_t operands[fragments_per_load_];
     };
     // The schedule's concurrent random gathers of a fragment saturate the memory path, so the
     // window spreads them over the resident warps, which a wider load fills with fewer gathers.
@@ -404,11 +535,11 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
                                                  schedule_::concurrent_gathers_k /
                                                      (vram_warps_per_block_k * resident_blocks_)) /
                                           fragments_per_load_;
-    u32_t const lanes_per_row = storage.geometry.lanes_per_row >= storage.geometry.row_fragments
+    u32_t const lanes_per_row = storage.geometry.lanes_per_row >= storage.geometry.code_fragments_per_row
                                     ? storage.geometry.lanes_per_row / fragments_per_load_
                                     : storage.geometry.lanes_per_row;
-    u32_t const steps_per_row = divide_round_up(storage.geometry.steps_per_row, fragments_per_load_);
-    u32_t const row_loads = storage.geometry.row_fragments / fragments_per_load_;
+    u32_t const loads_per_lane = divide_round_up(storage.geometry.code_fragments_per_lane, fragments_per_load_);
+    u32_t const loads_per_row = storage.geometry.code_fragments_per_row / fragments_per_load_;
     u32_t const lanes_log2 = warp_t::highest_bit(lanes_per_row);
     u32_t const rows_per_gather = warp_t::width_k >> lanes_log2;
     u32_t const lane_in_row = lane & (lanes_per_row - 1);
@@ -417,7 +548,8 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
     bool const live = lane < gathered_count;
     // Requested before the rows, so the two round trips overlap.
     typename kit_::norms_t const target_state = live ? storage.norm_for(batch_ids[lane]) : typename kit_::norms_t {};
-    fragment_t const* const query = query_span + lane_in_row * fragments_per_load_;
+    u32_t const scales_offset = storage.geometry.scales_offset;
+    u32_t const lane_operands = lane_in_row * fragments_per_load_;
 
     // Slot groups are independent; tiling keeps at most `gathers_in_flight_k` loads live per lane.
 #pragma unroll 1
@@ -426,29 +558,21 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
 #pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) {
             u32_t const row = (first_slot + slot) * rows_per_gather + subwarp;
-            rows[slot] = storage.vector_span_for(batch_ids[row < gathered_count ? row : 0]) +
-                         lane_in_row * fragments_per_load_;
+            rows[slot] = storage.vector_span_for(batch_ids[row < gathered_count ? row : 0]);
         }
         dot_t accumulators[gathers_in_flight_k];
 #pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) accumulators[slot] = {};
 #pragma unroll 1
-        for (u32_t step = 0; step != steps_per_row; ++step) {
-            if (lane_in_row + (step << lanes_log2) < row_loads) {
-                u32_t const offset = (step << lanes_log2) * fragments_per_load_;
-                load_t loaded[gathers_in_flight_k];
+        for (u32_t step = 0; step != loads_per_lane; ++step) {
+            if (lane_in_row + (step << lanes_log2) >= loads_per_row) continue;
+            u32_t const first_operand = lane_operands + (step << lanes_log2) * fragments_per_load_;
+            load_t loaded[gathers_in_flight_k];
 #pragma unroll gathers_in_flight_k
-                for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot)
-                    loaded[slot] = *reinterpret_cast<load_t const*>(rows[slot] + offset);
-#pragma unroll fragments_per_load_
-                for (u32_t fragment = 0; fragment != fragments_per_load_; ++fragment) {
-                    fragment_t const query_value = query[offset + fragment];
-#pragma unroll gathers_in_flight_k
-                    for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot)
-                        accumulators[slot] = kit_::accumulate_dot(loaded[slot].fragments[fragment], query_value,
-                                                                  accumulators[slot]);
-                }
-            }
+            for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot)
+                loaded[slot] = vram_load_step<kit_, load_t>(rows[slot], scales_offset, first_operand);
+            vram_accumulate_step<kit_, fragments_per_load_>(loaded, query_span, scales_offset, first_operand,
+                                                            accumulators);
         }
 #pragma unroll gathers_in_flight_k
         for (u32_t slot = 0; slot != gathers_in_flight_k; ++slot) {
@@ -482,8 +606,9 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_score_batch( //
  *  @c pairwise_fragments_in_flight_k. */
 template <typename schedule_, typename kit_>
 concept a_vram_schedule = requires(
-    schedule_& schedule, u32_t rows, vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
-    typename kit_::norms_t query_state, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane,
+    schedule_& schedule, u32_t rows, vram_flat_view<kit_> const& storage,
+    typename vram_steps<kit_>::query_step_vec_t const* query_span, typename kit_::norms_t query_state,
+    vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane,
     vram_vector_cache<typename kit_::fragment_t> cache,
     vram_sorted_buffer<typename schedule_::warp_t, node_id_t> const& sorted,
     vram_selection_scratch<node_id_t> selection, typename kit_::norms_t const* candidate_norms, bool& kept_zero,
@@ -546,7 +671,7 @@ struct vram_indexer_rescoring {
     using warp_t = typename schedule_::warp_t;
     using fragment_t = typename kit_::fragment_t;
 
-    /** Every query's heads as staged rows, @b [queries·heads,row_fragments], device-resident. */
+    /** Every query's heads as staged rows, @b [queries·heads,fragments_per_row], on the device. */
     fragment_t const* heads;
 
     /** The signed head weights, @b [queries,heads], device-resident. */
@@ -556,13 +681,13 @@ struct vram_indexer_rescoring {
     u32_t heads_count;
 
     /** Fragments per staged head row. */
-    u32_t row_fragments;
+    u32_t fragments_per_row;
 
     template <a_vram_frontier frontier_>
     __device__ __forceinline__ vram_indexer_rescoring for_query(u32_t query_index,
                                                                 vram_warp_context<frontier_> const&) const noexcept {
         vram_indexer_rescoring narrowed = *this;
-        narrowed.heads = vram_row(heads, query_index, heads_count * row_fragments);
+        narrowed.heads = vram_row(heads, query_index, heads_count * fragments_per_row);
         narrowed.weights = vram_row(weights, query_index, heads_count);
         return narrowed;
     }
@@ -575,7 +700,7 @@ struct vram_indexer_rescoring {
         bool const live = lane < gathered_count;
         f32_t indexed = 0;
         for (u32_t head = 0; head != heads_count; ++head) {
-            vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, heads + head * row_fragments,
+            vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, heads + head * fragments_per_row,
                                                                    typename kit_::norms_t {}, gathered.ids,
                                                                    gathered_count, gathered, lane);
             if (live) indexed += weights[head] * fmaxf(static_cast<f32_t>(gathered.dots[lane]), 0.f);
@@ -596,7 +721,7 @@ struct vram_indexer_rescoring {
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
           typename fold_, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
-    vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t gathered_count,
     vram_warp_context<frontier_>& context, u32_t lane, fold_&& fold,
     rescoring_ const& rescoring = rescoring_ {}) noexcept {
@@ -691,7 +816,7 @@ __device__ __forceinline__ u32_t vram_sample_landmarks( //
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
           typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ void vram_search_ahead( //
-    vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, node_id_t sampling_first, node_id_t sampling_bound,
     node_id_t first_invisible_id, vram_visited_set<typename schedule_::warp_t, node_id_t>& visited,
     vram_gathered<kit_, typename schedule_::warp_t>& gathered, vram_warp_context<frontier_>& context, u32_t lane,
@@ -774,7 +899,7 @@ __device__ __forceinline__ void vram_search_ahead( //
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
           typename fold_ = dummy_fold_t, typename rescoring_ = vram_no_rescoring_t>
 __device__ __forceinline__ void vram_search_around( //
-    vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, node_id_t sampling_bound, node_id_t first_invisible_id,
     vram_visited_set<typename schedule_::warp_t, node_id_t>& visited,
     vram_gathered<kit_, typename schedule_::warp_t>& gathered, vram_warp_context<frontier_>& context, u32_t lane,
@@ -823,12 +948,10 @@ __device__ __forceinline__ u32_t vram_keep_diverse( //
                 u32_t const kept_position = selected_ids[base + lane];
                 typename kit_::fragment_t const* const candidate_row = cache.staged_row(storage, candidate_index);
                 typename kit_::fragment_t const* const kept_row = cache.staged_row(storage, kept_position);
-                typename kit_::dot_t accumulator {};
                 // Unrolled deeper, the pairwise loops grow the builders by thousands of
                 // `accumulate_dot` copies.
-#pragma unroll schedule_::pairwise_fragments_in_flight_k
-                for (u32_t fragment = 0; fragment != storage.geometry.row_fragments; ++fragment)
-                    accumulator = kit_::accumulate_dot(candidate_row[fragment], kept_row[fragment], accumulator);
+                typename kit_::dot_t const accumulator = vram_rows_dot<kit_, schedule_::pairwise_fragments_in_flight_k>(
+                    candidate_row, kept_row, storage.geometry, 0, 1);
                 f32_t const between = kit_::distance(storage.geometry.kernel, accumulator,
                                                      candidate_norms[candidate_index], candidate_norms[kept_position]);
                 lane_diverse = between >= to_query;
@@ -933,7 +1056,7 @@ template <a_vram_quads_kit kit_>
 struct vram_build_view {
     vram_flat_view<kit_> storage;
 
-    /** Incoming vectors, @b [rows,row_fragments] in assigned-ID order, device-resident. */
+    /** Incoming vectors, @b [rows,fragments_per_row] in assigned-ID order, device-resident. */
     typename kit_::fragment_t const* staging;
 
     /** IDs strictly below this bound may be claimed & inserted by this launch. */
@@ -992,7 +1115,7 @@ template <a_vram_quads_kit kit_>
 struct vram_search_view {
     vram_flat_view<kit_> storage;
 
-    /** The query rows, @b [queries,row_fragments], device-resident. */
+    /** The query rows, @b [queries,fragments_per_row], device-resident. */
     typename kit_::fragment_t const* queries;
 
     u32_t queries_count;
@@ -1004,6 +1127,9 @@ struct vram_search_view {
 
     /** Bytes of the per-warp dynamic-shared slice - the query span. */
     u32_t scratch_bytes_per_warp;
+
+    /** Bytes of the query span as the host padded it, where a walk's own scratch starts. */
+    u32_t query_span_bytes;
 
     /** Requested expansion; past the register ladder it is the wide walk's budget and sizes the
      *  arena's spill tail. */
@@ -1040,24 +1166,27 @@ struct vram_search_view {
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_>
 __device__ __forceinline__ void vram_insert_one( //
     vram_build_view<kit_> const& view, node_id_t new_node_id,
-    vram_visited_set<typename schedule_::warp_t, node_id_t>& visited, typename kit_::fragment_t* query_span,
-    vram_vector_cache<typename kit_::fragment_t> cache, schedule_& schedule,
-    vram_selection_scratch<node_id_t> selection, typename kit_::norms_t* candidate_norms,
+    vram_visited_set<typename schedule_::warp_t, node_id_t>& visited,
+    typename vram_steps<kit_>::query_step_vec_t* query_span, vram_vector_cache<typename kit_::fragment_t> cache,
+    schedule_& schedule, vram_selection_scratch<node_id_t> selection, typename kit_::norms_t* candidate_norms,
     vram_gathered<kit_, typename schedule_::warp_t>& gathered, vram_warp_context<frontier_>& context,
     u32_t lane) noexcept {
 
     using warp_t = typename schedule_::warp_t;
     vram_flat_view<kit_> const& storage = view.storage;
 
-    // One pass writes the payload, derives the norms, and parks the query in its span.
+    // One pass writes the payload, derives the norms, and parks the widened query in its span.
     typename kit_::fragment_t const* staging_row = vram_row(view.staging, new_node_id - view.first_id,
-                                                            storage.geometry.row_fragments);
+                                                            storage.geometry.fragments_per_row);
     typename kit_::fragment_t* owned_row = storage.vector_span_for(new_node_id);
+    u32_t const scales_offset = storage.geometry.scales_offset;
     typename kit_::norms_accumulator_t norms_accumulator {};
-    for (u32_t fragment = lane; fragment < storage.geometry.row_fragments; fragment += warp_t::width_k) {
-        typename kit_::fragment_t const value = staging_row[fragment];
-        owned_row[fragment] = value;
-        query_span[fragment] = value;
+    for (u32_t fragment = lane; fragment < storage.geometry.fragments_per_row; fragment += warp_t::width_k) {
+        owned_row[fragment] = staging_row[fragment];
+        if (fragment >= storage.geometry.code_fragments_per_row) continue;
+        typename vram_steps<kit_>::step_vec_t const value = vram_steps<kit_>::load_step(staging_row, scales_offset,
+                                                                                        fragment);
+        query_span[fragment] = vram_steps<kit_>::widen_query_step(value);
         norms_accumulator = kit_::accumulate_norms(value, norms_accumulator);
     }
     norms_accumulator = vram_reduce_norms<warp_t, typename schedule_::scan_t>(norms_accumulator);
@@ -1564,16 +1693,19 @@ template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident
           typename rescoring_, a_vram_frontier frontier_>
 __device__ __forceinline__ void vram_walk_one( //
     vram_search_view<kit_> const& view, sink_ const& sink, rescoring_ const& rescorings, u32_t query_index,
-    typename kit_::fragment_t* query_span, vram_visited_set<typename schedule_::warp_t, node_id_t>& visited,
-    frontier_ frontier, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane) noexcept {
+    typename vram_steps<kit_>::query_step_vec_t* query_span,
+    vram_visited_set<typename schedule_::warp_t, node_id_t>& visited, frontier_ frontier,
+    vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane) noexcept {
 
     using warp_t = typename schedule_::warp_t;
     typename kit_::fragment_t const* query_row = vram_row(view.queries, query_index,
-                                                          view.storage.geometry.row_fragments);
+                                                          view.storage.geometry.fragments_per_row);
+    u32_t const scales_offset = view.storage.geometry.scales_offset;
     typename kit_::norms_accumulator_t norms_accumulator {};
-    for (u32_t fragment = lane; fragment < view.storage.geometry.row_fragments; fragment += warp_t::width_k) {
-        typename kit_::fragment_t const value = query_row[fragment];
-        query_span[fragment] = value;
+    for (u32_t operand = lane; operand < view.storage.geometry.code_fragments_per_row; operand += warp_t::width_k) {
+        typename vram_steps<kit_>::step_vec_t const value = vram_steps<kit_>::load_step(query_row, scales_offset,
+                                                                                        operand);
+        query_span[operand] = vram_steps<kit_>::widen_query_step(value);
         norms_accumulator = kit_::accumulate_norms(value, norms_accumulator);
     }
     norms_accumulator = vram_reduce_norms<warp_t, typename schedule_::scan_t>(norms_accumulator);
@@ -1584,7 +1716,7 @@ __device__ __forceinline__ void vram_walk_one( //
     vram_warp_context<frontier_> context;
     context.frontier = frontier;
     context.random_generator = vram_lane_generator<warp_t>(query_index, lane);
-    context.scratch = reinterpret_cast<byte_t*>(query_span + view.storage.geometry.row_fragments);
+    context.scratch = reinterpret_cast<byte_t*>(query_span) + view.query_span_bytes;
     // Concurrent walks the batch leaves idle widen this one, never past its filling rows.
     u32_t live = lane == 0 ? warp_t::fetch_add_relaxed(*view.live_walks, 1u) + 1 : 0;
     live = warp_t::shuffle(live, 0);
@@ -1830,23 +1962,45 @@ __device__ __forceinline__ void vram_merge_matches(vram_ranking_view_t const& ga
 #pragma region Gathers and Products
 
 /**
- *  @brief Copies the row of every entry @p gather lists into its output row, one warp per entry
- *      and one lane per unit of the row's cast, converting the stored scalar into the outputs'
- *      as NumKong's bulk cast does on the SIMT cores.
+ *  @brief Copies the row of every entry @p gather lists into its output row, one warp per entry,
+ *      converting one scalar into another as NumKong's casts do on the SIMT cores: one lane per
+ *      unit of a plain pair's cast, or per chunk of a block-scaled pair's.
  *
- *  Every row shares the one plan, which the host built over addresses aligned as every row's are.
+ *  Every row shares the one plan or chunked template, which the host built over addresses aligned
+ *  as every row's are.
  */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_gather_vectors(vram_gather_t const& gather) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
+    nk_cast_block_scaled_arguments_t block_cast {};
+    block_cast.count = gather.dimensions;
+    block_cast.from_dtype = gather.from_format.element_dtype;
+    block_cast.from_scale_dtype = gather.from_format.scale_dtype;
+    block_cast.from_block = static_cast<unsigned>(gather.from_format.block_size);
+    block_cast.to_dtype = gather.to_format.element_dtype;
+    block_cast.to_scale_dtype = gather.to_format.scale_dtype;
+    block_cast.to_block = static_cast<unsigned>(gather.to_format.block_size);
     for (u32_t entry = warp.index; entry < gather.count; entry += warp.count) {
-        vram_gathered_row_t const row = gather.rows[entry];
-        nk_cast_arguments_t const cast {
-            reinterpret_cast<unsigned char const*>(gather.source + std::size_t {row.node} * gather.source_stride),
-            reinterpret_cast<unsigned char*>(gather.outputs + std::size_t {row.output_row} * gather.output_stride),
-            gather.cast};
-        for (nk_size_t unit = warp.lane; unit < gather.cast.units; unit += warp_type_::width_k)
-            nk_cast_unit_simt_(&cast, unit);
+        vram_gathered_row_t const row = gather.rows ? gather.rows[entry] : vram_gathered_row_t {entry, entry};
+        byte_t const* const from = gather.source + std::size_t {row.node} * gather.source_stride;
+        byte_t* const to = gather.outputs + std::size_t {row.output_row} * gather.output_stride;
+        if (!gather.chunks_count) {
+            nk_cast_arguments_t cast {};
+            cast.from = reinterpret_cast<unsigned char const*>(from);
+            cast.to = reinterpret_cast<unsigned char*>(to);
+            cast.plan = gather.cast;
+            for (nk_size_t unit = warp.lane; unit < gather.cast.units; unit += warp_type_::width_k)
+                nk_cast_unit_simt_(&cast, unit);
+        }
+        else {
+            nk_cast_block_scaled_arguments_t cast = block_cast;
+            cast.from = reinterpret_cast<unsigned char const*>(from);
+            cast.from_scales = reinterpret_cast<unsigned char const*>(from + gather.from_scales_offset);
+            cast.to = reinterpret_cast<unsigned char*>(to);
+            cast.to_scales = reinterpret_cast<unsigned char*>(to + gather.to_scales_offset);
+            for (u32_t chunk = warp.lane; chunk < gather.chunks_count; chunk += warp_type_::width_k)
+                nk_cast_block_scaled_chunk_simt_(&cast, nk_size_t {chunk} * gather.chunk_dimensions);
+        }
     }
 }
 
@@ -2029,7 +2183,7 @@ __device__ __forceinline__ void vram_maxsim_rescore(vram_flat_view<kit_> const& 
                                                     typename kit_::dot_t* partials, u32_t rows_stride) noexcept {
     using dot_t = typename kit_::dot_t;
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
-    u32_t const row_fragments = storage.geometry.row_fragments;
+    u32_t const fragments_per_row = storage.geometry.fragments_per_row;
     auto output_row_of = [&](u32_t entry) noexcept { return entries[entry].output_row; };
     for (u32_t nominee = warp.index; nominee < nominees_count; nominee += warp.count) {
         u32_t const query = vram_query_of(nominee_offsets, queries_count, nominee);
@@ -2037,13 +2191,11 @@ __device__ __forceinline__ void vram_maxsim_rescore(vram_flat_view<kit_> const& 
         u32_t const first_entry = vram_rank_below(entries_count, nominee, vram_ties_t::excluded_k, output_row_of);
         u32_t const end_entry = vram_rank_below(entries_count, nominee, vram_ties_t::included_k, output_row_of);
         for (u32_t row = 0; row != rows; ++row) {
-            typename kit_::fragment_t const* const token = queries + std::size_t {first_row + row} * row_fragments;
+            typename kit_::fragment_t const* const token = queries + std::size_t {first_row + row} * fragments_per_row;
             dot_t best = std::numeric_limits<dot_t>::lowest();
             for (u32_t entry = first_entry; entry != end_entry; ++entry) {
-                dot_t partial {};
-                for (u32_t fragment = warp.lane; fragment < row_fragments; fragment += warp_type_::width_k)
-                    partial = kit_::accumulate_dot(storage.vector_for(entries[entry].node, fragment), token[fragment],
-                                                   partial);
+                dot_t const partial = vram_rows_dot<kit_, 1>(storage.vector_span_for(entries[entry].node), token,
+                                                             storage.geometry, warp.lane, warp_type_::width_k);
                 dot_t const dot = vram_reduce<warp_type_>(partial, warp_type_::width_k);
                 if (dot > best) best = dot;
             }
@@ -2134,8 +2286,8 @@ __device__ __forceinline__ vram_flat_view<kit_> vram_view(vram_flat_storage_t co
             reinterpret_cast<typename kit_::norms_t*>(storage.norms),
             storage.neighbors,
             storage.connectivity,
-            {storage.row_fragments, storage.lanes_per_row, storage.steps_per_row, storage.row_fragments_magic,
-             storage.kernel}};
+            {storage.fragments_per_row, storage.code_fragments_per_row, storage.scales_offset, storage.lanes_per_row,
+             storage.code_fragments_per_lane, storage.fragments_per_row_magic, storage.kernel}};
 }
 template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_build_view<kit_> vram_view(vram_build_t const& build) noexcept {
@@ -2164,6 +2316,7 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
             search.queries_count,
             search.sampling_bound,
             search.scratch_bytes_per_warp,
+            search.query_span_bytes,
             search.expansion,
             search.arena,
             vram_view(search.arena_shape),
@@ -2184,9 +2337,9 @@ __device__ __forceinline__ vram_multiply_sink<kit_, warp_type_> vram_view(vram_m
 }
 template <a_vram_quads_kit kit_, typename schedule_>
 __device__ __forceinline__ vram_indexer_rescoring<kit_, schedule_> vram_view(
-    vram_rescoring_t const& rescoring) noexcept {
+    vram_rescoring_t const& rescoring, vram_flat_storage_t const& storage) noexcept {
     return {reinterpret_cast<typename kit_::fragment_t const*>(rescoring.heads), rescoring.weights,
-            rescoring.heads_count, rescoring.row_fragments};
+            rescoring.heads_count, storage.fragments_per_row};
 }
 template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_fold_view<kit_> vram_view(vram_fold_t const& fold) noexcept {
@@ -2243,9 +2396,11 @@ __device__ __forceinline__ void vram_insert(vram_build_view<kit_> const& view) {
 
     vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_t>(view, dynamic_scratch);
     u32_t const warp = slice.warp, lane = slice.lane;
-    typename kit_::fragment_t* const query_span = reinterpret_cast<typename kit_::fragment_t*>(slice.scratch);
+    typename vram_steps<kit_>::query_step_vec_t* const query_span =
+        reinterpret_cast<typename vram_steps<kit_>::query_step_vec_t*>(slice.scratch);
     u32_t const selection_nodes = view.selection_nodes;
-    vram_vector_cache<typename kit_::fragment_t> cache {query_span, view.storage.geometry.row_fragments};
+    vram_vector_cache<typename kit_::fragment_t> cache {reinterpret_cast<typename kit_::fragment_t*>(slice.scratch),
+                                                        view.storage.geometry.fragments_per_row};
     vram_selection_scratch<node_id_t> const selection = carve_selection_scratch<node_id_t>(cache, selection_nodes);
     cache.ids_ = view.arena_shape.scratch_bytes ? selection.candidate_ids : nullptr;
     typename kit_::norms_t* const candidate_norms = reinterpret_cast<typename kit_::norms_t*>(
@@ -2293,7 +2448,7 @@ __device__ __forceinline__ void vram_back_link(vram_build_view<kit_> const& view
     u32_t const warp = slice.warp, lane = slice.lane;
     u32_t const selection_nodes = view.selection_nodes;
     vram_vector_cache<typename kit_::fragment_t> cache {reinterpret_cast<typename kit_::fragment_t*>(slice.scratch),
-                                                        view.storage.geometry.row_fragments};
+                                                        view.storage.geometry.fragments_per_row};
     vram_selection_scratch<node_id_t> const selection = carve_selection_scratch<node_id_t>(cache, selection_nodes);
     cache.ids_ = view.arena_shape.scratch_bytes ? selection.candidate_ids : nullptr;
     typename kit_::norms_t* const candidate_norms = reinterpret_cast<typename kit_::norms_t*>(
@@ -2328,7 +2483,7 @@ __device__ __forceinline__ void vram_fold(vram_fold_view<kit_> const& view) {
     u32_t const warp = slice.warp, lane = slice.lane;
     u32_t const selection_nodes = view.selection_nodes;
     vram_vector_cache<typename kit_::fragment_t> cache {reinterpret_cast<typename kit_::fragment_t*>(slice.scratch),
-                                                        view.bin.geometry.row_fragments};
+                                                        view.bin.geometry.fragments_per_row};
     vram_selection_scratch<node_id_t> const selection = carve_selection_scratch<node_id_t>(cache, selection_nodes);
     cache.ids_ = view.arena_shape.scratch_bytes ? selection.candidate_ids : nullptr;
     typename kit_::norms_t* const candidate_norms = reinterpret_cast<typename kit_::norms_t*>(
@@ -2365,9 +2520,11 @@ __device__ __forceinline__ void vram_derive_norms(vram_flat_view<kit_> const& st
     using warp_t = warp_type_;
     vram_grid_warp_t const warp = vram_grid_warp<warp_t>();
     for (u32_t row = first_row + warp.index; row < first_row + rows_count; row += warp.count) {
+        typename kit_::fragment_t const* const stored = storage.vector_span_for(row);
         typename kit_::norms_accumulator_t accumulator {};
-        for (u32_t fragment = warp.lane; fragment < storage.geometry.row_fragments; fragment += warp_t::width_k)
-            accumulator = kit_::accumulate_norms(storage.vector_for(row, fragment), accumulator);
+        for (u32_t operand = warp.lane; operand < storage.geometry.code_fragments_per_row; operand += warp_t::width_k)
+            accumulator = kit_::accumulate_norms(
+                vram_steps<kit_>::load_step(stored, storage.geometry.scales_offset, operand), accumulator);
         accumulator = vram_reduce_norms<warp_t, scan_type_>(accumulator);
         if (warp.lane == 0) storage.norm_ref_for(row) = kit_::partials_to_norms(accumulator);
     }
@@ -2385,9 +2542,10 @@ template <a_vram_quads_kit kit_, typename warp_type_>
 struct vram_attend_heads_rescoring {
     using warp_t = warp_type_;
     using fragment_t = typename kit_::fragment_t;
+    using step_vec_t = typename vram_steps<kit_>::step_vec_t;
     using dot_t = typename kit_::dot_t;
 
-    /** Every token's heads as staged rows, @b [tokens·heads,row_fragments], device-resident. */
+    /** Every token's heads as staged rows, @b [tokens·heads,fragments_per_row], device-resident. */
     fragment_t const* heads; // device-boundary
 
     /** The walking warp's scratch, opening with the batch dots, @b [heads,lanes]; set per walk. */
@@ -2397,13 +2555,13 @@ struct vram_attend_heads_rescoring {
     u32_t heads_count;
 
     /** Fragments per staged head row. */
-    u32_t row_fragments;
+    u32_t fragments_per_row;
 
     template <a_vram_frontier frontier_>
     __device__ __forceinline__ vram_attend_heads_rescoring
     for_query(u32_t query_index, vram_warp_context<frontier_> const& context) const noexcept {
         vram_attend_heads_rescoring narrowed = *this;
-        narrowed.heads = vram_row(heads, query_index, heads_count * row_fragments);
+        narrowed.heads = vram_row(heads, query_index, heads_count * fragments_per_row);
         narrowed.dots = reinterpret_cast<f32_t*>(context.scratch);
         return narrowed;
     }
@@ -2424,12 +2582,18 @@ struct vram_attend_heads_rescoring {
         if (live) dots[lane] = static_cast<f32_t>(gathered.dots[lane]);
         for (u32_t row_base = 0; heads_count != 1 && row_base < gathered_count; row_base += lanes_k >> lanes_log2) {
             u32_t const row = row_base + (lane >> lanes_log2);
-            for (u32_t step = 0; step != storage.geometry.steps_per_row; ++step) {
-                u32_t const fragment_index = lane_in_row + (step << lanes_log2);
-                bool const loads = row < gathered_count && fragment_index < storage.geometry.row_fragments;
-                fragment_t const key = loads ? storage.vector_for(gathered.ids[row], fragment_index) : fragment_t {};
+            for (u32_t step = 0; step != storage.geometry.code_fragments_per_lane; ++step) {
+                u32_t const operand_index = lane_in_row + (step << lanes_log2);
+                bool const loads = row < gathered_count && operand_index < storage.geometry.code_fragments_per_row;
+                step_vec_t const key = loads
+                                           ? vram_steps<kit_>::load_step(storage.vector_span_for(gathered.ids[row]),
+                                                                         storage.geometry.scales_offset, operand_index)
+                                           : step_vec_t {};
                 for (u32_t head = 1; head != heads_count; ++head) {
-                    fragment_t const query = loads ? heads[head * row_fragments + fragment_index] : fragment_t {};
+                    step_vec_t const query = loads ? vram_steps<kit_>::load_step(heads + head * fragments_per_row,
+                                                                                 storage.geometry.scales_offset,
+                                                                                 operand_index)
+                                                   : step_vec_t {};
                     dot_t const dot = vram_reduce<warp_t>(kit_::accumulate_dot(key, query, dot_t {}),
                                                           storage.geometry.lanes_per_row);
                     f32_t& slot = dots[head * lanes_k + row];
@@ -2501,7 +2665,8 @@ __device__ __forceinline__ void vram_walk(vram_search_view<kit_> const& view, si
     __shared__ vram_gathered<kit_, warp_t> gathered[vram_warps_per_block_k];
 
     vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_t>(view, dynamic_scratch);
-    typename kit_::fragment_t* const query_span = reinterpret_cast<typename kit_::fragment_t*>(slice.scratch);
+    typename vram_steps<kit_>::query_step_vec_t* const query_span =
+        reinterpret_cast<typename vram_steps<kit_>::query_step_vec_t*>(slice.scratch);
     while (true) {
         u32_t query_index = slice.lane == 0 ? warp_t::fetch_add_relaxed(*view.assigned_queries, 1u) : 0;
         query_index = warp_t::shuffle(query_index, 0);
@@ -2525,7 +2690,8 @@ __device__ __forceinline__ void vram_walk_wide(vram_search_view<kit_> const& vie
     __shared__ vram_gathered<kit_, warp_t> gathered[vram_warps_per_block_k];
 
     vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_t>(view, dynamic_scratch);
-    typename kit_::fragment_t* const query_span = reinterpret_cast<typename kit_::fragment_t*>(slice.scratch);
+    typename vram_steps<kit_>::query_step_vec_t* const query_span =
+        reinterpret_cast<typename vram_steps<kit_>::query_step_vec_t*>(slice.scratch);
     vram_arena_frontier<warp_t, typename schedule_::scan_t, node_id_t> frontier;
     frontier.tail_.entries_ = view.arena_shape.template tail_span<node_id_t>(view.arena, slice.warp_index);
     frontier.tail_.capacity_ = view.arena_shape.tail_entries;
@@ -3518,17 +3684,6 @@ __device__ __forceinline__ vram_gather_item_t vram_gather_item(view_ const& view
     return {run, first, min_of(first + item_entries, run.width)};
 }
 
-/** The dot of @p fragments fragments of @p first and @p second, on one lane. */
-template <a_vram_quads_kit kit_>
-__device__ __forceinline__ typename kit_::dot_t vram_whole_dot(typename kit_::fragment_t const* first,
-                                                               typename kit_::fragment_t const* second,
-                                                               u32_t fragments) noexcept {
-    typename kit_::dot_t dot {};
-    for (u32_t fragment = 0; fragment != fragments; ++fragment)
-        dot = kit_::accumulate_dot(first[fragment], second[fragment], dot);
-    return dot;
-}
-
 /**
  *  @brief Files every entry of a gather's runs under its nearest hub, the lower one among equals,
  *      one item a block, as RAM's gather files them.
@@ -3546,7 +3701,7 @@ __device__ __forceinline__ void vram_gather_neighborhoods(vram_gather_neighborho
     extern __shared__ byte_t dynamic_scratch[];
     __shared__ u32_t claimed;
     vram_flat_view<kit_> const& storage = view.storage;
-    u32_t const fragments = storage.geometry.row_fragments;
+    u32_t const fragments = storage.geometry.fragments_per_row;
     u32_t const warp = threadIdx.x / warp_type_::width_k, lane = threadIdx.x % warp_type_::width_k;
     u32_t const warps = blockDim.x / warp_type_::width_k, items = view.run_items[view.runs_count];
     fragment_t* const hub_rows = reinterpret_cast<fragment_t*>(dynamic_scratch);
@@ -3579,7 +3734,8 @@ __device__ __forceinline__ void vram_gather_neighborhoods(vram_gather_neighborho
                                                      : storage.vector_span_for(hub_nodes[hub]);
                 norms_t const row_norms = staged && normed ? hub_norms[hub] : storage.norm_for(hub_nodes[hub]);
                 scored_t const scored = vram_scored_pair<kit_>(
-                    storage.geometry.kernel, vram_whole_dot<kit_>(entry, row, fragments), entry_norms, row_norms, hub);
+                    storage.geometry.kernel, vram_rows_dot<kit_, 1>(entry, row, storage.geometry, 0, 1), entry_norms,
+                    row_norms, hub);
                 if (scored < nearest) nearest = scored;
             }
             telemetry.scored += run.hubs;
@@ -3606,7 +3762,7 @@ __device__ __forceinline__ void vram_score_mates(vram_flat_view<kit_> const& sto
     using fragment_t = typename kit_::fragment_t;
     using norms_t = typename kit_::norms_t;
     using scored_t = vram_scored_node<node_id_t>;
-    u32_t const fragments = storage.geometry.row_fragments, connectivity = storage.connectivity;
+    u32_t const fragments = storage.geometry.fragments_per_row, connectivity = storage.connectivity;
     auto row_of = [&](u32_t position) noexcept -> fragment_t const* {
         return staged_rows ? staged_rows + position * fragments : storage.vector_span_for(entries[position]);
     };
@@ -3624,8 +3780,8 @@ __device__ __forceinline__ void vram_score_mates(vram_flat_view<kit_> const& sto
             scored_t scored = scored_t::sentinel();
             if (scoring)
                 scored = vram_scored_pair<kit_>(storage.geometry.kernel,
-                                                vram_whole_dot<kit_>(own, row_of(other), fragments), own_norms,
-                                                norms_of(other), other);
+                                                vram_rows_dot<kit_, 1>(own, row_of(other), storage.geometry, 0, 1),
+                                                own_norms, norms_of(other), other);
             u32_t const scored_count = warp_type_::count(warp_type_::ballot(scoring));
             nearest.insert_batch(sort_lanes<warp_type_>(scored, lane), scored_count, lane);
             telemetry.scored += scored_count;
@@ -3721,7 +3877,7 @@ struct vram_simt_mates_t {
         using fragment_t = typename kit_::fragment_t;
         using norms_t = typename kit_::norms_t;
         vram_flat_view<kit_> const& storage = view.storage;
-        u32_t const fragments = storage.geometry.row_fragments;
+        u32_t const fragments = storage.geometry.fragments_per_row;
         fragment_t* const staged_rows = view.staged_bytes ? reinterpret_cast<fragment_t*>(shared) : nullptr;
         norms_t* const staged_norms = reinterpret_cast<norms_t*>(reinterpret_cast<fragment_t*>(shared) +
                                                                  std::size_t {view.capacity} * fragments);
@@ -3760,7 +3916,7 @@ __device__ __forceinline__ void vram_restitch(vram_restitch_view<kit_> const& vi
     u32_t const warp = slice.warp, lane = slice.lane;
     u32_t const selection_nodes = view.selection_nodes;
     vram_vector_cache<fragment_t> cache {reinterpret_cast<fragment_t*>(slice.scratch),
-                                         view.storage.geometry.row_fragments};
+                                         view.storage.geometry.fragments_per_row};
     vram_selection_scratch<node_id_t> const selection = carve_selection_scratch<node_id_t>(cache, selection_nodes);
     cache.ids_ = view.arena_shape.scratch_bytes ? selection.candidate_ids : nullptr;
     norms_t* const candidate_norms = reinterpret_cast<norms_t*>(selection.end(selection_nodes));

@@ -82,7 +82,6 @@ constexpr u32_t hip_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) noe
     // An attend's sink keeps per-head state, which spills at 8 slots under four blocks' budget.
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::derive_norms_k:
-    case vram_dense_kernel_t::cast_k:
     case vram_dense_kernel_t::rmscast_k: return 8;
     default: return 1;
     }
@@ -163,7 +162,6 @@ inline constexpr amd_rung<vram_dense_kernel_t> amd_dense_rungs[] = {
     {vram_dense_kernel_t::derive_norms_k, 0},
     {vram_dense_kernel_t::resolve_matches_k, 0},
     {vram_dense_kernel_t::merge_matches_k, 0},
-    {vram_dense_kernel_t::cast_k, 0},
     {vram_dense_kernel_t::rmscast_k, 0},
 };
 
@@ -279,10 +277,10 @@ struct vram_amd_kernels {
         status_t read(std::size_t, std::span<bytes_view_t* const>) noexcept { return status_code_t::success_k; }
     };
 
-    /** Lanes cooperating on one row: the smallest power of two covering its fragments, at most a
+    /** Lanes cooperating on one row: the smallest power of two covering its operands, at most a
      *  warp. */
     u32_t lanes_per_row(core_t const& core) const noexcept {
-        return min_of(std::bit_ceil(core.row_fragments()), wave_lanes());
+        return min_of(std::bit_ceil(core.code_fragments_per_row()), wave_lanes());
     }
 
     /** Lanes of this class's wavefronts: 32 on CDNA5, 64 before it. */
@@ -290,6 +288,10 @@ struct vram_amd_kernels {
 
     /** Threads per block, four wavefronts. */
     u32_t block_threads() const noexcept { return vram_warps_per_block_k * wave_lanes(); }
+
+    /** Bytes of a walk's query span: its row's operands as the kit widens a query, in whole
+     *  fragments. */
+    u32_t query_span_bytes(core_t const& core) const noexcept;
 
     /** Whether a search, multiply or attend launch fits on this device: per warp, the query span
      *  and the @p attend_scratch_bytes an attend keeps past it, beside the static batch buffers.
@@ -449,21 +451,22 @@ struct vram_amd_kernels {
                                          hip_copy_default_k, stream) != hip_success_k)
                 return {{}, status_code_t::device_k};
             rescoring = {staged_heads, reinterpret_cast<f32_t const*>(staged_weights),
-                         static_cast<u32_t>(heads.weights.extent(1)), core.row_fragments()};
+                         static_cast<u32_t>(heads.weights.extent(1))};
         }
         if constexpr (attend_k) {
             byte_t* const staged_heads = staging + queries_count * core.row_bytes();
             if (status_t const imported = core.import_rows_(kernels, staged_heads, heads.rows, window, stream);
                 failed(imported))
                 return {{}, imported};
-            rescoring = {staged_heads, nullptr, static_cast<u32_t>(heads.heads_count), core.row_fragments()};
+            rescoring = {staged_heads, nullptr, static_cast<u32_t>(heads.heads_count)};
         }
 
         vram_search_t const view {core.storage(),
                                   staging,
                                   static_cast<u32_t>(queries_count),
                                   static_cast<u32_t>(visible),
-                                  static_cast<u32_t>(core.row_bytes()),
+                                  query_span_bytes(core),
+                                  query_span_bytes(core),
                                   expansion,
                                   arena,
                                   arena_shape,
@@ -728,23 +731,6 @@ struct vram_amd_kernels {
         arguments.fold = fold;
         return launch_(*kernels, vram_dense_kernel_t::fold_k, 0, blocks,
                        vram_warps_per_block_k * fold.scratch_bytes_per_warp, context.stream(), arguments);
-    }
-
-    /** Casts @p count values at @p from in @p from_dtype into @p to in @p to_dtype on @p stream
-     *  through @p kernels, under NumKong's plan and its per-unit device conversions. */
-    status_t launch_cast_(kernel_table_t const& kernels, core_t const& core, void const* from, nk_dtype_t from_dtype,
-                          void* to, nk_dtype_t to_dtype, std::size_t count, hip_stream_handle_t stream) const noexcept {
-        vram_arguments_t arguments {};
-        arguments.cast.from = static_cast<unsigned char const*>(from);
-        arguments.cast.to = static_cast<unsigned char*>(to);
-        if (!nk_cast_plan_serial_(from_dtype, to_dtype, count,
-                                  reinterpret_cast<std::uintptr_t>(from) | reinterpret_cast<std::uintptr_t>(to),
-                                  &arguments.cast.plan))
-            return status_code_t::unsupported_k;
-        u32_t const blocks = static_cast<u32_t>(
-            min_of<std::size_t>(divide_round_up<std::size_t>(arguments.cast.plan.units, block_threads()),
-                                core.device_.multiprocessor_count * resident_blocks_(vram_dense_kernel_t::cast_k, 0)));
-        return launch_(kernels, vram_dense_kernel_t::cast_k, 0, blocks, 0, stream, arguments);
     }
 
     /** Launches one walk per query of @p launch through @p kernels, written out through @p sink:
@@ -1357,6 +1343,7 @@ struct vram_amd_index {
     void unclaim_(std::size_t first, std::size_t rows) noexcept { core_.unclaim_(first, rows); }
     status_t publish_(std::size_t first, std::size_t rows) noexcept { return core_.publish_(first, rows); }
     status_t fail_(status_t failure) noexcept { return core_.fail_(failure); }
+    status_t zero_telemetry_(traversal_context_t& context) const noexcept { return core_.zero_telemetry_(context); }
     status_t close_() noexcept { return core_.close_(); }
     void reopen_() noexcept { core_.reopen_(); }
     void forget_() noexcept { core_.forget_(); }

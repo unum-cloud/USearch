@@ -13,7 +13,7 @@
  */
 #pragma once
 
-#include <cstring> // `std::memcmp` - a stored row against its source
+#include <cstring> // `std::memcmp`, `std::memcpy` - a stored row against its source, the copied rows
 
 #include <string_view> // `std::string_view` - the phase a round stands in
 
@@ -46,7 +46,7 @@ static void test_ram_index_keys(make_index_type_ const& make_index, u64_t seed) 
     using scalar_t = typename index_type_::scalar_t;
     using key_t = typename index_type_::key_t;
     using keys_view_t = typename index_type_::keys_view_t;
-    std::size_t const rows = dense_thread_nodes_k, dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const rows = dense_thread_nodes_k, dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "index_keys"));
     // Rows 2k and 2k + 1 share key k + 1, so every lookup must find a pair.
     nk::vector<key_t> keys = make_vector<key_t>(rows);
@@ -424,7 +424,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     using links_t = std::vector<std::vector<node_id_t>>;
     allocation_ledger_t ledger;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     auto ignore_barriers = [](auto&) noexcept {};
     // Draws of sixteen hubs and a capacity of sixteen entries, so neighborhoods gather again.
     std::size_t const row_bytes = index_type_::padded_row_values({dimensions, connectivity_16_k}) * sizeof(scalar_t);
@@ -533,11 +533,9 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     {
         constexpr std::size_t entries = 10 * narrow_capacity;
         nk::matrix<scalar_t> copies = make_matrix<scalar_t>(entries, dimensions);
-        for (std::size_t entry = 0; entry != entries; ++entry) {
-            auto const source = vectors.view().row(0).as_vector();
-            auto target = copies.row(entry).as_vector();
-            for (std::size_t dimension = 0; dimension != dimensions; ++dimension) target[dimension] = source[dimension];
-        }
+        for (std::size_t entry = 0; entry != entries; ++entry)
+            std::memcpy(copies.row(entry).as_vector().byte_data(), vectors.view().row(0).as_vector().byte_data(),
+                        packed_bytes(scalar_t::dtype(), dimensions));
         std::unique_ptr<index_type_> const index = make_index(ledger);
         expect_true(succeeded(index->reserve({entries}).status));
         expect_true(succeeded(index->insert(std::span(keys).first(entries), copies.view(), {}, {}, context).status));
@@ -556,18 +554,19 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         nk::vector<key_t> shuffled_keys = make_vector<key_t>(built);
         nk::matrix_view<node_id_t> const saved_links = saved_neighbors.view();
         nk::matrix_span<node_id_t> const shuffled_links = shuffled_neighbors.span();
-        auto moved = [&](node_id_t entry) {
-            return static_cast<node_id_t>(seeded_bijection(entry, built, stream_key(seed, "shuffle")));
-        };
+        u64_t const shuffle_seed = stream_key(seed, "shuffle");
+        nk::vector<node_id_t> moved = make_vector<node_id_t>(built);
+        for (node_id_t entry = 0; entry != built; ++entry)
+            moved[entry] = static_cast<node_id_t>(seeded_bijection(entry, built, shuffle_seed));
+        std::size_t const row_bytes = packed_bytes(scalar_t::dtype(), dimensions);
         for (node_id_t entry = 0; entry != built; ++entry) {
-            node_id_t const into = moved(entry);
+            node_id_t const into = moved[entry];
             shuffled_keys[into] = keys[entry];
-            auto const source = saved_vectors.view().row(entry).as_vector();
-            auto target = shuffled_vectors.row(into).as_vector();
-            for (std::size_t dimension = 0; dimension != dimensions; ++dimension) target[dimension] = source[dimension];
+            std::memcpy(shuffled_vectors.row(into).byte_data(), saved_vectors.view().row(entry).byte_data(), row_bytes);
             for (std::size_t slot = 0; slot != connectivity_16_k; ++slot) {
                 node_id_t const link = saved_links[entry, slot];
-                shuffled_links[into, slot] = link == node_id_unknown_k ? link : moved(link);
+                if (!expect_true(link == node_id_unknown_k || link < built)) return;
+                shuffled_links[into, slot] = link == node_id_unknown_k ? link : moved[link];
             }
         }
         std::unique_ptr<index_type_> const plain = load(saved_vectors.view(), saved_neighbors.view(), to_span(keys));
@@ -647,7 +646,7 @@ static case_result_t test_ram_index_configuration(u64_t seed) {
         using scalar_t = typename index_t::scalar_t;
         auto make_index =
             [](allocation_ledger_t& ledger,
-               geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_values_k), connectivity_16_k}) {
+               geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_dimensions_k), connectivity_16_k}) {
                 return std::unique_ptr<index_t>(new (std::nothrow) index_t(
                     kernel_, geometry, counting_allocator_t(ledger), counting_allocator_t(ledger)));
             };
@@ -704,11 +703,12 @@ static void test_starved_configuration(u64_t seed) {
                               counting_allocator_t>;
     using geometry_t = typename index_t::geometry_t;
     using scalar_t = typename index_t::scalar_t;
-    auto make_index = [](allocation_ledger_t& ledger,
-                         geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_values_k), connectivity_16_k}) {
-        return std::unique_ptr<index_t>(
-            new (std::nothrow) index_t(kernel_, geometry, counting_allocator_t(ledger), counting_allocator_t(ledger)));
-    };
+    auto make_index =
+        [](allocation_ledger_t& ledger,
+           geometry_t geometry = {dense_dimensions_for<scalar_t>(dense_dimensions_k), connectivity_16_k}) {
+            return std::unique_ptr<index_t>(new (std::nothrow) index_t(kernel_, geometry, counting_allocator_t(ledger),
+                                                                       counting_allocator_t(ledger)));
+        };
     test_dense_saturated<index_t>(make_index, seed);
     test_dense_refine_atomic<index_t>(make_index, seed);
 }

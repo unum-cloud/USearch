@@ -25,7 +25,7 @@
 #include <cmath>   // `std::exp`, `std::fabs` - the search and algebra oracles
 #include <cstdio>  // `stderr` - the repeat warning
 #include <cstdlib> // `std::abs`
-#include <cstring> // `std::strlen`, `std::memcmp` - the fetched-row byte comparison
+#include <cstring> // `std::strlen`, `std::memcmp`, `std::memcpy` - the fetched-row byte comparison, the repeated rows
 
 #include <algorithm> // `std::sort`, `std::unique`, `std::all_of`, `std::rotate`
 #include <array>     // `std::array`
@@ -77,23 +77,24 @@ std::vector<typename index_type_::key_t> dense_keys(std::size_t count, u64_t fir
 
 #pragma region Constants
 
-/** Storage values per vector in the larger scenarios - NumKong's unit of one
- *  scalar object; small enough to keep serial kernels fast. */
-constexpr std::size_t dense_values_k = 16;
+/** Logical dimensions per vector in the larger scenarios, few enough for fast serial kernels. */
+constexpr std::size_t dense_dimensions_k = 48;
 
-/** Storage values per vector in the tiny smoke scenarios. */
-constexpr std::size_t dense_tiny_values_k = 8;
+/** Logical dimensions per vector in the tiny smoke scenarios. */
+constexpr std::size_t dense_tiny_dimensions_k = 24;
 
-/** Logical dimensions spanned by @p values_count storage values of one dtype -
- *  NumKong's @c dimensions_per_value conversion, so every dtype gets the same storage
- *  budget: 16 i8 values hold 16 dimensions, 16 u1x8 values hold 128. */
+/** The row width of @p scalar_ for @p dimensions logical dimensions: rounded up to whole storage
+ *  values, so a packed or block-scaled dtype never ends a row mid-value. */
 template <typename scalar_>
-constexpr std::size_t dense_dimensions_for(std::size_t values_count) noexcept {
-    return values_count * nk::dimensions_per_value<scalar_>();
+constexpr std::size_t dense_dimensions_for(std::size_t dimensions) noexcept {
+    return round_up_to_multiple<std::size_t>(dimensions, nk::dimensions_per_value<scalar_>());
 }
 
 /** Node count marching the growth scenario across several doubling chunks. */
 constexpr std::size_t dense_growth_nodes_k = 1'500;
+
+/** Refine rounds a cheap build may take to reach every row before a scenario judges its graph. */
+constexpr std::size_t dense_healing_rounds_k = 3;
 
 /** Nodes inserted by each thread of the concurrent scenarios. */
 constexpr std::size_t dense_thread_nodes_k = 256;
@@ -643,7 +644,7 @@ void dense_widened_query(nk::vector_view<scalar_type_> query, nk::matrix_span<f3
 template <typename index_type_, typename make_index_type_>
 void dense_expect_guards(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger, {dimensions, connectivity_16_k});
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
@@ -740,11 +741,11 @@ void dense_expect_refusal_parity(make_index_type_ const& make_index, allocation_
     using scalar_t = typename index_type_::scalar_t;
     using dot_result_t = typename index_type_::dot_result_t;
     constexpr std::size_t rows_count = 64, batch = 2, width = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows_count, dimensions, stream_key(seed, "refusal_parity"));
     nk::matrix<scalar_t> const narrower = make_vectors<scalar_t>(
-        batch, dense_dimensions_for<scalar_t>(dense_values_k / 2), stream_key(seed, "refusal_parity", 1));
+        batch, dense_dimensions_for<scalar_t>(dense_dimensions_k / 2), stream_key(seed, "refusal_parity", 1));
     std::unique_ptr<index_type_> const index_ptr = dense_make_populated<index_type_>(make_index, ledger, vectors.view(),
                                                                                      context);
     if (!expect_true(index_ptr != nullptr)) return;
@@ -935,10 +936,10 @@ template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_ty
 void dense_expect_three_vectors(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
     std::unique_ptr<index_type_> const index_ptr = make_index(
-        ledger, {dense_dimensions_for<scalar_t>(dense_tiny_values_k), connectivity_16_k});
+        ledger, {dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k), connectivity_16_k});
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
-    nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(3, dense_dimensions_for<scalar_t>(dense_tiny_values_k),
+    nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(3, dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k),
                                                           stream_key(seed, "three_vectors"));
 
     expect_true(index.reserve({8}).status == status_code_t::success_k);
@@ -959,14 +960,12 @@ void dense_expect_three_vectors(make_index_type_ const& make_index, allocation_l
             expect_equal(nearest.node_ids[0], assigned_ids[row]);
             expect_true(std::fabs(nearest.distances[0]) < dense_self_match_tolerance_k);
         }
-
-        // A query narrower than the index's width is refused, never read past its end.
-        nk::matrix<scalar_t> narrower = make_vectors<scalar_t>(
-            1, dense_dimensions_for<scalar_t>(dense_tiny_values_k / 2), stream_key(seed, "three_vectors"));
-        expect_equal(
-            index.search(narrower.view().row(0).as_vector(), nearest.node_ids, nearest.distances, {}, context).status,
-            status_code_t::config_mismatch_k);
     }
+    nk::matrix<scalar_t> const narrower = make_vectors<scalar_t>(
+        1, dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k / 2), stream_key(seed, "three_vectors"));
+    expect_equal(
+        index.search(narrower.view().row(0).as_vector(), nearest.node_ids, nearest.distances, {}, context).status,
+        status_code_t::config_mismatch_k);
 }
 
 /** @ref dense_expect_three_vectors, then the ledger it left must balance. */
@@ -986,7 +985,7 @@ void dense_expect_growth_and_recall(make_index_type_ const& make_index, allocati
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
-        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "growth"));
+        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "growth"));
 
     expect_true(index.reserve({16}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
@@ -1046,7 +1045,7 @@ void dense_expect_predicated_search(make_index_type_ const& make_index, allocati
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
-        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "predicated"));
+        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "predicated"));
 
     expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
@@ -1183,7 +1182,7 @@ void dense_expect_scan(make_index_type_ const& make_index, allocation_ledger_t& 
     constexpr bool device_k = requires { make_index.context(); };
     using oracle_kit_t = typename quads_ladder<scalar_t, dense_reference_capability<index_type_>()>::kit_t;
     constexpr std::size_t rows_count = dense_growth_nodes_k, wanted = 10, wide = rows_count + 5;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
@@ -1398,7 +1397,7 @@ template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_ty
 void dense_expect_indexer_search(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
     std::size_t const nodes_count = dense_thread_nodes_k, queries_count = 4, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -1448,7 +1447,7 @@ void test_dense_indexes_indexer_search(u64_t seed) {
     else {
         using key_t = typename indexes_type_::key_t;
         constexpr std::size_t rows_count = dense_thread_nodes_k, queries_count = 4, wanted = 16;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
@@ -1504,7 +1503,7 @@ void test_dense_indexes_scan(u64_t seed, placement_types_&... placement) {
     using oracle_kit_t =
         typename quads_ladder<scalar_t, dense_reference_capability<typename indexes_type_::index_t>()>::kit_t;
     constexpr std::size_t rows_count = 2100, queries_count = 520, wanted = 10, wide_queries_count = 3;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -1651,7 +1650,7 @@ void dense_expect_save_load_round_trip(make_index_type_ const& make_index, alloc
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
-        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "roundtrip"));
+        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "roundtrip"));
 
     expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
@@ -1810,7 +1809,7 @@ void dense_expect_load_hostile(make_index_type_ const& make_index, allocation_le
     using node_id_t = typename index_type_::node_id_t;
     // Enough nodes for the walk to span two storage chunks, so a second run exists to fail on.
     std::size_t const nodes_count = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -1895,7 +1894,7 @@ void dense_expect_load_append(make_index_type_ const& make_index, allocation_led
     using scalar_t = typename index_type_::scalar_t;
     using node_id_t = typename index_type_::node_id_t;
     std::size_t const nodes_count = 300;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
@@ -2021,7 +2020,7 @@ void dense_expect_refine_settles(make_index_type_ const& make_index, allocation_
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
-        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "refine"));
+        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "refine"));
     expect_true(index.reserve({16}).status == status_code_t::success_k);
 
     // Narrow enough that the first sweep has real work to do - the recipe the verb exists for.
@@ -2082,16 +2081,13 @@ void test_dense_duplicate_basin(make_index_type_ const& make_index, u64_t seed) 
         std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
         index_type_& index = *index_ptr;
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(dense_growth_nodes_k, dimensions,
                                                               stream_key(seed, "basin"));
-        // Read through a view: a span's packed dimension is a proxy, and proxy-to-proxy assignment
-        // copies no bit.
         auto const source = vectors.view().row(0).as_vector();
-        for (std::size_t row = stride_k; row < dense_growth_nodes_k; row += stride_k) {
-            auto target = vectors.row(row).as_vector();
-            for (std::size_t dimension = 0; dimension != dimensions; ++dimension) target[dimension] = source[dimension];
-        }
+        for (std::size_t row = stride_k; row < dense_growth_nodes_k; row += stride_k)
+            std::memcpy(vectors.row(row).as_vector().byte_data(), source.byte_data(),
+                        packed_bytes(scalar_t::dtype(), dimensions));
         expect_true(index.reserve({dense_growth_nodes_k}).status == status_code_t::success_k);
         nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(dense_growth_nodes_k);
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
@@ -2160,7 +2156,7 @@ void dense_expect_health_audits(make_index_type_ const& make_index, allocation_l
     expect_equal(empty_health.reachable_nodes, 0u);
 
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(
-        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "health"));
+        dense_growth_nodes_k, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "health"));
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(dense_growth_nodes_k);
     expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status == status_code_t::success_k);
 
@@ -2218,7 +2214,7 @@ void dense_expect_heal_islands(make_index_type_ const& make_index, allocation_le
     using scalar_t = typename index_type_::scalar_t;
     using node_id_t = typename index_type_::node_id_t;
     constexpr std::size_t nodes_count = 512, islands_count = 32;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(nodes_count, dimensions, stream_key(seed, "heal"));
 
     // Build every node, then make islands of the tail: its neighbor lists become self-loops, the
@@ -2290,8 +2286,8 @@ void test_dense_heal_islands(make_index_type_ const& make_index, u64_t seed) {
  *  links to and which link nowhere, and an orphan linked from one far row alone then rejoin in one
  *  round, which heals again from its closing health check while the islands shrink.
  *
- *  One round first heals whatever the build left, which a dot graph's hubs can stall short of
- *  every row; the contract is then judged on the graph that round left.
+ *  Up to @c dense_healing_rounds_k rounds first heal whatever the build left, which a dot graph's
+ *  hubs can stall short of every row; the contract is then judged on the graph those rounds left.
  */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
@@ -2303,11 +2299,14 @@ void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
         std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
         index_type_& index = *index_ptr;
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(dense_growth_nodes_k, dimensions,
                                                               stream_key(seed, "shadow"));
-        auto hub = vectors.row(0).as_vector();
-        for (std::size_t dimension = 0; dimension != dimensions; ++dimension) hub[dimension] = make_scalar<scalar_t>(4);
+        nk::vector<nk::f32_t> hub = make_vector<nk::f32_t>(dimensions);
+        for (std::size_t dimension = 0; dimension != dimensions; ++dimension) hub[dimension] = nk::f32_t(4.0f);
+        expect_true(cast_row<elementwise_ladder<nk_cap_any_k>::kit_t>(hub.data(), nk_f32_k,
+                                                                      vectors.row(0).as_vector().byte_data(),
+                                                                      scalar_t::dtype(), dimensions) == nk_success_k);
         expect_true(succeeded(index.reserve({dense_growth_nodes_k}).status));
         typename index_type_::insert_config_t cheap;
         cheap.expansion_factor = 4;
@@ -2315,7 +2314,13 @@ void test_dense_round_in_place(make_index_type_ const& make_index, u64_t seed) {
         expect_true(succeeded(index.insert(to_span(keys), vectors.view(), {}, cheap, context).status));
         node_id_t const published = static_cast<node_id_t>(index.size());
         expect_true(succeeded(index.refine({}, context).status));
-        auto const [health, health_status] = dense_audit_health(index, context);
+        auto [health, health_status] = dense_audit_health(index, context);
+        // A cheap build can leave a few rows that only a later round reconnects
+        for (std::size_t round = 1; round < dense_healing_rounds_k && health.reachable_nodes != published; ++round) {
+            expect_true(succeeded(index.refine({}, context).status));
+            auto const [healed, healed_status] = dense_audit_health(index, context);
+            health = healed, health_status = healed_status;
+        }
         expect_true(succeeded(health_status));
         bool const whole = health.reachable_nodes == published;
         if constexpr (kernel_ != nk_kernel_dot_k) expect_true(whole);
@@ -2427,7 +2432,7 @@ void dense_expect_cut(make_index_type_ const& make_index, allocation_ledger_t& l
     constexpr std::size_t rows_k = dense_growth_nodes_k;
     constexpr nk_kernel_kind_t other_kernel_k = kernel_ == nk_kernel_euclidean_k ? nk_kernel_angular_k
                                                                                  : nk_kernel_euclidean_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(rows_k, dimensions, stream_key(seed, "cut"));
     nk::matrix<scalar_t> const queries = make_vectors<scalar_t>(recall_samples_k, dimensions,
@@ -2590,13 +2595,12 @@ template <std::size_t rows_count_, typename scalar_type_, typename id_type_, typ
 void dense_expect_product_row(nk::vector_view<scalar_type_> left, nk::matrix_view<scalar_type_> vectors,
                               nk::vector_view<id_type_> ids, nk::vector_view<dot_type_> products,
                               row_of_type_&& row_of) {
-    expect_equal(ids.size(), products.size());
+    if (!expect_equal(ids.size(), products.size())) return;
     std::array<bool, rows_count_> found {};
     error_stats_t product_errors;
     for (std::size_t pair = 0; pair != ids.size(); ++pair) {
         std::size_t const row = row_of(ids[pair]);
-        expect_true(row < rows_count_ && !found[row]);
-        if (row >= rows_count_ || found[row]) continue;
+        if (!expect_true(row < rows_count_ && !found[row])) continue;
         found[row] = true;
         product_errors.add(static_cast<f64_t>(products[pair]),
                            static_cast<f64_t>(dense_native_dot(left, vectors.row(row).as_vector())));
@@ -2612,7 +2616,7 @@ void dense_expect_multiply(make_index_type_ const& make_index, allocation_ledger
     using scalar_t = typename index_type_::scalar_t;
     using dot_result_t = typename index_type_::dot_result_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, left_count = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -2684,7 +2688,7 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
     using scalar_t = typename index_type_::scalar_t;
     using dot_result_t = typename index_type_::dot_result_t;
     std::size_t const nodes_count = dense_thread_nodes_k, heads_count = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -2783,7 +2787,7 @@ void dense_expect_indexes_products(u64_t seed, placement_types_&... placement) {
     using key_t = typename indexes_type_::key_t;
     using dot_result_t = typename indexes_type_::dot_result_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, left_count = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -2855,7 +2859,7 @@ void dense_expect_indexes_maxsim(u64_t seed, placement_types_&... placement) {
     constexpr std::size_t documents_count = rows_count / tokens_per_document;
     // The tape holds more than a query wants, so a publish cutting runs at the stride shows.
     constexpr std::size_t tokens_per_query = 4, queries_count = 3, wanted = 5, stride = wanted + 3;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3017,7 +3021,7 @@ void dense_expect_concurrent_build(make_index_type_ const& make_index, allocatio
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
 
     auto threads = dense_make_threads<index_type_>(make_index, writer_threads_count, dense_thread_nodes_k,
-                                                   dense_dimensions_for<scalar_t>(dense_values_k),
+                                                   dense_dimensions_for<scalar_t>(dense_dimensions_k),
                                                    stream_key(seed, "concurrent_build"));
     nk::matrix<node_id_t> assigned_ids = make_matrix<node_id_t>(writer_threads_count, dense_thread_nodes_k);
     std::size_t thread_failures = 0;
@@ -3090,10 +3094,10 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
 
     auto threads = dense_make_threads<index_type_>(make_index, writer_threads_count + 1, dense_thread_nodes_k,
-                                                   dense_dimensions_for<scalar_t>(dense_values_k),
+                                                   dense_dimensions_for<scalar_t>(dense_dimensions_k),
                                                    stream_key(seed, "concurrent_search"));
     nk::matrix<scalar_t> query_vectors = make_vectors<scalar_t>(
-        queries_count, dense_dimensions_for<scalar_t>(dense_values_k), stream_key(seed, "concurrent_search", 1));
+        queries_count, dense_dimensions_for<scalar_t>(dense_dimensions_k), stream_key(seed, "concurrent_search", 1));
 
     std::size_t writer_lanes_remaining_count = writer_threads_count, thread_failures_count = 0;
     fu::standard_atomic_ref<std::size_t> const writer_lanes_remaining {writer_lanes_remaining_count};
@@ -3169,7 +3173,7 @@ void dense_expect_latency_concurrency(make_index_type_ const& make_index, alloca
     using scalar_t = typename index_type_::scalar_t;
     constexpr std::size_t threads_count = 4, queries_per_thread = 32,
                           queries_count = threads_count * queries_per_thread;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(dense_growth_nodes_k, dimensions,
                                                           stream_key(seed, "latency_concurrency"));
     nk::matrix<scalar_t> const queries = make_vectors<scalar_t>(queries_count, dimensions,
@@ -3241,7 +3245,7 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 64;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3313,7 +3317,7 @@ void test_dense_indexes_growth(u64_t seed) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const reserved = 8, singles = 1100, batched = 1100, rows = singles + batched;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
@@ -3355,7 +3359,7 @@ void test_dense_indexes_refine(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3442,7 +3446,7 @@ void test_dense_indexes_arena_growth(u64_t seed) {
     std::size_t const rows = 8 * dense_thread_nodes_k;
     std::size_t const queries = 16;
     std::size_t const wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
@@ -3492,7 +3496,7 @@ void test_dense_indexes_duplicate_keys(u64_t seed, placement_types_&... placemen
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 8;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3621,7 +3625,7 @@ void test_dense_indexes_gather(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = dense_growth_nodes_k, half = rows / 2;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3720,7 +3724,7 @@ void test_dense_indexes_gather_many(u64_t seed, placement_types_&... placement) 
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = dense_growth_nodes_k, quarter = rows / 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -3854,7 +3858,7 @@ void test_dense_indexes_cut(u64_t seed, placement_types_&... placement) {
     constexpr nk_kernel_kind_t other_kernel_k = kernel_ == nk_kernel_euclidean_k ? nk_kernel_angular_k
                                                                                  : nk_kernel_euclidean_k;
     std::size_t const rows = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -4059,7 +4063,7 @@ void test_dense_indexes_save_load(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -4147,7 +4151,7 @@ void test_dense_indexes_part_load(u64_t seed, placement_types_&... placement) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 2 * dense_thread_nodes_k + 3;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -4182,7 +4186,7 @@ void test_dense_indexes_pooled_save(u64_t seed) {
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
@@ -4248,19 +4252,16 @@ void dense_expect_duplicates_build(u64_t seed, placement_types_&... placement) {
     // neither ties them.
     if constexpr (kernel_ == nk_kernel_dot_k || kernel_ == nk_kernel_angular_k) return;
     constexpr std::size_t rows = 1024, stride = 32;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "tied_build"));
-    // Read through a view: a span's packed dimension is a proxy, and proxy-to-proxy assignment
-    // copies no bit.
     auto const source = vectors.view().row(0).as_vector();
-    for (std::size_t row = stride; row < rows; row += stride) {
-        auto target = vectors.row(row).as_vector();
-        for (std::size_t dimension = 0; dimension != dimensions; ++dimension) target[dimension] = source[dimension];
-    }
+    for (std::size_t row = stride; row < rows; row += stride)
+        std::memcpy(vectors.row(row).as_vector().byte_data(), source.byte_data(),
+                    packed_bytes(scalar_t::dtype(), dimensions));
     nk::vector<key_t> keys = make_vector<key_t>(rows);
     for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
     dense_indexes_build(indexes, driver.executor, vectors, keys, placement...);
@@ -4409,7 +4410,7 @@ void test_dense_indexes_buffer_round_trip(u64_t seed, placement_types_&... place
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -4461,7 +4462,7 @@ void test_dense_indexes_cancelled_load(u64_t seed, placement_types_&... placemen
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement...};
     if (failed(driver.status)) return void(expect_true(false));
@@ -4508,7 +4509,7 @@ void test_dense_indexes_concurrent_add(u64_t seed, placement_types_&... placemen
     std::size_t const executors_count = 2;
     std::size_t const rows_per_executor = 2 * dense_thread_nodes_k;
     std::size_t const nodes_count = executors_count * rows_per_executor;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(succeeded(place_shards(indexes, placement...)));
@@ -4599,7 +4600,7 @@ void test_dense_indexes_search_race(u64_t seed) {
     using key_t = typename indexes_type_::key_t;
 
     std::size_t const nodes_count = 4 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(succeeded(place_shards(indexes)));
@@ -4674,7 +4675,7 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
     using node_id_t = typename index_type_::node_id_t;
     std::size_t const inserter_threads_count = 2, spare_rows_count = 64;
     std::size_t const prefill_rows_count = 256;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::size_t const nodes_ceiling = prefill_rows_count + inserter_threads_count * (dense_thread_nodes_k + //
                                                                                      spare_rows_count);
 
@@ -4851,7 +4852,7 @@ template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_ty
 void dense_expect_immutable_parity(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
     std::size_t const nodes_count = 512, stored_queries_count = 16, novel_queries_count = 8;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t build_context {{}};
@@ -4912,7 +4913,7 @@ void dense_expect_cursor(make_index_type_ const& make_index, allocation_ledger_t
     using scalar_t = typename index_type_::scalar_t;
     using node_id_t = typename index_type_::node_id_t;
     std::size_t const nodes_count = 1'200, racing_inserts_count = 64;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -5073,7 +5074,7 @@ void dense_expect_allocation_budget(make_index_type_ const& make_index, allocati
     using scalar_t = typename index_type_::scalar_t;
     using node_id_t = typename index_type_::node_id_t;
     std::size_t const extra_rows_count = 100;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -5136,7 +5137,7 @@ void test_dense_allocation_budget(make_index_type_ const& make_index, u64_t seed
 template <typename index_type_, typename make_index_type_>
 void dense_expect_frontier_shedding(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     typename index_type_::traversal_context_t context {{}};
@@ -5188,7 +5189,7 @@ void test_dense_frontier_shedding(make_index_type_ const& make_index, u64_t seed
 template <typename index_type_, typename make_index_type_>
 void dense_expect_saturated(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     expect_true(succeeded(index.reserve({dense_growth_nodes_k + 1}).status));
@@ -5241,7 +5242,7 @@ void dense_expect_refine_atomic(make_index_type_ const& make_index, allocation_l
     using scalar_t = typename index_type_::scalar_t;
     using node_id_t = typename index_type_::node_id_t;
     std::size_t const rows = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> const index_ptr = make_index(ledger);
     index_type_& index = *index_ptr;
     expect_true(succeeded(index.reserve({rows}).status));
@@ -5308,7 +5309,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
     using scalar_t = typename index_type_::scalar_t;
     std::size_t const racing_threads_count = 4, batch_rows_count = 512;
     std::size_t const contested_rows_count = 2 * batch_rows_count;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     fu::topology_t topology;
     fu::pool_t pool;

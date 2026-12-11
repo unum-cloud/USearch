@@ -1256,23 +1256,23 @@ template <typename type_>
     return std::move(made);
 }
 
-/** Builds binary vectors as sign sketches of points in a small latent space: bit @c b of a row
- *  is the side of the @c b-th random hyperplane its point falls on, the way binary embeddings
- *  arise. Hamming distance then tracks the angle between points, so the landscape stays graded,
- *  where independent bits - or clusters of independently flipped ones - leave every pair
- *  near-equidistant and no walk can navigate. Eight latent dimensions keep neighboring rows
- *  distinct at the scenarios' row counts. */
+/** Builds binary vectors as sign sketches of points in a latent space a third as wide as the row:
+ *  bit @c b of a row is the side of the @c b-th random hyperplane its point falls on, the way
+ *  binary embeddings arise. Hamming distance then tracks the angle between points, so the landscape
+ *  stays graded, where independent bits - or clusters of independently flipped ones - leave every
+ *  pair near-equidistant and no walk can navigate. A narrower latent space repeats rows at the
+ *  scenarios' row counts, and a wider one flattens the landscape toward independent bits. */
 template <typename scalar_>
 nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensions, u64_t seed) {
-    constexpr std::size_t latent_dimensions_k = 8;
     split_mix_generator_t points_generator {seed};
     uniform_between<f64_t> const centered {-1, 1};
     auto [made, status] = nk::matrix<scalar_>::zeros({count, dimensions});
     if (nk::failed(status)) std::abort();
-    std::array<f64_t, latent_dimensions_k> point;
+    std::size_t const latent_dimensions = dimensions / 3;
+    nk::vector<f64_t> point = make_vector<f64_t>(latent_dimensions);
     // Filled before the move, as in `make_vectors`, past the same MSVC 14.51 `/O2` miscompile.
     for (auto row : made.rows()) {
-        for (f64_t& coordinate : point) coordinate = centered(points_generator);
+        for (std::size_t latent = 0; latent != latent_dimensions; ++latent) point[latent] = centered(points_generator);
         // One set of hyperplanes for every call, as one embedding model serves every batch: slices
         // drawn under different seeds, like the concurrent builds', still fall in one sketch space.
         // Redrawn per row in the same order, so nothing holds them.
@@ -1280,7 +1280,7 @@ nk::matrix<scalar_> make_sketched_vectors(std::size_t count, std::size_t dimensi
         auto bits = row.as_vector();
         for (std::size_t dimension = 0; dimension != dimensions; ++dimension) {
             f64_t side = 0;
-            for (std::size_t latent = 0; latent != latent_dimensions_k; ++latent)
+            for (std::size_t latent = 0; latent != latent_dimensions; ++latent)
                 side += centered(hyperplanes_generator) * point[latent];
             bits[dimension] = make_scalar<scalar_>(side > 0);
         }
@@ -1657,7 +1657,8 @@ void expect_device_scan(handle<verbs_type_>& index, typename verbs_type_::querie
                      std::ranges::all_of(on_host.counts, [filled](std::size_t found) { return found == filled; })))
         return;
     // Matching infinities would compare as equal ranks, so the RAM scan must score finite first.
-    if (!expect_true(std::ranges::all_of(on_host.scores, [](usearch_distance_t score) { return std::isfinite(score); })))
+    if (!expect_true(
+            std::ranges::all_of(on_host.scores, [](usearch_distance_t score) { return std::isfinite(score); })))
         return;
     expect_true(equivalent_matches(on_device, on_host, score_band));
     expect_true(device_stats.computed_distances >= count * describe(index).size);

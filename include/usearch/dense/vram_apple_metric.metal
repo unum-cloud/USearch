@@ -40,6 +40,37 @@ struct highest_kit<caps_, floor_, head_, tail_...> {
         conditional_t<(caps_ & head_::capability_k) != 0, head_, typename highest_kit<caps_, floor_, tail_...>::type>;
 };
 
+/** Names @c void for any well-formed @p type_, to detect a kit's members. */
+template <typename type_>
+struct metal_void {
+    using type = void;
+};
+
+/** What a lane dots of a row and against a walk's query: the 16-byte fragment for every kit, or,
+ *  for a kit that declares @c step_vec_t, its own step, loaded beside a fragment from more of its
+ *  row, and its own query step, widened once per walk. */
+template <typename kit_, typename = void>
+struct metal_steps {
+    using step_vec_t = uint4;
+    using query_step_vec_t = uint4;
+    template <typename row_type_>
+    static uint4 load_step(row_type_ row, uint, uint index) {
+        return row[index];
+    }
+    static uint4 widen_query_step(uint4 operand) { return operand; }
+};
+
+template <typename kit_>
+struct metal_steps<kit_, typename metal_void<typename kit_::step_vec_t>::type> {
+    using step_vec_t = typename kit_::step_vec_t;
+    using query_step_vec_t = typename kit_::query_step_vec_t;
+    template <typename row_type_>
+    static step_vec_t load_step(row_type_ row, uint scales_offset, uint index) {
+        return kit_::load_step(row, scales_offset, index);
+    }
+    static query_step_vec_t widen_query_step(step_vec_t operand) { return kit_::widen_query_step(operand); }
+};
+
 /** The four bytes of @p word as the codes a minifloat widening takes. */
 inline ushort4 metal_bytes(uint word) {
     return ushort4(word & 0xFFu, (word >> 8) & 0xFFu, (word >> 16) & 0xFFu, word >> 24);

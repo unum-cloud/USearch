@@ -109,7 +109,6 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
     // An attend's sink keeps per-head state, which spills at 8 slots under four blocks' budget.
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::derive_norms_k:
-    case vram_dense_kernel_t::cast_k:
     case vram_dense_kernel_t::rmscast_k: return 8;
     default: return 1;
     }
@@ -176,8 +175,7 @@ inline constexpr cuda_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
     {vram_dense_kernel_t::multiply_k, 4},        {vram_dense_kernel_t::multiply_k, 8},
     {vram_dense_kernel_t::multiply_k, 16},       {vram_dense_kernel_t::fold_k, 0},
     {vram_dense_kernel_t::derive_norms_k, 0},    {vram_dense_kernel_t::resolve_matches_k, 0},
-    {vram_dense_kernel_t::merge_matches_k, 0},   {vram_dense_kernel_t::cast_k, 0},
-    {vram_dense_kernel_t::rmscast_k, 0},
+    {vram_dense_kernel_t::merge_matches_k, 0},   {vram_dense_kernel_t::rmscast_k, 0},
 };
 
 /** The rungs every walk family, attends included, is instantiated over. */
@@ -408,11 +406,15 @@ struct vram_nvidia_kernels {
     /** Lanes of an NVIDIA warp, which the register ladder's rungs count ranks in. */
     static constexpr u32_t wave_lanes() noexcept { return 32; }
 
-    /** Lanes cooperating on one row: the smallest power of two covering its fragments, at most one
+    /** Lanes cooperating on one row: the smallest power of two covering its operands, at most one
      *  per gather in flight, past which a wider row costs reductions where it could cost steps. */
     u32_t lanes_per_row(core_t const& core) const noexcept {
-        return min_of(std::bit_ceil(core.row_fragments()), vram_max_gathers_in_flight_k);
+        return min_of(std::bit_ceil(core.code_fragments_per_row()), vram_max_gathers_in_flight_k);
     }
+
+    /** Bytes of a walk's query span: its row's operands as the kit widens a query, in whole
+     *  fragments. */
+    u32_t query_span_bytes(core_t const& core) const noexcept;
 
     /** Whether a search, multiply or attend launch fits on this device: per warp, the query span
      *  and the @p attend_scratch_bytes an attend keeps past it, beside the static batch buffers.
@@ -481,7 +483,7 @@ struct vram_nvidia_kernels {
      *  rescore by - which the kernel side turns into its search view and rescoring. */
     struct walk_launch_t {
 
-        /** The staged query rows, @b [queries,row_fragments], device-resident. */
+        /** The staged query rows, @b [queries,fragments_per_row], device-resident. */
         fragment_t const* queries = nullptr;
         u32_t queries_count = 0;
 
@@ -609,7 +611,7 @@ struct vram_nvidia_kernels {
         walk.queries = reinterpret_cast<fragment_t const*>(staging);
         walk.queries_count = static_cast<u32_t>(queries_count);
         walk.visible = static_cast<u32_t>(visible);
-        walk.scratch_bytes_per_warp = static_cast<u32_t>(core.row_bytes());
+        walk.scratch_bytes_per_warp = query_span_bytes(core);
         walk.expansion = expansion;
         walk.arena = arena;
         walk.arena_shape = arena_shape;
@@ -786,8 +788,7 @@ struct vram_nvidia_kernels {
         walk_launch_t& walk = staged.value;
         walk.scratch_bytes_per_warp += attend_scratch_bytes;
         arguments.search = search_view_(core, walk, context);
-        arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), nullptr, walk.heads_count,
-                               core.row_fragments()};
+        arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), nullptr, walk.heads_count};
         vram_kernel_symbol_t symbol;
         vram_kernel_symbol(symbol, "dense", "cuda_dense_kernel", "cuda_arguments_t", vram_dense_kernel_t::attend_k,
                            capability_k, vector_dtype_, walk_slots_(walk), itanium_type<sink_type_> {});
@@ -971,6 +972,7 @@ struct vram_nvidia_kernels {
                 walk.queries_count,
                 walk.visible,
                 walk.scratch_bytes_per_warp,
+                query_span_bytes(core),
                 walk.expansion,
                 walk.arena,
                 walk.arena_shape,
@@ -1008,8 +1010,7 @@ struct vram_nvidia_kernels {
         // Only the floating dtypes take indexer heads, so only they rescore.
         if constexpr (a_floating_scalar<scalar_t>)
             if (walk.weights) {
-                arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), walk.weights, walk.heads_count,
-                                       core.row_fragments()};
+                arguments.rescoring = {reinterpret_cast<byte_t const*>(walk.heads), walk.weights, walk.heads_count};
                 vram_dense_kernel_t const kernel = vram_dense_kernel_t::search_indexer_k;
                 return launch_walk_(core, kernels, kernel, kernel_function_(kernels, kernel, walk_slots_(walk)), walk,
                                     arguments, context);
@@ -1050,24 +1051,6 @@ struct vram_nvidia_kernels {
         return launch_walk_(core, kernels, vram_dense_kernel_t::multiply_k,
                             kernel_function_(kernels, vram_dense_kernel_t::multiply_k, walk_slots_(walk)), walk,
                             arguments, context);
-    }
-
-    /** Casts @p count values at @p from in @p from_dtype into @p to in @p to_dtype on @p stream
-     *  through @p kernels, under NumKong's plan and its per-unit device conversions. */
-    status_t launch_cast_(kernel_table_t const& kernels, core_t const& core, void const* from, nk_dtype_t from_dtype,
-                          void* to, nk_dtype_t to_dtype, std::size_t count,
-                          cuda_stream_handle_t stream) const noexcept {
-        vram_arguments_t arguments {};
-        arguments.cast.from = static_cast<unsigned char const*>(from);
-        arguments.cast.to = static_cast<unsigned char*>(to);
-        if (!nk_cast_plan_serial_(from_dtype, to_dtype, count, cuda_address(from) | cuda_address(to),
-                                  &arguments.cast.plan))
-            return status_code_t::unsupported_k;
-        u32_t const blocks = static_cast<u32_t>(
-            min_of<std::size_t>(divide_round_up<std::size_t>(arguments.cast.plan.units, block_threads_k),
-                                core.device_.multiprocessor_count * resident_blocks_(vram_dense_kernel_t::cast_k, 0)));
-        return launch_(kernels, kernel_function_(kernels, vram_dense_kernel_t::cast_k, 0), blocks, 0, stream,
-                       arguments);
     }
 
 #pragma endregion Launches
@@ -1662,6 +1645,7 @@ struct vram_nvidia_index {
     void unclaim_(std::size_t first, std::size_t rows) noexcept { core_.unclaim_(first, rows); }
     status_t publish_(std::size_t first, std::size_t rows) noexcept { return core_.publish_(first, rows); }
     status_t fail_(status_t failure) noexcept { return core_.fail_(failure); }
+    status_t zero_telemetry_(traversal_context_t& context) const noexcept { return core_.zero_telemetry_(context); }
     status_t close_() noexcept { return core_.close_(); }
     void reopen_() noexcept { core_.reopen_(); }
     void forget_() noexcept { core_.forget_(); }

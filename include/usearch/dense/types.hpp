@@ -88,9 +88,6 @@ enum class vram_dense_kernel_t : u32_t {
     /** Merges the rankings of several shards' walks per query. */
     merge_matches_k,
 
-    /** Casts rows into the stored scalar. */
-    cast_k,
-
     /** Casts rows into the stored scalar, scaled to unit RMS. */
     rmscast_k,
 
@@ -625,9 +622,25 @@ bool same_geometry(index_type_ const& first, index_type_ const& second) noexcept
     return first.kernel() == second.kernel() && first.geometry() == second.geometry();
 }
 
-/** Bytes @p count logical values of @p dtype span packed back to back. */
-inline std::size_t packed_bytes(nk_dtype_t dtype, std::size_t count) noexcept {
-    return divide_round_up<std::size_t>(nk_dtype_bits(dtype) * count, 8);
+/** Bytes @p dimensions of @p dtype span packed back to back, a block-scaled dtype's scales
+ *  included. */
+inline std::size_t packed_bytes(nk_dtype_t dtype, std::size_t dimensions) noexcept {
+    // NumKong counts a block-scaled dtype's bits over its whole block, scales included.
+    std::size_t const block_values = nk_dtype_is_block_scaled(dtype) ? nk_dimensions_per_value(dtype) : 1;
+    return divide_round_up<std::size_t>(nk_dtype_bits(dtype) * dimensions, 8 * block_values);
+}
+
+/** Bytes from the start of a row of @p dimensions of @p dtype to its block scales: its codes
+ *  alone, or the whole packed row for a dtype without scales. */
+inline std::size_t scales_offset(nk_dtype_t dtype, std::size_t dimensions) noexcept {
+    return packed_bytes(nk_dtype_element(dtype), dimensions);
+}
+
+/** Bytes of a walk's query span: @p code_fragments_per_row steps of @p step_bytes each, as a kit
+ *  widens a query, in whole @p fragment_bytes fragments. */
+inline u32_t query_span_bytes_of(u32_t code_fragments_per_row, std::size_t step_bytes,
+                                 std::size_t fragment_bytes) noexcept {
+    return static_cast<u32_t>(round_up_to_multiple(code_fragments_per_row * step_bytes, fragment_bytes));
 }
 
 /** One strided matrix's rank-2 shape: NumKong counts the last extent in logical dimensions, so a

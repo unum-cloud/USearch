@@ -1196,7 +1196,7 @@ struct u1x8_rocm_quads_kit_t {
 template <typename storage_, typename cache_>
 __device__ __forceinline__ void hip_copy_rows(storage_ const& storage, cache_ cache, u32_t const* ids, u32_t rows,
                                               u32_t lane, u32_t lanes) noexcept {
-    for (u32_t word = lane; word < rows * storage.geometry.row_fragments; word += lanes) {
+    for (u32_t word = lane; word < rows * storage.geometry.fragments_per_row; word += lanes) {
         u32_t const row = storage.geometry.row_of_word(word), fragment = storage.geometry.fragment_of_word(word, row);
         cache.at(row, fragment) = storage.vector_for(ids[row], fragment);
     }
@@ -1225,7 +1225,7 @@ struct rocm_registers_schedule_t {
     /** Scores a walk's batch through the kit's scalar dots, one fragment a load. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return vram_score_batch<kit_, rocm_registers_schedule_t, resident_blocks_>( //
@@ -1277,7 +1277,7 @@ struct cdna5_registers_schedule_t {
     /** Scores a walk's batch through the kit's scalar dots, one fragment a load. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return vram_score_batch<kit_, cdna5_registers_schedule_t, resident_blocks_>( //
@@ -1345,7 +1345,7 @@ struct cdna3_lds_schedule_t {
     /** Scores a walk's batch as @ref rocm_registers_schedule_t does. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return vram_score_batch<kit_, cdna3_lds_schedule_t, resident_blocks_>( //
@@ -1369,7 +1369,7 @@ struct cdna3_lds_schedule_t {
         if (cache.ids_) return;
         constexpr u32_t lane_bytes_k = sizeof(u32_t);
         constexpr u32_t units_per_fragment_k = sizeof(typename storage_::fragment_t) / lane_bytes_k;
-        u32_t const row_units = storage.geometry.row_fragments * units_per_fragment_k, units = rows * row_units;
+        u32_t const row_units = storage.geometry.fragments_per_row * units_per_fragment_k, units = rows * row_units;
         byte_t* const cache_bytes = reinterpret_cast<byte_t*>(cache.row(0));
         for (u32_t base = 0; base < units; base += warp_t::width_k) {
             u32_t const unit = base + lane;
@@ -1408,7 +1408,7 @@ struct cdna4_lds_schedule_t {
     /** Scores a walk's batch as @ref rocm_registers_schedule_t does. */
     template <a_vram_quads_kit kit_, u32_t resident_blocks_>
     static __device__ __forceinline__ vram_scored_node<node_id_t> score_batch( //
-        vram_flat_view<kit_> const& storage, typename kit_::fragment_t const* query_span,
+        vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
         typename kit_::norms_t query_state, vram_gathered<kit_, warp_t>& gathered, u32_t gathered_count,
         u32_t lane) noexcept {
         return vram_score_batch<kit_, cdna4_lds_schedule_t, resident_blocks_>( //
@@ -1432,7 +1432,7 @@ struct cdna4_lds_schedule_t {
         if (cache.ids_) return;
         constexpr u32_t lane_bytes_k = sizeof(typename storage_::fragment_t);
         constexpr u32_t units_per_fragment_k = sizeof(typename storage_::fragment_t) / lane_bytes_k;
-        u32_t const row_units = storage.geometry.row_fragments * units_per_fragment_k, units = rows * row_units;
+        u32_t const row_units = storage.geometry.fragments_per_row * units_per_fragment_k, units = rows * row_units;
         byte_t* const cache_bytes = reinterpret_cast<byte_t*>(cache.row(0));
         for (u32_t base = 0; base < units; base += warp_t::width_k) {
             u32_t const unit = base + lane;

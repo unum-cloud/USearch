@@ -45,7 +45,7 @@ void test_dense_vram_indexes_search_race(u64_t seed, typename indexes_type_::exe
     using key_t = typename indexes_type_::key_t;
 
     std::size_t const nodes_count = 4 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(succeeded(place_shards(indexes, placement)) && succeeded(place_shards(indexes, placement)));
@@ -104,7 +104,7 @@ void test_dense_indexes_planned_insert(u64_t seed, typename indexes_type_::execu
     using scalar_t = typename indexes_type_::scalar_t;
     using key_t = typename indexes_type_::key_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, half = rows_count / 2;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> writer {placement}, reader {placement};
     if (failed(writer.status) || failed(reader.status)) return void(expect_true(false));
@@ -169,7 +169,7 @@ void test_dense_vram_indexes_indexer_search(u64_t seed, typename indexes_type_::
     else {
         using key_t = typename indexes_type_::key_t;
         constexpr std::size_t rows_count = dense_thread_nodes_k, queries_count = 4, wanted = 16;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
         dense_indexes_executor<indexes_type_> driver {placement};
         if (failed(driver.status)) return void(expect_true(false));
@@ -221,7 +221,7 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
     using key_t = typename indexes_type_::key_t;
     constexpr std::size_t rows_count = 255, queries_count = 8, wanted = 200;
     constexpr std::size_t ranks_count = queries_count * wanted;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     if (failed(driver.status)) return void(expect_true(false));
@@ -299,24 +299,19 @@ void test_dense_vram_indexes_device_outputs(u64_t seed, typename indexes_type_::
 
     // One row per key, gathered home through the first shard's staging and in place on the device.
     constexpr std::size_t gathered_keys = 5;
-    std::size_t const row_values = divide_round_up<std::size_t>(dimensions, nk::dimensions_per_value<scalar_t>());
-    std::size_t const row_bytes = row_values * sizeof(scalar_t);
     nk_dtype_t const dtype = dtype_of<scalar_t>();
+    std::size_t const row_bytes = packed_bytes(dtype, dimensions);
     nk::matrix<scalar_t> host_rows = make_matrix<scalar_t>(gathered_keys, dimensions);
     nk::matrix<scalar_t> gathered_rows = make_matrix<scalar_t>(gathered_keys, dimensions);
     std::array<std::size_t, gathered_keys> host_entries {}, gathered_entries {};
-    scalar_t* const device_rows = arena.template allocate<scalar_t>(gathered_keys * row_values);
+    byte_t* const device_rows = arena.template allocate<byte_t>(gathered_keys * row_bytes);
     std::span<key_t const> const asked {keys.data(), gathered_keys};
-    expect_true(
-        device_rows &&
-        succeeded(indexes.get(
-            asked,
-            rows_span_t {reinterpret_cast<byte_t*>(host_rows.data()), gathered_keys, dimensions, row_bytes, dtype},
-            std::span {host_entries}, 1, driver.executor)) &&
-        succeeded(indexes.get(
-            asked, rows_span_t {reinterpret_cast<byte_t*>(device_rows), gathered_keys, dimensions, row_bytes, dtype},
-            std::span {gathered_entries}, 1, driver.executor)) &&
-        dense_download<indexes_type_::vendor_k>(gathered_rows.data(), device_rows, gathered_keys * row_bytes));
+    if (!expect_true(
+            device_rows && succeeded(indexes.get(asked, host_rows.span(), host_entries, 1, driver.executor)) &&
+            succeeded(indexes.get(asked, rows_span_t {device_rows, gathered_keys, dimensions, row_bytes, dtype},
+                                  gathered_entries, 1, driver.executor)) &&
+            dense_download<indexes_type_::vendor_k>(gathered_rows.data(), device_rows, gathered_keys * row_bytes)))
+        return;
     expect_true(host_entries == gathered_entries &&
                 std::all_of(host_entries.begin(), host_entries.end(), [](std::size_t n) { return n == 1; }));
     expect_true(std::memcmp(host_rows.data(), gathered_rows.data(), gathered_keys * row_bytes) == 0);
@@ -423,7 +418,7 @@ template <typename indexes_type_, nk_kernel_kind_t kernel_>
 void test_dense_vram_indexes_get_cold(u64_t seed, typename indexes_type_::executor_t& placement) {
     using scalar_t = typename indexes_type_::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> writer {placement}, reader {placement};
     if (failed(writer.status) || failed(reader.status)) return void(expect_true(false));
@@ -435,21 +430,13 @@ void test_dense_vram_indexes_get_cold(u64_t seed, typename indexes_type_::execut
     expect_true(succeeded(indexes.insert(std::span<key_t const> {keys}, vectors.view(), {}, writer.executor).status));
     expect_equal(indexes.size(), 1u);
 
-    std::size_t const row_values = divide_round_up<std::size_t>(dimensions, nk::dimensions_per_value<scalar_t>());
-    std::size_t const row_bytes = row_values * sizeof(scalar_t);
-    nk::vector<scalar_t> cold_row = make_vector<scalar_t>(dimensions), warm_row = make_vector<scalar_t>(dimensions);
+    nk::matrix<scalar_t> cold_row = make_matrix<scalar_t>(1, dimensions);
+    nk::matrix<scalar_t> warm_row = make_matrix<scalar_t>(1, dimensions);
     std::array<std::size_t, 1> cold_entries {}, warm_entries {};
-    auto get_row = [&](nk::vector<scalar_t>& row, std::array<std::size_t, 1>& entries,
-                       typename indexes_type_::executor_t& executor) noexcept {
-        return indexes.get(
-            std::span<key_t const> {keys},
-            rows_span_t {reinterpret_cast<byte_t*>(row.data()), 1, dimensions, row_bytes, dtype_of<scalar_t>()},
-            std::span {entries}, 1, executor);
-    };
-    expect_equal(get_row(cold_row, cold_entries, reader.executor), status_code_t::success_k);
-    expect_equal(get_row(warm_row, warm_entries, writer.executor), status_code_t::success_k);
+    expect_equal(indexes.get(keys, cold_row.span(), cold_entries, 1, reader.executor), status_code_t::success_k);
+    expect_equal(indexes.get(keys, warm_row.span(), warm_entries, 1, writer.executor), status_code_t::success_k);
     expect_true(cold_entries[0] == 1 && warm_entries[0] == 1);
-    expect_true(std::memcmp(cold_row.data(), warm_row.data(), row_bytes) == 0);
+    expect_true(std::memcmp(cold_row.data(), warm_row.data(), packed_bytes(dtype_of<scalar_t>(), dimensions)) == 0);
 }
 
 /** A RAM group's monolith loaded into the VRAM collection and saved again comes back byte for byte,
@@ -462,7 +449,7 @@ void test_dense_vram_indexes_nvme_round_trip(u64_t seed, typename indexes_type_:
                                     blocking_files_queue<fu::standard_yield_t>>;
     using scalar_t = typename nvme_t::scalar_t;
     std::size_t const rows_count = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_t> reference {"vram_nvme_roundtrip", kernel_, rows_count, dimensions, seed};
     expect_true(succeeded(
@@ -507,7 +494,7 @@ void test_dense_vram_indexes_reshard(u64_t seed, typename indexes_type_::executo
     using ram_t = typename nvme_reference<nvme_t>::ram_t;
     using node_id_t = typename ram_t::index_t::node_id_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     dense_indexes_executor<ram_t> host;
@@ -602,7 +589,7 @@ void test_dense_vram_indexes_cut(u64_t seed, typename indexes_type_::executor_t&
     using reference_t = typename ram_t::index_t;
     constexpr std::size_t wanted_k = 10;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     dense_indexes_executor<ram_t> host;
@@ -726,7 +713,7 @@ void test_dense_vram_indexes_cut_refused(u64_t seed, typename indexes_type_::exe
     using key_t = typename indexes_type_::key_t;
     using scalar_t = typename indexes_type_::scalar_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     if (failed(driver.status)) return void(expect_true(false));
@@ -770,7 +757,7 @@ void test_dense_vram_indexes_gather_reopens(u64_t seed, typename indexes_type_::
     using key_t = typename indexes_type_::key_t;
     using scalar_t = typename indexes_type_::scalar_t;
     std::size_t const rows = 2 * dense_thread_nodes_k, half = rows / 2;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     if (failed(driver.status)) return void(expect_true(false));
@@ -843,7 +830,7 @@ void test_dense_vram_indexes_cursor(u64_t seed, typename indexes_type_::executor
     using cursor_t = typename indexes_type_::cursor_t;
     using node_id_t = typename indexes_type_::index_t::node_id_t;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     if (failed(driver.status)) return void(expect_true(false));
@@ -893,8 +880,9 @@ template <typename indexes_type_, nk_kernel_kind_t kernel_>
 void test_dense_vram_indexes_generations(u64_t seed, typename indexes_type_::executor_t& placement) {
     using scalar_t = typename indexes_type_::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    constexpr std::size_t bound = 1000, rows = 5000;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    constexpr std::size_t bound = 1000, rows = 5 * bound;
+    constexpr std::size_t first_batch = 3 * bound / 2, crossed_rows = first_batch + bound;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     dense_indexes_executor<indexes_type_> driver {placement};
     if (failed(driver.status)) return void(expect_true(false));
@@ -930,27 +918,27 @@ void test_dense_vram_indexes_generations(u64_t seed, typename indexes_type_::exe
     expect_true(bounded(filled));
     expect_equal(insert(filled, 0, rows), status_code_t::success_k);
     expect_equal(filled.size(), rows);
-    expect_true((shard_sizes(filled) == std::vector<std::size_t> {1000, 1000, 1000, 1000, 500, 500}));
+    expect_equal(shard_sizes(filled), std::vector<std::size_t> {bound, bound, bound, bound, bound / 2, bound / 2});
     expect_equal(miscounted(filled, rows), 0u);
 
-    // 750 entries a shard, then a batch of 1000 tops both up to the bound and opens a generation
-    // for the other 500, whole, and a search reaches the new generation's entries.
+    // The second batch tops up both shards and opens a generation for its remainder.
     indexes_type_ crossed {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(bounded(crossed));
-    expect_equal(insert(crossed, 0, 1500), status_code_t::success_k);
+    expect_equal(insert(crossed, 0, first_batch), status_code_t::success_k);
     expect_equal(crossed.shards_count(), 2u);
-    expect_equal(insert(crossed, 1500, 1000), status_code_t::success_k);
-    expect_true((shard_sizes(crossed) == std::vector<std::size_t> {1000, 1000, 250, 250}));
-    expect_equal(miscounted(crossed, 2500), 0u);
+    expect_equal(insert(crossed, first_batch, bound), status_code_t::success_k);
+    expect_equal(shard_sizes(crossed), std::vector<std::size_t> {bound, bound, bound / 4, bound / 4});
+    expect_equal(miscounted(crossed, crossed_rows), 0u);
     if constexpr (kernel_ != nk_kernel_dot_k) {
         nk::vector<key_t> found_keys = make_vector<key_t>(8);
         nk::vector<typename indexes_type_::distance_t> found_distances =
             make_vector<typename indexes_type_::distance_t>(8);
-        auto const [result, status] = crossed.search(vectors.view().row(2499).as_vector(), to_writable_span(found_keys),
-                                                     to_writable_span(found_distances), {}, driver.executor);
-        bool reached = false;
-        for (std::size_t match = 0; match != result.count; ++match) reached |= found_keys[match] == keys[2499];
-        expect_true(succeeded(status) && reached);
+        auto const [result, status] = crossed.search(vectors.view().row(crossed_rows - 1).as_vector(),
+                                                     to_writable_span(found_keys), to_writable_span(found_distances),
+                                                     {}, driver.executor);
+        if (!expect_true(succeeded(status) && result.count <= found_keys.size())) return;
+        std::span<key_t const> const ranked = to_span(found_keys).first(result.count);
+        expect_true(std::find(ranked.begin(), ranked.end(), keys[crossed_rows - 1]) != ranked.end());
     }
 }
 
@@ -983,10 +971,10 @@ void test_vram_indexes_configuration(u64_t seed, executor_type_& executor) {
     test_dense_indexes_gather<indexes_t, kernel_>(seed, executor);
     test_dense_indexes_gather_many<indexes_t, kernel_>(seed, executor);
     // Apple's cut is unverified until an Apple run takes this cell.
-    if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
+    if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k) {
         test_dense_vram_indexes_cut<indexes_t, kernel_>(seed, executor);
-    if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
         test_dense_vram_indexes_cut_refused<indexes_t, kernel_>(seed, executor);
+    }
     test_dense_vram_indexes_gather_reopens<indexes_t, kernel_>(seed, executor);
     test_dense_vram_indexes_cursor<indexes_t, kernel_>(seed, executor);
     // Apple's tower has no reshard into RAM.

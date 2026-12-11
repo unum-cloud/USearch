@@ -279,7 +279,7 @@ inline void nvme_expect_reachability(reachability_t const& nvme, reachability_t 
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_search(u64_t seed) {
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_search", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -321,7 +321,7 @@ void test_nvme_indexes_hints(u64_t seed) {
     using distance_t = typename nvme_type_::distance_t;
     using ram_t = typename nvme_reference<nvme_type_>::ram_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 4, hint_columns = 2;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_hints", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -451,7 +451,7 @@ void test_nvme_indexes_filtered(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using candidates_count_t = typename nvme_type_::index_t::candidates_count_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_filtered", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -513,7 +513,7 @@ void test_nvme_indexes_key_scans(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, wanted = 2;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     key_t const shared = dense_key<key_t>(100000);
 
     auto const key_of = [&](std::size_t row) noexcept { return row % 3 ? dense_key<key_t>(1 + row) : shared; };
@@ -653,7 +653,7 @@ struct nvme_composed_queue {
     std::byte* buffer(io_buffer_id_t buffer) noexcept { return queue.buffer(buffer); }
 };
 
-/** Covering reads around rows that straddle blocks: value rows of 100 storage values in columns
+/** Covering reads around rows that straddle blocks: value rows of 100 dimensions in columns
  *  aligned to only 64 bytes, read at 512- and 4096-byte blocks, rank every entry exactly like the
  *  RAM group. */
 template <typename queue_type_, nk_dtype_t dtype_, nk_kernel_kind_t kernel_, u32_t block_bytes_>
@@ -690,7 +690,7 @@ void test_nvme_indexes_cursor(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, chunk = 37;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_cursor", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -744,7 +744,7 @@ void test_nvme_indexes_cursor(u64_t seed) {
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_health(u64_t seed) {
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_health", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -771,7 +771,7 @@ void test_nvme_indexes_telemetry(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_telemetry", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -891,7 +891,7 @@ template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_executors(u64_t seed) {
     using executor_t = typename nvme_type_::executor_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, queries_count = 4, wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_executors", kernel_, rows_count, dimensions, seed};
     nvme_type_ parts {forkunion_allocator_t {no_memory_domain_k}}, whole {forkunion_allocator_t {no_memory_domain_k}};
@@ -934,7 +934,7 @@ template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_failed_read(u64_t seed) {
     using key_t = typename nvme_type_::key_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, queries_count = 8, wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_failed_read", kernel_, rows_count, dimensions, seed};
     nvme_type_ broken {forkunion_allocator_t {no_memory_domain_k}}, intact {forkunion_allocator_t {no_memory_domain_k}};
@@ -976,7 +976,7 @@ void test_nvme_indexes_failed_submit(u64_t seed) {
     using nvme_t = nvme_indexes_for<uuid128_t, dtype_, nk_cap_serial_k, queue_t>;
     using key_t = typename nvme_t::key_t;
     constexpr std::size_t rows_count = dense_thread_nodes_k, queries_count = 8, wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_t::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_t::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_t> reference {"nvme_failed_submit", kernel_, rows_count, dimensions, seed};
     nvme_t viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -1028,7 +1028,7 @@ void test_nvme_indexes_pipelined(u64_t seed) {
     // Parts of thousands of entries, so a narrow walk scores a fraction of them and misses some
     // true neighbors.
     constexpr std::size_t rows_count = 16 * dense_thread_nodes_k, queries_count = 32, wanted = 10;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_pipelined", kernel_, rows_count, dimensions, seed};
     nvme_type_ viewed {forkunion_allocator_t {no_memory_domain_k}};
@@ -1089,7 +1089,7 @@ void test_nvme_indexes_pipelined(u64_t seed) {
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_relocated(u64_t seed) {
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_relocated", kernel_, rows_count, dimensions, seed};
     nvme_type_ original {forkunion_allocator_t {no_memory_domain_k}};
@@ -1127,7 +1127,7 @@ template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_indexes_byte_base(u64_t seed) {
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 8;
     constexpr std::size_t byte_base = 65536;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_byte_base", kernel_, rows_count, dimensions, seed};
     nvme_type_ plain {forkunion_allocator_t {no_memory_domain_k}};
@@ -1249,7 +1249,7 @@ void test_nvme_index_search(u64_t seed) {
     using distance_t = typename nvme_type_::distance_t;
     using dot_result_t = typename index_t::dot_result_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 4, wanted = 8;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_part", kernel_, rows_count, dimensions, seed};
     nvme_type_ whole {forkunion_allocator_t {no_memory_domain_k}};
@@ -1382,7 +1382,7 @@ void test_nvme_index_attend(u64_t seed) {
     using scalar_t = typename nvme_type_::scalar_t;
     using dot_result_t = typename index_t::dot_result_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, heads_count = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
 
     nvme_reference<nvme_type_> reference {"nvme_attend", kernel_, rows_count, dimensions, seed};
     nvme_type_ whole {forkunion_allocator_t {no_memory_domain_k}};
@@ -1641,7 +1641,7 @@ inline std::vector<byte_t> rewrite_workspace(std::size_t bytes) { return std::ve
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_rewrites_reshard(u64_t seed) {
     using ram_t = typename rewrite_fixture<nvme_type_>::ram_t;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"rewrite_reshard", kernel_, rewrite_entries_k, dimensions, seed};
     nvme_type_ source = fixture.view(fixture.save(0, rewrite_entries_k, 2));
     if (!fixture.held()) return;
@@ -1677,7 +1677,7 @@ void test_nvme_rewrites_reshard(u64_t seed) {
  *  the margin. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_rewrites_reshard_tasks(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     std::size_t const first_rows = rewrite_entries_k * 2 / 3;
     rewrite_fixture<nvme_type_> fixture {"rewrite_reshard_tasks", kernel_, rewrite_entries_k, dimensions, seed};
     nvme_type_ first = fixture.view(fixture.save(0, first_rows, 2));
@@ -1728,7 +1728,7 @@ void test_nvme_rewrites_reshard_tasks(u64_t seed) {
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_rewrites_reshard_capacity(u64_t seed) {
     using ram_t = typename rewrite_fixture<nvme_type_>::ram_t;
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     std::size_t const part_entries = rewrite_entries_k / 4;
     rewrite_fixture<nvme_type_> fixture {"rewrite_reshard_capacity", kernel_, rewrite_entries_k, dimensions, seed};
     ram_t group {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -1787,7 +1787,7 @@ void test_nvme_rewrites_reshard_capacity(u64_t seed) {
  */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_rewrites_refine(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"rewrite_refine", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const saved = fixture.save(0, rewrite_entries_k, 1);
     if (!fixture.held()) return;
@@ -1903,7 +1903,7 @@ void test_nvme_rewrites_build(u64_t seed) {
                                     dummy_cache_hints_t, workspace_allocator_t, workspace_allocator_t,
                                     arena_allocator<byte_t, forkunion_allocator_t>, node_id_t>;
     constexpr std::size_t rows_count = 4 * rewrite_entries_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"rewrite_build", kernel_, rows_count, dimensions, seed};
     // One RAM shard over every entry is both the rows the build reads and the graph it is judged
     // against.
@@ -1961,7 +1961,7 @@ void test_nvme_rewrites_build(u64_t seed) {
  *  tape behind, so nothing views. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_rewrites_dropped(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"rewrite_dropped", kernel_, rewrite_entries_k, dimensions, seed};
     nvme_type_ source = fixture.view(fixture.save(0, rewrite_entries_k, 2));
     if (!fixture.held()) return;
@@ -2009,7 +2009,7 @@ inline std::vector<byte_t> nvme_file_bytes(char const* path) {
  *  the loaded index removes the superseded parts. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_load_refine(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"load_refine", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const saved = fixture.save(0, rewrite_entries_k, 2);
     if (!fixture.held()) return;
@@ -2125,7 +2125,7 @@ void nvme_expect_whole(nvme_type_& loaded, rewrite_fixture<nvme_type_>& fixture,
  *  key once, reached from its root, and the target parts ran their rounds. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_reshard_gathers(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     std::size_t const half = rewrite_entries_k / 2;
     rewrite_fixture<nvme_type_> fixture {"reshard_gathers", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const gathering = fixture.save(0, half, 2);
@@ -2163,7 +2163,7 @@ void test_nvme_reshard_gathers(u64_t seed) {
  *  past its finish it advances no further, and a second finish answers @c uninitialized_k. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_refine_finishes(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"refine_finishes", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const saved = fixture.save(0, rewrite_entries_k, 2);
     nvme_type_ loaded {forkunion_allocator_t {no_memory_domain_k}};
@@ -2193,7 +2193,7 @@ void test_nvme_refine_finishes(u64_t seed) {
  *  reached from its root. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_reshard_recuts(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     rewrite_fixture<nvme_type_> fixture {"reshard_recuts", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const saved = fixture.save(0, rewrite_entries_k, 4);
     nvme_type_ loaded {forkunion_allocator_t {no_memory_domain_k}};
@@ -2218,7 +2218,7 @@ void test_nvme_reshard_recuts(u64_t seed) {
  *  sources are left empty. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_reshard_cuts(u64_t seed) {
-    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<typename nvme_type_::scalar_t>(dense_dimensions_k);
     std::size_t const half = rewrite_entries_k / 2;
     rewrite_fixture<nvme_type_> fixture {"reshard_cuts", kernel_, rewrite_entries_k, dimensions, seed};
     char const* const saved = fixture.save(0, half, 2);
@@ -2389,7 +2389,7 @@ void test_nvme_widened_keys(u64_t seed) {
     using wide_t = nvme_indexes_for<uuid128_t, dtype_, nk_cap_serial_k, queue_type_>;
     using scalar_t = typename wide_t::scalar_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     auto const number_of = [](uuid128_t const& key) noexcept {
         u64_t number = 0;
         for (std::size_t byte = sizeof(key.bytes) - sizeof(number); byte != sizeof(key.bytes); ++byte)
@@ -2519,7 +2519,7 @@ case_result_t test_nvme_spdk_configuration(u64_t seed, std::span<std::string_vie
     using key_t = typename files_t::key_t;
     using scalar_t = typename files_t::scalar_t;
     constexpr std::size_t rows_count = 2 * dense_thread_nodes_k, queries_count = 8, wanted = 16;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     // The rig copies the part between the passes, so it outlives a run's scratch directory.
     std::error_code error;
     std::string const part = (std::filesystem::temp_directory_path(error) / "usearch-nvme-spdk.safegraphs").string();

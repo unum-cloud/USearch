@@ -2097,7 +2097,7 @@ struct nvme_indexes {
             run_rows_limit = max_of(run_rows_limit,
                                     scan_run_rows_(part, parts_[part].*runs_column.row_bytes, request_bytes));
         std::size_t const staged_bytes = staged_rows_bytes(vector_dtype_k, queries_count, query_rows.columns);
-        std::size_t const query_bytes = divide_round_up(dimensions * nk_dtype_bits(vector_dtype_k), 8);
+        std::size_t const query_bytes = packed_bytes(vector_dtype_k, dimensions);
         std::size_t const block_columns = scan_scorer_t::block_columns(queries_count, cache_bytes, query_bytes);
         std::size_t const blocks = divide_round_up(queries_count, block_columns);
         std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions);

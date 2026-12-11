@@ -66,6 +66,11 @@ static_assert(metal_max_gathers_in_flight_k == vram_max_gathers_in_flight_k,
 
 #if USEARCH_ARCH_METAL_
 
+/** NumKong's Metal element types and decoders, spliced first so the kits decode through them. */
+inline constexpr char metal_numkong_source_k[] = {
+#embed "numkong/types.metal" suffix(, 0)
+};
+
 /** The vocabulary the dense index and its kernels share, spliced after the contexts'. */
 inline constexpr char metal_shared_source_k[] = {
 #embed "vram_apple_shared.hpp" suffix(, 0)
@@ -82,6 +87,7 @@ inline constexpr char metal_index_source_k[] = {
 };
 #else
 // A unit without Metal compiles no pipeline, and NVCC's front end knows no `#embed`.
+inline constexpr char metal_numkong_source_k[] = {0};
 inline constexpr char metal_shared_source_k[] = {0};
 inline constexpr char metal_metric_source_k[] = {0};
 inline constexpr char metal_index_source_k[] = {0};
@@ -94,19 +100,22 @@ inline constexpr char metal_index_source_k[] = {0};
 /** Bytes the prelude of one MSL source reaches, its terminator included. */
 inline constexpr std::size_t metal_prelude_capacity_k = 1024;
 
-/** The MSL source for @p dtype_ under @p capability_, assembled once per process: the shared
- *  vocabularies of the contexts and of the dense index, a prelude spelling NumKong's dtypes and
- *  capabilities from the host's own definitions, since MSL cannot include NumKong's headers, with
- *  the dtype and capability set this library compiles for, then the kits and the kernels. Its
- *  address keys the library built from it, so every dtype and Apple class compiles its own. */
+/** The MSL source for @p dtype_ under @p capability_, assembled once per process: NumKong's element
+ *  types, the shared vocabularies of the contexts and of the dense index, a prelude spelling
+ *  NumKong's dtypes and capabilities from the host's own definitions, since MSL cannot include
+ *  NumKong's headers, with the dtype and capability set this library compiles for, then the kits
+ *  and the kernels. Its address keys the library built from it, so every dtype and Apple class
+ *  compiles its own. */
 template <nk_dtype_t dtype_, nk_capability_t capability_>
 char const* metal_source() noexcept {
     static char source[sizeof(metal_context_source_k) + sizeof(metal_shared_source_k) + metal_prelude_capacity_k +
-                       sizeof(metal_metric_source_k) + sizeof(metal_index_source_k)];
+                       sizeof(metal_metric_source_k) + sizeof(metal_index_source_k) + sizeof(metal_numkong_source_k)];
     static std::once_flag assembled;
     std::call_once(assembled, [] {
-        std::size_t length = sizeof(metal_context_source_k) - 1;
-        std::memcpy(source, metal_context_source_k, length);
+        std::size_t length = sizeof(metal_numkong_source_k) - 1;
+        std::memcpy(source, metal_numkong_source_k, length);
+        std::memcpy(source + length, metal_context_source_k, sizeof(metal_context_source_k) - 1);
+        length += sizeof(metal_context_source_k) - 1;
         std::memcpy(source + length, metal_shared_source_k, sizeof(metal_shared_source_k) - 1);
         length += sizeof(metal_shared_source_k) - 1;
         length += static_cast<std::size_t>(std::snprintf( //
@@ -411,13 +420,26 @@ struct vram_apple_index {
     nk_kernel_kind_t kernel() const noexcept { return kernel_; }
     bool stores_norms() const noexcept { return kernel_ != nk_kernel_dot_k; }
 
-    std::size_t packed_row_bytes() const noexcept {
-        return divide_round_up<std::size_t>(dimensions() * scalar_t::bits_per_dimension(), 8u);
-    }
-    u32_t row_fragments() const noexcept {
+    /** Bytes of one row packed, a block-scaled scalar's scales included. */
+    std::size_t packed_row_bytes() const noexcept { return packed_bytes(vector_dtype_, dimensions()); }
+    u32_t fragments_per_row() const noexcept {
         return static_cast<u32_t>(divide_round_up<std::size_t>(packed_row_bytes(), fragment_bytes_k));
     }
-    std::size_t row_bytes() const noexcept { return row_fragments() * fragment_bytes_k; }
+
+    /** Operands per row a kit dots: the fragments of its codes. */
+    u32_t code_fragments_per_row() const noexcept {
+        return divide_round_up<u32_t>(static_cast<u32_t>(scales_offset(vector_dtype_, dimensions())), fragment_bytes_k);
+    }
+    std::size_t row_bytes() const noexcept { return fragments_per_row() * fragment_bytes_k; }
+
+    /** Bytes of a walk's query span: its row, or a block-scaled row's operands as its kit widens
+     *  them. */
+    u32_t query_span_bytes() const noexcept {
+        std::size_t const operand_fragments = nk_dtype_is_block_scaled(vector_dtype_)
+                                                  ? metal_widened_operand_fragments_k
+                                                  : 1;
+        return query_span_bytes_of(code_fragments_per_row(), operand_fragments * fragment_bytes_k, fragment_bytes_k);
+    }
 
     /** Lanes per simdgroup, as every pipeline built for the device reports them; zero before the
      *  first @c reserve. */
@@ -432,10 +454,11 @@ struct vram_apple_index {
         constexpr u32_t saturated_k = (std::numeric_limits<u32_t>::max)();
         if (row_bytes() > saturated_k) return saturated_k;
         u32_t const row = static_cast<u32_t>(row_bytes());
-        u32_t const candidate_bytes = saturating_add(
-            row, gpu_scored_node_bytes<node_id_t> + 3 * sizeof(u32_t) + sizeof(f32_t) + sizeof(norms_t));
+        u32_t const spans_bytes = gpu_scored_node_bytes<node_id_t> + 3 * sizeof(u32_t) + sizeof(f32_t) +
+                                  sizeof(norms_t);
+        u32_t const cache_bytes = max_of(query_span_bytes(), saturating_multiply(selection_nodes, row));
         return saturating_add(metal_batch_spans_bytes_k,
-                              max_of(row, saturating_multiply(selection_nodes, candidate_bytes)));
+                              saturating_add(cache_bytes, saturating_multiply(selection_nodes, spans_bytes)));
     }
 
     /** Which frontier a simdgroup's arena slice serves: the register ladder needs only the exact
@@ -2714,16 +2737,18 @@ struct vram_apple_index {
 
     /** The scalars every launch shares. */
     metal_arguments_t arguments_() const noexcept {
-        u32_t const fragments = row_fragments();
-        u32_t const lanes_per_row = min_of(std::bit_ceil(fragments), wave_lanes());
+        u32_t const fragments = fragments_per_row(), operands = code_fragments_per_row();
+        u32_t const lanes_per_row = min_of(std::bit_ceil(operands), wave_lanes());
         metal_arguments_t arguments {};
-        arguments.row_fragments = fragments;
+        arguments.fragments_per_row = fragments;
+        arguments.code_fragments_per_row = operands;
+        arguments.scales_offset = static_cast<u32_t>(scales_offset(vector_dtype_, dimensions()));
         arguments.lanes_per_row = lanes_per_row;
-        arguments.steps_per_row = divide_round_up(fragments, lanes_per_row);
+        arguments.code_fragments_per_lane = divide_round_up(operands, lanes_per_row);
         arguments.connectivity = static_cast<u32_t>(connectivity());
         arguments.metric = metric_();
         arguments.has_norms = stores_norms() ? 1 : 0;
-        arguments.row_fragments_magic = static_cast<u32_t>(((u64_t {1} << 31) + fragments - 1) / fragments);
+        arguments.fragments_per_row_magic = static_cast<u32_t>(((u64_t {1} << 31) + fragments - 1) / fragments);
         return arguments;
     }
 
@@ -3655,8 +3680,8 @@ struct vram_apple_index {
      *
      *  @par Statuses:
      *  - @c unknown_kind_k The metric is not one the kits score for this scalar.
-     *  - @c config_mismatch_k The dimensions are zero, the connectivity is not a power of two, or
-     *    the neighbors live on another device.
+     *  - @c config_mismatch_k The dimensions are zero or fill no whole storage values, the
+     *    connectivity is not a power of two, or the neighbors live on another device.
      *  - @c device_k The device is not listed.
      */
     status_t bind_() noexcept {
@@ -3667,7 +3692,8 @@ struct vram_apple_index {
                                 : kernel_ == nk_kernel_dot_k || kernel_ == nk_kernel_angular_k ||
                                       kernel_ == nk_kernel_sqeuclidean_k || kernel_ == nk_kernel_euclidean_k;
         if (!scored) return status_code_t::unknown_kind_k;
-        if (!geometry_.dimensions || !std::has_single_bit(std::to_underlying(geometry_.connectivity)))
+        if (!geometry_.dimensions || geometry_.dimensions % nk::dimensions_per_value<scalar_t>() ||
+            !std::has_single_bit(std::to_underlying(geometry_.connectivity)))
             return status_code_t::config_mismatch_k;
         if (neighbors_allocator_.device() != device_.ordinal) return status_code_t::config_mismatch_k;
         metal_context_t* const context = vectors_allocator_.context();

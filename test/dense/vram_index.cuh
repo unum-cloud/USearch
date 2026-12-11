@@ -88,7 +88,7 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
     using key_t = typename index_type_::key_t;
     allocation_ledger_t ledger;
     {
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         std::unique_ptr<index_type_> const index_ptr = make_index(ledger, {dimensions, connectivity_16_k});
         index_type_& index = *index_ptr;
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
@@ -159,7 +159,7 @@ void test_dense_vram_one_way_islands(make_index_type_ const& make_index, u64_t s
     allocation_ledger_t ledger;
     {
         constexpr std::size_t nodes_count = 512;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(nodes_count, dimensions,
                                                                     stream_key(seed, "one-way"));
         std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
@@ -225,7 +225,7 @@ template <typename index_type_, typename make_index_type_>
 std::unique_ptr<index_type_> dense_vram_index_of_links(make_index_type_ const& make_index, allocation_ledger_t& ledger,
                                                        std::vector<std::vector<node_id_t>> const& links, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
-    std::size_t const entries = links.size(), dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const entries = links.size(), dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::unique_ptr<index_type_> index = make_index(ledger, {dimensions, connectivity_16_k});
     std::size_t const connectivity = static_cast<std::size_t>(index->connectivity());
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(entries, dimensions, stream_key(seed, "round_links"));
@@ -259,7 +259,7 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
     allocation_ledger_t ledger;
     {
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         auto ignore_barriers = [](auto&) noexcept {};
 
         // An entry linking into a cycle that nothing links to, and a pair the cycle links into that
@@ -458,7 +458,7 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
     using scalar_t = typename index_type_::scalar_t;
     using key_t = typename index_type_::key_t;
     constexpr std::size_t nodes_count = dense_thread_nodes_k, heads_count = dense_attend_heads_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     typename index_type_::geometry_t const geometry {dimensions, connectivity_16_k};
     nk::matrix<scalar_t> const vectors = make_vectors<scalar_t>(nodes_count, dimensions,
                                                                 stream_key(seed, "vram_attend"));
@@ -496,10 +496,10 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
                            completion_t completion) -> std::size_t {
         std::size_t const computed = walk(index, heads, sated_after, completion);
         std::size_t scored = 0, mismatched = 0;
-        for (std::size_t node = 0; node != nodes_count; ++node) scored += record.orders[node] != 0;
         for (std::size_t node = 0; node != nodes_count; ++node) {
             if (!record.orders[node]) continue;
-            mismatched += record.orders[node] > scored;
+            ++scored;
+            mismatched += record.orders[node] > record.absorbed;
             f64_t best = std::numeric_limits<f64_t>::lowest();
             for (std::size_t head = 0; head != heads_count; ++head) {
                 f64_t const exact = static_cast<f64_t>(

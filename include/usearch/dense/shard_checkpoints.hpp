@@ -983,6 +983,9 @@ struct [[nodiscard]] shard_load_plan {
         if (!std::has_single_bit(std::to_underlying(connectivity)))
             return {status_code_t::malformed_k, "Part connectivity is not a power of two"};
         if (!dimensions) return {status_code_t::malformed_k, "Part vectors have zero dimensions"};
+        // Sub-byte and block-scaled rows fill whole storage values, as at a shard's growth.
+        if (dimensions % nk::dimensions_per_value<typename shards_type_::index_t::scalar_t>())
+            return {status_code_t::malformed_k, "Part vectors end mid storage value"};
         std::size_t const bound = shards.shard_capacity(), retired = shards.retired_shards();
         std::size_t total = 0;
         for (safegraphs_catalog_part_t const& part : parts_) {

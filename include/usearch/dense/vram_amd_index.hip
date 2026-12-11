@@ -31,6 +31,17 @@ namespace unum::usearch::dense {
 template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,
           typename vectors_allocator_type_, typename neighbors_allocator_type_, typename traversals_allocator_type_,
           typename key_type_, typename key_hash_type_>
+u32_t vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
+                       neighbors_allocator_type_, traversals_allocator_type_, key_type_,
+                       key_hash_type_>::query_span_bytes(core_t const& core) const noexcept {
+    using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
+    return query_span_bytes_of(core.code_fragments_per_row(), sizeof(typename vram_steps<kit_t>::query_step_vec_t),
+                               core_t::fragment_bytes_k);
+}
+
+template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,
+          typename vectors_allocator_type_, typename neighbors_allocator_type_, typename traversals_allocator_type_,
+          typename key_type_, typename key_hash_type_>
 bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                       neighbors_allocator_type_, traversals_allocator_type_, key_type_,
                       key_hash_type_>::walk_scratch_fits(core_t const& core,
@@ -43,7 +54,7 @@ bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type
     static_assert(warp_t::width_k == wave_lanes(),
                   "Walk scratch is sized per wavefront, so the schedule's warp must span the device's wave");
     return std::size_t {vram_warps_per_block_k} *
-               (core.row_bytes() + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
+               (query_span_bytes(core) + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
            core.device_.shared_memory_per_block_bytes;
 }
 
@@ -173,9 +184,9 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
     vram_graph_t const& graph = arguments.graph;
     // Only the floating dtypes take indexer heads; others export a plain walk never launched.
     if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k && a_floating_scalar<typename kit_t::scalar_t>)
-        vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
-                                                                   vram_view<kit_t>(arguments.search_sink),
-                                                                   vram_view<kit_t, schedule_t>(arguments.rescoring));
+        vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
+            vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink),
+            vram_view<kit_t, schedule_t>(arguments.rescoring, arguments.search.storage));
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
@@ -192,28 +203,25 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
             view, vram_attend_sink<kit_t, warp_t, sink_type_> {sink, view.storage, arguments.attend.heads_count},
             vram_attend_heads_rescoring<kit_t, warp_t> {
                 reinterpret_cast<typename kit_t::fragment_t const*>(rescoring.heads), nullptr, rescoring.heads_count,
-                rescoring.row_fragments});
+                view.storage.geometry.fragments_per_row});
     }
     else if constexpr (kernel_ == vram_dense_kernel_t::fold_k)
         vram_fold<kit_t, schedule_t, resident_blocks>(vram_view<kit_t>(arguments.fold));
     else if constexpr (kernel_ == vram_dense_kernel_t::derive_norms_k)
         vram_derive_norms<kit_t, warp_t, scan_t>(vram_view<kit_t>(graph.storage), graph.first_id, graph.rows_count);
-    else if constexpr (kernel_ == vram_dense_kernel_t::cast_k) {
-        nk_size_t const threads = static_cast<nk_size_t>(gridDim.x) * blockDim.x;
-        for (nk_size_t unit = static_cast<nk_size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-             unit < arguments.cast.plan.units; unit += threads)
-            nk_cast_unit_simt_(&arguments.cast, unit);
-    }
     else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && an_absmax_integer_dtype<dtype_>)
         vram_absmax_cast<warp_t, dtype_>(arguments.rmscast);
-    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k) {
-        // Narrow floats import at unit RMS; other dtypes never launch theirs.
-        if constexpr (dtype_ == nk_f16_k) nk_each_rmscast_f16_rocm_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e4m3_k) nk_each_rmscast_e4m3_rocm_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e5m2_k) nk_each_rmscast_e5m2_rocm_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e2m3_k) nk_each_rmscast_e2m3_rocm_vectors_(arguments.rmscast);
-        else if constexpr (dtype_ == nk_e3m2_k) nk_each_rmscast_e3m2_rocm_vectors_(arguments.rmscast);
-    }
+    // Narrow floats import at unit RMS; other dtypes never launch theirs.
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_f16_k)
+        nk_each_rmscast_f16_rocm_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e4m3_k)
+        nk_each_rmscast_e4m3_rocm_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e5m2_k)
+        nk_each_rmscast_e5m2_rocm_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e2m3_k)
+        nk_each_rmscast_e2m3_rocm_vectors_(arguments.rmscast);
+    else if constexpr (kernel_ == vram_dense_kernel_t::rmscast_k && dtype_ == nk_e3m2_k)
+        nk_each_rmscast_e3m2_rocm_vectors_(arguments.rmscast);
     else if constexpr (kernel_ == vram_dense_kernel_t::resolve_matches_k)
         vram_resolve_matches<warp_t>(arguments.matches.ids, arguments.matches.distances, arguments.matches.walked,
                                      arguments.matches.keys, arguments.matches.queries_count,

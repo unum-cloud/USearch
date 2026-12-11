@@ -62,7 +62,7 @@ static void test_ram_indexes_gather_refusals(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     std::size_t const part = 2 * dense_thread_nodes_k, rounds = 4;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(part * (rounds + 1), dimensions,
                                                           stream_key(seed, "indexes_gather_refusals"));
     auto rows_of = [&](std::size_t first) { return vectors[nk::range(first, first + part), nk::slice]; };
@@ -162,7 +162,7 @@ template <typename indexes_type_, nk_kernel_kind_t kernel_>
 static void test_ram_indexes_abandoned_plan(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -192,7 +192,7 @@ template <typename indexes_type_, nk_kernel_kind_t kernel_>
 static void test_ram_indexes_wide_executor(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k), rows = 64;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k), rows = 64;
     dense_indexes_executor<indexes_type_> driver {2 * rows};
     if (failed(driver.status)) return void(expect_true(false));
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "indexes_wide_executor"));
@@ -219,7 +219,7 @@ template <typename indexes_type_, nk_kernel_kind_t kernel_>
 static void test_ram_indexes_sample(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     std::size_t const rows = 192;
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
@@ -296,7 +296,7 @@ static void test_ram_indexes_generations(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     constexpr std::size_t bound = 1000, rows = 5000;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "indexes_generations"));
@@ -419,7 +419,7 @@ static void test_ram_indexes_recut(u64_t seed) {
     using key_t = typename indexes_type_::key_t;
     using distance_t = typename indexes_type_::distance_t;
     std::size_t const rows = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
     auto& executor = driver.executor;
@@ -537,7 +537,7 @@ static void test_ram_indexes_recut_spread(u64_t seed) {
     using distance_t = typename indexes_type_::distance_t;
     using search_config_t = typename indexes_type_::search_config_t;
     std::size_t const rows = dense_growth_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     dense_indexes_executor<indexes_type_> driver;
     if (failed(driver.status)) return void(expect_true(false));
     auto& executor = driver.executor;
@@ -608,7 +608,7 @@ static void test_ram_indexes_clear_race(u64_t seed) {
     using distance_t = typename indexes_type_::distance_t;
     constexpr std::size_t searchers_k = 4, rounds_k = 4;
     std::size_t const rows = 2 * dense_thread_nodes_k;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     nk::matrix<scalar_t> vectors = make_vectors<scalar_t>(rows, dimensions, stream_key(seed, "indexes_clear_race"));
     nk::vector<key_t> keys = make_vector<key_t>(rows);
     for (std::size_t row = 0; row != rows; ++row) keys[row] = dense_key<key_t>(1 + row);
@@ -694,7 +694,7 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
         constexpr std::size_t rows_count = dense_thread_nodes_k, tokens_per_document = 4;
         constexpr std::size_t documents_count = rows_count / tokens_per_document;
         constexpr std::size_t tokens_per_query = 4, queries_count = 2, wanted = 5;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
         indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -794,7 +794,7 @@ static void test_ram_indexes_maxsim_spanning(u64_t seed) {
     else {
         constexpr std::size_t rows_count = dense_thread_nodes_k, tokens_per_document = 4, tokens_per_query = 4;
         constexpr std::size_t documents_count = rows_count / tokens_per_document;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
         indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -888,7 +888,7 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
     if constexpr (kernel_ != nk_kernel_dot_k) return;
     else {
         constexpr std::size_t rows_count = dense_thread_nodes_k, left_count = 16, wanted = 8;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
         indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -954,7 +954,7 @@ static void test_ram_indexes_hints(u64_t seed) {
     using search_config_t = typename indexes_type_::search_config_t;
     using search_result_t = typename indexes_type_::search_result_t;
     constexpr std::size_t rows_count = 2000, queries_count = 64, wanted = 10, shared_count = 8, hint_columns = 3;
-    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_values_k);
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     // One thread walks the queries in order from one seed, so two calls rank alike.
     dense_indexes_executor<indexes_type_> driver {1};
     if (failed(driver.status)) return void(expect_true(false));
