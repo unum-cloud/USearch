@@ -2025,19 +2025,19 @@ inline constexpr std::size_t gpu_devices_capacity_k = 64;
 template <typename module_type_>
 struct kernel_tables;
 
-/** Whether this build holds @p kit_ 's body: every kit but a stub, which alone states
- *  @c compiled_k, as false. */
-template <typename kit_>
-inline constexpr bool kit_compiled = !requires { requires !kit_::compiled_k; };
+/** The rung a build leaves out: no capability, so @ref highest_kit passes over it, and every ladder
+ *  stays one list rather than a run of preprocessor branches. */
+struct uncompiled_kit_t {
+    static constexpr unsigned capability_k = 0;
+};
 
 /**
- *  @brief Picks the first of @p kits_ this build compiled and @p caps_ runs, else @p floor_ - a
- *      ladder's one closing @c >::type, with no nested @c std::conditional_t pile.
+ *  @brief Picks the first of @p kits_ that @p caps_ runs, else @p floor_ - a ladder's one closing
+ *      @c >::type, with no nested @c std::conditional_t pile.
  *
  *  Every kit states @c capability_k, the capability it runs under. A kit whose target this build
- *  cannot hold is a stub of that member and @c compiled_k set to false, so naming it in a ladder
- *  never needs its body. @p caps_ is a NumKong or a StringZilla capability set, whichever the kits
- *  state theirs in.
+ *  cannot hold is @ref uncompiled_kit_t, so naming it in a ladder never needs its body. @p caps_ is
+ *  a NumKong or a StringZilla capability set, whichever the kits state theirs in.
  */
 template <auto caps_, typename floor_, typename... kits_>
 struct highest_kit {
@@ -2046,7 +2046,7 @@ struct highest_kit {
 
 template <auto caps_, typename floor_, typename head_, typename... tail_>
 struct highest_kit<caps_, floor_, head_, tail_...> {
-    using type = std::conditional_t<kit_compiled<head_> && (caps_ & head_::capability_k) != 0, head_,
+    using type = std::conditional_t<(caps_ & head_::capability_k) != 0, head_,
                                     typename highest_kit<caps_, floor_, tail_...>::type>;
 };
 

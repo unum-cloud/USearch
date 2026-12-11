@@ -278,13 +278,7 @@ struct utf8_haswell_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c containment_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct utf8_haswell_containment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using utf8_haswell_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_HASWELL
 
 #if STRINGZILLA_TARGET_SKYLAKE
@@ -324,13 +318,7 @@ struct utf8_skylake_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c containment_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct utf8_skylake_containment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using utf8_skylake_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
 #if STRINGZILLA_TARGET_ICELAKE
@@ -369,13 +357,7 @@ struct utf8_icelake_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_icelake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c containment_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct utf8_icelake_containment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using utf8_icelake_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_ICELAKE
 
 #if STRINGZILLA_TARGET_NEON
@@ -414,13 +396,7 @@ struct utf8_neon_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_neon;
 };
 #else
-
-/** The kit this build leaves out, kept so @c containment_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct utf8_neon_containment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using utf8_neon_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_NEON
 
 #if STRINGZILLA_TARGET_POWERVSX
@@ -459,17 +435,11 @@ struct utf8_powervsx_containment_kit_t {
     static constexpr auto sketch_distance = nk_hamming_u8_powervsx;
 };
 #else
-
-/** The kit this build leaves out, kept so @c containment_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct utf8_powervsx_containment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using utf8_powervsx_containment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_POWERVSX
 
 /** The widest containment kit this build compiled in among the backends @p caps_ admits, newest
- *  first; each kit states its @c capability_k, and a stub its @c compiled_k as false, so an
+ *  first; each kit states its @c capability_k, and a stub is @c uncompiled_kit_t, so an
  *  unselected kit's body never has to exist. */
 template <sz_capability_t caps_>
 struct containment_ladder;
@@ -1698,13 +1668,7 @@ struct packed_skylake_alignment_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c alignment_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct packed_skylake_alignment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using packed_skylake_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
 #if STRINGZILLA_TARGET_ICELAKE
@@ -1735,13 +1699,7 @@ struct packed_icelake_alignment_kit_t {
     static constexpr auto canonical_distances = packed_skylake_alignment_kit_t::canonical_distances;
 };
 #else
-
-/** The kit this build leaves out, kept so @c alignment_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct packed_icelake_alignment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using packed_icelake_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_ICELAKE
 
 #if STRINGZILLA_TARGET_HASWELL
@@ -1963,13 +1921,7 @@ struct packed_haswell_alignment_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c alignment_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct packed_haswell_alignment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using packed_haswell_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_HASWELL
 
 #if STRINGZILLA_TARGET_NEON
@@ -2165,13 +2117,7 @@ struct packed_neon_alignment_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c alignment_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct packed_neon_alignment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using packed_neon_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_NEON
 
 #if STRINGZILLA_TARGET_POWERVSX
@@ -2381,13 +2327,7 @@ struct packed_powervsx_alignment_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c alignment_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct packed_powervsx_alignment_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using packed_powervsx_alignment_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_POWERVSX
 
 /** The widest alignment kit this build compiled in among the backends @p caps_ admits,
@@ -2892,13 +2832,7 @@ struct u8_haswell_banded_overlap_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c banded_overlap_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u8_haswell_banded_overlap_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_haswell_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_HASWELL
 
 #if STRINGZILLA_TARGET_SKYLAKE
@@ -2943,13 +2877,7 @@ struct u8_skylake_banded_overlap_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c banded_overlap_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u8_skylake_banded_overlap_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_skylake_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_SKYLAKE
 
 #if STRINGZILLA_TARGET_ICELAKE
@@ -2969,13 +2897,7 @@ struct u8_icelake_banded_overlap_kit_t {
     static constexpr auto canonical_distances = u8_skylake_banded_overlap_kit_t::canonical_distances;
 };
 #else
-
-/** The kit this build leaves out, kept so @c banded_overlap_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u8_icelake_banded_overlap_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_icelake_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_ICELAKE
 
 #if STRINGZILLA_TARGET_NEON
@@ -3019,13 +2941,7 @@ struct u8_neon_banded_overlap_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c banded_overlap_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u8_neon_banded_overlap_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_neon_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_NEON
 
 #if STRINGZILLA_TARGET_POWERVSX
@@ -3069,13 +2985,7 @@ struct u8_powervsx_banded_overlap_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c banded_overlap_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u8_powervsx_banded_overlap_kit_t {
-    static constexpr sz_capability_t capability_k = sz_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_powervsx_banded_overlap_kit_t = uncompiled_kit_t;
 #endif // STRINGZILLA_TARGET_POWERVSX
 
 /** The widest banded overlap kit this build compiled in among the backends @p caps_ admits, newest

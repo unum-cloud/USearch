@@ -25,8 +25,8 @@
  *
  *  @b Ladders - one @c quads_ladder<scalar,caps> per supported scalar. A linear list of kits fed to
  *  @c highest_kit picks the first one this build compiled whose @c capability_k the caps admit,
- *  else falls back to serial. A kit the build leaves out is a stub in the @c \#else of its
- *  @c NUMKONG_TARGET_* guard, stating only its @c capability_k and @c compiled_k as false.
+ *  else falls back to serial. A kit the build leaves out is @c uncompiled_kit_t in the @c \#else of
+ *  its @c NUMKONG_TARGET_* guard.
  *  Unsupported scalars simply have no specialization. Adding an ISA tier is one row and one stub.
  *  @c src/ climbs every ladder once per dtype and CPU class and hands each dense engine the kits
  *  they pick, so no engine derives a pick from a capability mask.
@@ -239,13 +239,7 @@ struct bf16_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -268,13 +262,7 @@ struct bf16_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_GENOA
@@ -297,13 +285,7 @@ struct bf16_genoa_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_genoa_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_genoa_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_GENOA
 
 #if NUMKONG_TARGET_NEON
@@ -326,13 +308,7 @@ struct bf16_neon_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_neon_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_neon_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_NEONBFDOT
@@ -355,13 +331,7 @@ struct bf16_neonbfdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_neonbfdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonbfdot_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_neonbfdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONBFDOT
 
 #if NUMKONG_TARGET_V128
@@ -384,13 +354,7 @@ struct bf16_v128_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_v128_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -413,13 +377,7 @@ struct bf16_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 #if NUMKONG_TARGET_POWERVSX
@@ -443,13 +401,7 @@ struct bf16_powervsx_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_powervsx_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_powervsx_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 /** f16 inner-product distance kit - serial reference. */
@@ -497,13 +449,7 @@ struct f16_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -526,13 +472,7 @@ struct f16_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_NEON
@@ -555,13 +495,7 @@ struct f16_neon_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_neon_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_neon_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_NEONFHM
@@ -584,13 +518,7 @@ struct f16_neonfhm_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_neonfhm_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_neonfhm_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -614,13 +542,7 @@ struct f16_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 4;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 #if NUMKONG_TARGET_POWERVSX
@@ -644,13 +566,7 @@ struct f16_powervsx_quads_kit_t {
     static constexpr std::size_t step_dimensions = 8;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_powervsx_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_powervsx_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 /** e5m2 inner-product distance kit - serial reference. */
@@ -696,13 +612,7 @@ struct e5m2_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -725,13 +635,7 @@ struct e5m2_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 64;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_DIAMOND
@@ -757,13 +661,7 @@ struct e5m2_diamond_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_diamond_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_diamond_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_DIAMOND
 
 #if NUMKONG_TARGET_GENOA
@@ -787,13 +685,7 @@ struct e5m2_genoa_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_genoa_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_genoa_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_GENOA
 
 #if NUMKONG_TARGET_NEONFHM
@@ -816,13 +708,7 @@ struct e5m2_neonfhm_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_neonfhm_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_neonfhm_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
 #if NUMKONG_TARGET_NEONFP8
@@ -845,13 +731,7 @@ struct e5m2_neonfp8_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_neonfp8_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_neonfp8_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFP8
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -875,13 +755,7 @@ struct e5m2_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 4;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e5m2_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using e5m2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** e4m3 inner-product distance kit - serial reference. */
@@ -922,13 +796,7 @@ struct e4m3_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -951,13 +819,7 @@ struct e4m3_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_DIAMOND
@@ -983,13 +845,7 @@ struct e4m3_diamond_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_diamond_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_diamond_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_DIAMOND
 
 #if NUMKONG_TARGET_GENOA
@@ -1013,13 +869,7 @@ struct e4m3_genoa_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_genoa_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_genoa_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_genoa_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_GENOA
 
 #if NUMKONG_TARGET_NEONFHM
@@ -1042,13 +892,7 @@ struct e4m3_neonfhm_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_neonfhm_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_neonfhm_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
 #if NUMKONG_TARGET_NEONFP8
@@ -1071,13 +915,7 @@ struct e4m3_neonfp8_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_neonfp8_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_neonfp8_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFP8
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -1101,13 +939,7 @@ struct e4m3_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 4;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /**
@@ -1154,13 +986,7 @@ struct e3m2_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e3m2_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using e3m2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -1183,13 +1009,7 @@ struct e3m2_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e3m2_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using e3m2_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -1212,13 +1032,7 @@ struct e3m2_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e3m2_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using e3m2_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_NEONFP8
@@ -1241,13 +1055,7 @@ struct e3m2_neonfp8_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e3m2_neonfp8_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
-    static constexpr bool compiled_k = false;
-};
+using e3m2_neonfp8_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFP8
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -1270,13 +1078,7 @@ struct e3m2_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e3m2_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using e3m2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** e2m3 inner-product distance kit - serial reference. One element per byte. */
@@ -1317,13 +1119,7 @@ struct e2m3_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -1346,13 +1142,7 @@ struct e2m3_skylake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 64;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_skylake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_skylake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_ALDER
@@ -1375,13 +1165,7 @@ struct e2m3_alder_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_alder_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_alder_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_alder_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ALDER
 
 #if NUMKONG_TARGET_SIERRA
@@ -1404,13 +1188,7 @@ struct e2m3_sierra_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_sierra_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_sierra_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SIERRA
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -1433,13 +1211,7 @@ struct e2m3_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_NEONFP8
@@ -1462,13 +1234,7 @@ struct e2m3_neonfp8_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_neonfp8_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfp8_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_neonfp8_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFP8
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -1491,13 +1257,7 @@ struct e2m3_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e2m3_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using e2m3_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** u8 inner-product distance kit - serial reference. */
@@ -1538,13 +1298,7 @@ struct u8_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_ICELAKE
@@ -1567,13 +1321,7 @@ struct u8_icelake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 64;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_icelake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_ALDER
@@ -1596,13 +1344,7 @@ struct u8_alder_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_alder_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_alder_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_alder_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ALDER
 
 #if NUMKONG_TARGET_SIERRA
@@ -1625,13 +1367,7 @@ struct u8_sierra_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_sierra_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_sierra_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SIERRA
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -1654,13 +1390,7 @@ struct u8_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_V128
@@ -1683,13 +1413,7 @@ struct u8_v128_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_v128_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -1712,13 +1436,7 @@ struct u8_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 #if NUMKONG_TARGET_POWERVSX
@@ -1741,13 +1459,7 @@ struct u8_powervsx_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u8_powervsx_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using u8_powervsx_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 /** i8 inner-product distance kit - serial reference. */
@@ -1788,13 +1500,7 @@ struct i8_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_ICELAKE
@@ -1817,13 +1523,7 @@ struct i8_icelake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 64;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_icelake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_ALDER
@@ -1848,13 +1548,7 @@ struct i8_alder_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_alder_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_alder_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_alder_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ALDER
 
 #if NUMKONG_TARGET_SIERRA
@@ -1877,13 +1571,7 @@ struct i8_sierra_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_sierra_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_sierra_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SIERRA
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -1906,13 +1594,7 @@ struct i8_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_V128
@@ -1935,13 +1617,7 @@ struct i8_v128_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_v128_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -1964,13 +1640,7 @@ struct i8_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 #if NUMKONG_TARGET_POWERVSX
@@ -1993,13 +1663,7 @@ struct i8_powervsx_quads_kit_t {
     static constexpr std::size_t step_dimensions = 16;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i8_powervsx_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using i8_powervsx_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 /** u4x2 inner-product distance kit - serial reference. Two unsigned nibbles per
@@ -2042,13 +1706,7 @@ struct u4x2_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u4x2_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using u4x2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_ICELAKE
@@ -2071,13 +1729,7 @@ struct u4x2_icelake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u4x2_icelake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using u4x2_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -2100,13 +1752,7 @@ struct u4x2_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u4x2_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using u4x2_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -2129,13 +1775,7 @@ struct u4x2_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u4x2_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using u4x2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** i4x2 inner-product distance kit - serial reference. */
@@ -2176,13 +1816,7 @@ struct i4x2_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i4x2_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using i4x2_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_ICELAKE
@@ -2205,13 +1839,7 @@ struct i4x2_icelake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i4x2_icelake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using i4x2_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_NEONSDOT
@@ -2234,13 +1862,7 @@ struct i4x2_neonsdot_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i4x2_neonsdot_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
-    static constexpr bool compiled_k = false;
-};
+using i4x2_neonsdot_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONSDOT
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -2264,13 +1886,7 @@ struct i4x2_v128relaxed_quads_kit_t {
     static constexpr std::size_t step_dimensions = 32;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct i4x2_v128relaxed_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using i4x2_v128relaxed_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** u1x8 inner-product distance kit - serial reference (binary AND-popcount). */
@@ -2311,13 +1927,7 @@ struct u1x8_haswell_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_haswell_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_haswell_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_ICELAKE
@@ -2340,13 +1950,7 @@ struct u1x8_icelake_quads_kit_t {
     static constexpr std::size_t step_dimensions = 512;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_icelake_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_icelake_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_NEON
@@ -2369,13 +1973,7 @@ struct u1x8_neon_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_neon_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_neon_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_V128
@@ -2399,13 +1997,7 @@ struct u1x8_v128_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_v128_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_v128_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128
 
 #if NUMKONG_TARGET_POWERVSX
@@ -2429,13 +2021,7 @@ struct u1x8_powervsx_quads_kit_t {
     static constexpr std::size_t step_dimensions = 128;
 };
 #else
-
-/** The kit this build leaves out, kept so @c quads_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_powervsx_quads_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_powervsx_quads_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -2484,13 +2070,7 @@ struct u32_skylake_visits_hash_set_kit_t {
 #pragma GCC pop_options
 #endif
 #else
-
-/** The kit this build leaves out, kept so @c visits_hash_set_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct u32_skylake_visits_hash_set_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using u32_skylake_visits_hash_set_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 /** The visited set's kit for one capability ceiling: the Skylake group scan where the class
@@ -2707,13 +2287,7 @@ struct haswell_elementwise_kit_t {
     static constexpr auto cast = nk_cast_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct haswell_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using haswell_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -2724,13 +2298,7 @@ struct skylake_elementwise_kit_t {
     static constexpr auto cast = nk_cast_skylake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct skylake_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using skylake_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_ICELAKE
@@ -2741,13 +2309,7 @@ struct icelake_elementwise_kit_t {
     static constexpr auto cast = nk_cast_icelake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct icelake_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
-    static constexpr bool compiled_k = false;
-};
+using icelake_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_ICELAKE
 
 #if NUMKONG_TARGET_SAPPHIRE
@@ -2758,13 +2320,7 @@ struct sapphire_elementwise_kit_t {
     static constexpr auto cast = nk_cast_sapphire;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct sapphire_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphire_k;
-    static constexpr bool compiled_k = false;
-};
+using sapphire_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SAPPHIRE
 
 #if NUMKONG_TARGET_NEON
@@ -2773,13 +2329,7 @@ struct neon_elementwise_kit_t {
     static constexpr auto cast = nk_cast_neon;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct neon_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using neon_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_RVV
@@ -2788,13 +2338,7 @@ struct rvv_elementwise_kit_t {
     static constexpr auto cast = nk_cast_rvv;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct rvv_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr bool compiled_k = false;
-};
+using rvv_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -2803,13 +2347,7 @@ struct v128relaxed_elementwise_kit_t {
     static constexpr auto cast = nk_cast_v128relaxed;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct v128relaxed_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using v128relaxed_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 #if NUMKONG_TARGET_POWERVSX
@@ -2820,13 +2358,7 @@ struct powervsx_elementwise_kit_t {
     static constexpr auto cast = nk_cast_powervsx;
 };
 #else
-
-/** The kit this build leaves out, kept so @c elementwise_ladder stays one list rather than a
- *  run of preprocessor branches. */
-struct powervsx_elementwise_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using powervsx_elementwise_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 /** The casting kit for one capability ceiling. Reading order is the priority order. */
@@ -2886,13 +2418,7 @@ struct e4m3_haswell_rmscast_kit_t {
     static constexpr auto rmscast = nk_each_rmscast_e4m3_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_haswell_rmscast_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_haswell_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -2901,13 +2427,7 @@ struct e4m3_skylake_rmscast_kit_t {
     static constexpr auto rmscast = nk_each_rmscast_e4m3_skylake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct e4m3_skylake_rmscast_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using e4m3_skylake_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_NEON
@@ -2920,17 +2440,8 @@ struct e4m3_neon_rmscast_kit_t {
     static constexpr auto rmscast = nk_each_rmscast_e4m3_neon;
 };
 #else
-
-/** The kits this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_neon_rmscast_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
-struct e4m3_neon_rmscast_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_neon_rmscast_kit_t = uncompiled_kit_t;
+using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 /** Narrows f32 rows into the integer @p scalar_type_ with each row's largest magnitude at the
@@ -2996,14 +2507,8 @@ struct integer_haswell_rmscast_kit {
         rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_haswell, nk_each_scale_f32_haswell, nk_cast_haswell>;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
 template <typename scalar_type_>
-struct integer_haswell_rmscast_kit {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using integer_haswell_rmscast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -3014,14 +2519,8 @@ struct integer_skylake_rmscast_kit {
         rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_skylake, nk_each_scale_f32_skylake, nk_cast_skylake>;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
 template <typename scalar_type_>
-struct integer_skylake_rmscast_kit {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using integer_skylake_rmscast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_NEON
@@ -3032,14 +2531,8 @@ struct integer_neon_rmscast_kit {
         rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_neon, nk_each_scale_f32_neon, nk_cast_neon>;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
 template <typename scalar_type_>
-struct integer_neon_rmscast_kit {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using integer_neon_rmscast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_RVV
@@ -3050,14 +2543,8 @@ struct integer_rvv_rmscast_kit {
         rmscast_f32_to_integer<scalar_type_, nk_reduce_minmax_f32_rvv, nk_each_scale_f32_rvv, nk_cast_rvv>;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
 template <typename scalar_type_>
-struct integer_rvv_rmscast_kit {
-    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr bool compiled_k = false;
-};
+using integer_rvv_rmscast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -3068,14 +2555,8 @@ struct integer_v128relaxed_rmscast_kit {
                                                            nk_each_scale_f32_v128relaxed, nk_cast_v128relaxed>;
 };
 #else
-
-/** The kit this build leaves out, kept so @c rmscast_ladder stays one list rather than a run of
- *  preprocessor branches. */
 template <typename scalar_type_>
-struct integer_v128relaxed_rmscast_kit {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using integer_v128relaxed_rmscast_kit = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 template <nk_capability_t caps_>
@@ -4001,37 +3482,13 @@ struct e2m3_sapphireamx_tiles_kit_t {
 };
 
 #else
-
-/** The kits this build leaves out, kept so @c tiles_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct i8_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct u8_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct e4m3_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct e5m2_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct e3m2_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct e2m3_sapphireamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using i8_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using u8_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using e4m3_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using e5m2_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using e3m2_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using e2m3_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SAPPHIREAMX
 
 #if NUMKONG_TARGET_GRANITEAMX
@@ -4061,17 +3518,8 @@ struct e5m2_graniteamx_tiles_kit_t {
 };
 
 #else
-
-/** The kits this build leaves out, kept so @c tiles_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_graniteamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_graniteamx_k;
-    static constexpr bool compiled_k = false;
-};
-struct e5m2_graniteamx_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_graniteamx_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_graniteamx_tiles_kit_t = uncompiled_kit_t;
+using e5m2_graniteamx_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_GRANITEAMX
 
 #if NUMKONG_TARGET_SME
@@ -4197,49 +3645,16 @@ struct u4x2_sme_tiles_kit_t {
 };
 
 #else
-
-/** The kits this build leaves out, kept so @c tiles_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct f16_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct i8_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct u8_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct e4m3_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct e5m2_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct e3m2_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct e2m3_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct i4x2_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
-struct u4x2_sme_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_sme_tiles_kit_t = uncompiled_kit_t;
+using f16_sme_tiles_kit_t = uncompiled_kit_t;
+using i8_sme_tiles_kit_t = uncompiled_kit_t;
+using u8_sme_tiles_kit_t = uncompiled_kit_t;
+using e4m3_sme_tiles_kit_t = uncompiled_kit_t;
+using e5m2_sme_tiles_kit_t = uncompiled_kit_t;
+using e3m2_sme_tiles_kit_t = uncompiled_kit_t;
+using e2m3_sme_tiles_kit_t = uncompiled_kit_t;
+using i4x2_sme_tiles_kit_t = uncompiled_kit_t;
+using u4x2_sme_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SME
 
 #if NUMKONG_TARGET_SMEBI32
@@ -4257,13 +3672,7 @@ struct u1x8_smebi32_tiles_kit_t {
 };
 
 #else
-
-/** The kit this build leaves out, kept so @c tiles_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct u1x8_smebi32_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_smebi32_k;
-    static constexpr bool compiled_k = false;
-};
+using u1x8_smebi32_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SMEBI32
 
 #if NUMKONG_TARGET_POWERMMA
@@ -4317,25 +3726,10 @@ struct u8_powermma_tiles_kit_t {
 };
 
 #else
-
-/** The kits this build leaves out, kept so @c tiles_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct bf16_powermma_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
-    static constexpr bool compiled_k = false;
-};
-struct f16_powermma_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
-    static constexpr bool compiled_k = false;
-};
-struct i8_powermma_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
-    static constexpr bool compiled_k = false;
-};
-struct u8_powermma_tiles_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
-    static constexpr bool compiled_k = false;
-};
+using bf16_powermma_tiles_kit_t = uncompiled_kit_t;
+using f16_powermma_tiles_kit_t = uncompiled_kit_t;
+using i8_powermma_tiles_kit_t = uncompiled_kit_t;
+using u8_powermma_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERMMA
 
 /** Matrix-engine capability cascade for every scalar, over the same @p caps_ bitmask as

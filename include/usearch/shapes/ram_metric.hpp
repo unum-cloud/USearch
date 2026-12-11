@@ -145,13 +145,7 @@ struct f32_neon_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_neon;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_neon_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_neon_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_HASWELL
@@ -178,13 +172,7 @@ struct f32_haswell_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_haswell_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_haswell_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -211,13 +199,7 @@ struct f32_skylake_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_skylake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_skylake_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_skylake_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_RVV
@@ -244,13 +226,7 @@ struct f32_rvv_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_rvv;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_rvv_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_rvv_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_POWERVSX
@@ -277,13 +253,7 @@ struct f32_powervsx_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_powervsx;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_powervsx_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_powervsx_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -310,13 +280,7 @@ struct f32_v128relaxed_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f64_v128relaxed;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f32_v128relaxed_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using f32_v128relaxed_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** The f16 shape kernels for any CPU. */
@@ -365,13 +329,7 @@ struct f16_neon_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_neon_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_neon_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_NEONFHM
@@ -399,13 +357,7 @@ struct f16_neonfhm_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_neon;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_neonfhm_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neonfhm_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_neonfhm_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEONFHM
 
 #if NUMKONG_TARGET_HASWELL
@@ -432,13 +384,7 @@ struct f16_haswell_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_haswell;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_haswell_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_haswell_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -465,13 +411,7 @@ struct f16_skylake_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_skylake;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_skylake_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_skylake_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_RVV
@@ -498,13 +438,7 @@ struct f16_rvv_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_rvv;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_rvv_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_rvv_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_POWERVSX
@@ -531,13 +465,7 @@ struct f16_powervsx_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_powervsx;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_powervsx_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_powervsx_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -564,17 +492,11 @@ struct f16_v128relaxed_shapes_kit_t {
     static constexpr auto superposition = nk_superposition_f32_v128relaxed;
 };
 #else
-
-/** The kit this build leaves out, kept so @c shapes_ladder stays one list rather than a run of
- *  preprocessor branches. */
-struct f16_v128relaxed_shapes_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using f16_v128relaxed_shapes_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** The widest shapes kit of @p scalar_ this build compiled in among the backends @p caps_ admits,
- *  newest first; each kit states its @c capability_k, and a stub its @c compiled_k as false, so an
+ *  newest first; each kit states its @c capability_k, and a stub is @c uncompiled_kit_t, so an
  *  unselected kit's body never has to exist. Only the scalars some kit stores specialize it. */
 template <nk::a_shapes_dtype scalar_, nk_capability_t caps_>
 struct shapes_ladder;

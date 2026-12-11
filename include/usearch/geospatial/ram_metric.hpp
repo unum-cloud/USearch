@@ -58,13 +58,7 @@ struct i32_neon_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_neon_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_neon_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
 #if NUMKONG_TARGET_HASWELL
@@ -79,13 +73,7 @@ struct i32_haswell_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_haswell_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_haswell_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_HASWELL
 
 #if NUMKONG_TARGET_SKYLAKE
@@ -100,13 +88,7 @@ struct i32_skylake_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_skylake_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_skylake_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_RVV
@@ -121,13 +103,7 @@ struct i32_rvv_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_rvv_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_rvv_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
 
 #if NUMKONG_TARGET_POWERVSX
@@ -142,13 +118,7 @@ struct i32_powervsx_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_powervsx_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_powervsx_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERVSX
 
 #if NUMKONG_TARGET_V128RELAXED
@@ -163,17 +133,11 @@ struct i32_v128relaxed_geospatial_kit_t {
     static constexpr auto clearances = nk_clearances_packed_f32_serial;
 };
 #else
-
-/** The kit this build leaves out, kept so @c geospatial_ladder stays one list rather than a run
- *  of preprocessor branches. */
-struct i32_v128relaxed_geospatial_kit_t {
-    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
-    static constexpr bool compiled_k = false;
-};
+using i32_v128relaxed_geospatial_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_V128RELAXED
 
 /** The widest geospatial kit this build compiled in among the backends @p caps_ admits, newest
- *  first; each kit states its @c capability_k, and a stub its @c compiled_k as false, so an
+ *  first; each kit states its @c capability_k, and a stub is @c uncompiled_kit_t, so an
  *  unselected kit's body never has to exist. */
 template <nk_capability_t caps_>
 struct geospatial_ladder;
