@@ -276,6 +276,8 @@ class Scalar(IntEnum):
     """Two unsigned nibbles per byte spanning 0 to 15, even dimensions in the low nibble."""
     U1X8 = 22
     """Eight single-bit dimensions per byte, the form Hamming and Jaccard score."""
+    NVFP4 = 30
+    """Block-scaled 4-bit floats, 16 dimensions sharing a UE4M3 scale, a row a multiple of 16 wide."""
 
 class Residency(IntEnum):
     """Where a handle's payload lives."""

@@ -342,6 +342,8 @@ struct ScalarKind(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """Two unsigned nibbles per byte, even dimensions in the low nibble."""
     comptime U1X8 = Self(22)
     """Eight single-bit dimensions per byte - what Hamming and Jaccard score."""
+    comptime NVFP4 = Self(30)
+    """Block-scaled 4-bit floats, 16 dimensions sharing a UE4M3 scale, a row a multiple of 16 wide."""
 
     @staticmethod
     def of[dtype: DType]() -> Self:
@@ -406,6 +408,8 @@ struct ScalarKind(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
         Returns:
             The byte count a contiguous row of that width occupies.
         """
+        if self == Self.NVFP4:
+            return columns // 16 * 9
         var bits = self.bits_per_scalar()
         return (columns * bits + 7) // 8
 

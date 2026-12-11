@@ -279,9 +279,9 @@ typedef struct usearch_dense_init_ram_t {
     usearch_dense_metric_t metric;
 
     /** The scalar type vectors are stored & quantized into. A build compiles the members its
-     *  @c USEARCH_DENSE_DTYPES lists of bf16, u1x8, i8, e4m3, f16, u8, e5m2, i4x2, u4x2, e3m2 and
-     *  e2m3, bf16, u1x8, i8 and e4m3 by default, as @c usearch_dense_dtypes_compiled reports, and
-     *  refuses the rest with @c usearch_status_unsupported_k. */
+     *  @c USEARCH_DENSE_DTYPES lists of bf16, u1x8, i8, e4m3, f16, u8, e5m2, i4x2, u4x2, e3m2,
+     *  e2m3 and nvfp4, by default bf16, u1x8, i8 and e4m3, as @c usearch_dense_dtypes_compiled
+     *  reports, and refuses the rest with @c usearch_status_unsupported_k. */
     usearch_scalar_t quantization;
 
     /** The number of dimensions in the indexed vectors. */

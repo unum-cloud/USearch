@@ -162,12 +162,12 @@ struct safegraphs_column_t {
     /** The prefix sums; absent for a fixed-width column, which needs none. */
     std::optional<prefix_sums_t> offsets;
 
-    /** Bytes one row occupies - both axes, the packed families rounded up to whole
-     *  bytes; zero when the row has no fixed width. */
+    /** Bytes one row occupies - both axes, in whole groups of its dtype; zero when the row has
+     *  no fixed width. */
     std::size_t row_bytes() const noexcept {
         std::optional<std::size_t> const width = regular_width(shape);
-        std::size_t const bits = width ? *width * dtype_bits(dtype) : 0;
-        return bits ? divide_round_up<std::size_t>(bits, 8) : 0;
+        dtype_group_t const group = dtype_group(dtype);
+        return width && group.bytes ? divide_round_up(*width, group.elements) * group.bytes : 0;
     }
 
     /** Nodes this column's own buffers describe: its data over one row's width when
@@ -400,6 +400,10 @@ inline expected<safegraphs_column_t> safegraphs_parse_column_(yyjson_val* object
             return {column, {status_code_t::malformed_k, "Bare shape width not addressable"}};
         column.shape = vector_shape_t {columns};
     }
+
+    // Block-scaled rows decode at a tensor scale of one, which any other named scale would change.
+    if (yyjson_val* const scale = yyjson_obj_get(object, "scale"); scale && yyjson_get_num(scale) != 1)
+        return {column, {status_code_t::unsupported_k, "Column scale other than one"}};
 
     iota_view<std::size_t> const sums = safegraphs_parse_span_(yyjson_obj_get(object, "offsets"));
     if (sums.empty()) {

@@ -1203,8 +1203,8 @@ struct e3m2_neonsdot_quads_kit_t {
     using finalized_vec_t = nk_b128_vec_t;
     static constexpr auto init_accumulator = nk_dot_e3m2x16_init_neonsdot;
     static constexpr auto update_accumulator = nk_dot_e3m2x16_update_neonsdot;
-    static constexpr auto load_step = nk_load_e3m2x16_to_i16x16_neonsdot_;
-    static constexpr auto load_tail = nk_partial_load_e3m2x16_to_i16x16_neonsdot_;
+    static constexpr auto load_step = nk_load_e3m2x16_to_i16x16_neon_;
+    static constexpr auto load_tail = nk_partial_load_e3m2x16_to_i16x16_neon_;
     static constexpr auto reduce_accumulators = nk_dot_e3m2x16_finalize_neonsdot;
     static constexpr auto angular_from_dot = nk_angular_through_f32_from_dot_neon_;
     static constexpr auto euclidean_from_dot = nk_euclidean_through_f32_from_dot_neon_;

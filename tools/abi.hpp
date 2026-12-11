@@ -2659,7 +2659,7 @@ inline st::vector<usearch_residency_t> compiled_residencies() noexcept {
  *  built. */
 inline st::vector<usearch_scalar_t> compiled_scalars(usearch_residency_t residency) noexcept {
     st::vector<usearch_scalar_t> scalars;
-    for (int code = usearch_scalar_f64_k; code <= usearch_scalar_u1x8_k; ++code) {
+    for (int code = usearch_scalar_f64_k; code <= usearch_scalar_nvfp4_k; ++code) {
         usearch_scalar_t const scalar = static_cast<usearch_scalar_t>(code);
         if (dense_opens(residency == usearch_residency_vram_k ? residency : usearch_residency_ram_k, scalar) &&
             st::failed(scalars.push_back(usearch_scalar_t {scalar})))

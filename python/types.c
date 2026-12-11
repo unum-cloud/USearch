@@ -264,7 +264,7 @@ usearch_py_enum_t usearch_py_status = {"Status", usearch_status_success_k, usear
 usearch_py_enum_t usearch_py_mood = {"Mood", usearch_mood_parked_k, usearch_mood_spinning_k, spell_mood, NULL};
 usearch_py_enum_t usearch_py_dense_metric = {"DenseMetric", usearch_dense_metric_inner_k,
                                              usearch_dense_metric_jaccard_k, spell_dense_metric, NULL};
-usearch_py_enum_t usearch_py_scalar = {"Scalar", usearch_scalar_f64_k, usearch_scalar_u1x8_k, spell_scalar, NULL};
+usearch_py_enum_t usearch_py_scalar = {"Scalar", usearch_scalar_f64_k, usearch_scalar_nvfp4_k, spell_scalar, NULL};
 usearch_py_enum_t usearch_py_residency = {"Residency", usearch_residency_ram_k, usearch_residency_nvme_k,
                                           spell_residency, NULL};
 usearch_py_enum_t usearch_py_traversal = {"Traversal", usearch_traversal_walk_k, usearch_traversal_scan_k,

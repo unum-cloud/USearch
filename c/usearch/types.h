@@ -495,6 +495,14 @@ typedef enum usearch_scalar_t {
      *  score, where only the set-bit count of a XOR or AND holds meaning. */
     usearch_scalar_u1x8_k = 22,
 
+    // Block-scaled floating point
+
+    /** NVFP4: E2M1 codes spanning ±6, even dimensions in the low nibble and odd ones in the
+     *  high, each 16 dimensions sharing a UE4M3 scale up to 448. A row holds its codes two per
+     *  byte, then its scales one per 16 dimensions, so its width is a multiple of 16. Rows carry
+     *  no f32 tensor scale. */
+    usearch_scalar_nvfp4_k = 30,
+
 } usearch_scalar_t;
 
 /**

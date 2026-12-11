@@ -428,7 +428,9 @@ public final class Types {
         /** Two 4-bit unsigned integers per byte. */
         U4X2(21, 1, 2),
         /** Eight single-bit dimensions per byte. */
-        U1X8(22, 1, 8);
+        U1X8(22, 1, 8),
+        /** Block-scaled 4-bit floating point, 16 dimensions sharing a UE4M3 scale in nine bytes. */
+        NVFP4(30, 9, 16);
 
         private final int code;
         private final int valueBytes;

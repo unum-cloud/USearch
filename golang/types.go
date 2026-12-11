@@ -301,6 +301,8 @@ const (
 	ScalarU4x2 Scalar = C.usearch_scalar_u4x2_k
 	// ScalarU1x8 packs eight single-bit dimensions per byte.
 	ScalarU1x8 Scalar = C.usearch_scalar_u1x8_k
+	// ScalarNVFP4 is block-scaled 4-bit floating point, 16 dimensions sharing a UE4M3 scale.
+	ScalarNVFP4 Scalar = C.usearch_scalar_nvfp4_k
 )
 
 // String renders the scalar kind as the library spells it.

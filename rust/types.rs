@@ -851,18 +851,24 @@ pub enum Scalar {
 
     /// 8-bit signed integer spanning -128 to 127, every code a number.
     I8 = 10,
-    /// Two signed nibbles per byte spanning -8 to 7, even dimensions in the low nibble and odd ones in the high.
+    /// Two signed nibbles per byte spanning -8 to 7, even dimensions in the low nibble and odd
+    /// ones in the high.
     I4x2 = 11,
     /// 32-bit signed integer spanning ±2.15e9, every code a number.
     I32 = 12,
 
     /// 8-bit unsigned integer spanning 0 to 255, every code a number.
     U8 = 20,
-    /// Two unsigned nibbles per byte spanning 0 to 15, even dimensions in the low nibble and odd ones in the high.
+    /// Two unsigned nibbles per byte spanning 0 to 15, even dimensions in the low nibble and odd
+    /// ones in the high.
     U4x2 = 21,
     /// Eight single-bit dimensions per byte - the form the Hamming & Jaccard metrics score, where only the
     /// set-bit count of a XOR or AND holds meaning.
     U1x8 = 22,
+
+    /// NVFP4: E2M1 codes spanning ±6, even dimensions in the low nibble and odd ones in the high,
+    /// each 16 dimensions sharing a UE4M3 scale up to 448. A row's width is a multiple of 16.
+    NVFP4 = 30,
 }
 
 impl Scalar {
@@ -882,6 +888,7 @@ impl Scalar {
             20 => Scalar::U8,
             21 => Scalar::U4x2,
             22 => Scalar::U1x8,
+            30 => Scalar::NVFP4,
             _ => return None,
         };
         Some(scalar)
@@ -2816,6 +2823,7 @@ mod tests {
             Scalar::U8,
             Scalar::U4x2,
             Scalar::U1x8,
+            Scalar::NVFP4,
         ];
         for scalar in scalars {
             assert_eq!(Scalar::from_raw(scalar as i32), Some(scalar));

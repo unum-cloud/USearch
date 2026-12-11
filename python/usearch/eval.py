@@ -69,7 +69,7 @@ def random_vectors(
     generator = np.random.default_rng(seed)
     if metric in _BITWISE_METRICS:
         bits = generator.integers(2, size=(count, dimensions), dtype=np.uint8)
-        return np.packbits(bits, axis=1)
+        return np.packbits(bits, axis=1, bitorder="little")
 
     rows = generator.standard_normal((count, dimensions)).astype(np.float32)
     rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-10)

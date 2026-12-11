@@ -9,6 +9,7 @@ A `.safegraphs` file holds exactly one shard's graph: an 8-byte magic, a little-
 A dense index writes three regular columns.
 The `key` column holds one identity per node, `u32`, `u64` or `uuid` by the key's width.
 The `value` column holds one fixed-width vector per node, its dtype the stored scalar's own token, `u1x8`, `i4x2` and `u4x2` naming the packed ones, and its shape the logical width.
+The first dimension of a packed byte sits in its lowest bit for `u1x8` and in its low nibble for `i4x2` and `u4x2`.
 The `neighbors` column holds one fixed-degree row of node indices per node, where any index at or past the node count is a sentinel.
 Producer columns may follow, such as the dense `norms` column.
 The header holds `alignment`, the `metric` token, and any provenance the caller adds.

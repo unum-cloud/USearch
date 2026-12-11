@@ -1672,7 +1672,7 @@ void test_count_and_get(size_t const dimensions) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         uint8_t const* const bits = (uint8_t const*)vectors.data;
         for (size_t position = 0; position != dimensions; ++position)
-            expect_at(((bits[position / 8] >> (7 - position % 8)) & 1) == (data[position] != 0), __FILE__, __LINE__,
+            expect_at(((bits[position / 8] >> (position % 8)) & 1) == (data[position] != 0), __FILE__, __LINE__,
                       "A bit row must hold whether each value is non-zero");
     }
     get_packed.outputs_scalar = usearch_scalar_i4x2_k;
@@ -1684,7 +1684,7 @@ void test_count_and_get(size_t const dimensions) {
         if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
         uint8_t const* const nibbles = (uint8_t const*)vectors.data;
         for (size_t position = 0; position != dimensions; ++position) {
-            int const nibble = position % 2 ? nibbles[position / 2] & 0xF : nibbles[position / 2] >> 4;
+            int const nibble = position % 2 ? nibbles[position / 2] >> 4 : nibbles[position / 2] & 0xF;
             expect_at((nibble ^ 8) - 8 == (int)data[position], __FILE__, __LINE__,
                       "A nibble row must hold each value exactly");
         }
@@ -5512,6 +5512,7 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
         {usearch_scalar_e4m3_k, "e4m3"},       {usearch_scalar_e3m2_k, "e3m2"}, {usearch_scalar_e2m3_k, "e2m3"},
         {usearch_scalar_i8_k, "i8"},           {usearch_scalar_i4x2_k, "i4x2"}, {usearch_scalar_i32_k, "i32"},
         {usearch_scalar_u8_k, "u8"},           {usearch_scalar_u4x2_k, "u4x2"}, {usearch_scalar_u1x8_k, "u1x8"},
+        {usearch_scalar_nvfp4_k, "nvfp4"},
     };
     named_value_t const residencies[] = {
         {usearch_residency_unknown_k, "unknown"},

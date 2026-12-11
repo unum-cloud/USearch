@@ -525,7 +525,7 @@ int modality_insert(dense_verbs_t, world_t& world, int argc, char const* const* 
         {"--keys-column", "name", "defaults to row numbers: a uuid, uint64 or int64 column of --input",
          &settings.keys_column},
         {"--stored-dtype", "name",
-         "defaults to the file's: bf16, f16, e5m2, e4m3, e3m2, e2m3, i8, i4x2, u8, u4x2 or u1x8",
+         "defaults to the file's: bf16, f16, e5m2, e4m3, e3m2, e2m3, i8, i4x2, u8, u4x2, u1x8 or nvfp4",
          &settings.stored_dtype},
         {"--metric", "name", "defaults to angular: inner, angular, euclidean, hamming or jaccard", &settings.metric},
     }};

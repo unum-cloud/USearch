@@ -115,7 +115,7 @@ concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtyp
  *  the type's top, one block per row, as the CPU kits do: NumKong's device integer RMS-casts read
  *  integer dots, and an angular index is blind to magnitude. Unsigned types scale by the largest
  *  positive value, so negatives saturate at zero; a row of zeros or holding an infinity narrows to
- *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column high. */
+ *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column low. */
 template <typename warp_type_, nk_dtype_t dtype_>
 __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
     constexpr bool is_signed_k = dtype_ == nk_i8_k || dtype_ == nk_i4_k;
@@ -145,8 +145,8 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
         };
         if constexpr (packed_k) {
             for (nk_size_t pair = threadIdx.x; pair * 2 < arguments.columns; pair += blockDim.x) {
-                nk_i32_t const high = code(pair * 2);
-                nk_i32_t const low = pair * 2 + 1 < arguments.columns ? code(pair * 2 + 1) : 0;
+                nk_i32_t const low = code(pair * 2);
+                nk_i32_t const high = pair * 2 + 1 < arguments.columns ? code(pair * 2 + 1) : 0;
                 y[pair] = nk_u8_t(((high & 0x0F) << 4) | (low & 0x0F));
             }
         }

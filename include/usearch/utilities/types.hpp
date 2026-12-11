@@ -688,6 +688,9 @@ enum class dtype_t : u32_t {
     e3m2_k,
     e2m3_k,
 
+    // Block-scaled floats
+    nvfp4_k,
+
     // Signed integers
     i64_k,
     i32_k,
@@ -726,6 +729,7 @@ constexpr char const* dtype_name(dtype_t dtype) noexcept {
     case dtype_t::e4m3_k: return "e4m3";
     case dtype_t::e3m2_k: return "e3m2";
     case dtype_t::e2m3_k: return "e2m3";
+    case dtype_t::nvfp4_k: return "nvfp4";
     case dtype_t::i64_k: return "i64";
     case dtype_t::i32_k: return "i32";
     case dtype_t::i16_k: return "i16";
@@ -760,6 +764,7 @@ constexpr dtype_t dtype_named(std::string_view name) noexcept {
     if (name == "e4m3") return dtype_t::e4m3_k;
     if (name == "e3m2") return dtype_t::e3m2_k;
     if (name == "e2m3") return dtype_t::e2m3_k;
+    if (name == "nvfp4") return dtype_t::nvfp4_k;
     if (name == "i64") return dtype_t::i64_k;
     if (name == "i32") return dtype_t::i32_k;
     if (name == "i16") return dtype_t::i16_k;
@@ -781,8 +786,8 @@ constexpr dtype_t dtype_named(std::string_view name) noexcept {
     return dtype_t::unknown_k;
 }
 
-/** Bits one element of @p dtype occupies - eight for a byte-wide scalar, four or one
- *  for the packed families, zero for the variable-length and unknown ones. */
+/** Bits one element of @p dtype occupies - eight for a byte-wide scalar, four or one for
+ *  the packed families, zero for the variable-length, block-scaled and unknown ones. */
 constexpr std::size_t dtype_bits(dtype_t dtype) noexcept {
     switch (dtype) {
     case dtype_t::f64_k:
@@ -811,9 +816,32 @@ constexpr std::size_t dtype_bits(dtype_t dtype) noexcept {
     case dtype_t::u1x8_k: return 1;
     case dtype_t::uuid_k:
     case dtype_t::b128_k: return 128;
+    case dtype_t::nvfp4_k:
     case dtype_t::unknown_k: return 0;
     }
     return 0;
+}
+
+/** The fewest elements of a dtype that fill whole bytes, and those bytes. */
+struct dtype_group_t {
+
+    /** Elements one group holds. */
+    std::size_t elements = 0;
+
+    /** Bytes one group spans. */
+    std::size_t bytes = 0;
+};
+
+/** The group of @p dtype: one element of a byte-wide scalar, a byte of a packed family, a block
+ *  of 16 codes and its scale for @c nvfp4; zeros for the variable-length and unknown ones. */
+constexpr dtype_group_t dtype_group(dtype_t dtype) noexcept {
+    switch (dtype) {
+    case dtype_t::i4x2_k:
+    case dtype_t::u4x2_k: return {2, 1};
+    case dtype_t::u1x8_k: return {8, 1};
+    case dtype_t::nvfp4_k: return {16, 9};
+    default: return dtype_bits(dtype) ? dtype_group_t {1, dtype_bits(dtype) / 8} : dtype_group_t {};
+    }
 }
 
 /** Bytes one element of @p dtype occupies; zero for the packed families, whose elements

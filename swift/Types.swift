@@ -290,6 +290,8 @@ public struct Scalar: Hashable, Sendable, CustomStringConvertible {
     public static let u4x2 = Scalar(raw: usearch_scalar_u4x2_k)
     /// Eight single-bit dimensions per byte.
     public static let u1x8 = Scalar(raw: usearch_scalar_u1x8_k)
+    /// Block-scaled 4-bit floating point, 16 dimensions sharing a UE4M3 scale.
+    public static let nvfp4 = Scalar(raw: usearch_scalar_nvfp4_k)
 
     /// The kind rendered as the library spells it.
     public var description: String { String(cString: usearch_scalar_name(raw)) }

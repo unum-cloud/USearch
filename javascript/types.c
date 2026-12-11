@@ -150,10 +150,10 @@ bool usearch_js_scalar_from_value(napi_env env, napi_value value, char const* fi
 
 napi_value usearch_js_scalars(napi_env env) {
     static usearch_scalar_t const scalars[] = {
-        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k, usearch_scalar_f16_k,
-        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k, usearch_scalar_e2m3_k,
-        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,  usearch_scalar_u8_k,
-        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k,
+        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k,  usearch_scalar_f16_k,
+        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k,  usearch_scalar_e2m3_k,
+        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,   usearch_scalar_u8_k,
+        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k, usearch_scalar_nvfp4_k,
     };
     napi_value table = NULL;
     bool mapped = napi_create_object(env, &table) == napi_ok;
@@ -183,6 +183,7 @@ size_t usearch_js_row_bytes(usearch_scalar_t scalar, size_t columns) {
     case usearch_scalar_i4x2_k:
     case usearch_scalar_u4x2_k: return (columns + 1) / 2;
     case usearch_scalar_u1x8_k: return (columns + 7) / 8;
+    case usearch_scalar_nvfp4_k: return columns % 16 == 0 ? columns / 16 * 9 : 0;
     default: return 0;
     }
 }

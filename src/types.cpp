@@ -127,6 +127,7 @@ USEARCH_EXPORT char const* usearch_scalar_name(usearch_scalar_t scalar_kind) {
     case usearch_scalar_u8_k: return "u8";
     case usearch_scalar_u4x2_k: return "u4x2";
     case usearch_scalar_u1x8_k: return "u1x8";
+    case usearch_scalar_nvfp4_k: return "nvfp4";
     case usearch_scalar_unknown_k: return "unknown";
     default: return "unrecognized";
     }
@@ -137,10 +138,10 @@ USEARCH_EXPORT usearch_status_t usearch_scalar_from_name(usearch_bytes_view_t na
     // The enumerators jump over the gaps their families leave, and every gap spells "unrecognized",
     // so a counted walk would read that spelling back as a code naming no scalar.
     usearch_scalar_t const kinds[] = {
-        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k, usearch_scalar_f16_k,
-        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k, usearch_scalar_e2m3_k,
-        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,  usearch_scalar_u8_k,
-        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k,
+        usearch_scalar_f64_k,  usearch_scalar_f32_k,  usearch_scalar_bf16_k,  usearch_scalar_f16_k,
+        usearch_scalar_e5m2_k, usearch_scalar_e4m3_k, usearch_scalar_e3m2_k,  usearch_scalar_e2m3_k,
+        usearch_scalar_i8_k,   usearch_scalar_i4x2_k, usearch_scalar_i32_k,   usearch_scalar_u8_k,
+        usearch_scalar_u4x2_k, usearch_scalar_u1x8_k, usearch_scalar_nvfp4_k,
     };
     for (usearch_scalar_t const scalar_kind : kinds)
         if (named(name, usearch_scalar_name(scalar_kind))) return *scalar = scalar_kind, usearch_status_success_k;

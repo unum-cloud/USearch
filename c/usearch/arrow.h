@@ -14,7 +14,7 @@
  *  @c halffloat, @c int8, @c uint8 or @c int32 as Arrow names them, @c bf16 as @c uint16 elements
  *  tagged @c numkong.bf16, the @c e5m2, @c e4m3, @c e3m2 and @c e2m3 floats as @c uint8 elements
  *  tagged @c numkong.e5m2 and alike, @c i4x2 and @c u4x2 as tagged @c uint8 elements of two columns
- *  each, and @c u1x8 as one @c fixed_size_binary tagged @c numkong.u1x8, most significant bit
+ *  each, and @c u1x8 as one @c fixed_size_binary tagged @c numkong.u1x8, least significant bit
  *  first. Geospatial observations are rows of 11 @c double columns, NaN marking what is unknown.
  *  Sequences are @c binary or @c large_binary, with @c utf8 and @c large_utf8 read as the same
  *  layout, and shapes are a @c list or @c large_list of @c fixed_size_list(3) points, by the width

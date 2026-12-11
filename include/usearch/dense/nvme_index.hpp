@@ -826,7 +826,9 @@ struct nvme_index {
             return status_code_t::config_mismatch_k;
         if (key_dtype != dtype_t::unknown_k && !safegraphs_key_widens(keys.dtype, key_dtype))
             return status_code_t::config_mismatch_k;
-        if (!values.row_width || !neighbors.row_width || columns.nodes >= node_id_unknown_k)
+        // Sub-byte rows fill whole storage values, as at a RAM shard's growth.
+        if (!values.row_width || values.row_width % nk::dimensions_per_value<scalar_t>() || !neighbors.row_width ||
+            columns.nodes >= node_id_unknown_k)
             return status_code_t::malformed_k;
         part.nodes = static_cast<u32_t>(columns.nodes);
         part.dimensions = static_cast<u32_t>(values.row_width);

@@ -159,6 +159,8 @@ export enum Scalar {
   U4x2 = "u4x2",
   /** Eight single-bit dimensions per byte, the form the Hamming and Jaccard metrics score. */
   U1x8 = "u1x8",
+  /** Block-scaled 4-bit floats, 16 dimensions sharing a UE4M3 scale: 4.5 bits a dimension. */
+  NVFP4 = "nvfp4",
 }
 
 /**
@@ -322,6 +324,7 @@ const scalarBits: Record<Scalar, number> = {
   [Scalar.I4x2]: 4,
   [Scalar.U4x2]: 4,
   [Scalar.U1x8]: 1,
+  [Scalar.NVFP4]: 4.5,
 };
 
 /** The scalar kind a TypedArray spells on its own; a `Uint16Array` spells none and is refused. */

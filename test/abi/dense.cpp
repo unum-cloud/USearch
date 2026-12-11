@@ -241,7 +241,7 @@ static case_result_t test_dense_dtypes_left_out() {
     for (usearch_scalar_t const scalar :
          {usearch_scalar_bf16_k, usearch_scalar_u1x8_k, usearch_scalar_i8_k, usearch_scalar_e4m3_k,
           usearch_scalar_f16_k, usearch_scalar_u8_k, usearch_scalar_e5m2_k, usearch_scalar_i4x2_k,
-          usearch_scalar_u4x2_k, usearch_scalar_e3m2_k, usearch_scalar_e2m3_k}) {
+          usearch_scalar_u4x2_k, usearch_scalar_e3m2_k, usearch_scalar_e2m3_k, usearch_scalar_nvfp4_k}) {
         if (kept_in(compiled, scalar)) continue;
         left_out = true;
         usearch_dense_metadata_t const geometry {usearch_dense_metric_inner_k, scalar, 64, 0};

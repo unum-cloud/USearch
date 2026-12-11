@@ -303,6 +303,8 @@ pub const Scalar = enum(c_int) {
     u4x2 = 21,
     /// Eight single-bit dimensions per byte - what Hamming and Jaccard score.
     u1x8 = 22,
+    /// Block-scaled 4-bit floats, 16 dimensions sharing a UE4M3 scale.
+    nvfp4 = 30,
     _,
 
     /// The raw bits of one `.bf16` value, for the encodings Zig has no primitive for.

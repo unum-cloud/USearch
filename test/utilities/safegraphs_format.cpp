@@ -20,6 +20,7 @@
 #include <array>     // `std::array` - the fixed embedding
 #include <bit>       // `std::bit_cast` - byte images of the fixed payload
 #include <span>      // `std::span` - the metric's drain surface
+#include <string>    // `std::string` - the header JSON naming a column scale
 #include <tuple>     // `std::tuple_size_v` - the embedding's width
 #include <vector>    // `std::vector` - the staged batch & the generated values
 
@@ -443,6 +444,45 @@ static void test_view_reads_headers_alone(u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** An @c nvfp4 value column spans its codes and then one UE4M3 scale per 16 elements, while a part
+ *  naming a column scale other than one is refused, as its rows decode at a tensor scale of one. */
+static void test_nvfp4_columns() {
+    constexpr std::size_t nodes_k = 4, width_k = 144;
+    util::safegraphs_header_t header;
+    header.key.dtype = util::dtype_t::u64_k;
+    header.key.data = {0, nodes_k * sizeof(u64_t)};
+    header.value.dtype = util::dtype_t::nvfp4_k;
+    header.value.shape = util::vector_shape_t {width_k};
+    header.value.data.first = round_up_to_multiple(header.key.data.bound, header.alignment);
+    header.value.data.bound = header.value.data.first + nodes_k * header.value.row_bytes();
+    header.neighbors.dtype = util::dtype_t::u32_k;
+    header.neighbors.shape = util::vector_shape_t {2};
+    header.neighbors.data.first = round_up_to_multiple(header.value.data.bound, header.alignment);
+    header.neighbors.data.bound = header.neighbors.data.first + nodes_k * header.neighbors.row_bytes();
+    auto const [data_offset, offset_status] = util::safegraphs_data_offset(header);
+    expect_equal(offset_status, status_code_t::success_k);
+    header.data_offset = data_offset;
+    expect_equal(header.value.row_bytes(), width_k / 2 + width_k / 16);
+
+    std::vector<byte_t> monolith(header.data_offset + header.neighbors.data.bound);
+    expect_equal(util::safegraphs_write_header(bytes_span_t {monolith}, header), status_code_t::success_k);
+    auto const [read, read_status] = util::safegraphs_read_header(bytes_view_t {monolith});
+    expect_equal(read_status, status_code_t::success_k);
+    expect_true(read.value.dtype == util::dtype_t::nvfp4_k && read.value.shape == header.value.shape);
+    expect_equal(read.value.nodes(), nodes_k);
+
+    // The same header naming a scale, its JSON shifted into the space padding before the data.
+    constexpr std::size_t json_offset = sizeof(util::safegraphs_prefix_t);
+    std::string_view const scale_field = "\"scale\":0.5,";
+    std::string json(header.data_offset - json_offset, ' ');
+    std::memcpy(json.data(), monolith.data() + json_offset, json.size());
+    std::size_t const value_dtype = json.find("\"dtype\":\"nvfp4\"");
+    expect_true(value_dtype != std::string::npos);
+    json.insert(value_dtype, scale_field);
+    std::memcpy(monolith.data() + json_offset, json.data(), json.size() - scale_field.size());
+    expect_equal(util::safegraphs_read_header(bytes_view_t {monolith}).status, status_code_t::unsupported_k);
+}
+
 /** A manifest replaces the one before it whole, through a sibling that never stays behind, while
  *  an address inside a device's span and a directory are refused, having no room for a sibling. */
 static void test_manifest_replaced_durably() {
@@ -525,6 +565,7 @@ void test::utilities::run_safegraphs_format_cases() {
     run_test_case("test_view_reads_headers_alone", test_view_reads_headers_alone, seed);
     run_test_case("test_manifest_replaced_durably", test_manifest_replaced_durably);
     run_test_case("test_column_rows_read_direct", test_column_rows_read_direct, seed);
+    run_test_case("test_nvfp4_columns", test_nvfp4_columns);
 }
 
 #pragma endregion Embeddings
