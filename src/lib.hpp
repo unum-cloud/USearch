@@ -905,12 +905,6 @@ inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(usearch_cpu_class_t ceilin
     return {ceiling, util::status_code_t::success_k};
 }
 
-/** The calls inside a handle, the low half of its lifetime word, which a reshard reads to wait out
- *  the other calls on the handles it lists. */
-inline constexpr util::u32_t lifetime_calls_mask_k = 0xFFFF;
-static_assert(sizeof(fu::lifetime_t) == sizeof(util::u32_t) && std::is_standard_layout_v<fu::lifetime_t>,
-              "A reshard reads the calls of a lifetime through its one word, which must start the object");
-
 /** One class's outcome row: its reference over the status, the claim and the named-call counts,
  *  its waiter between their loads. */
 template <cpu_class_t cpu_class_>
@@ -919,7 +913,6 @@ outcome_verbs_t outcome_verbs_of() noexcept {
     using status_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<usearch_status_t const>;
     using claim_ref_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<call_claim_t>;
     using claim_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<call_claim_t const>;
-    using count_reader_t = typename atomic_ref_for_cpu_class<cpu_class_>::template type<util::u32_t const>;
     using wait_t = waiter_of<cpu_class_>;
     return {
         [](usearch_outcome_t* outcome, usearch_status_t status, std::memory_order order) noexcept {
@@ -968,11 +961,7 @@ outcome_verbs_t outcome_verbs_of() noexcept {
             return lifetime->closed<atomic_ref_for_cpu_class<cpu_class_>::template type>();
         },
         [](fu::lifetime_t* lifetime, util::u32_t allowed) noexcept {
-            // The word starts the object, as the assertion above the row checks
-            count_reader_t const word {*reinterpret_cast<util::u32_t const*>(lifetime)};
-            for (util::u32_t observed;
-                 ((observed = word.load(std::memory_order_acquire)) & lifetime_calls_mask_k) > allowed;)
-                wait_t {}(lifetime, observed, 0u, fu::wait_capped_t {});
+            lifetime->wait_calls<wait_t, atomic_ref_for_cpu_class<cpu_class_>::template type>(allowed);
         },
     };
 }

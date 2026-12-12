@@ -61,11 +61,11 @@ usearch_sibling(
 )
 usearch_sibling(
     forkunion FETCHCONTENT_SOURCE_DIR_FORKUNION https://github.com/ashvardanian/ForkUnion
-    cde00da6d51120dabc366f553c3b9a8dad7d1d17 # 4.0.0-rc.1
+    27c08e7e2ec63025e30452a573ce3b022955f67b # 4.0.0-rc.1
 )
 usearch_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla
-    db06dd459a8b2ed30105b68e286cda7b0303366d # 6.0.0-rc.1
+    71e4ca7a5c6bd88504654bb17799cd408674cccb # 6.0.0-rc.1
 )
 usearch_sibling(
     smashtable FETCHCONTENT_SOURCE_DIR_SMASHTABLE https://github.com/ashvardanian/SmashTable
