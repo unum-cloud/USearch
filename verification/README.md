@@ -3,6 +3,10 @@
 Model checking for the index protocols: the gates, the watermarks, the capacity counters, the public calls interleaved, the CUDA index's rows and the NVMe index's rings.
 [Spin](https://spinroot.com) checks each protocol as a Promela model, and [GenMC](https://github.com/MPI-SWS/genmc) checks the C++ against the real header where it fits.
 
+## Models
+
+One line per model, and a folder holds the variants of one protocol.
+
 - `basic_gate.pml`: the unique side of `basic::shared_mutex`, as the stop-the-world calls take it.
 - `basic_shared_mutex.pml`, `basic_shared_mutex.cpp`: the one-word gate every mutator holds shared and the certified searches bracket with two probes.
 - `basic_ram_index_rows.pml`: the basic index's rows under their lock word, behind the gate's shared and unique sides.
@@ -93,9 +97,9 @@ ForkUnion's [verification README](https://github.com/ashvardanian/ForkUnion/blob
 - The far-memory results are Spin's alone: GenMC has no posted add.
 - `chunked_multimap` has no client: `chunked_column` zeroes each fresh chunk with a `std::memset` of runtime length into heap memory, which GenMC 0.20 refuses to run, and its first chunk holds 2048 slots, more turns than `--unroll` gives a zeroing loop.
 - The rows model has no client either: the row lock sits inside `basic::ram_index`.
-- The executors' holds are plain try-locks around the per-thread arenas and are not modelled.
-- The NVMe plans' `nvme_drive_` and Apple's deferred outputs are not modelled: one caller drives a plan's barriers and its task counter, a task's threads meet only inside the executor's fan-out, and an Apple context holds one call, copied back at its `wait`.
+- The executors' holds are plain try-locks around the per-thread arenas and are not modeled.
+- The NVMe plans' `nvme_drive_` and Apple's deferred outputs are not modeled: one caller drives a plan's barriers and its task counter, a task's threads meet only inside the executor's fan-out, and an Apple context holds one call, copied back at its `wait`.
 - IMM may admit more than real Arm and POWER chips do, and nothing here runs on silicon.
-- A dying load plan's wait on its stream before the shards reopen is not modelled; `load_plan_t`'s destructor holds it.
+- A dying load plan's wait on its stream before the shards reopen is not modeled; `load_plan_t`'s destructor holds it.
 - The CUDA rows model folds the prior lock holder into one lane and takes `bar.warp.sync`'s ordering among its participants from the ISA text.
 - Litmus tests for the instruction-set references belong beside ForkUnion's probes, and are the next layer down.

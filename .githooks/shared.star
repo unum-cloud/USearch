@@ -1379,7 +1379,7 @@ example(accepts = "markdown_code_spans_apart", path = "README.md", text = source
 echo `probe` `probe`
 ```
 """))
-example(accepts = "markdown_code_spans_apart", path = "README.md", text = source_file("README.md", r"""* The binding reads <code>x <- y</code> and <code>a < b->c</code> as code.
+example(accepts = "markdown_code_spans_apart", path = "docs/guide.md", text = source_file("docs/guide.md", r"""* The binding reads <code>x <- y</code> and <code>a < b->c</code> as code.
 """))
 example(accepts = "markdown_code_spans_apart", path = "python/probe.py", text = source_file("python/probe.py", r"""
 def probe(marker: str = "#") -> int:
@@ -1411,13 +1411,13 @@ MARKDOWN_TABLE_WIDTH = 120
 
 check("markdown_tables_stay_narrow", _markdown_tables_stay_narrow, paths = ["*.md"], view = "raw",
       patterns = {"fence": r"^\s*(```|~~~)", "row": r"^\s*\|"})
-example(rejects = "markdown_tables_stay_narrow", path = "README.md", text = source_file("README.md", r"""| Feature   | Ours | Theirs |
+example(rejects = "markdown_tables_stay_narrow", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Feature   | Ours | Theirs |
 | :-------- | :--- | :----- |
 | Precision | Sub-byte to Float64 types, widened per scalar type, with compensated sums and exact results where it applies | Partial Float16 |
 """))
-example(accepts = "markdown_tables_stay_narrow", path = "README.md", text = source_file("README.md", r"""| Feature   | Ours                 | Theirs           |
-| :-------- | :------------------- | :--------------- |
-| Precision | Sub-byte to Float64¹ | Partial Float16² |
+example(accepts = "markdown_tables_stay_narrow", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Feature   | Ours                  | Theirs            |
+| :-------- | :-------------------- | :---------------- |
+| Precision | Sub-byte to Float64 ¹ | Partial Float16 ² |
 
 > ¹ Widened per scalar type, with compensated sums and exact results where it applies.
 > ² No Float8 or sub-byte types.
@@ -1454,7 +1454,7 @@ def _markdown_code_follows_prose(c):
 # A fence indented under a list item belongs to that item, so only fences at the margin are judged.
 check("markdown_code_follows_prose", _markdown_code_follows_prose, paths = ["*.md"], view = "raw",
       patterns = {"fence": r"^(```|~~~)"})
-example(rejects = "markdown_code_follows_prose", path = "README.md", text = source_file("README.md", r"""## Saving
+example(rejects = "markdown_code_follows_prose", path = "docs/guide.md", text = source_file("docs/guide.md", r"""## Saving
 
 ```python
 index.save("index.safegraphs")
@@ -1470,7 +1470,7 @@ cmake --build build
 import "github.com/unum-cloud/usearch/golang"
 ```
 """))
-example(accepts = "markdown_code_follows_prose", path = "README.md", text = source_file("README.md", r"""## Saving
+example(accepts = "markdown_code_follows_prose", path = "docs/guide.md", text = source_file("docs/guide.md", r"""## Saving
 
 Save the index to one file, then load it back:
 
@@ -1483,6 +1483,254 @@ index.save("index.safegraphs")
   ```sh
   pip install usearch
   ```
+"""))
+
+# Superscript digits as UTF-8 alternatives, because every text is bytes and a class would match each byte alone.
+SUPERSCRIPT = "(¹|²|³|⁴|⁵|⁶|⁷|⁸|⁹|⁰)"
+MARKDOWN_NOTE = r"^\s*>\s*" + SUPERSCRIPT + r"+\s"
+
+def _unfenced_added_lines(c, key):
+    """The added lines where `key` hits outside fenced code, as the check's `fence` pattern opens and closes it."""
+    fenced = False
+    found = []
+    for number in c.hit_lines(["fence", key]):
+        if c.has("fence", number):
+            fenced = not fenced
+        elif not fenced and c.is_added(number):
+            found.append(number)
+    return found
+
+def _markdown_superscripts_spaced(c):
+    lines = c.lines()
+    markers = {}
+    fenced = False
+    for number in c.hit_lines(["fence", "note"]):
+        if c.has("fence", number):
+            fenced = not fenced
+        elif not fenced:
+            markers[re.match(r"\s*>\s*(" + SUPERSCRIPT + "+)", lines[number - 1]).group(1)] = True
+    glued = []
+    for number in _unfenced_added_lines(c, "superscript"):
+        text = without_code_spans(lines[number - 1])
+        for run in re.finditer("(" + SUPERSCRIPT + ")+", text):
+            # Only a note marker must stand apart, so math such as n² keeps its exponent attached.
+            notes = run.group(0) in markers or not [digit for digit in re.findall(SUPERSCRIPT, run.group(0)) if digit not in markers]
+            if run.start() > 0 and not text[run.start() - 1].isspace() and notes:
+                glued.append(number)
+                break
+    if not glued:
+        return []
+    return [c.deny(glued, "%s glues a footnote superscript to the word before it; put a space between them, as in rows ¹:" % c.path())]
+
+check("markdown_superscripts_spaced", _markdown_superscripts_spaced, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "note": MARKDOWN_NOTE, "superscript": SUPERSCRIPT})
+example(rejects = "markdown_superscripts_spaced", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Index | Mode   |
+| :---- | :----- |
+| Dense | rows¹  |
+
+> ¹ Shapes open read-only.
+"""))
+example(accepts = "markdown_superscripts_spaced", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Index | Mode   |
+| :---- | :----- |
+| Dense | rows ¹ |
+
+> ¹ Shapes open read-only.
+
+Costs grow as n² or O(n²) in [MCR²], and `rows¹` stays code.
+"""))
+
+def _markdown_footnotes_quoted(c):
+    loose = _unfenced_added_lines(c, "opener")
+    if not loose:
+        return []
+    return [c.deny(loose, "%s opens a line with a footnote superscript outside a block quote; quote the notes under the table,\n" % c.path() +
+                   "as in > ¹ Shapes open read-only.:")]
+
+check("markdown_footnotes_quoted", _markdown_footnotes_quoted, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "opener": r"^\s*" + SUPERSCRIPT})
+example(rejects = "markdown_footnotes_quoted", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Index | Mode   |
+| :---- | :----- |
+| Dense | rows ¹ |
+
+¹ Shapes open read-only.
+"""))
+example(accepts = "markdown_footnotes_quoted", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Index | Mode   |
+| :---- | :----- |
+| Dense | rows ¹ |
+
+> ¹ Shapes open read-only.
+"""))
+
+MARKDOWN_COLORED_CHECK = r"✅|☑|✔️|^\s*([-*+]|[0-9]+\.)\s+\[(x|X)\]"
+
+def _markdown_checks_monochrome(c):
+    lines = c.lines()
+    colored = [number for number in _unfenced_added_lines(c, "check")
+               if re.search(MARKDOWN_COLORED_CHECK, without_code_spans(lines[number - 1]))]
+    if not colored:
+        return []
+    return [c.deny(colored, "%s draws a colored check or a task box; write the monochrome ✔, as in ✔ __Lead-In:__ text:" % c.path())]
+
+check("markdown_checks_monochrome", _markdown_checks_monochrome, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "check": MARKDOWN_COLORED_CHECK})
+example(rejects = "markdown_checks_monochrome", path = "docs/guide.md", text = source_file("docs/guide.md", r"""- ✅ __Many Modalities:__ vectors, strings & shapes.
+"""))
+example(accepts = "markdown_checks_monochrome", path = "docs/guide.md", text = source_file("docs/guide.md", r"""- ✔ __Many Modalities:__ vectors, strings & shapes, while `✅` stays code.
+"""))
+
+def _markdown_alerts_absent(c):
+    alerts = _unfenced_added_lines(c, "alert")
+    if not alerts:
+        return []
+    return [c.deny(alerts, "%s opens a GitHub alert, which renders as a box only on GitHub; write a plain block quote, as in\n" % c.path() +
+                   "> 🚧 Its interfaces may still change.:")]
+
+check("markdown_alerts_absent", _markdown_alerts_absent, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "alert": r"(?i)^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]"})
+example(rejects = "markdown_alerts_absent", path = "docs/guide.md", text = source_file("docs/guide.md", r"""> [!WARNING]
+> Its interfaces may still change.
+"""))
+example(accepts = "markdown_alerts_absent", path = "docs/guide.md", text = source_file("docs/guide.md", r"""> 🚧 Its interfaces may still change.
+"""))
+
+def _markdown_sentences(text):
+    """The sentences of a Markdown passage, where code spans, link targets and the stops of e.g. and i.e. end none."""
+    text = re.sub(r"\]\([^)]*\)", "]", without_code_spans(text)).replace("e.g.", "eg").replace("i.e.", "ie").strip()
+    stops = re.finditer(r"[.!?][\"')\]*_]*(\s+|$)", text)
+    tail = text[stops[-1].end():] if stops else text
+    return len(stops) + (1 if tail else 0)
+
+def _markdown_quotes_stay_short(c):
+    lines = c.lines()
+    fenced = False
+    groups = []
+    for number in c.hit_lines(["fence", "quote"]):
+        if c.has("fence", number):
+            fenced = not fenced
+        elif not fenced and groups and groups[-1][-1] == number - 1:
+            groups[-1].append(number)
+        elif not fenced:
+            groups.append([number])
+    reports = []
+    for group in groups:
+        if not [number for number in group if c.is_added(number)]:
+            continue
+        prose = []
+        for number in group:
+            line = lines[number - 1]
+            if not c.has("note", number):
+                prose.append(re.sub(r"^\s*>\s*", "", line).strip())
+            elif len(line) > MARKDOWN_NOTE_BYTES:
+                reports.append("line %d: a note of %d bytes" % (number, len(line)))
+        text = " ".join([line for line in prose if line])
+        sentences = _markdown_sentences(text)
+        characters = len(re.sub("[\x80-\xbf]", "", re.sub(r"\]\([^)]*\)", "]", text)))
+        if sentences > MARKDOWN_QUOTE_SENTENCES or characters > MARKDOWN_QUOTE_CHARACTERS:
+            reports.append("line %d: a quote of %d sentences and %d characters" % (group[0], sentences, characters))
+    if not reports:
+        return []
+    return [c.deny(reports, "%s writes a block quote longer than %d sentences or %d characters, or a note line over %d bytes;\n" %
+                   (c.path(), MARKDOWN_QUOTE_SENTENCES, MARKDOWN_QUOTE_CHARACTERS, MARKDOWN_NOTE_BYTES) +
+                   "say the rest in prose and keep quotes to a hardware line and short notes:")]
+
+MARKDOWN_QUOTE_SENTENCES = 2
+MARKDOWN_QUOTE_CHARACTERS = 320
+MARKDOWN_NOTE_BYTES = 200
+
+check("markdown_quotes_stay_short", _markdown_quotes_stay_short, paths = ["*.md"], view = "raw",
+      patterns = {"fence": r"^\s*(```|~~~)", "note": MARKDOWN_NOTE, "quote": r"^\s*>"})
+example(rejects = "markdown_quotes_stay_short", path = "docs/guide.md", text = source_file("docs/guide.md", r"""Open a database before the first transaction.
+
+> `open_ram` persists the in-memory engine in a directory as one image.
+> Every fallible C++ call returns a status, an expected value or a deferred call.
+> A deferred C call returns once submitted, and its outcome is polled or waited on.
+"""))
+example(rejects = "markdown_quotes_stay_short", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Engine | Reads ¹ |
+| :----- | :------ |
+| NVMe   | 2.1 M   |
+
+> ¹ Point reads of 4 KB values, each served from a cold drive with the page cache dropped before the run, the queue depth fixed at 64 per core, and every read checked against the value written before the run.
+"""))
+example(accepts = "markdown_quotes_stay_short", path = "docs/guide.md", text = source_file("docs/guide.md", r"""| Engine | Reads ¹ | Writes ² | Scans ³ |
+| :----- | :------ | :------- | :------ |
+| NVMe   | 2.1 M   | 0.9 M    | 14 GB/s |
+
+> Measured on 2 AMD EPYC 9655 sockets with 8 Kioxia CM7 drives.
+> ¹ Point reads of 4 KB values.
+> ² Batched writes of 64 KB values.
+> ³ Full scans over 1 TB.
+"""))
+
+def _markdown_readme_opens_with_lede(c):
+    lines = c.lines()
+    titled = False
+    banner = False
+    lede = []
+    opening = 0
+    end = 0
+    for index in range(len(lines)):
+        line = lines[index]
+        end = index + 1
+        if not line.strip():
+            banner = False
+            if lede:
+                break
+        elif lede:
+            lede.append(line)
+        elif banner:
+            continue
+        elif line.startswith("# ") and not titled:
+            titled = True
+        elif re.match(r"<|!\[|\[!\[|(---|\*\*\*|___)\s*$", line):
+            # An HTML block or a badge row runs to the next empty line, as CommonMark reads it.
+            banner = True
+        elif re.match(r"#{1,6} |\||>|[-*+] |[0-9]+\. |```|~~~|    ", line):
+            opening = end
+            break
+        else:
+            lede.append(line)
+    if not [number for number in c.added() if number <= end]:
+        return []
+    sentences = _markdown_sentences(" ".join(lede))
+    if opening:
+        reports = [opening]
+    elif sentences > 3:
+        reports = ["line %d: a lede of %d sentences" % (end, sentences)]
+    else:
+        return []
+    return [c.deny(reports, "%s opens without a lede; after the title and badges, say in 1 to 3 sentences what the folder is\n" % c.path() +
+                   "for and who reads it, before any heading, table, list or code:")]
+
+check("markdown_readme_opens_with_lede", _markdown_readme_opens_with_lede, paths = ["README.md", "*/README.md"], view = "raw")
+example(rejects = "markdown_readme_opens_with_lede", path = "include/@project_include_prefix@/README.md", text = source_file("include/@project_include_prefix@/README.md", r"""# Probe Headers
+
+## Files
+
+One line per header.
+"""))
+example(accepts = "markdown_readme_opens_with_lede", path = "include/@project_include_prefix@/README.md", text = source_file("include/@project_include_prefix@/README.md", r"""# Probe Headers
+
+The probe headers hold one fixture per rule, for contributors.
+
+## Files
+
+One line per header.
+"""))
+example(accepts = "markdown_readme_opens_with_lede", path = "README.md", text = source_file("README.md", r"""<h1 align="center">Probe</h1>
+<p align="center">
+One Fixture per Rule
+<br/>
+<a href="https://example.com">Documentation</a>
+</p>
+
+---
+
+Probe is a fixture for one rule.
+It reads like a product page.
+
+## Quickstart
+
+Install it first.
 """))
 
 check("docblock_brackets_match_content", _docblock_brackets_match_content, paths = ["*.ts", "*.mts", "*.js", "*.mjs", "*.cjs"],

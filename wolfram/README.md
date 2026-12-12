@@ -1,12 +1,12 @@
 # USearch for Wolfram
 
 USearch binds the C ABI in `c/usearch/` to the [Wolfram Language](https://www.wolfram.com/language/) through `LibraryLink`, with `wolfram/lib.c` as the boundary and the `USearch.wl` package as the interface.
-It needs Mathematica or the Wolfram Engine 12 or newer, on Linux, macOS or Windows, since keys and monoliths cross as `NumericArray` and lists as `DataStore`.
 It exposes dense, sequence, shape and geospatial indexes, each on blocking and deferred receivers.
 
 ## Installation
 
-It needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
+It needs Mathematica or the Wolfram Engine 12 or newer, on Linux, macOS or Windows, since keys and monoliths cross as `NumericArray` and lists as `DataStore`.
+Building it needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 The library is a subdirectory of the root project rather than a project of its own, so build it from the repository root:
 
 ```sh
@@ -70,125 +70,6 @@ DenseSave[DenseIndexOn[index, executor], "index.safegraphs"];
 loaded = DenseLoadRam["index.safegraphs", "Executor"->executor];
 ClearAll[loaded, index, arena, local, executor];
 ```
-
-## Receivers & Deferred Calls
-
-The receiver chooses where a verb runs and how it completes, and the verb stays the same.
-A `DenseIndex` runs it on the kernel's own thread, `DenseIndexOn[index, executor]` fans it out over an executor's workers and returns once its outcome is final, and `DenseIndexDeferred[index, executor]` submits it there and answers a `DeferredCall` at once:
-
-```wolfram
-matches = DenseSearch[index, queries, 10, arena];                                (* the kernel's thread *)
-matches = DenseSearch[DenseIndexOn[index, executor], queries, 10, arena];        (* the executor's workers *)
-pending = DenseSearch[DenseIndexDeferred[index, executor], queries, 10, arena];  (* a DeferredCall *)
-DeferredStatus[pending]                                    (* "deferred" until final, then the outcome's status *)
-matches = DeferredWait[pending];                           (* what the blocking receivers answer *)
-```
-
-`DeferredStatus` reads `usearch_outcome_status` without waiting, and `DeferredWait` parks in `usearch_outcome_wait`, then answers what a blocking receiver would have, once; a second wait fails as `uninitialized`.
-Only the `DeferredCall` that submitted a call polls it, and the kernel releases one nothing references, waiting for its outcome first if nobody waited on it.
-`DenseClose[index]` and its sequence, shapes and geospatial twins release the index's memory and files at once and make every later call on it and on its cursors refuse as `"uninitialized"`, while the kernel frees the small handle left once nothing references it.
-Arrays a deferred call reads cross as `"Shared"`, so the kernel keeps them, uncopied, until the call is final, and its outputs are copied out of the arena when it is waited on.
-`SequenceIndexOn`, `ShapesIndexOn` and `GeospatialIndexOn` and their `Deferred` twins work the same way, and each family's verbs take only its own receivers.
-`DenseMultiply` with column keys reads the answer of the call it makes, so it takes only the blocking receivers.
-Constructors address no index yet, so they take no receiver; the ones the C interface lets fan out take an `"Executor"` option instead, and block.
-
-## Executors
-
-An executor owns the host threads or device streams; an index owns the entries.
-One executor serves several indexes, and its residency must match theirs.
-There is a constructor per C one, each taking every argument its own hardware has as an option, where zero and an empty list derive:
-
-```wolfram
-ExecutorForRam["MemoryDomains"->{0, 1}, "Threads"->0]
-ExecutorForVram["Devices"->{0}, "Streams"->{}, "ScratchLimit"->0]
-ExecutorForNvme["Paths"->{"/dev/nvme0n1"}, "Threads"->0, "NVMeClass"->"linux-uring"]
-ExecutorDrain[executor, "parked"]                                    (* or "spinning" *)
-```
-
-`ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
-`ExecutorDrain` picks whether the workers sleep or spin once idle, `parked` when the mood is left out.
-`ExecutorClose[executor]` and `ArenaClose[arena]` release what each holds at once, so later calls naming it fail as `uninitialized`, while the kernel frees the small handle left once nothing references it.
-`"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products and monoliths, lands in an arena you pass.
-`ArenaInit["Executor"->executor]` places it where that executor computes, decided once, and `ArenaInit[]` makes host pages for the kernel's own thread.
-An arena made with an executor returns `Arena[arena, executor]`, which holds the executor while it lives.
-Each call rewinds its arena and copies its outputs into Wolfram arrays, so a steady loop allocates once and every result outlives the next call.
-An arena serves one call at a time, so a second concurrent call fails as `contended`.
-LibraryLink cannot alias memory it did not allocate, so the results stay valid after the arena is released too.
-`ArenaDescribe` reports its `"HostAccess"`: an arena whose memory the host may not read, as a CUDA or ROCm executor's device memory, is refused by these functions with `device`, while Apple's shared memory reads like host pages.
-
-```wolfram
-arena = ArenaInit["Executor"->executor];
-total = 0;
-Do[
-    matches = DenseSearch[DenseIndexOn[index, executor], batch, 10, arena];    (* rewinds, allocates once *)
-    total += Total[Flatten[matches["Scores"]]],
-    {batch, batches}];
-found = DenseSearch[index, {query}, 10, arena];
-vectors = DenseGet[index, #, arena] & /@ First[found["Keys"]];               (* found is a copy, so one arena serves both *)
-```
-
-The arena is the last required argument, options follow it, and a call without one stays unevaluated.
-Fixed-size reports such as descriptions, audits and counts stay plain values and take no arena.
-
-## Keys
-
-Keys are USearch's 128-bit identities, written as integers below 2¹²⁸ and crossing as sixteen bytes, most significant first.
-That is what `IntegerDigits[key, 256, 16]` renders and `FromDigits[bytes, 256]` reads back, so an identity crosses at full precision whether it started as a machine integer, a UUID, or a number too wide for either.
-An integer identity is the encoding of a number below 2⁶⁴, so it parks in the low eight bytes with the rest zeroed.
-A UUID is the number its hexadecimal digits spell:
-
-```wolfram
-uuid = FromDigits[StringDelete["5f9c2b71-8e4d-4a63-b2f1-0c7a9d3e6b58", "-"], 16];
-DenseInsert[index, {uuid, 43}, rows];
-```
-
-## Errors
-
-A failing call answers `Failure[status, <|"MessageTemplate"->detail|>]`, where the status is the C name `usearch_status_name` spells, such as `shape-mismatch`, `io` or `read-only`, and the detail the engine's message:
-
-```wolfram
-result = DenseInsert[index, {44}, {{1.0, 2.0}}];
-If[FailureQ[result], result[[1]]] (* "shape-mismatch" *)
-result["MessageTemplate"] (* "The rows' width differs from the index's" *)
-```
-
-Arguments the verb's types do not admit fail as `invalid-argument`, and a call naming a released handle by its ID fails as `uninitialized`.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-
-```wolfram
-DenseInitRam["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "ValuesPerKey"->0]
-DenseInitVram["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
-DenseLoadRam["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
-DenseLoadVram["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
-DenseViewRam["index.safegraphs"]                                   (* read-only, served from the mapping *)
-DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
-```
-
-`DenseInitRam[dimensions]` makes an angular index of bf16 vectors.
-A viewed index is read-only, and every mutating verb on it fails as `read-only`.
-A nonzero `"KeyTableLimit"` holds a key table of up to that many bytes on the executor's memory domain beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
-`DenseLoadNvme[path]` takes the options of `DenseViewNvme` and opens a manifest writable, so `DenseRefine` and `DenseReshard` rewrite its parts one at a time, while a lone monolith fails as `unsupported`.
-
-## Serialization
-
-`DenseSave[receiver, path]` writes a checkpoint, and the path holds the SafeGraphs extension that picks the layout: `.safegraphs` for one monolith, `.safegraphs.json` for a manifest beside its shards.
-`DenseMetadataRead[path]` answers the frozen geometry, the metric, quantization, dimensions and connectivity, without loading a shard.
-In-memory buffers hold single monoliths only, as `UnsignedInteger8` numeric arrays, and the loaders take a `ByteArray` too:
-
-```wolfram
-monolith = DenseSaveBuffer[index, arena];
-restored = DenseLoadRamBuffer[monolith];
-DenseMetadataReadBuffer[monolith]
-```
-
-`DenseLoadVramBuffer` takes the same options as `DenseLoadVram`.
 
 ## Dense Indexes
 
@@ -277,11 +158,11 @@ products = DenseMultiply[index, left, {42, 41}, arena];
 products . right
 ```
 
-Column 1 names key 42 & column 2 names key 41, including full-width UUID keys.
+Column 1 names key 42 and column 2 names key 41, including full-width UUID keys.
 Each stored product is a dot product against a quantized indexed vector; unvisited entries are zero, so this approximates a dense product rather than multiplying arbitrary sparse inputs exactly.
-Column keys must be unique & cover every returned key; repeated keys within a product row are refused because they cannot identify distinct matrix columns.
+Column keys must be unique and cover every returned key; repeated keys within a product row are refused because they cannot identify distinct matrix columns.
 `"Wanted"` truncates traversal order, rather than selecting the largest products.
-The original three-argument form keeps the offsets & keys, which identify the computed entries even when a computed score is zero.
+The original three-argument form keeps the offsets and keys, which identify the computed entries even when a computed score is zero.
 
 ### Late Interaction
 
@@ -366,6 +247,128 @@ Length[nearby["Keys"]]    (* 2: both stops within 500 metres, in chord metres *)
 `"Relation"` takes the integer value of `usearch_geospatial_relation_t`, whose names `usearch_geospatial_relation_name` spells: 1 for `near`, the default, widens the radius by both positions' accuracies, 3 for `sees` and 4 for `seen` test the view cones, and 2 for `visible` tests a line of sight over the handle's terrain.
 `GeospatialGet[receiver, key, arena]` answers a key's observations within the stored rounding, each unrecorded field reading as `Missing["NotRecorded"]`, and `GeospatialCount[receiver, key]` the entries under it.
 Refinement, resharding and plans work as in a sequence index.
+
+## Keys
+
+Keys are USearch's 128-bit identities, written as integers below 2¹²⁸ and crossing as sixteen bytes, most significant first.
+That is what `IntegerDigits[key, 256, 16]` renders and `FromDigits[bytes, 256]` reads back, so an identity crosses at full precision whether it started as a machine integer, a UUID, or a number too wide for either.
+A UUID is the number its hexadecimal digits spell:
+
+```wolfram
+uuid = FromDigits[StringDelete["5f9c2b71-8e4d-4a63-b2f1-0c7a9d3e6b58", "-"], 16];
+DenseInsert[index, {uuid, 43}, rows];
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+
+```wolfram
+DenseInitRam["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "ValuesPerKey"->0]
+DenseInitVram["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
+DenseLoadRam["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
+DenseLoadVram["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
+DenseViewRam["index.safegraphs"]                                   (* read-only, served from the mapping *)
+DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
+```
+
+`DenseInitRam[dimensions]` makes an angular index of bf16 vectors.
+A nonzero `"KeyTableLimit"` holds a key table of up to that many bytes beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
+`DenseLoadNvme[path]` takes the options of `DenseViewNvme` and opens a manifest writable for `DenseRefine` and `DenseReshard`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+`DenseSave[receiver, path]` writes a checkpoint, and the path holds the SafeGraphs extension that picks the layout: `.safegraphs` for one monolith, `.safegraphs.json` for a manifest beside its shards.
+`DenseMetadataRead[path]` answers the frozen geometry, the metric, quantization, dimensions and connectivity, without loading a shard.
+In-memory buffers hold single monoliths only, as `UnsignedInteger8` numeric arrays, and the loaders take a `ByteArray` too:
+
+```wolfram
+monolith = DenseSaveBuffer[index, arena];
+restored = DenseLoadRamBuffer[monolith];
+DenseMetadataReadBuffer[monolith]
+```
+
+`DenseLoadVramBuffer` takes the same options as `DenseLoadVram`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses where a verb runs and how it completes, and the verb stays the same.
+A `DenseIndex` runs it on the kernel's own thread, `DenseIndexOn[index, executor]` fans it out over an executor's workers and returns once its outcome is final, and `DenseIndexDeferred[index, executor]` submits it there and answers a `DeferredCall` at once:
+
+```wolfram
+matches = DenseSearch[index, queries, 10, arena];                                (* the kernel's thread *)
+matches = DenseSearch[DenseIndexOn[index, executor], queries, 10, arena];        (* the executor's workers *)
+pending = DenseSearch[DenseIndexDeferred[index, executor], queries, 10, arena];  (* a DeferredCall *)
+DeferredStatus[pending]                                    (* "deferred" until final, then the outcome's status *)
+matches = DeferredWait[pending];                           (* what the blocking receivers answer *)
+```
+
+`DeferredStatus` reads `usearch_outcome_status` without waiting, and `DeferredWait` parks in `usearch_outcome_wait`, then answers what a blocking receiver would have, once; a second wait fails as `uninitialized`.
+Only the `DeferredCall` that submitted a call polls it, and the kernel releases one nothing references, waiting for its outcome first if nobody waited on it.
+`DenseClose[index]` and its sequence, shapes and geospatial twins release the index's memory and files at once and make every later call on it and on its cursors refuse as `"uninitialized"`, while the kernel frees the small handle left once nothing references it.
+Arrays a deferred call reads cross as `"Shared"`, so the kernel keeps them, uncopied, until the call is final, and its outputs are copied out of the arena when it is waited on.
+`SequenceIndexOn`, `ShapesIndexOn` and `GeospatialIndexOn` and their `Deferred` twins work the same way, and each family's verbs take only its own receivers.
+`DenseMultiply` with column keys reads the answer of the call it makes, so it takes only the blocking receivers.
+Constructors address no index yet, so they take no receiver; the ones the C interface lets fan out take an `"Executor"` option instead, and block.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns the host threads or device streams, and an index owns the entries.
+There is a constructor per C one, each taking every argument its own hardware has as an option, where zero and an empty list derive:
+
+```wolfram
+ExecutorForRam["MemoryDomains"->{0, 1}, "Threads"->0]
+ExecutorForVram["Devices"->{0}, "Streams"->{}, "ScratchLimit"->0]
+ExecutorForNvme["Paths"->{"/dev/nvme0n1"}, "Threads"->0, "NVMeClass"->"linux-uring"]
+ExecutorDrain[executor, "parked"]                                    (* or "spinning" *)
+```
+
+`ExecutorForNvme` submits through its `"NVMeClass"`, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and its `"CPUClassCeiling"` caps the class its workers dispatch as.
+`ExecutorDrain` takes `parked` when the mood is left out.
+`ExecutorClose[executor]` and `ArenaClose[arena]` release what each holds at once, so later calls naming it fail as `uninitialized`, while the kernel frees the small handle left once nothing references it.
+`"Streams"` takes your CUDA or HIP stream or Metal command queue addresses, one per device, which the executor adopts; an empty list uses the one stream per device the executor opens and destroys with itself.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows, such as matches, rows, products and monoliths, lands in an arena you pass.
+`ArenaInit["Executor"->executor]` places it where that executor computes, and `ArenaInit[]` makes host pages for the kernel's own thread.
+An arena made with an executor returns `Arena[arena, executor]`, which holds the executor while it lives.
+Every call copies its outputs into Wolfram arrays, since LibraryLink cannot alias memory it did not allocate, so every result outlives the next call and the arena's release.
+
+```wolfram
+arena = ArenaInit["Executor"->executor];
+total = 0;
+Do[
+    matches = DenseSearch[DenseIndexOn[index, executor], batch, 10, arena];    (* rewinds, allocates once *)
+    total += Total[Flatten[matches["Scores"]]],
+    {batch, batches}];
+found = DenseSearch[index, {query}, 10, arena];
+vectors = DenseGet[index, #, arena] & /@ First[found["Keys"]];               (* found is a copy, so one arena serves both *)
+```
+
+The arena is the last required argument, options follow it, and a call without one stays unevaluated.
+Fixed-size reports such as descriptions, audits and counts stay plain values and take no arena.
+`ArenaDescribe` reports its `"HostAccess"`, and an arena whose memory the host may not read is refused with `device`, while Apple's shared memory reads like host pages.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+A failing call answers `Failure[status, <|"MessageTemplate"->detail|>]`, where the status is the C name `usearch_status_name` spells, such as `shape-mismatch`, `io` or `read-only`, and the detail the engine's message:
+
+```wolfram
+result = DenseInsert[index, {44}, {{1.0, 2.0}}];
+If[FailureQ[result], result[[1]]] (* "shape-mismatch" *)
+result["MessageTemplate"] (* "The rows' width differs from the index's" *)
+```
+
+Arguments the verb's types do not admit fail as `invalid-argument`, and a call naming a released handle by its ID fails as `uninitialized`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 

@@ -43,7 +43,8 @@ mkdir -p "$scratch/usearch-c"
 cp include/module.modulemap "$scratch/usearch-c/" && cp -r c/usearch "$scratch/usearch-c/"
 swiftc -emit-module -emit-module-path "$scratch/USearch.swiftmodule" -module-name USearch -package-name USearch \
     -parse-as-library -I "$scratch" -I "$numkong/c" -I "$scratch/usearch-c" \
-    -emit-symbol-graph -emit-symbol-graph-dir "$out/swift" swift/Types.swift swift/DenseIndex.swift
+    -emit-symbol-graph -emit-symbol-graph-dir "$out/swift" swift/Types.swift swift/DenseIndex.swift \
+    swift/BasicIndexes.swift swift/SequenceIndex.swift swift/ShapesIndex.swift swift/GeospatialIndex.swift
 
 cp javascript/*.ts "$out/javascript/"
 cp golang/*.go go.mod "$out/go/" && rm -f "$out"/go/*_test.go

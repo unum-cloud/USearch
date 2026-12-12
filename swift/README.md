@@ -1,7 +1,6 @@
 # USearch for Swift
 
 The Swift package binds the C ABI in `c/usearch/` through `USearchC`, a Clang module map over its headers, and links the `libusearch_static` engine CMake builds.
-It requires Swift 6.4 or newer, on macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, or Linux, and takes its matrix views and low-precision scalars from NumKong.
 It exposes dense indexes over vectors, sequence indexes over strings, shape indexes over 3D point clouds and geospatial indexes over observations of the Earth, each with the same receivers, plans and reports.
 
 ## Installation
@@ -14,7 +13,8 @@ dependencies: [
 ]
 ```
 
-The package compiles the Swift surface only, and depends on NumKong as a source package.
+It requires Swift 6.4 or newer, on macOS 26, iOS 26, tvOS 26, watchOS 26, visionOS 26, or Linux.
+The package compiles the Swift surface only, and depends on NumKong as a source package for its matrix views and low-precision scalars.
 SwiftPM downloads the engine prebuilt, as the release's `USearchC` XCFramework on Apple platforms and as its artifact bundle on Linux, so no C++ toolchain is needed.
 A checkout builds its own with CMake and points `USEARCH_SWIFT_ARTIFACT` at it, relative to the package root, as `NUMKONG_SWIFT_ARTIFACT` points the `numkong/` dependency at its own build:
 
@@ -41,173 +41,9 @@ try index.insert(keys: [42, 43], vectors: RowsView(vectors))                // t
 
 let query = RowsView(try Tensor.fromArray([Float](arrayLiteral: 0.3, 0.5, 1.2), rows: 1, columns: 3))
 let executor = try Executor.forRam()
-let arena = try Arena(on: executor)                                        // where the matches land
+let arena = try Arena(on: executor)                                          // where the matches land
 let matches = try index.on(executor).search(query, wanted: 10, arena: arena) // the same verb, on an executor
 assert(matches[0][0].key == Key(42))
-```
-
-## Receivers & Deferred Calls
-
-The receiver chooses where a verb runs and how it completes, and the verb stays the same.
-Called on the index, a verb runs on the calling thread; on `index.on(executor)` it blocks on that executor, refused while another call holds it; on `index.deferred(executor)` it submits there and answers a `Deferred` at once.
-`DenseIndex`, `DenseIndexOn` and `DenseIndexDeferredOn` take each verb with the same arguments, and a blocking call takes no executor or completion, with a default config deriving every knob.
-
-```swift
-let here = try index.search(queries, wanted: 10, arena: arena)                  // the calling thread
-let blocking = try index.on(executor).search(queries, wanted: 10, arena: arena) // blocking, on the executor
-let call = try index.deferred(executor).search(queries, wanted: 10, arena: arena) // Deferred<Matches>
-let matches = try await call.value  // or: try call.wait()
-```
-
-A `Deferred` owns its outcome and its outputs, and keeps alive every object whose memory the call reads, until the call is final; one owner polls or waits on it, and nothing locks.
-It uses the index, the executor and the arena as a blocking call does, since releasing any of them waits for the calls naming it, and its waited result is the same view a blocking call answers.
-A blocking call passes its inputs in place and frees its outcome, slots and callbacks on return; a deferred one copies only the keys and paths it views.
-`status` reads `deferred` until then, through the outcome word with acquire ordering, and `wait()` blocks and answers the result or throws the failure, the same every time it is asked.
-`value` polls `status` between sleeps that double from 1 µs to 1 ms, so an `async` caller suspends rather than blocks and no thread is parked on the call, then reads the result in the caller's isolation.
-Releasing an unfinished one waits for it first.
-
-```swift
-let call = try index.deferred(executor).search(queries, wanted: 10, arena: arena)
-if call.status == .deferred {
-    // other work
-}
-let matches = try await call.value  // or: try call.wait()
-```
-
-A failure this binding catches before the call crosses throws at submission, and one the library catches arrives through `status` and `wait`.
-One call holds an executor at a time, so a second call finding it held finishes at once with `contended`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second.
-Rows built over a `Tensor` stay alive with the call, while the memory a `MatrixView` points into must outlive it.
-The constructors that the C interface lets fan out take an `executor` in their config and run on the calling thread without one.
-
-## Executors
-
-An index says where its payload lives; an `Executor` says who walks it.
-One executor serves any number of handles, so several categories of index share one machine's cores or devices instead of each claiming a private set.
-Its kind is fixed by the factory that spawned it and must match every handle it drives; a mismatch reports `device`.
-
-```swift
-let hostThreads = try Executor.forRam(memoryDomains: [0, 1], threads: 0)
-let submissionRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8)
-let uringRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8, nvmeClass: .linuxUring)
-let deviceStreams = try Executor.forVram(devices: [0, 1], streams: nil, scratchLimit: 1 << 30)
-```
-
-Each factory takes every argument its C constructor has, and only those.
-`forVram` opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and can cap per-device scratch.
-A thread count of zero derives from the hardware: 7/8 of the cores those memory domains hold, since full occupancy starves the ordered publication path, and for NVMe the devices' queue capabilities.
-`forVram` takes no thread count at all: one host thread drives one stream per device, so there is no count to name.
-`forNvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
-
-One call holds an executor at a time, and index handles stay freely shareable.
-`drain(mood:)` waits until no call holds the executor and picks whether its threads park or spin once idle.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-There is one verb per operation: no allocating twin, no caller buffers, and no default arena.
-`Arena(on: executor)` places it where that executor computes, decided once, and `Arena()` makes host pages for the calling thread.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once it reaches its high-water mark.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-Views stay on the arena's thread, which the compiler checks, and hold the arena alive.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-A view cannot be `~Escapable` while its lifetime annotation is still behind an experimental feature flag as of Swift 6.4, so the engine's generation, not the compiler, tells which call wrote it.
-An arena from a VRAM executor serves only that executor's calls, keeping the executor alive until the arena goes. `describe()` reports its device, vendor and `hostAccess`: reading a result in memory the host may not read, as CUDA and ROCm device memory, traps with "the outputs are memory the host may not read", and `description.host()` throws `device` for it first, while Apple's shared memory reads like host pages.
-
-```swift
-let arena = try Arena(on: executor)                                              // Arena() is host pages for the calling thread
-for batch in batches {
-    let matches = try index.on(executor).search(batch, wanted: 10, arena: arena) // rewinds: last batch's matches are gone
-    total += matches.joined().reduce(0) { $0 + $1.distance }
-}
-let found = try Arena(), fetched = try Arena()                                   // two live results, two arenas
-for match in try index.search(query, wanted: 10, arena: found)[0] {
-    rerank(match.key, try index.get(key: match.key, as: Float.self, arena: fetched))
-}
-let calls = try shards.indices.map { at in
-    try shards[at].deferred(executors[at]).search(queries, wanted: 10, arena: arenas[at]) // one executor and one arena per submitted call
-}
-var results: [Matches] = []
-for call in calls { results.append(try await call.value) }                       // or: try call.wait()
-```
-
-A result keeps the arena it reads alive, so it outlives the index and the caller's reference alike.
-
-## Keys
-
-A key is sixteen opaque bytes, rendered as a lowercase dashed UUID.
-Integer identities park in the low eight bytes, so `Key(42)` prints as `00000000-0000-0000-0000-00000000002a` and an integer literal is a key wherever one is expected.
-Keys need not be unique: several entries may share one, and `count(key:)` reports how many.
-
-A key is `Codable` as that same string, so a document written by any SDK reads back here unchanged.
-
-```swift
-let key: Key = 42
-assert(key.integerIdentity == 42)
-let parsed = try Key(parsing: key.description)                             // equal to `key`
-let encoded = String(decoding: try JSONEncoder().encode(key), as: UTF8.self) // "\"\(key)\""
-```
-
-## Errors
-
-`USearchError` is the only error the SDK throws, and every method says so with `throws(USearchError)`, so a `catch` reads `error.status` with no cast.
-`Status` has one constant per `usearch_status_*_k` of the C interface, and its `description` spells it as the library does, like `invalid-argument`.
-
-```swift
-do {
-    try index.reserve(1 << 40)
-} catch {
-    print(error.status, error.message)
-}
-```
-
-NumKong exports a `Status` of its own, so a file importing both spells this one `USearch.Status`.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-`initRam` and `initVram` start empty, `loadRam`, `loadVram` and their `Buffer` forms copy a checkpoint in, and `viewRam` and `viewNvme` serve one in place.
-Each takes only the placement its own hardware has, one shard per named memory domain, device, or path, and an empty list derives the placement from the machine:
-
-```swift
-let inRam = try DenseIndex.initRam(options, memoryDomains: [0, 1])          // one graph per socket
-let inVram = try DenseIndex.initVram(options, devices: [0, 1])              // sharded, never replicated
-let onNvme = try DenseIndex.viewNvme("index.safegraphs.json", config: DenseViewNvmeConfig(paths: ["/mnt/nvme0"]))
-```
-
-An NVMe view serves a checkpoint in place, and a nonzero `keyTableLimit` holds a key table of up to that many bytes on its executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches report `unsupported`.
-`loadNvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith reports `unsupported`.
-Placement never comes back out of a checkpoint, which records where it was written, never where a reader must keep it, so `metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone.
-`valuesPerKey` is absent from it too, bounding a live handle's mutable state rather than the serialized form.
-
-## Serialization
-
-Checkpoints ride the SafeGraphs interchange format, and the path extension picks the layout: a `.safegraphs` monolith, or a `.safegraphs.json` manifest beside its shards.
-
-```swift
-try index.on(executor).save(path: "index.safegraphs")
-let copied = try DenseIndex.loadRam("index.safegraphs", config: DenseLoadRamConfig(executor: executor))
-let mapped = try DenseIndex.viewRam("index.safegraphs")
-
-let described = try DenseIndex.metadataRead("index.safegraphs")
-print(described.dimensions, described.metric, described.quantization)
-```
-
-`loadRam` and `loadVram` copy the checkpoint into a new mutable index; `viewRam` serves it in place through a memory mapping, and every mutating verb on a viewed index reports `readOnly`.
-Saving demands a mutation-free window, while concurrent readers keep searching throughout.
-
-An in-memory checkpoint is the same bytes reached another way.
-`saveBuffer` returns them as a `Monolith` read in place from an `Arena`, since only the call knows how many there are, and `loadRamBuffer` and `metadataReadBuffer` read them back through a span.
-
-```swift
-let monolith = try index.on(executor).saveBuffer(arena: arena)
-let restored = try monolith.withUnsafeBytes { bytes in
-    try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
-}
 ```
 
 ## Dense Indexes
@@ -326,6 +162,19 @@ while true {
 
 Cursors and streams keep their index alive until they go.
 
+### Sampling
+
+`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
+Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
+
+```swift
+let draws = try index.on(executor).sample(wanted: 256, arena: arena, config: DenseSampleConfig(
+    shown: shown, shownCoordinates: places, focus: near, seed: 42))
+for draw in 0 ..< draws.count {
+    let (key, entryOrdinal, parent, point) = (draws.keys[draw], draws.entryOrdinal(draw), draws.parents[draw], draws.coordinates[draw])
+}
+```
+
 ### Refinement
 
 `refine` re-selects the neighbors of every stored entry against the finished graph and returns a `DenseRefineReport`: the entries re-selected and changed, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `verdict`, and the health checks opening the round and closing the heal.
@@ -374,19 +223,6 @@ while plan.phase.phase != .done {
     } catch where error.status == .cancelled {}
 }
 let report = try index.on(executor).finish(plan)
-```
-
-### Sampling
-
-`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
-Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
-
-```swift
-let draws = try index.on(executor).sample(wanted: 256, arena: arena, config: DenseSampleConfig(
-    shown: shown, shownCoordinates: places, focus: near, seed: 42))
-for draw in 0 ..< draws.count {
-    let (key, entryOrdinal, parent, point) = (draws.keys[draw], draws.entryOrdinal(draw), draws.parents[draw], draws.coordinates[draw])
-}
 ```
 
 ### Sparse Multiplication
@@ -497,6 +333,129 @@ print(nearby[0].map(\.key)) // the two stops within 500 metres
 `within` reports every entry a `GeospatialRelation` admits, however many, while `search` ranks the `wanted` nearest, both scored by the chord between positions in metres.
 `.near` widens the radius by both positions' accuracies, `.visible` needs a clear line of sight over the handle's `GeospatialTerrain`, and `.sees` and `.seen` test the entry's or the query's view cone.
 The terrain is a grid of `f32` heights in a `RowsView`, which the index reads in place for its lifetime and keeps alive when built over a `Tensor`; a checkpoint never holds it, so every load and view names it again.
+
+## Keys
+
+A key is sixteen opaque bytes, rendered as a lowercase dashed UUID, and an integer literal is a key wherever one is expected.
+A key is `Codable` as that same string, so a document written by any SDK reads back here unchanged.
+
+```swift
+let key: Key = 42
+assert(key.integerIdentity == 42)
+let parsed = try Key(parsing: key.description)                               // equal to `key`
+let encoded = String(decoding: try JSONEncoder().encode(key), as: UTF8.self) // "\"\(key)\""
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, and an empty list derives the placement from the machine:
+
+```swift
+let inRam = try DenseIndex.initRam(options, memoryDomains: [0, 1])          // one graph per socket
+let inVram = try DenseIndex.initVram(options, devices: [0, 1])              // sharded, never replicated
+let onNvme = try DenseIndex.viewNvme("index.safegraphs.json", config: DenseViewNvmeConfig(paths: ["/mnt/nvme0"]))
+```
+
+A nonzero `keyTableLimit` holds an NVMe view's key table of up to that many bytes; without one, `count`, `get`, `sample`, MaxSim and hinted searches report `unsupported`.
+`loadNvme` takes the same config and opens a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` monolith, or a `.safegraphs.json` manifest beside its shards.
+
+```swift
+try index.on(executor).save(path: "index.safegraphs")
+let copied = try DenseIndex.loadRam("index.safegraphs", config: DenseLoadRamConfig(executor: executor))
+let mapped = try DenseIndex.viewRam("index.safegraphs")
+let described = try DenseIndex.metadataRead("index.safegraphs")
+let monolith = try index.on(executor).saveBuffer(arena: arena)
+let restored = try monolith.withUnsafeBytes { bytes in
+    try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
+}
+```
+
+`metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone, so `valuesPerKey` and the placement stay yours to set in the load config.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses where a verb runs and how it completes, and the verb stays the same.
+Called on the index, a verb runs on the calling thread; on `index.on(executor)` it blocks on that executor; on `index.deferred(executor)` it submits there and answers a `Deferred` at once.
+`DenseIndex`, `DenseIndexOn` and `DenseIndexDeferredOn` take each verb with the same arguments, with a default config deriving every knob.
+
+```swift
+let here = try index.search(queries, wanted: 10, arena: arena)                    // the calling thread
+let blocking = try index.on(executor).search(queries, wanted: 10, arena: arena)   // blocking, on the executor
+let call = try index.deferred(executor).search(queries, wanted: 10, arena: arena) // Deferred<Matches>
+let matches = try await call.value                                                // or: try call.wait()
+```
+
+A `Deferred` owns its outcome and its outputs, and keeps alive every object whose memory the call reads, until the call is final; one owner polls or waits on it, and nothing locks.
+`value` polls `status` between sleeps that double from 1 µs to 1 ms, so an `async` caller suspends rather than blocks, then reads the result in the caller's isolation, while `wait()` blocks.
+Both answer the result or throw the failure, the same every time they are asked, and releasing an unfinished `Deferred` waits for it first.
+A failure this binding catches before the call crosses throws at submission, and one the library catches arrives through `status` and `wait`.
+Rows built over a `Tensor` stay alive with the call, while the memory a `MatrixView` points into must outlive it.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An index says where its payload lives; an `Executor` says who walks it, and one executor serves any number of handles.
+Each factory takes every argument its C constructor has, and only those:
+
+```swift
+let hostThreads = try Executor.forRam(memoryDomains: [0, 1], threads: 0)
+let submissionRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8)
+let uringRings = try Executor.forNvme(paths: ["/mnt/nvme0"], threads: 8, nvmeClass: .linuxUring)
+let deviceStreams = try Executor.forVram(devices: [0, 1], streams: nil, scratchLimit: 1 << 30)
+try hostThreads.drain(mood: .spinning)                                       // waits out the holding call, then keeps spinning
+```
+
+`forVram` opens one stream per device, or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+`forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while nil tries io_uring, then AIO, then blocking reads.
+Index handles stay freely shareable across threads and tasks, while two calls that genuinely overlap take an executor apiece.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`Arena(on: executor)` places it where that executor computes, and `Arena()` makes host pages for the calling thread.
+Views stay on the arena's thread, which the compiler checks, and hold the arena alive, so a result outlives the index and the caller's reference alike.
+A view read after a later call took its arena fails as `Contended`, since `~Escapable` lifetimes are still behind an experimental flag as of Swift 6.4.
+
+```swift
+let arena = try Arena(on: executor)                                              // Arena() is host pages for the calling thread
+for batch in batches {
+    let matches = try index.on(executor).search(batch, wanted: 10, arena: arena) // rewinds: last batch's matches are gone
+    total += matches.joined().reduce(0) { $0 + $1.distance }
+}
+let found = try Arena(), fetched = try Arena()                                   // two live results, two arenas
+for match in try index.search(query, wanted: 10, arena: found)[0] {
+    rerank(match.key, try index.get(key: match.key, as: Float.self, arena: fetched))
+}
+```
+
+`describe()` reports an arena's device, vendor and `hostAccess`: reading memory the host may not read traps, `description.host()` throws `device` for it first, and Apple's shared memory reads like host pages.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+`USearchError` is the only error the SDK throws, and every method says so with `throws(USearchError)`, so a `catch` reads `error.status` with no cast.
+`Status` has one constant per `usearch_status_*_k` of the C interface, and its `description` spells it as the library does, like `invalid-argument`.
+
+```swift
+do {
+    try index.reserve(1 << 40)
+} catch {
+    print(error.status, error.message)
+}
+```
+
+NumKong exports a `Status` of its own, so a file importing both spells this one `USearch.Status`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 

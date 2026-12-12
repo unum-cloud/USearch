@@ -1,20 +1,20 @@
 # USearch Benchmarks
 
 Cross-engine comparisons live in [RetriEval](https://github.com/ashvardanian/RetriEval).
-It drives USearch, FAISS, cuVS and standalone databases through one harness over the BigANN binary layout, with shuffled parallel construction, incremental recall curves and machine-readable reports, and its README holds the dataset catalogue with download recipes and pre-computed ground truth.
+It drives USearch, FAISS, cuVS and standalone databases through one harness over the BigANN binary layout, with shuffled parallel construction, incremental recall curves and machine-readable reports, and its README holds the dataset catalog with download recipes and pre-computed ground truth.
 Run RetriEval to answer _which engine_; run this directory to answer _which primitive_.
+
+## The Suite
 
 The suite here is internal.
 It puts USearch's own building blocks against each other on the same dataset and the same machine: the single index against the sharded multi-index, RAM against VRAM, one stored dtype against another, one kernel kit against the next microarchitecture's, one wait instruction against another, one connectivity against another.
 Every result is a throughput, a latency and a recall under one explicit configuration, so a change in the traversal, the kits or the executors shows up as a row that moved.
 
-## The Suite
-
 The index benchmarks of `bench/CMakeLists.txt` drive the library through its C interface, as users and bindings do, beside one sparse probe and the kernel microbenchmark under [Kernels](#kernels).
 One binary serves every residency, CPU class and GPU class the library compiled, so `--residency`, `--cpu-class-ceiling`, `--gpu-class-ceiling` and `--nvme-class` choose what a run measures, and the report names the class dispatch picked.
 
 - `usearch_bench_dense_index_search` builds one dense index of any residency from a RetriEval dataset, searches it at every `--expansion-search` breadth and judges the hits against ground truth, against itself, or against an exact scan.
-- `usearch_bench_dense_index_algebra` builds one inner-product index the same way and measures the graph products `multiply` and the graph attention `attend` over it, attention judged against exact softmax attention.
+- `usearch_bench_dense_index_algebra` builds one inner-product index the same way and measures the graph products of `multiply` over it.
 - `usearch_bench_sequence_index_search`, `usearch_bench_shapes_index_search` and `usearch_bench_geospatial_index_search` build one index of their modality, hold the file's last `--queries` entries out of it, and judge the hits against an exact scan of `--oracle-queries`.
 - `usearch_bench_dense_ram_index_search` instantiates one `dense::ram_index` itself, at `f32` or `bf16` storage and at the serial class or the newest one its host compiled, for what only a benchmark looks inside: plan stepping, saturated walks and islands, per-query latency percentiles, immutable mode, indexer heads and managed memory.
 
@@ -23,6 +23,10 @@ Every run reports the build, the index's entries, bytes, shards and classes from
 A query's 1-recall@k counts when any of its first k matches lies within the true nearest distance, and its k-recall@k is the share of its first k within the true k-th distance, so ties the oracle broke arbitrarily are never undercounted.
 Against `--query-neighbors` both sides are rescored exactly over the base rows, in the file's own scalar, whatever scalar the index stores; `within` allows a relative 10⁻⁶ for the rounding two kits differ by.
 A ground truth is computed for the whole file, so `--first-vector` or `--max-base-vectors` reshapes the graph it describes and the harness drops it, printing a notice; `--self-search` judges connectivity instead and needs no ground truth at all.
+
+## Running
+
+The binaries build from the Release presets, and the ones over the C interface share RetriEval's flag names and environment, so one environment drives both harnesses.
 
 ### Building
 
@@ -41,7 +45,7 @@ Every benchmark is memory-hungry at 100M and above, so run it under a cgroup cap
 systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -- build_release/usearch_bench_dense_index_search ...
 ```
 
-### Running
+### Flags
 
 Flags share RetriEval's names, and each one defaults to the environment variable RetriEval reads for it, `--top-k` to `RETRIEVAL_TOP_K`, so one environment drives both harnesses and the command line overrides it; `--help` prints the full list for each binary.
 
@@ -88,20 +92,6 @@ The dense binaries add their dataset and graph flags.
 - `--batch` defaults to `65536`: rows each insert or search call takes.
 
 The sparse probe keeps the C++ harness's own flags, `--max-compute serial` choosing the serial class over the host's newest, and `--save`, `--load`, `--checkpoints-dir` and `--skip-vectors` naming its SafeGraphs monolith.
-
-### Indexer Heads
-
-The sparse probe can rank its searches by a lightning indexer, as DeepSeek V4 and GLM 5 pick sparse-attention keys: a key scores `Σₕ wₕ·ReLU(qₕ·k)` and sits at distance `1 − score`.
-The indexer ranks floating-point keys under the dot kernel, and its walks navigate by the `--query-vectors` rows when given, or by `Σₕ wₕ·qₕ` otherwise.
-
-- `--heads` defaults to none: every query's heads as consecutive rows of any `.fbin`-family file, cast to the stored dtype; needs `--weights`.
-- `--weights` defaults to none: one row of signed head weights per query in any `.fbin`-family file, with the model's scale folded in.
-- `--oracle-queries` defaults to `16`: queries an exact `f64` oracle judges when no `--query-neighbors` gives their truth.
-
-```sh
-build_release/usearch_bench_dense_ram_index_search --base-vectors keys.bf16bin --heads queries.bf16bin \
-    --weights weights.fbin --query-neighbors truth-global.ibin --metric dot
-```
 
 ### Checkpoints
 
@@ -151,8 +141,8 @@ Judge the two builds at matched distance computations rather than matched knobs;
 
 ### Algebra
 
-`usearch_bench_dense_index_algebra` builds the index from the same dataset, residency and class flags as the search binary, then runs `multiply` and `attend` instead of searching.
-It pins the inner product, the only kind both verbs are defined over, and judges no ground truth.
+`usearch_bench_dense_index_algebra` builds the index from the same dataset, residency and class flags as the search binary, then runs `multiply` instead of searching.
+It pins the inner product, the only kind a product is defined over, and judges no ground truth.
 
 ```sh
 build_release/usearch_bench_dense_index_algebra \
@@ -162,15 +152,8 @@ build_release/usearch_bench_dense_index_algebra \
 ```
 
 Every query row runs one `multiply`, reported as rows per second and scored pairs per row.
-Every `--head-count` consecutive rows then form one token's heads, which share one `attend` walk, every key it scores entering each head's softmax, FlashAttention-style.
-Attend reports tokens per second beside the keys scored per token, so runs compare at matched cost; it looks values up on the host, so it runs on RAM and NVMe.
-The first `--oracle-queries` rows are then judged head by head: the relative L2 error of each attended row against exact `f64` attention over every viewed row.
 
-- `--values` defaults to a synthetic table: the `.bf16bin` value rows `attend` looks up by key, as wide as the keys.
-- `--head-count` defaults to `1`: the grouped-query heads per token; a trailing partial group is left out.
-- `--attend-scale` defaults to one over the root of the dimensions: the dot-to-logit factor.
-- `--oracle-queries` defaults to `16`: the queries judged against the exact oracle.
-- `--reference` defaults to none: `.f64bin` exact attention rows of the judged queries, skipping the host oracle's full pass.
+- `--oracle-queries` defaults to `16`: the queries whose pairs `--pairs` keeps.
 - `--pairs` defaults to none: a dump of every pair each judged query's `multiply` scored, per query a `u32` count and that many `u64` global rows beside their `f64` dots.
 
 ### Kernels
@@ -187,6 +170,149 @@ build_release/usearch_bench_dense_ram_metric --filter 'dot/bf16/.*/1to[14]/768d'
 - `--filter` defaults to none: rows to run, as an ECMAScript regex or else a substring.
 - `--warmup` defaults to `1s`: untimed run ahead of each row, like `200ms`.
 - `--time-limit` defaults to `10s`: timed run of each row, like `200ms`.
+
+### Indexer Heads
+
+The sparse probe can rank its searches by a lightning indexer, as DeepSeek V4 and GLM 5 pick sparse-attention keys: a key scores `Σₕ wₕ·ReLU(qₕ·k)` and sits at distance `1 − score`.
+The indexer ranks floating-point keys under the dot kernel, and its walks navigate by the `--query-vectors` rows when given, or by `Σₕ wₕ·qₕ` otherwise.
+
+- `--heads` defaults to none: every query's heads as consecutive rows of any `.fbin`-family file, cast to the stored dtype; needs `--weights`.
+- `--weights` defaults to none: one row of signed head weights per query in any `.fbin`-family file, with the model's scale folded in.
+- `--oracle-queries` defaults to `16`: queries an exact `f64` oracle judges when no `--query-neighbors` gives their truth.
+
+```sh
+build_release/usearch_bench_dense_ram_index_search --base-vectors keys.bf16bin --heads queries.bf16bin \
+    --weights weights.fbin --query-neighbors truth-global.ibin --metric dot
+```
+
+## Results
+
+Every table below holds one row per machine and core class, so a new machine is a new row and nothing else moves.
+Every row keeps 64 links per vector and top-10 over the whole file ingested in one run.
+Expansion lists the insertion and search expansions, starting from 128 and 64.
+The search expansion grows until 1-recall@10 reaches 99%.
+An index is built once and searched many times, so a wider insertion expansion or another refine pass pays back in every search.
+A dataset that misses 99% gets more construction, never a lower target.
+Sequence rows link by a sketch and search by a canonical score, so their insertion and query rates are not compared.
+CPU rows name the threads used, and run with the 1 GiB pool reserved.
+
+### 10M
+
+These are guidance numbers for rough expectations at 10 million entries, one run per machine, not percent-accurate measurements.
+
+SIFT, `u8`, euclidean, 10,000,000 rows of 128 dimensions.
+
+| Device                | Class       | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :-------------------- | :---------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 24× Intel Raptor Lake | `haswell`   |  256 / 96 |   12.8 k IPS |   46.9 k QPS |     98.5% | 2026-09-02 |
+| 24× NVIDIA SM89       | `ada`       |  256 / 96 |  114.5 k IPS |  210.9 k QPS |     98.6% | 2026-09-02 |
+| 16× Apple M5          | `neonsdot`  |  256 / 96 |  23.05 k IPS |  75.15 k QPS |   98.800% | 2026-10-11 |
+| 20× Apple M5 GPU      | `metal`     |  256 / 96 |  72.96 k IPS | 176.48 k QPS |   98.860% | 2026-10-11 |
+| 18× NVIDIA SM103      | `blackwell` |  256 / 96 |  59.89 k IPS | 235.81 k QPS |   97.726% | 2026-10-14 |
+| 148× NVIDIA SM100     | `blackwell` |  256 / 96 | 522.31 k IPS | 512.23 k QPS |   97.630% | 2026-10-15 |
+| 148× NVIDIA SM103     | `blackwell` | 256 / 128 | 558.51 k IPS |   1.04 M QPS |   99.110% | 2026-10-21 |
+
+PubChem ECFP4 from USearchMolecules, `u1`, Hamming, the first 10,000,000 molecules of 2048 bits.
+
+| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 512 | 135.91 k IPS | 140.04 k QPS |   99.400% | 2026-11-18 |
+
+PubChem conformers from USearchMolecules, `f16` atoms, Chamfer, 10,000,000 clouds of 49.5 atoms on average.
+
+| Device            | Class       | Expansion | Insertions |    Queries | Recall@10 | Date       |
+| :---------------- | :---------- | --------: | ---------: | ---------: | --------: | :--------- |
+| 148× NVIDIA SM103 | `blackwell` | 128 / 512 | 3.71 k IPS | 4.90 k QPS |   98.100% | 2026-10-21 |
+
+### 100M
+
+At 100 million entries the rows are guidance numbers in the same frame, one run per machine.
+
+SIFT, `u8`, euclidean, 100,000,000 rows of 128 dimensions.
+
+| Device             | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :----------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 16× Apple M5       | `neonsdot`     |  256 / 96 |  16.86 k IPS |   5.63 k QPS |   96.410% | 2026-10-11 |
+| 20× Apple M5 GPU   | `metal`        |  256 / 96 |  61.99 k IPS | 146.82 k QPS |   97.650% | 2026-10-11 |
+| 18× NVIDIA SM103   | `blackwell`    |  256 / 96 |  56.52 k IPS | 214.77 k QPS |   95.190% | 2026-10-14 |
+| 148× NVIDIA SM100  | `blackwell`    |  256 / 96 | 342.23 k IPS | 483.06 k QPS |   95.160% | 2026-10-15 |
+| 148× NVIDIA SM103  | `blackwell`    | 256 / 256 | 431.52 k IPS | 604.49 k QPS |   99.130% | 2026-10-21 |
+| 192× Arm Graviton5 | `apple-m2`     | 512 / 160 | 161.95 k IPS | 173.82 k QPS |   99.250% | 2026-11-09 |
+| 84× Arm Graviton4  | `apple-m2`     | 128 / 128 | 185.05 k IPS | 208.84 k QPS |   99.210% | 2026-11-13 |
+| 188× NVIDIA SM120  | `blackwellrtx` | 256 / 192 | 207.21 k IPS | 270.81 k QPS |  100.000% | 2026-11-17 |
+
+SpaceV, `i8`, euclidean, 100,000,000 rows of 100 dimensions.
+
+| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 84× Arm Graviton4 | `apple-m2`     | 512 / 384 |  38.71 k IPS |  57.97 k QPS |   99.340% | 2026-11-13 |
+| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 192 | 118.48 k IPS | 263.24 k QPS |   99.000% | 2026-11-17 |
+
+Deep, `bf16`, euclidean, 100,000,000 rows of 96 dimensions.
+
+| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 84× Arm Graviton4 | `apple-m2`     | 256 / 192 |  87.96 k IPS | 118.98 k QPS |   99.340% | 2026-11-13 |
+| 188× NVIDIA SM120 | `blackwellrtx` | 256 / 192 | 169.18 k IPS | 222.64 k QPS |   99.300% | 2026-11-17 |
+
+Turing, `bf16`, euclidean, 100,000,000 rows of 100 dimensions.
+
+| Device            | Class          |  Expansion |  Insertions |      Queries | Recall@10 | Date       |
+| :---------------- | :------------- | ---------: | ----------: | -----------: | --------: | :--------- |
+| 188× NVIDIA SM120 | `blackwellrtx` | 1024 / 384 | 42.20 k IPS | 100.95 k QPS |   99.500% | 2026-11-17 |
+
+PubChem ECFP4 from USearchMolecules, `u1`, Hamming, all 115,627,256 molecules of 2048 bits.
+
+| Device             | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
+| :----------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
+| 148× NVIDIA SM103  | `blackwell`    | 512 / 512 | 146.81 k IPS | 285.23 k QPS |   99.060% | 2026-10-21 |
+| 192× Arm Graviton5 | `apple-m2`     | 512 / 512 | 104.41 k IPS |  57.81 k QPS |   98.210% | 2026-11-09 |
+| 84× Arm Graviton4  | `apple-m2`     | 512 / 512 |  41.01 k IPS |  49.05 k QPS |   99.310% | 2026-11-13 |
+| 188× NVIDIA SM120  | `blackwellrtx` | 512 / 256 | 118.69 k IPS | 368.71 k QPS |   99.170% | 2026-11-17 |
+
+PubChem conformers from USearchMolecules, `f16` atoms, Chamfer, all 113,567,323 clouds, searched by 100,000 Enamine REAL conformers.
+
+| Device            | Class          | Expansion | Insertions | Queries | Recall@10 | Date       |
+| :---------------- | :------------- | --------: | ---------: | ------: | --------: | :--------- |
+| 188× NVIDIA SM120 | `blackwellrtx` |  - / 4096 |          - | 132 QPS |   99.610% | 2026-11-18 |
+
+### 1B
+
+At 1 billion entries the goal is one hour of build on a dual-socket CPU, and dashes mark the runs still to land.
+
+SIFT, `u8`, euclidean, 1,000,000,000 rows of 128 dimensions.
+
+| Device | Class | Expansion | Insertions | Queries | Recall@10 | Date |
+| :----- | :---- | --------: | ---------: | ------: | --------: | :--- |
+| -      | -     |         - |          - |       - |         - | -    |
+
+Deep, `bf16`, euclidean, 1,000,000,000 rows of 96 dimensions.
+
+| Device            | Class       |   Expansion |  Insertions |     Queries | Recall@10 | Date       |
+| :---------------- | :---------- | ----------: | ----------: | ----------: | --------: | :--------- |
+| 296× NVIDIA SM103 | `blackwell` | 2048 / 1024 | 78.44 k IPS | 55.12 k QPS |   99.360% | 2026-10-22 |
+
+Turing, `bf16`, euclidean, 1,000,000,000 rows of 100 dimensions.
+
+| Device            | Class       |   Expansion |  Insertions |     Queries | Recall@10 | Date       |
+| :---------------- | :---------- | ----------: | ----------: | ----------: | --------: | :--------- |
+| 296× NVIDIA SM103 | `blackwell` | 2048 / 1024 | 75.40 k IPS | 69.55 k QPS |   99.480% | 2026-10-22 |
+
+GDB-13 ECFP4 from USearchMolecules, `u1`, Hamming, all 977 million molecules of 2048 bits.
+
+| Device | Class | Expansion | Insertions | Queries | Recall@10 | Date |
+| :----- | :---- | --------: | ---------: | ------: | --------: | :--- |
+| -      | -     |         - |          - |       - |         - | -    |
+
+### Multiply
+
+Products are reported per query row, as rows per second and scored pairs per row.
+
+Wiki, `bf16`, dot, 1,000,000 rows of 256 dimensions, every one of the 100,000 query rows running one `multiply`.
+
+| Device | Class | Rows | Pairs per row | Date |
+| :----- | :---- | ---: | ------------: | :--- |
+| -      | -     |    - |             - | -    |
 
 ## Datasets
 
@@ -225,16 +351,16 @@ The PubChem and GDB-13 sets come from the USearchMolecules bucket through RetriE
 
 The other modalities keep their own entries, judged by the exact scan each binary runs.
 
-| Dataset                             | Entries                    | Metric                  | Scales        |
-| :---------------------------------- | :------------------------- | :---------------------- | :------------ |
-| `leipzig-news-10m`, Leipzig Corpora | English news sentences     | `alignment` over `utf8` | 10M           |
-| `fineweb-sentences-*`, FineWeb      | English web sentences¹     | `alignment` over `utf8` | 100M, 1B      |
-| `hg002-reads-*`, GIAB HG002         | 150-nt Illumina reads      | `alignment`             | 10M, 100M, 1B |
-| `pubchem-conformers-*`, PubChem 3D  | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `gdb13-conformers-*`, GDB-13 3D     | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M, 1B |
-| `real-conformers-*`, Enamine REAL   | `f16` conformers²          | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `alphafold-ca-*`, AlphaFold DB      | `f16` Cα backbones³        | `chamfer`, `hausdorff`  | 10M, 100M     |
-| `panoramax-*`, Panoramax            | street-level observations⁴ | near, sees, seen        | 10M, 100M     |
+| Dataset                             | Entries                     | Metric                  | Scales        |
+| :---------------------------------- | :-------------------------- | :---------------------- | :------------ |
+| `leipzig-news-10m`, Leipzig Corpora | English news sentences      | `alignment` over `utf8` | 10M           |
+| `fineweb-sentences-*`, FineWeb      | English web sentences ¹     | `alignment` over `utf8` | 100M, 1B      |
+| `hg002-reads-*`, GIAB HG002         | 150-nt Illumina reads       | `alignment`             | 10M, 100M, 1B |
+| `pubchem-conformers-*`, PubChem 3D  | `f16` conformers ²          | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `gdb13-conformers-*`, GDB-13 3D     | `f16` conformers ²          | `chamfer`, `hausdorff`  | 10M, 100M, 1B |
+| `real-conformers-*`, Enamine REAL   | `f16` conformers ²          | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `alphafold-ca-*`, AlphaFold DB      | `f16` Cα backbones ³        | `chamfer`, `hausdorff`  | 10M, 100M     |
+| `panoramax-*`, Panoramax            | street-level observations ⁴ | near, sees, seen        | 10M, 100M     |
 
 > ¹ Deduplicated.
 > ² One conformer per molecule, as `f16` atoms.
@@ -250,132 +376,11 @@ A `.f16bin` header counts points in `u32`, at most 4,294,967,295 per file, so th
 Geospatial sets keep each observation in the field order of `usearch_geospatial_observation_t`, one `.f64bin` row of 11 values with NaN wherever the source recorded nothing, beside a `.u64bin` of each row's source picture ID.
 Panoramax publishes every picture's metadata across its federated instances as one weekly GeoParquet file, `https://api.panoramax.xyz/data/geoparquet/panoramax.parquet`, so its sets are a filter and a column mapping away.
 
-## Results
+## Knobs
 
-Every table below holds one row per machine and core class, so a new machine is a new row and nothing else moves.
-Every row keeps 64 links per vector and top-10 over the whole file ingested in one run.
-Expansion lists the insertion and search expansions, starting from 128 and 64.
-The search expansion grows until 1-recall@10 reaches 99%.
-An index is built once and searched many times, so a wider insertion expansion or another refine pass pays back in every search.
-A dataset that misses 99% gets more construction, never a lower target.
-Sequence rows link by a sketch and search by a canonical score, so their insertion and query rates are not compared.
-CPU rows name the threads used, and run with the 1 GiB pool reserved.
+Three graph knobs and the page size decide most of a run, and a comparison holds only when both sides set them alike.
 
-### 10M
-
-SIFT, `u8`, euclidean, 10,000,000 rows of 128 dimensions.
-
-| Device                | Class       | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :-------------------- | :---------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 24× Intel Raptor Lake | `haswell`   |  256 / 96 |   12.8 k IPS |   46.9 k QPS |     98.5% | 2026-09-02 |
-| 24× NVIDIA SM89       | `ada`       |  256 / 96 |  114.5 k IPS |  210.9 k QPS |     98.6% | 2026-09-02 |
-| 16× Apple M5          | `neonsdot`  |  256 / 96 |  23.05 k IPS |  75.15 k QPS |   98.800% | 2026-10-11 |
-| 20× Apple M5 GPU      | `metal`     |  256 / 96 |  72.96 k IPS | 176.48 k QPS |   98.860% | 2026-10-11 |
-| 18× NVIDIA SM103      | `blackwell` |  256 / 96 |  59.89 k IPS | 235.81 k QPS |   97.726% | 2026-10-14 |
-| 148× NVIDIA SM100     | `blackwell` |  256 / 96 | 522.31 k IPS | 512.23 k QPS |   97.630% | 2026-10-15 |
-| 148× NVIDIA SM103     | `blackwell` | 256 / 128 | 558.51 k IPS |   1.04 M QPS |   99.110% | 2026-10-21 |
-
-PubChem ECFP4 from USearchMolecules, `u1`, Hamming, the first 10,000,000 molecules of 2048 bits.
-
-| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 512 | 135.91 k IPS | 140.04 k QPS |   99.400% | 2026-11-18 |
-
-PubChem conformers from USearchMolecules, `f16` atoms, Chamfer, 10,000,000 clouds of 49.5 atoms on average.
-
-| Device            | Class       | Expansion | Insertions |    Queries | Recall@10 | Date       |
-| :---------------- | :---------- | --------: | ---------: | ---------: | --------: | :--------- |
-| 148× NVIDIA SM103 | `blackwell` | 128 / 512 | 3.71 k IPS | 4.90 k QPS |   98.100% | 2026-10-21 |
-
-### 100M
-
-SIFT, `u8`, euclidean, 100,000,000 rows of 128 dimensions.
-
-| Device             | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :----------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 16× Apple M5       | `neonsdot`     |  256 / 96 |  16.86 k IPS |   5.63 k QPS |   96.410% | 2026-10-11 |
-| 20× Apple M5 GPU   | `metal`        |  256 / 96 |  61.99 k IPS | 146.82 k QPS |   97.650% | 2026-10-11 |
-| 18× NVIDIA SM103   | `blackwell`    |  256 / 96 |  56.52 k IPS | 214.77 k QPS |   95.190% | 2026-10-14 |
-| 148× NVIDIA SM100  | `blackwell`    |  256 / 96 | 342.23 k IPS | 483.06 k QPS |   95.160% | 2026-10-15 |
-| 148× NVIDIA SM103  | `blackwell`    | 256 / 256 | 431.52 k IPS | 604.49 k QPS |   99.130% | 2026-10-21 |
-| 192× Arm Graviton5 | `apple-m2`     | 512 / 160 | 161.95 k IPS | 173.82 k QPS |   99.250% | 2026-11-09 |
-| 84× Arm Graviton4  | `apple-m2`     | 128 / 128 | 185.05 k IPS | 208.84 k QPS |   99.210% | 2026-11-13 |
-| 188× NVIDIA SM120  | `blackwellrtx` | 256 / 192 | 207.21 k IPS | 270.81 k QPS |  100.000% | 2026-11-17 |
-
-SpaceV, `i8`, euclidean, 100,000,000 rows of 100 dimensions.
-
-| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 84× Arm Graviton4 | `apple-m2`     | 512 / 384 |  38.71 k IPS |  57.97 k QPS |   99.340% | 2026-11-13 |
-| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 192 | 118.48 k IPS | 263.24 k QPS |   99.000% | 2026-11-17 |
-
-Deep, `f32` stored as `bf16`, euclidean, 100,000,000 rows of 96 dimensions.
-
-| Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 84× Arm Graviton4 | `apple-m2`     | 256 / 192 |  87.96 k IPS | 118.98 k QPS |   99.340% | 2026-11-13 |
-| 188× NVIDIA SM120 | `blackwellrtx` | 256 / 192 | 169.18 k IPS | 222.64 k QPS |   99.300% | 2026-11-17 |
-
-Turing, `f32` stored as `bf16`, euclidean, 100,000,000 rows of 100 dimensions.
-
-| Device            | Class          |  Expansion |  Insertions |      Queries | Recall@10 | Date       |
-| :---------------- | :------------- | ---------: | ----------: | -----------: | --------: | :--------- |
-| 188× NVIDIA SM120 | `blackwellrtx` | 1024 / 384 | 42.20 k IPS | 100.95 k QPS |   99.500% | 2026-11-17 |
-
-PubChem ECFP4 from USearchMolecules, `u1`, Hamming, all 115,627,256 molecules of 2048 bits.
-
-| Device             | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
-| :----------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 148× NVIDIA SM103  | `blackwell`    | 512 / 512 | 146.81 k IPS | 285.23 k QPS |   99.060% | 2026-10-21 |
-| 192× Arm Graviton5 | `apple-m2`     | 512 / 512 | 104.41 k IPS |  57.81 k QPS |   98.210% | 2026-11-09 |
-| 84× Arm Graviton4  | `apple-m2`     | 512 / 512 |  41.01 k IPS |  49.05 k QPS |   99.310% | 2026-11-13 |
-| 188× NVIDIA SM120  | `blackwellrtx` | 512 / 256 | 118.69 k IPS | 368.71 k QPS |   99.170% | 2026-11-17 |
-
-PubChem conformers from USearchMolecules, `f16` atoms, Chamfer, all 113,567,323 clouds, searched by 100,000 Enamine REAL conformers.
-
-| Device            | Class          | Expansion | Insertions | Queries | Recall@10 | Date       |
-| :---------------- | :------------- | --------: | ---------: | ------: | --------: | :--------- |
-| 188× NVIDIA SM120 | `blackwellrtx` |  - / 4096 |          - | 132 QPS |   99.610% | 2026-11-18 |
-
-### 1B
-
-The goal at this scale is one hour of build on a dual-socket CPU.
-
-SIFT, `u8`, euclidean, 1,000,000,000 rows of 128 dimensions.
-
-| Device | Class | Expansion | Insertions | Queries | Recall@10 | Date |
-| :----- | :---- | --------: | ---------: | ------: | --------: | :--- |
-| -      | -     |         - |          - |       - |         - | -    |
-
-Deep, `f32` stored as `bf16`, euclidean, 1,000,000,000 rows of 96 dimensions.
-
-| Device | Class | Expansion | Insertions | Queries | Recall@10 | Date |
-| :----- | :---- | --------: | ---------: | ------: | --------: | :--- |
-| -      | -     |         - |          - |       - |         - | -    |
-
-GDB-13 ECFP4 from USearchMolecules, `u1`, Hamming, all 977 million molecules of 2048 bits.
-
-| Device | Class | Expansion | Insertions | Queries | Recall@10 | Date |
-| :----- | :---- | --------: | ---------: | ------: | --------: | :--- |
-| -      | -     |         - |          - |       - |         - | -    |
-
-### Multiply
-
-Wiki, `f32` stored as `bf16`, dot, 1,000,000 rows of 256 dimensions, every one of the 100,000 query rows running one `multiply`.
-
-| Device | Class | Rows | Pairs per row | Date |
-| :----- | :---- | ---: | ------------: | :--- |
-| -      | -     |    - |             - | -    |
-
-### Attend
-
-The same index, every query row running one `attend` as a single head, judged on 16 queries against exact `f64` attention.
-
-| Device | Class | Queries | Keys per query | Relative L2 error | Date |
-| :----- | :---- | ------: | -------------: | ----------------: | :--- |
-| -      | -     |       - |              - |                 - | -    |
-
-## Hyper-Parameters
+### Hyper-Parameters
 
 Every HNSW implementation shares the same three knobs under different names, and the defaults differ enough to invalidate a comparison made at defaults.
 
@@ -385,7 +390,7 @@ Every HNSW implementation shares the same three knobs under different names, and
 | `FAISS`   |           32 |               40 |                  16 |
 | `USearch` |           32 |              256 |                  96 |
 
-## Huge Pages
+### Huge Pages
 
 Graph traversal is bound by memory latency, and on a dual-socket Sapphire Rapids huge pages alone were worth 29% of build throughput and 20% of search throughput at connectivity 32.
 The library claims 1 GiB pages for blocks of 1 GiB or more, and smaller blocks take the allocator's page ladder.

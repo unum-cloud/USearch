@@ -1,10 +1,7 @@
 # USearch for Rust
 
 The crate links the pre-instantiated C library and calls the stable C ABI in `c/usearch/` through `extern "C"` declarations, so no index template is instantiated in your build.
-It needs Rust 1.100 or newer and a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
-It exposes dense, sequence, shape and geospatial indexes.
-Detailed symbol documentation lives on [docs.rs](https://docs.rs/usearch).
+It exposes dense, sequence, shape and geospatial indexes, and [docs.rs](https://docs.rs/usearch) documents every symbol.
 
 ## Installation
 
@@ -14,6 +11,8 @@ Add the crate to your manifest; it carries the engine's sources rather than a pr
 cargo add usearch
 ```
 
+It needs Rust 1.100 or newer and a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 CMake builds the engine from the crate's sources and links it as a static archive.
 That build compiles the four most common dense storage types, `bf16`, `u1x8`, `i8` and `e4m3`, and an index over any other is refused as `Unsupported`.
 It leaves the sequence, shapes and geospatial members out, so those indexes answer `Unsupported` until the environment names them: `build.rs` reads `USEARCH_DENSE_DTYPES`, `USEARCH_SHAPES_METRICS`, `USEARCH_SHAPES_DTYPES`, `USEARCH_SEQUENCE_METRICS` and `USEARCH_GEOSPATIAL_RELATIONS`, as `USEARCH_SHAPES_METRICS="chamfer;hausdorff" cargo build` does.
@@ -60,232 +59,6 @@ let local = index.search(&rows(&query, 4)?, 10, &mut local_arena)?;             
 Every verb but `clear`, `cursor` and `search_stream` comes from the `DenseVerbs` trait, which `use usearch::*` brings into scope.
 `clear` takes `&mut DenseIndex`, since no other call on the handle may overlap it, and `cursor` and `search_stream` open on the index itself, since their pulls name the executor.
 
-## Receivers & Deferred Calls
-
-The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
-
-- `index.search(..)` runs on the calling thread, through `&DenseIndex`.
-- `index.on(&executor).search(..)` blocks on the executor.
-- `index.deferred(&executor).search(..)` answers a `Deferred`, which submits the call once first polled or waited on.
-
-`DenseVerbs` writes every verb once for all three.
-A blocking verb returns its `Result` directly, so nothing about asynchrony reaches a caller who never asks for it.
-An `On` refers to the index and the executor, so neither it nor a `Deferred` it makes can outlive them.
-A cursor or a stream takes the same `on(&executor)` per pull and keeps no executor of its own.
-
-```rust
-use numkong::Matrix;
-
-let queries = Matrix::<f32>::from_slice(&slab, &[2, 4]).expect("8 values fill 2 × 4");
-let call = index.deferred(&executor).search(queries, 10, &mut arena)?; // Deferred<'_, DenseSearch<..>>
-let matches = call.wait()?;                                            // or, inside async code: call.await?
-```
-
-A deferred call starts when it is first polled or waited on, the way Rust futures do.
-The `?` on creation carries the binding's own refusals, such as a key count that disagrees with the rows, and the library's refusals arrive at `.await` or `.wait()`.
-A `Deferred` owns the inputs the library reads until the call is final, and refers to the index and the arena, as a blocking call does.
-The answer is the `Matches` a blocking search answers, pointing into the same arena.
-Inside an `async` block, `.await` submits the call and polls its status word until it is final, so other tasks run meanwhile, while `wait` blocks the thread without spinning.
-Dropping a submitted `Deferred` waits for its call, and dropping one never polled runs nothing.
-
-Fanning out over shards takes one executor and one arena per call, and a join polls every call in place:
-
-```rust
-async fn search_both<'arena>(
-    (east, east_executor, east_arena): (&DenseIndex, &Executor, &'arena mut Arena<'_>),
-    (west, west_executor, west_arena): (&DenseIndex, &Executor, &'arena mut Arena<'_>),
-    queries: Matrix<f32>,
-) -> Result<(Matches<'arena>, Matches<'arena>)> {
-    let east_call = east.deferred(east_executor).search(queries.clone().expect("room for a copy"), 10, east_arena)?;
-    let west_call = west.deferred(west_executor).search(queries, 10, west_arena)?;
-    let (east_matches, west_matches) = futures::join!(east_call, west_call); // or tokio::join!, both pin in place
-    Ok((east_matches?, west_matches?))
-}
-
-let (east_matches, west_matches) = futures::executor::block_on(search_both(
-    (&east, &east_executor, &mut east_arena),
-    (&west, &west_executor, &mut west_arena),
-    queries,
-))?;
-```
-
-Synchronous code overlaps a call with its own work through a scoped thread, since the crate starts none:
-
-```rust
-let call = index.deferred(&executor).search(queries, 10, &mut arena)?;
-let matches = std::thread::scope(|scope| {
-    let waiting = scope.spawn(move || call.wait());
-    other_work();
-    waiting.join().expect("waiting never panics")
-})?;
-```
-
-The library reads a deferred call's inputs after the verb returns, so a deferred receiver takes owned inputs: keys in a `Vec` or an array, rows in a NumKong `Matrix` or a `MatrixView` with a static lifetime, a `PathBuf`, `String` or `'static` path, and `'static` configs, handlers and value lookups.
-Passing `&[Key]` or `&MatrixView` fails to compile with "a deferred receiver needs owned inputs", and a config or view referencing a local fails as "does not live long enough".
-A `Deferred` keeps its outcome, arguments, inputs and output slots inline, pinned where it is first polled or waited on, so a deferred call allocates nothing, and `Box::pin` happens only if you choose it.
-
-One call holds an executor at a time, so a second call finding it held finishes at once with `Status::Contended`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second, since no call holds an ordering field.
-
-## Executors
-
-An executor owns host threads or device streams, and the traversal scratch each of them walks with, grown to a high-water mark.
-One executor serves any number of indexes, and its residency must match the one their handles were built for.
-There is a constructor per residency, each taking only what its own hardware has, and the placement lists are the ones the indexes were built with, which keeps compute and memory domains in agreement.
-
-```rust
-let threads = Executor::for_ram(&[], None, 8, 0)?;                        // eight workers, where zero takes 7/8 of the cores
-let domains = Executor::for_ram(&[0, 1], None, 0, 0)?;                    // threads interleaved across two NUMA nodes
-let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0, 0)?; // waiters and atomics no newer than Haswell
-let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None, &[], 0)?;  // one submission ring apiece
-let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring), &[], 0)?; // io_uring or refused
-let streams = Executor::for_vram(&[0, 1], None, 0)?;                      // one stream per device, scratch grown as asked
-let local = Executor::default();                                          // owns nothing, runs on the calling thread
-
-threads.drain(Mood::Spinning)?;                                           // waits out the holding call, then keeps spinning
-```
-
-`for_ram` and `for_nvme` take a thread count, where zero derives one.
-`for_nvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads, and the memory domains its threads sit on, where empty takes the devices' domain.
-Each takes a `scratch_limit`, past which a call on one thread reports `Status::OutOfMemory`, where zero takes 1 GiB.
-`for_vram` takes no thread count, since one host thread drives one stream per device, which the executor opens with itself and destroys when dropped.
-`for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, instead: a stream becomes the executor's, which destroys it when dropped, and a queue is retained.
-It stays `unsafe`, since every stream must be live on its device.
-`Executor::default()` owns nothing and runs every call handed to it on the calling thread.
-One call holds an executor at a time, so two threads that genuinely overlap take one apiece; an executor is `Send` but not `Sync`, while index handles stay freely shared.
-`drain` waits until no call holds the executor and sets the `Mood` idle workers adopt, and dropping an executor drains it, then frees it.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena::new_in(&executor)` places it where that executor computes, decided once, and `Arena::new()` makes host pages for the calling thread.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-Every call, blocking or deferred, borrows the arena as `&mut Arena<'_>` and its result borrows it in turn, so the borrow checker refuses a stale view at compile time and keeps a call's inputs out of the arena it rewinds.
-An arena from a VRAM executor may hold device memory, which every host accessor refuses with `Status::Device`, while Arrow exports still hand it to device code; `Arena::describe` says where an arena's outputs live and whether the host may read them.
-It grows, fills and frees on that executor's first stream, so it serves only calls on that executor, any other refused with `Status::Device`.
-An `Arena<'executor>` borrows the executor that made it, so the borrow checker drops every arena before its executor, and `Arena::new()` is an `Arena<'static>`.
-
-```rust
-let mut arena = Arena::new_in(&executor)?;                           // Arena::new() is host pages for the calling thread
-for batch in &batches {
-    let matches = index.on(&executor).search(batch, 10, &mut arena)?; // rewinds: the last batch's matches are gone
-    total += matches.query(0)?.distances.iter().sum::<f64>();
-}
-
-let (mut found, mut fetched) = (Arena::new()?, Arena::new()?);       // two live results, two arenas
-for &key in index.search(&query, 10, &mut found)?.query(0)?.keys {
-    rerank(key, index.get::<f32>(key, &mut fetched)?.view()?);       // rewinds fetched, never found
-}
-
-let (mut executors, mut arenas) = (Vec::new(), Vec::new());          // one executor and one arena per submitted call
-for _ in &shards {
-    executors.push(Executor::for_ram(&[], None, 8, 0)?);
-}
-for executor in &executors {
-    arenas.push(Arena::new_in(executor)?);
-}
-let mut calls = Vec::new();
-for ((shard, executor), arena) in shards.iter().zip(&executors).zip(&mut arenas) {
-    calls.push(shard.deferred(executor).search(queries.clone().expect("room for a copy"), 10, arena)?);
-}
-for matches in futures::executor::block_on(futures::future::join_all(calls)) {
-    consume(matches?);                                               // every call polled together
-}
-```
-
-The library never frees an arena under a call: dropping one waits for the calls writing into it, and a call naming an arena that serves another call finishes with `Status::Contended` and rewinds nothing, so even a leaked `Deferred` leaves it safe.
-An arena's `describe()` says where it lives, on which device and vendor, and whether the host may read it.
-Fixed-size reports, such as stats, descriptions and `required`, stay plain values.
-
-## Keys
-
-A `Key` is a 128-bit identity, rendered as a lowercase dashed UUID.
-Integer identities park in the low eight bytes, so `Key::from(42u64)` prints as `00000000-0000-0000-0000-00000000002a`.
-
-```rust
-let key = Key::from(42u64);
-let wide = Key::from(0x0123_4567_89ab_cdef_0123_4567_89ab_cdefu128);
-let parsed: Key = "00000000-0000-0000-0000-00000000002a".parse()?;
-assert_eq!(u64::try_from(parsed), Ok(42));                // refused when the high eight bytes are set
-assert_eq!(u128::from(wide), 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-```
-
-Keys need not be unique: an index admits up to `values_per_key` entries under one, `count` reports how many it holds, and `get` returns them all.
-`Key::NIL` is the all-zero key.
-
-## Errors
-
-Every fallible call returns `usearch::Result`, whose `Error` holds a `Status` and a static `message`, so nothing allocates on the failure path.
-A failure the binding catches before the call crosses the boundary reports the status the engine would have used.
-
-```rust
-match index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena) {
-    Ok(matches) => println!("{} queries", matches.queries()),
-    Err(Error { status: Status::Contended, .. }) => println!("the arena serves another call"),
-    Err(error) => println!("{}: {}", error.status, error.message),
-}
-```
-
-`Status` holds the C enumerators' values and leaves success to `Result`, so an `Error` never holds `Status::Deferred`, the status of a call not yet final.
-`Status`, `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar` print through `Display` and parse through `FromStr` the names the C tables own, such as `"out-of-memory"` or `"angular"`, so nothing is compared as a string.
-A panic inside a predicate, progress handler or value lookup aborts the process, since it cannot unwind through the library, so handlers report through what they capture.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
-
-```rust
-use std::path::Path;
-
-let in_ram = DenseIndex::init_ram(&options, &[0, 1])?;               // one graph per socket
-let in_vram = DenseIndex::init_vram(&options, &[0, 1, 2, 3])?;       // sharded, never replicated
-let on_nvme = DenseIndex::view_nvme(DenseViewNvmeConfig {
-    paths: &[Path::new("/mnt/nvme0")],                               // striped across the drives named
-    key_table_limit: 1 << 30,                                        // keys resolved through RAM by the executor
-    ..DenseViewNvmeConfig::from("index.safegraphs")
-})?;
-```
-
-An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `Status::ReadOnly`.
-With a zero `key_table_limit`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `Status::Unsupported`.
-`load_nvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith fails with `Status::Unsupported`.
-Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
-
-## Serialization
-
-The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
-
-```rust
-index.on(&executor).save("index.safegraphs")?;
-let loaded = DenseIndex::load_ram("index.safegraphs")?;
-let gpu = Executor::for_vram(&[0], None, 0)?;
-let placed = DenseIndex::load_vram(DenseLoadVramConfig {
-    executor: Some(&gpu),
-    devices: &[0],
-    ..DenseLoadVramConfig::from("index.safegraphs")
-})?;
-let viewed = DenseIndex::view_ram("index.safegraphs")?;          // read-only, served from the mapping
-let metadata = DenseIndex::metadata("index.safegraphs")?;        // geometry without loading a shard
-```
-
-Checkpoints are residency-portable: one file materializes into RAM, uploads to a device, or opens in place on disk, decided by the constructor that reads it.
-The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
-`view_ram` answers `Status::Unsupported` until RAM shards can serve a mapping in place.
-A stopped `save` leaves leftovers every reader rejects, which are yours to remove.
-
-In-memory buffers hold single monoliths only, through `save_buffer`, `load_ram_buffer` or `load_vram_buffer`, and `metadata_buffer`.
-
-```rust
-let mut arena = Arena::new_in(&executor)?;
-let monolith = index.on(&executor).save_buffer(&mut arena)?;
-let restored = DenseIndex::load_ram_buffer(monolith.view()?)?;
-```
-
 ## Dense Indexes
 
 A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` and `values_per_key` bounds, where zero derives.
@@ -328,6 +101,36 @@ index.insert(&keys, &rows(&slab, 8)?)?;
 ```
 
 An `insert` batch is all-or-nothing and becomes visible at once, and it overlaps safely with concurrent searches on the same handle.
+
+### Apache Arrow
+
+The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place, living until the arena's next call or drop:
+
+```rust
+struct Exported<'arena>(ArrowExport<'arena>); // the orphan rule asks for a local type to implement `ArrowColumn`
+
+unsafe impl ArrowColumn for Exported<'_> {
+    fn schema(&self) -> *const ArrowSchema {
+        self.0.schema()
+    }
+    fn array(&self) -> *const ArrowArray {
+        self.0.array().array()
+    }
+}
+
+let mut arena = Arena::new()?;
+let vectors = index.get::<f32>(Key::from(42u64), &mut arena)?;
+let column = Exported(vectors.to_arrow()?); // releases its schema and array on drop
+
+let queries = ArrowRows::<f32>::new(&column)?; // the same rows, as a `RowsView`
+let mut other = Arena::new()?;
+let matches = index.search(&queries, 10, &mut other)?;
+```
+
+The export points into its arena, so no verb reaches it while the export lives.
+`ArrowRows::new` and `keys_from_arrow` read rows and keys from any `ArrowColumn`, such as a wrapper over the `FFI_ArrowSchema` and `FFI_ArrowArray` of `arrow::ffi`, and `DenseVectors::to_arrow`, `Matches::keys_to_arrow`, `Matches::distances_to_arrow` and `DenseProducts::to_arrow` write rows, keys, distances and ragged products.
+`ArrowExport::into_parts` hands a host export to a consumer that takes the structures by value.
+Sequences and shapes cross as a `Tape`, so the tape converters stay unbound.
 
 ### Search
 
@@ -454,6 +257,19 @@ let mut stream = index.search_stream(rows(&query, 768)?)?;
 }
 ```
 
+### Sampling
+
+`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
+
+```rust
+let drawn = index.on(&executor).sample(
+    256,
+    &mut arena,
+    DenseSampleConfig { shown: &shown, shown_coordinates: &xyz, focus: &near, seed: 42, ..Default::default() },
+)?;
+let (keys, places) = (drawn.keys()?, drawn.coordinates()?);
+```
+
 ### Refinement
 
 `refine` re-runs the neighbor selection over entries already in the graph and returns a `RefineReport` of the nodes re-selected, those whose neighbors `changed`, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `verdict`, and the `opening` and `reachability` health checks around the round, so a batch built at a low expansion factor reaches the quality of a slower build afterwards.
@@ -503,19 +319,6 @@ index.on(&executor).reshard(DenseReshardConfig { sources: &[&index], targets: &[
 ```
 
 A stopped `reshard` cuts only its closing rounds, every entry already moved, and reports `Status::Cancelled`; a `DenseReshardPlan::over(&sources, &targets)` continues it as a refine plan does, moving its own lists and never outliving them, and `reshard_plan_finish` closes it.
-
-### Sampling
-
-`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
-
-```rust
-let drawn = index.on(&executor).sample(
-    256,
-    &mut arena,
-    DenseSampleConfig { shown: &shown, shown_coordinates: &xyz, focus: &near, seed: 42, ..Default::default() },
-)?;
-let (keys, places) = (drawn.keys()?, drawn.coordinates()?);
-```
 
 ### Sparse Multiplication
 
@@ -584,11 +387,11 @@ let matches = index.search(Tape::of(["LAZY DOG"]), 1, &mut arena)?;
 assert_eq!(matches.query(0)?.keys, [Key::from(2u64)]);
 ```
 
-| Metric                             | Sequences   | Score                             | Default costs               |
-| :--------------------------------- | :---------- | :-------------------------------- | :-------------------------- |
-| `SequenceMetric::ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
-| `SequenceMetric::DnaOverlap`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
-| `SequenceMetric::Utf8Containment`  | UTF-8 text  | missing windows³                  | none                        |
+| Metric                             | Sequences   | Score                             | Default costs                |
+| :--------------------------------- | :---------- | :-------------------------------- | :--------------------------- |
+| `SequenceMetric::ProteinAlignment` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7              |
+| `SequenceMetric::DnaOverlap`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
+| `SequenceMetric::Utf8Containment`  | UTF-8 text  | missing windows ³                 | none                         |
 
 > ¹ Also as the reverse complement.
 > ² A transition costs half a transversion.
@@ -648,35 +451,175 @@ assert_eq!(nearby.query(0)?.keys.len(), 2); // both stops within 500 metres, in 
 The relation is a field of each call's config: `Near` widens the radius by both positions' accuracies, `Sees` and `Seen` test the view cones, and `Visible` tests a line of sight over the `GeospatialTerrain` the handle was built with.
 `get` returns a key's observations within the stored rounding.
 
-## Apache Arrow
+## Keys
 
-The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place, living until the arena's next call or drop:
+A `Key` is a 128-bit identity, rendered as a lowercase dashed UUID, so `Key::from(42u64)` prints as `00000000-0000-0000-0000-00000000002a`.
+`Key::NIL` is the all-zero key.
 
 ```rust
-struct Exported<'arena>(ArrowExport<'arena>); // the orphan rule asks for a local type to implement `ArrowColumn`
-
-unsafe impl ArrowColumn for Exported<'_> {
-    fn schema(&self) -> *const ArrowSchema {
-        self.0.schema()
-    }
-    fn array(&self) -> *const ArrowArray {
-        self.0.array().array()
-    }
-}
-
-let mut arena = Arena::new()?;
-let vectors = index.get::<f32>(Key::from(42u64), &mut arena)?;
-let column = Exported(vectors.to_arrow()?); // releases its schema and array on drop
-
-let queries = ArrowRows::<f32>::new(&column)?; // the same rows, as a `RowsView`
-let mut other = Arena::new()?;
-let matches = index.search(&queries, 10, &mut other)?;
+let key = Key::from(42u64);
+let wide = Key::from(0x0123_4567_89ab_cdef_0123_4567_89ab_cdefu128);
+let parsed: Key = "00000000-0000-0000-0000-00000000002a".parse()?;
+assert_eq!(u64::try_from(parsed), Ok(42));                // refused when the high eight bytes are set
+assert_eq!(u128::from(wide), 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
 ```
 
-The export points into its arena, so no verb reaches it while the export lives.
-`ArrowRows::new` and `keys_from_arrow` read rows and keys from any `ArrowColumn`, such as a wrapper over the `FFI_ArrowSchema` and `FFI_ArrowArray` of `arrow::ffi`, and `DenseVectors::to_arrow`, `Matches::keys_to_arrow`, `Matches::distances_to_arrow` and `DenseProducts::to_arrow` write rows, keys, distances and ragged products.
-`ArrowExport::into_parts` hands a host export to a consumer that takes the structures by value.
-Sequences and shapes cross as a `Tape`, so the tape converters stay unbound.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+
+```rust
+use std::path::Path;
+
+let in_ram = DenseIndex::init_ram(&options, &[0, 1])?;               // one graph per socket
+let in_vram = DenseIndex::init_vram(&options, &[0, 1, 2, 3])?;       // sharded, never replicated
+let on_nvme = DenseIndex::view_nvme(DenseViewNvmeConfig {
+    paths: &[Path::new("/mnt/nvme0")],                               // striped across the drives named
+    key_table_limit: 1 << 30,                                        // keys resolved through RAM by the executor
+    ..DenseViewNvmeConfig::from("index.safegraphs")
+})?;
+```
+
+With a zero `key_table_limit`, an NVMe view holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `Status::Unsupported`.
+`load_nvme` takes the same config and opens a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```rust
+index.on(&executor).save("index.safegraphs")?;
+let loaded = DenseIndex::load_ram("index.safegraphs")?;
+let gpu = Executor::for_vram(&[0], None, 0)?;
+let placed = DenseIndex::load_vram(DenseLoadVramConfig {
+    executor: Some(&gpu),
+    devices: &[0],
+    ..DenseLoadVramConfig::from("index.safegraphs")
+})?;
+let viewed = DenseIndex::view_ram("index.safegraphs")?;          // read-only, served from the mapping
+let metadata = DenseIndex::metadata("index.safegraphs")?;        // geometry without loading a shard
+let monolith = index.on(&executor).save_buffer(&mut arena)?;     // one monolith, in memory
+let restored = DenseIndex::load_ram_buffer(monolith.view()?)?;
+```
+
+The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
+
+- `index.search(..)` runs on the calling thread, through `&DenseIndex`.
+- `index.on(&executor).search(..)` blocks on the executor.
+- `index.deferred(&executor).search(..)` answers a `Deferred`, which submits the call once first polled or waited on.
+
+`DenseVerbs` writes every verb once for all three.
+A blocking verb returns its `Result` directly, so nothing about asynchrony reaches a caller who never asks for it.
+An `On` refers to the index and the executor, so neither it nor a `Deferred` it makes can outlive them.
+A cursor or a stream takes the same `on(&executor)` per pull and keeps no executor of its own.
+
+```rust
+use numkong::Matrix;
+
+let queries = Matrix::<f32>::from_slice(&slab, &[2, 4]).expect("8 values fill 2 × 4");
+let call = index.deferred(&executor).search(queries, 10, &mut arena)?; // Deferred<'_, DenseSearch<..>>
+let matches = call.wait()?;                                            // or, inside async code: call.await?
+```
+
+A deferred call starts when it is first polled or waited on, the way Rust futures do.
+The `?` on creation carries the binding's own refusals, such as a key count that disagrees with the rows, and the library's refusals arrive at `.await` or `.wait()`.
+A `Deferred` owns the inputs the library reads until the call is final, and refers to the index and the arena, as a blocking call does.
+Inside an `async` block, `.await` submits the call and polls its status word until it is final, so other tasks run meanwhile, while `wait` blocks the thread without spinning.
+Dropping a submitted `Deferred` waits for its call, and dropping one never polled runs nothing.
+
+Fanning out over shards takes one executor and one arena per call, and a join polls every call in place:
+
+```rust
+async fn search_both<'arena>(
+    (east, east_executor, east_arena): (&DenseIndex, &Executor, &'arena mut Arena<'_>),
+    (west, west_executor, west_arena): (&DenseIndex, &Executor, &'arena mut Arena<'_>),
+    queries: Matrix<f32>,
+) -> Result<(Matches<'arena>, Matches<'arena>)> {
+    let east_call = east.deferred(east_executor).search(queries.clone().expect("room for a copy"), 10, east_arena)?;
+    let west_call = west.deferred(west_executor).search(queries, 10, west_arena)?;
+    let (east_matches, west_matches) = futures::join!(east_call, west_call); // or tokio::join!, both pin in place
+    Ok((east_matches?, west_matches?))
+}
+```
+
+Synchronous code overlaps a call with its own work through `std::thread::scope`, since the crate starts no threads.
+The library reads a deferred call's inputs after the verb returns, so a deferred receiver takes owned inputs: keys in a `Vec` or an array, rows in a NumKong `Matrix` or a `MatrixView` with a static lifetime, a `PathBuf`, `String` or `'static` path, and `'static` configs, handlers and value lookups.
+Passing `&[Key]` or `&MatrixView` fails to compile with "a deferred receiver needs owned inputs", and a config or view referencing a local fails as "does not live long enough".
+A `Deferred` keeps its outcome, arguments, inputs and output slots inline, pinned where it is first polled or waited on, so a deferred call allocates nothing, and `Box::pin` happens only if you choose it.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns host threads or device streams, and the traversal scratch each of them walks with.
+There is a constructor per residency, each taking only what its own hardware has:
+
+```rust
+let threads = Executor::for_ram(&[], None, 8, 0)?;                        // eight workers, where zero takes 7/8 of the cores
+let domains = Executor::for_ram(&[0, 1], None, 0, 0)?;                    // threads interleaved across two NUMA nodes
+let capped = Executor::for_ram(&[], Some(CPUClass::IntelHaswell), 0, 0)?; // waiters and atomics no newer than Haswell
+let rings = Executor::for_nvme(&["/mnt/nvme0"], None, 4, None, &[], 0)?;  // one submission ring apiece
+let uring = Executor::for_nvme(&["/mnt/nvme0"], None, 4, Some(NVMeClass::LinuxUring), &[], 0)?; // io_uring or refused
+let streams = Executor::for_vram(&[0, 1], None, 0)?;                      // one stream per device, scratch grown as asked
+let local = Executor::default();                                          // owns nothing, runs on the calling thread
+
+threads.drain(Mood::Spinning)?;                                           // waits out the holding call, then keeps spinning
+```
+
+`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `None` tries io_uring, then AIO, then blocking reads.
+`for_vram_on_streams` adopts your own CUDA or HIP streams, or Metal command queues on Apple, one per device, and stays `unsafe`, since every stream must be live on its device.
+An executor is `Send` but not `Sync`, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
+Dropping an executor drains it, then frees it.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`Arena::new_in(&executor)` places it where that executor computes, and `Arena::new()` makes host pages for the calling thread.
+Every call borrows the arena as `&mut Arena<'_>` and its result borrows it in turn, so the borrow checker refuses a stale view at compile time and keeps a call's inputs out of the arena it rewinds.
+An `Arena<'executor>` borrows the executor that made it, so every arena drops before its executor, and `Arena::new()` is an `Arena<'static>`.
+
+```rust
+let mut arena = Arena::new_in(&executor)?;                           // Arena::new() is host pages for the calling thread
+for batch in &batches {
+    let matches = index.on(&executor).search(batch, 10, &mut arena)?; // rewinds: the last batch's matches are gone
+    total += matches.query(0)?.distances.iter().sum::<f64>();
+}
+
+let (mut found, mut fetched) = (Arena::new()?, Arena::new()?);       // two live results, two arenas
+for &key in index.search(&query, 10, &mut found)?.query(0)?.keys {
+    rerank(key, index.get::<f32>(key, &mut fetched)?.view()?);       // rewinds fetched, never found
+}
+```
+
+A host accessor on device memory fails with `Status::Device`, while Arrow exports still hand it to device code, and `Arena::describe` says where an arena's outputs live and whether the host may read them.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every fallible call returns `usearch::Result`, whose `Error` holds a `Status` and a static `message`, so nothing allocates on the failure path.
+A failure the binding catches before the call crosses the boundary reports the status the engine would have used.
+
+```rust
+match index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena) {
+    Ok(matches) => println!("{} queries", matches.queries()),
+    Err(Error { status: Status::Contended, .. }) => println!("the arena serves another call"),
+    Err(error) => println!("{}: {}", error.status, error.message),
+}
+```
+
+`Status` leaves success to `Result`, so an `Error` never holds `Status::Deferred`, the status of a call not yet final.
+`Status`, `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar` print through `Display` and parse through `FromStr` the names the C tables own, such as `"out-of-memory"` or `"angular"`.
+A panic inside a predicate, progress handler or value lookup aborts the process, since it cannot unwind through the library, so handlers report through what they capture.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 
@@ -710,11 +653,13 @@ These C entry points also take a deferred completion, but the crate calls them b
 - __Callbacks cross as their C structs.__
   `Predicate`, `Progress` and `GeospatialTerrainFill` each pass one handler as the callback and state C reads, through a trampoline built per handler type, so no handler is boxed or dynamic.
 
-| Path | Allocations |
-|---|---|
-| Executor or arena made | 0 |
-| Blocking call | 0 |
-| Deferred submit and wait | 0 |
-| Each callback | 0 |
+No path through the binding allocates:
+
+| Path                     | Allocations |
+| ------------------------ | ----------- |
+| Executor or arena made   | 0           |
+| Blocking call            | 0           |
+| Deferred submit and wait | 0           |
+| Each callback            | 0           |
 
 The `allocations` test holds these rows under a counting global allocator.

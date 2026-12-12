@@ -1,22 +1,26 @@
-# Shapes Indexes
+# Shapes Headers
 
 Similarity search over 3D point clouds of any size: molecules, conformers, binding pockets, protein backbones, scans.
 Two entries never need the same point count, and no kind needs a correspondence between points, so a 20-atom ligand scores against a 60-atom one without padding, truncation or an atom mapping.
 Every kind is invariant to rotation and translation and symmetric bit for bit within a backend, which is what lets one distance weigh a graph edge, and the unordered kinds are invariant to reflection and point order as well.
 
-## Residency
+## Files
 
-- `ram_metric.hpp` + `ram_index.hpp`: the CPU baseline, NumKong shape kits per capability tier from serial through NEON, Haswell, Skylake, RVV, Power VSX and WASM, under the `basic::ram_index` graph with each node owning one packed cloud.
-- `vram_nvidia_index.hpp` + `vram_nvidia_metric.cuh`: the NVIDIA sibling for all seven kinds, a block walking each query and a warp scoring each candidate, or all of the block's warps one transport candidate.
-- `vram_amd_index.hpp` + `vram_amd_metric.hip`: the AMD sibling for all seven kinds, over the basic AMD graph and the kits `shapes_ladder` picks for each CDNA class.
-- `vram_apple_index.hpp` + `vram_apple_metric.metal`: the Apple sibling for all seven kinds over `f16` packs, its kits compiled at the first `reserve`, one library per walk family; an `f32` index refuses that `reserve` with `unsupported_k`.
-- NVMe: a saved checkpoint is served in place by `usearch_shapes_view_nvme`, through `basic/nvme_indexes.hpp`, answering every read verb a RAM handle does.
+Each residency pairs an index face with its kits, all over the `basic/` graph with each node owning one packed cloud.
 
+- `ram_metric.hpp`: the CPU kits, NumKong shape kernels per capability tier from serial through NEON, Haswell, Skylake, RVV, Power VSX and WASM.
+- `ram_index.hpp`: the in-memory index over `basic::ram_index`.
+- `vram_nvidia_index.hpp` and `vram_nvidia_metric.cuh`: the NVIDIA index for all seven kinds, a block walking each query and a warp scoring each candidate.
+- `vram_amd_index.hpp` and `vram_amd_metric.hip`: the AMD index for all seven kinds, over the kits `shapes_ladder` picks for each CDNA class.
+- `vram_superposition.cuh`: protein and RNA superposition on one CUDA warp or HIP wavefront, shared by both vendors.
+- `vram_apple_index.hpp` and `vram_apple_metric.metal`: the Apple index for all seven kinds over `f16` packs, its kits compiled at the first `reserve`.
+
+On NVMe, `usearch_shapes_view_nvme` serves a saved checkpoint in place through `basic/nvme_indexes.hpp`, answering every read verb a RAM handle does.
 Checkpoints are SafeGraphs monoliths keeping each cloud in its inserted pose, so distances after a reload agree with those before it to the storage precision.
 
 ## Scoring Kinds
 
-Each shape is centred and turned onto its principal axes once, when stored; every unordered kind then starts from the eight sign flips of those axes.
+Each shape is centered and turned onto its principal axes once, when stored; every unordered kind then starts from the eight sign flips of those axes.
 
 - `chamfer`: the mean distance from each point to its nearest partner, both directions; the cheapest, and lenient to a stray point.
 - `hausdorff`: the worst such distance; the same cost, and one stray point decides.
@@ -57,3 +61,14 @@ Those fixed-length vectors belong to the dense modality, while this one keeps ev
 
 RMSD after Kabsch alignment, as in RDKit's `GetBestRMS` or PyMOL's `align`, needs an atom mapping and equal counts.
 `wasserstein-procrustes` needs neither, never exceeds the Kabsch RMSD of a known atom order on equal counts, and equals it where that order is an optimal matching, so it can stand in as an index-friendly RMSD.
+
+## Limits
+
+The shapes tier trades a few common conveniences for distances a graph can trust.
+
+- __Apple stores `f16` alone.__
+  NumKong ships no `f32` Metal body meeting the `f32` numerics contract, so an `f32` index refuses its first `reserve` with `unsupported_k`.
+- __NVMe is read-only.__
+  A view answers every read verb and refuses every mutation, refinement and reshard included.
+- __Distances, not poses.__
+  Search returns keys and distances, never the superposed pose or the matched atoms.

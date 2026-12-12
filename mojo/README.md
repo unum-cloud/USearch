@@ -1,12 +1,12 @@
 # USearch for Mojo
 
 The Mojo package binds the C ABI in `c/usearch/`, opening the engine's shared library with `dlopen` rather than linking it, so a consumer builds with no linker flags of its own.
-It needs the Mojo nightly the workspace pins, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
-On Linux it needs glibc 2.39 or newer, the first conda-forge sysroot whose kernel headers hold the `io_uring` flags the NVMe engine sets.
 It exposes dense, sequence, shape and geospatial indexes.
 
 ## Installation
 
+The package needs the Mojo nightly the workspace pins, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
+On Linux it needs glibc 2.39 or newer, the first conda-forge sysroot whose kernel headers hold the `io_uring` flags the NVMe engine sets.
 Let Pixi build the package from source, with no channel to add and no linker flag to pass; the engine arrives as its run dependency, in the environment prefix `mojo build` bakes as runpath.
 
 ```toml
@@ -31,7 +31,7 @@ from usearch import Arena, DenseIndex, DenseMetric, DenseOptions, Executor, Key,
 def main() raises:
     var library = Library()
     var options = DenseOptions(3, DenseMetric.ANGULAR, ScalarKind.BF16)  # the defaults, spelled out
-    var index = DenseIndex.init_ram(library, options)  # one shard on every NUMA node
+    var index = DenseIndex.init_ram(library, options)                    # one shard on every NUMA node
     index.reserve(1_000)
 
     var keys = [Key(integer=42), Key(integer=43)]
@@ -47,184 +47,6 @@ def main() raises:
 
 An index owns entries; an `Executor` owns the threads or streams a call runs on; an `Arena` owns the outputs a call writes.
 `Library()` opens the engine once, and every handle created through it keeps it mapped.
-
-## Receivers & Deferred Calls
-
-The receiver chooses where a verb runs and how it completes, and the verb stays the same.
-The index runs it on the calling thread, `index.on(executor)` blocks on an executor, and `index.deferred(executor)` submits it there and answers a `Deferred`:
-
-```mojo
-index.search(queries, 10, arena)                               # the calling thread
-index.on(executor).search(queries, 10, arena)                  # blocking, holding the executor until it returns
-var call = index.deferred(executor).search(queries, 10, arena)  # Deferred[...], final once waited
-```
-
-`DenseIndexOn` and `DenseIndexDeferredOn` offer the same verbs with the same arguments.
-The blocking verbs are written once, in the `DenseVerbs` trait both the index and `DenseIndexOn` conform to.
-Constructors address no index yet, so no receiver offers them; the ones whose C structure names an executor take one.
-
-A `Deferred` keeps its outcome and outputs inline and never moves: the receiver builds it in your variable and submits it there, so it allocates nothing.
-It uses the index, the executor, the arena and every input it was handed, which Mojo keeps alive for as long as the `Deferred` is.
-
-```mojo
-var call = index.deferred(executor).search(queries, 10, arena)  # running now
-other_work()
-ref matches = call.wait()  # blocks until final
-print(matches.query_keys(0)[0])  # the matches, read in place from your arena
-```
-
-`wait` blocks in `usearch_outcome_wait` until the call is final, then answers the result or raises the failure, as many times as it is asked.
-The result is the very `Matches` a blocking search answers, viewing the same arena, and `status` reads the outcome without blocking.
-Inside an `async def`, `await call` answers the same, re-polling the status and yielding to Mojo's runtime while the call is pending; a task re-raises a failure as Mojo's own `Error`, which keeps the message but not the `status`:
-
-```mojo
-from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry point today
-
-async def search_both(east: DenseIndex, west: DenseIndex, east_executor: Executor, west_executor: Executor,
-                      queries: RowsView) raises -> Int:
-    var east_arena = Arena(east_executor)  # holds east_executor's origin until it is freed
-    var west_arena = Arena(west_executor)
-    var east_call = east.deferred(east_executor).search(queries, 10, east_arena)  # running now
-    var west_call = west.deferred(west_executor).search(queries, 10, west_arena)
-    ref east_matches = await east_call  # raises the call's failure
-    ref west_matches = await west_call
-    return merge(east_matches, west_matches)
-
-var both = create_raising_task(search_both(east, west, east_executor, west_executor, queries))
-print(both^.wait())  # drives the coroutine on the runtime
-```
-
-Mojo still calls async experimental and reaches its runtime through underscored modules, so `await` and this entry point move to a public runtime once Mojo stabilizes one.
-A failure this binding catches before the call crosses is final at once, and arrives through the same `status` and `wait`.
-Mojo destroys a value at its last use, and destroying an unfinished `Deferred` waits for it.
-Calls depending on each other are ordered by waiting on the first before submitting the second.
-
-## Executors
-
-One executor serves any number of indexes, and its residency must match the one their handles were built for.
-`Executor(library)` owns nothing and runs every call handed it on the calling thread, whatever the handle's residency.
-There is a constructor per C one, each taking every argument its own hardware has:
-
-```mojo
-var threads = Executor.for_ram(library, RamOptions.on(domains), threads=8)  # zero takes 7/8 of the cores
-var streams = Executor.for_vram(library, VramOptions.on(devices))             # one host thread, a stream per device
-var rings = Executor.for_nvme(library, threads=4)                             # one submission ring per thread
-var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMeClass.LINUX_URING)  # io_uring or refused
-threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
-```
-
-`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
-
-One call holds an executor at a time, while index handles stay freely concurrent, so threads that genuinely overlap take one executor apiece.
-A second call finding the executor held finishes at once with `Status.CONTENDED`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena(executor)` places it where that executor computes, decided once, and `Arena(library)` makes host pages for the calling thread.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-A view's origin keeps its arena alive.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-Every result is read in place as a host `Span`, so `Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, while Apple's shared memory passes; `arena.describe()` reports the device, its vendor and `host_access`, and a VRAM arena serves only that executor's calls.
-Every arena holds the origin of the executor that made it, so Mojo frees the arena before that executor.
-
-```mojo
-var arena = Arena(executor)  # Arena(library) makes host pages for the calling thread
-for position in range(len(batches)):
-    var matches = index.on(executor).search(batches[position], 10, arena)  # rewinds: the last batch's matches are gone
-    total += matches.query_distances(0)[0]
-
-var found = Arena(executor)
-var fetched = Arena(executor)  # two live results, two arenas
-var hits = index.on(executor).search(query, 10, found)
-for key in hits.query_keys(0):
-    rerank(key, index.on(executor).get[DType.float32](key, fetched))
-
-var east_executor = Executor.for_ram(library, threads=4)
-var west_executor = Executor.for_ram(library, threads=4)  # one executor and one arena per submitted call
-var east_arena = Arena(east_executor)
-var west_arena = Arena(west_executor)
-var east = east_shard.deferred(east_executor).search(queries, 10, east_arena)
-var west = west_shard.deferred(west_executor).search(queries, 10, west_arena)
-print(east.wait().query_keys(0)[0], west.wait().query_keys(0)[0])
-```
-
-The arena is the verb's last required argument, before the optional config, on every receiver.
-A call that finds its arena serving another call finishes with `Status.CONTENDED` and rewinds nothing, so the holder's views stay readable.
-A call that fails for any other reason still rewinds it.
-
-## Keys
-
-A key is 128 bits of opaque identity, rendered as a lowercase dashed UUID.
-Keys need not be unique: several entries may share one, and `count` reports how many.
-
-```mojo
-var key = Key(integer=42)
-print(key)                     # 00000000-0000-0000-0000-00000000002a
-print(key.as_integer().value()) # 42
-```
-
-## Errors
-
-Every fallible entry point raises `Error` and nothing else, since Mojo allows one error type per function.
-An `Error` holds a `Status` shared with the C interface, so a fault this binding catches before the boundary reports the status the engine would have reported for the same fault:
-
-```mojo
-try:
-    index.insert(keys, vectors)
-except error:
-    if error.status == Status.SHAPE_MISMATCH:
-        pass  # the keys and the rows disagree
-    print(error)  # USearch: shape-mismatch [usearch_dense_insert]
-```
-
-An `Error` keeps the engine mapped while it lives, since its name and message are the engine's own static text.
-`library.status_name` and `status_from_name` spell and parse a `Status` through the engine's own name table, as their twins do for scalars, residencies, traversals, moods and dense metrics:
-
-```mojo
-print(library.status_name(Status.READ_ONLY), library.scalar_name(ScalarKind.BF16))  # read-only bf16
-```
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, one shard per entry, and leaving it out derives one.
-
-```mojo
-var domains = [Int32(0), Int32(1)]
-var in_ram = DenseIndex.init_ram(library, options, RamOptions.on(domains))  # one graph per socket
-var devices = [Int32(0), Int32(1), Int32(2), Int32(3)]
-var in_vram = DenseIndex.init_vram(library, options, VramOptions.on(devices))  # sharded, never replicated
-var on_nvme = DenseIndex.view_nvme(Executor.for_nvme(library), "index.safegraphs", key_table_limit=1 << 30)
-```
-
-An NVMe view serves a checkpoint in place, and external-memory graphs are never modified in place.
-A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
-`load_nvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Status.UNSUPPORTED`.
-
-## Serialization
-
-Checkpoints ride the SafeGraphs interchange format, and the path extension picks the layout.
-A `.safegraphs` path is one self-describing monolith; a `.safegraphs.json` path is a manifest cataloging many, with every shard path resolved relative to it.
-In-memory buffers hold single monoliths only.
-
-```mojo
-index.on(executor).save("index.safegraphs")
-var restored = DenseIndex.load_ram(executor, "index.safegraphs")
-var viewed = DenseIndex.view_ram(library, "index.safegraphs")  # read-only, served from the mapping
-var metadata = dense_metadata_read(executor, "index.safegraphs")  # geometry without loading a shard
-
-var monolith = index.save_buffer(arena)
-var copied = DenseIndex.load_ram_buffer(executor, monolith.bytes())
-```
-
-Loading creates the index, freezing its geometry from the checkpoint's own headers.
-The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to pass to the load.
 
 ## Dense Indexes
 
@@ -305,7 +127,7 @@ Handlers that return a value run in the CI matrix on Linux x86-64, Linux AArch64
 `get` exports every entry stored under one key, one row per entry in insertion order, as `DenseVectors`, whose every row is exactly `columns()` values wide, as the engine reported them, however far apart the engine laid the rows.
 
 ```mojo
-var stored = index.get[DType.float32](Key(integer=42), arena)  # empty when the key is absent
+var stored = index.get[DType.float32](Key(integer=42), arena)                # empty when the key is absent
 var signs = index.get[DType.uint8, ScalarKind.U1X8](Key(integer=42), arena)  # packed bits, as bytes
 ```
 
@@ -337,6 +159,20 @@ while True:
 A cursor opens on the index alone and keeps no executor: a pull on it runs on the calling thread, and one through `cursor.on(executor)` blocks on that executor.
 Streams open on the blocking receivers, the index and `index.on(executor)`, and every pull blocks.
 A cursor views its index and a stream its index and executor, so neither can be released while the walk lives, and a drained one answers an empty view rather than raising.
+
+### Sampling
+
+`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
+Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
+
+```mojo
+var config = DenseSampleConfig(shown=shown, shown_coordinates=places, focus=near, seed=42)
+var draws = index.on(executor).sample(256, arena, config)
+var keys = draws.keys()
+var entry_ordinals = draws.entry_ordinals()
+var parents = draws.parents()
+var coordinates = draws.coordinates()
+```
 
 ### Refinement
 
@@ -374,20 +210,6 @@ _ = dense_reshard(executor, Span(parts)[0:1], Span(parts)[0:1], DenseReshardConf
 
 `dense_reshard_deferred` submits the same call and answers a `Deferred`, and a `DenseReshardPlan` made from the same sources and targets resumes it as a refine plan does, keeping them alive until finished, closed by `dense_reshard_plan_finish` or `dense_reshard_plan_finish_deferred`.
 
-### Sampling
-
-`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
-Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
-
-```mojo
-var config = DenseSampleConfig(shown=shown, shown_coordinates=places, focus=near, seed=42)
-var draws = index.on(executor).sample(256, arena, config)
-var keys = draws.keys()
-var entry_ordinals = draws.entry_ordinals()
-var parents = draws.parents()
-var coordinates = draws.coordinates()
-```
-
 ### Sparse Multiplication
 
 `multiply` is a sparse matrix product: every pair the walk scored for each left row, in traversal order, lands in an arena as one ragged run, with one more offset than left rows, as Apache Arrow lays a ragged batch out.
@@ -419,7 +241,7 @@ Describe an index's size, memory and dispatched class, count a key, audit how mu
 ```mojo
 var description = index.describe()
 print(description.size, description.memory_usage, library.cpu_class_name(description.cpu_class))  # the class dispatch picked
-print(index.count(Key(integer=42)))  # entries sharing one key
+print(index.count(Key(integer=42)))                                                               # entries sharing one key
 
 var reachability = index.health()
 print(reachability.reachable, "of", reachability.audited, "entries reachable")
@@ -500,6 +322,150 @@ print(len(nearby.query_keys(0)))  # 2: both Paris stops within two kilometres, i
 `within` reports every entry the relation admits inside the radius, however many, while `search` ranks the `wanted` nearest, a zero `metres` ranking by distance alone.
 The relation is a field of each call's config: `NEAR` widens the radius by both positions' accuracies, `SEES` and `SEEN` test the view cones, and `VISIBLE` tests a line of sight over the `GeospatialTerrain` the handle was built with, read in place whole by `GeospatialTerrain.of` or filled on demand by `GeospatialTerrain.filled`.
 `get` returns a key's observations within the stored rounding.
+
+## Keys
+
+A key is 128 bits of opaque identity, rendered as a lowercase dashed UUID, and `Key(integer=42)` parks an integer in its low eight bytes.
+
+```mojo
+var key = Key(integer=42)
+print(key)                       # 00000000-0000-0000-0000-00000000002a
+print(key.as_integer().value())  # 42
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, and leaving it out derives one.
+
+```mojo
+var domains = [Int32(0), Int32(1)]
+var in_ram = DenseIndex.init_ram(library, options, RamOptions.on(domains))  # one graph per socket
+var devices = [Int32(0), Int32(1), Int32(2), Int32(3)]
+var in_vram = DenseIndex.init_vram(library, options, VramOptions.on(devices))  # sharded, never replicated
+var on_nvme = DenseIndex.view_nvme(Executor.for_nvme(library), "index.safegraphs", key_table_limit=1 << 30)
+```
+
+A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
+`load_nvme` takes the same arguments and opens a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```mojo
+index.on(executor).save("index.safegraphs")
+var restored = DenseIndex.load_ram(executor, "index.safegraphs")
+var viewed = DenseIndex.view_ram(library, "index.safegraphs")     # read-only, served from the mapping
+var metadata = dense_metadata_read(executor, "index.safegraphs")  # geometry without loading a shard
+
+var monolith = index.save_buffer(arena)
+var copied = DenseIndex.load_ram_buffer(executor, monolith.bytes())
+```
+
+The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to pass to the load.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses where a verb runs and how it completes, and the verb stays the same.
+The index runs it on the calling thread, `index.on(executor)` blocks on an executor, and `index.deferred(executor)` submits it there and answers a `Deferred`:
+
+```mojo
+index.search(queries, 10, arena)                                # the calling thread
+index.on(executor).search(queries, 10, arena)                   # blocking, holding the executor until it returns
+var call = index.deferred(executor).search(queries, 10, arena)  # running now
+other_work()
+ref matches = call.wait()  # blocks until final, then reads the matches in place from your arena
+```
+
+`DenseIndexOn` and `DenseIndexDeferredOn` offer the same verbs with the same arguments, and the blocking verbs are written once, in the `DenseVerbs` trait both the index and `DenseIndexOn` conform to.
+A `Deferred` keeps its outcome and outputs inline and never moves: the receiver builds it in your variable and submits it there, so it allocates nothing.
+It uses the index, the executor, the arena and every input it was handed, which Mojo keeps alive for as long as the `Deferred` is.
+`wait` answers the result or raises the failure, as many times as it is asked, and `status` reads the outcome without blocking.
+Mojo destroys a value at its last use, and destroying an unfinished `Deferred` waits for it.
+Inside an `async def`, `await call` answers the same, re-polling the status and yielding to Mojo's runtime while the call is pending; a task re-raises a failure as Mojo's own `Error`, which keeps the message but not the `status`:
+
+```mojo
+from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry point today
+
+async def search_both(east: DenseIndex, west: DenseIndex, east_executor: Executor, west_executor: Executor,
+                      queries: RowsView) raises -> Int:
+    var east_arena = Arena(east_executor)  # holds east_executor's origin until it is freed
+    var west_arena = Arena(west_executor)
+    var east_call = east.deferred(east_executor).search(queries, 10, east_arena)  # running now
+    var west_call = west.deferred(west_executor).search(queries, 10, west_arena)
+    ref east_matches = await east_call  # raises the call's failure
+    ref west_matches = await west_call
+    return merge(east_matches, west_matches)
+
+var both = create_raising_task(search_both(east, west, east_executor, west_executor, queries))
+print(both^.wait())  # drives the coroutine on the runtime
+```
+
+Mojo still calls async experimental and reaches its runtime through underscored modules, so `await` and this entry point move to a public runtime once Mojo stabilizes one.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns host threads or device streams, and `Executor(library)` owns nothing and runs every call handed it on the calling thread.
+There is a constructor per C one, each taking every argument its own hardware has:
+
+```mojo
+var threads = Executor.for_ram(library, RamOptions.on(domains), threads=8)  # zero takes 7/8 of the cores
+var streams = Executor.for_vram(library, VramOptions.on(devices))             # one host thread, a stream per device
+var rings = Executor.for_nvme(library, threads=4)                             # one submission ring per thread
+var uring = Executor.for_nvme(library, threads=4, nvme_class=NVMeClass.LINUX_URING)  # io_uring or refused
+threads.drain(Mood.SPINNING)                                                # waits out the holding call, then keeps spinning
+```
+
+`for_nvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `NVMeClass.UNKNOWN` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch under.
+Threads that genuinely overlap take one executor apiece, while index handles stay freely concurrent.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`Arena(executor)` places it where that executor computes, and `Arena(library)` makes host pages for the calling thread.
+A view's origin keeps its arena alive, and every arena holds the origin of the executor that made it, so Mojo frees the arena before that executor.
+Every result is read in place as a host `Span`, so `Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, while Apple's shared memory passes.
+
+```mojo
+var arena = Arena(executor)  # Arena(library) makes host pages for the calling thread
+for position in range(len(batches)):
+    var matches = index.on(executor).search(batches[position], 10, arena)  # rewinds: the last batch's matches are gone
+    total += matches.query_distances(0)[0]
+
+var found = Arena(executor)
+var fetched = Arena(executor)  # two live results, two arenas
+var hits = index.on(executor).search(query, 10, found)
+for key in hits.query_keys(0):
+    rerank(key, index.on(executor).get[DType.float32](key, fetched))
+```
+
+The arena is the verb's last required argument, before the optional config, on every receiver.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every fallible entry point raises `Error` and nothing else, since Mojo allows one error type per function.
+An `Error` holds a `Status` shared with the C interface, so a fault this binding catches before the boundary reports the status the engine would have used:
+
+```mojo
+try:
+    index.insert(keys, vectors)
+except error:
+    if error.status == Status.SHAPE_MISMATCH:
+        pass      # the keys and the rows disagree
+    print(error)  # USearch: shape-mismatch [usearch_dense_insert]
+```
+
+An `Error` keeps the engine mapped while it lives, since its name and message are the engine's own static text.
+`library.status_name` and `status_from_name` spell and parse a `Status` through the engine's own name table, as their twins do for scalars, residencies, traversals, moods and dense metrics.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 

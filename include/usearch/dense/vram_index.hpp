@@ -1115,6 +1115,8 @@ struct vram_shard_core {
      *  @param[in] query The query, contiguous, in the stored scalar.
      *  @param[out] node_ids IDs of the matches, as many as it holds, sentinel past the found ones.
      *  @param[out] distances Distances of the same matches, as long as @p node_ids, or empty.
+     *  @param[in] config The per-call breadth, widened to the width where it is narrower.
+     *  @param[in,out] context The stream every transfer and the launch ride.
      *  @return The matches found, and the traversal telemetry this call spent.
      *
      *  @par Statuses:

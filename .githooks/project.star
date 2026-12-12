@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "3ddc20e384d9a7ae368f35e4265a9158795007f664dcfd39c4c713e189314792",
+    shared_sha256 = "b23b303a32223c54ba5581b2176886a5a52fbed37f68bfd8bdeb9631a6e9402b",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -740,6 +740,25 @@ example(rejects = "spelled_byte_spans", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline void probe(std::span<std::byte> bytes);\n"))
 example(accepts = "spelled_byte_spans", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline void probe(bytes_span_t bytes);\n"))
+
+check("unsigned_char_bytes", paths = within(["include", "src", "test"], [".hpp", ".cpp", ".cc", ".cu", ".cuh", ".hip"]),
+      view = "code", unless = ["numkong", "layout"], patterns = {
+    "spelled": r"\bunsigned\s+char\b",
+    "numkong": r"^[ \t]*[A-Za-z_][\w.]*\.\w+ = (reinterpret|static)_cast<unsigned char( const)?\*>\([^;\n]*\);[ \t]*$|" +
+               r"\bnk_\w+\([^;\n]*(reinterpret|static)_cast<unsigned char( const)?\*>",
+    # Foreign layouts keep the spelling: AltiVec's byte vectors and the fixed byte arrays of OS and driver records.
+    "layout": r"__vector unsigned char|\bunsigned char( const)? \w+\[",
+}, message = "{path} spells unsigned char; address bytes as byte_t, casting to NumKong's unsigned char only where\n" +
+             "            an nk_* argument field or call takes it:")
+example(rejects = "unsigned_char_bytes", path = "include/usearch/probe.hpp",
+        text = source_file("include/usearch/probe.hpp", "inline unsigned char const* probe(unsigned char const* row, std::size_t offset) { return row + offset; }\n"))
+example(accepts = "unsigned_char_bytes", path = "include/usearch/probe.hpp",
+        text = source_file("include/usearch/probe.hpp", r"""inline void probe(nk_cast_arguments_t& cast, byte_t const* from, byte_t* to) {
+    cast.from = reinterpret_cast<unsigned char const*>(from);
+    cast.to = reinterpret_cast<unsigned char*>(to);
+}
+inline void probe(nk_cast_plan_t const& plan, byte_t* to) { nk_cast_vectors_serial_(&plan, reinterpret_cast<unsigned char*>(to)); }
+"""))
 
 check("chevron_launches", paths = LIBRARY_SURFACE, view = "code", patterns = {"chevron": "<<<"},
       message = "{path} launches a kernel with <<<>>>; call cuda_launch from utilities/vram_nvidia_device.hpp, which returns\n" +

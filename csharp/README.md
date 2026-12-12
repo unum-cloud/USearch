@@ -1,8 +1,7 @@
 # USearch for C#
 
 The C# binding calls the flat C interface in `c/usearch/` through source-generated `[LibraryImport]` stubs over `libusearch_shared`, so it compiles no native shim of its own.
-It requires .NET 10, and the package holds the native library for Linux x64 and macOS Arm64.
-It exposes dense, sequence, shape and geospatial indexes.
+It exposes dense, sequence, shape and geospatial indexes, with `using` releasing every handle and `await` finishing every deferred call.
 
 ## Installation
 
@@ -56,157 +55,6 @@ Matches found = index.On(pool).Search(RowsView.RowsOf<float>(vector, 3), wanted:
 Key nearest = found[0].Keys[0];                                                  // 00000000-0000-0000-0000-00000000002a
 double distance = found[0].Distances[0];
 ```
-
-## Receivers & Deferred Calls
-
-The receiver chooses where a verb runs, and the verb stays the same.
-Called on the index, a verb runs on the caller's own thread, single-threaded on RAM and on the handle's device and default stream on VRAM.
-On `index.On(executor)` it blocks on that executor, refused while another call holds it.
-On `index.Deferred(executor)` it submits there and answers a `Deferred<TResult>` at once.
-
-```csharp
-Matches local = index.Search(queries, wanted: 10, arena);                 // The caller's thread
-Matches pooled = index.On(pool).Search(queries, wanted: 10, arena);       // Blocking, on the pool
-Matches awaited = await index.Deferred(pool).Search(queries, 10, arena);  // Or: .Wait() in place of await
-```
-
-A `Deferred<TResult>` owns its outcome and the pins on every input it passes the library until the call is final, and uses its index and arena exactly as a blocking call does, so `Wait()` answers the same view a blocking call would, over the same arena.
-`Status` reads `Status.Deferred` until then, `Wait()` blocks and answers the result or raises the failure, and `await` polls `Status` through 16 `Task.Yield` turns and then every millisecond, so no thread is parked on the call.
-Verbs that produce nothing answer a plain `Deferred`, as `Task` stands beside `Task<TResult>`.
-
-```csharp
-using Deferred<Matches> call = index.Deferred(pool).Search(queries, wanted: 10, arena);
-if (call.Status == Status.Deferred)
-{
-    // other work
-}
-Matches matches = await call;                                       // Or: call.Wait()
-```
-
-Waiting again answers the same result or raises the same failure.
-A deferred call has one owner at a time, which polls, waits and disposes it; the binding takes no lock around it.
-Disposing a call nobody waited for waits for it, discards what it produced, and lets its arena serve the next call.
-One left unfinished and unreachable keeps its outputs and pins alive until a collection finds it final, rather than freeing memory the library still writes.
-Disposing an index or an arena that a deferred call names waits for that call first.
-One call holds an executor at a time, so a second call finding it held finishes at once with `Status.Contended`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second.
-
-## Executors
-
-An executor owns host threads or device streams; an index owns entries.
-Keeping them apart is what lets one pool serve several indexes, and what makes the cost of spawning visible at the line that spawns.
-
-One factory per C constructor, each taking only what its hardware has: `ForVram` has no thread count because a single host thread drives one stream per device.
-
-```csharp
-using Executor threads = Executor.ForRam(threads: 8);             // Zero derives 7/8 of the cores
-using Executor rings = Executor.ForNvme(threads: 4);              // One submission ring apiece
-using Executor streams = Executor.ForVram(scratchLimit: 1 << 30); // One stream per device
-
-threads.Drain(Mood.Spinning);                                     // Waits out the holding call, then keeps spinning
-```
-
-Each factory also names where its shards go, which is how a dual-socket or multi-GPU box is reached.
-
-```csharp
-using Executor domains = Executor.ForRam(16, memoryDomains: [0, 1]);  // One shard per NUMA node
-using Executor devices = Executor.ForVram([0, 1], cudaStreams);        // Your streams, one per device
-using Executor striped = Executor.ForNvme(paths: ["/mnt/nvme0", "/mnt/nvme1"]);
-using Executor uring = Executor.ForNvme(threads: 4, nvmeClass: NVMeClass.LinuxUring); // io_uring or refused
-```
-
-`ForNvme` submits through the `NVMeClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
-
-One call holds an executor at a time, while handles stay freely concurrent, so a caller wanting genuine concurrency gives each thread its own executor.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`new Arena(executor)` places it where that executor computes, decided once, and `new Arena()` makes host pages for the calling thread.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own, and a call naming an arena that serves another call finishes with `Status.Contended`.
-A view ends at its arena's next call or disposal, so read it before then.
-An arena's `Describe()` says where it lives and whether the host may read it: views over device memory refuse every host read with `Status.Device`.
-It grows, fills and frees on that executor's first stream, so it serves only calls on that executor and holds it open until disposed; free every arena before its executor, while one made without an executor lives until it is freed.
-
-```csharp
-using Arena arena = new(pool);                                     // new Arena() is host pages for the calling thread
-foreach (RowsView batch in batches)
-{
-    Matches matches = index.On(pool).Search(batch, 10, arena);   // Rewinds: the last batch's matches are gone
-    foreach (double distance in matches[0].Distances) total += distance;
-}
-
-using Arena found = new(), fetched = new();                        // Two live results, two arenas
-foreach (Key key in index.Search(query, 10, found)[0].Keys)
-{
-    Rerank(key, index.Get<F32>(key, fetched));
-}
-
-Executor[] pools = [.. shards.Select(_ => Executor.ForRam(threads: 8))];  // One executor and one arena per submitted call
-Arena[] arenas = [.. pools.Select(own => new Arena(own))];
-Deferred<Matches>[] calls = [.. shards.Select((shard, at) => shard.Deferred(pools[at]).Search(queries, 10, arenas[at]))];
-foreach (Deferred<Matches> call in calls) Consume(await call);   // Or: call.Wait()
-```
-
-## Keys
-
-Keys are 128 bits wide and render as lowercase dashed UUIDs, with integer identities parked in the low eight bytes, so `42UL` converts implicitly and `TryGetUInt64` reads one back.
-A full identity comes from `Key.Parse("0123abcd-4567-89ef-fedc-ba9876543210")`, or `Key.TryParse` when the text may be malformed.
-Parsing reads the dashes as separators rather than positions, so they may sit anywhere or nowhere, and what they leave behind must be thirty-two hexadecimal digits of either case.
-`Key.FromGuid` and `Key.ToGuid` hold an identity across to `System.Guid`, which is where a time-ordered `Guid.CreateVersion7()` key comes from.
-
-## Errors
-
-Every failure arrives as a `USearchException` holding a `Status`, one enumerator per `usearch_status_*_k`, such as `ShapeMismatch`, `Io`, `Unsupported`, or `InvalidArgument`.
-Width and geometry checks belong to the library, which sees every row view's `columns`; the binding checks only what the C interface cannot see, like a key count against the rows it accompanies or a negative `wanted`.
-
-The closed sets spell themselves through the library's own name tables, so a message reads `usearch: shape-mismatch: ...` and parsing user text never restates a table:
-
-```csharp
-string spelled = Status.ShapeMismatch.Name();          // "shape-mismatch"
-bool known = Names.TryParse("bf16", out Scalar scalar);
-```
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, one shard per memory domain, device or path, and an empty list derives the placement.
-
-```csharp
-using DenseIndex inRam = DenseIndex.InitRam(options, memoryDomains: [0, 1]);      // One graph per socket
-using DenseIndex inVram = DenseIndex.InitVram(options, devices: [0, 1, 2, 3]);    // Sharded, never replicated
-using DenseIndex uploaded = DenseIndex.LoadVram("index.safegraphs", devices: [0, 1]);
-using DenseIndex onDisk = DenseIndex.ViewNvme("index.safegraphs.json", paths: ["/mnt/nvme0"]);
-```
-
-An NVMe handle serves a checkpoint in place, and every mutating verb fails on it with `Status.ReadOnly`, as on a `DenseIndex.ViewRam`.
-`ViewNvme` holds a key table of up to `keyTableLimit` bytes on the executor's memory domain; without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
-`LoadNvme` takes the same arguments and opens a manifest writable, so `Refine` rewrites its parts one at a time, while a lone monolith answers `Status.Unsupported`.
-
-## Serialization
-
-Checkpoints ride the SafeGraphs interchange format, and the path extension picks the layout: a `.safegraphs` path is one monolith, a `.safegraphs.json` path is a manifest cataloging many.
-Checkpoints are residency-portable: one file materializes into RAM, uploads to the devices, or opens in place on disk, decided by the constructor that opens it.
-
-```csharp
-await index.Deferred(pool).Save("index.safegraphs");                        // Or: index.On(pool).Save(path)
-
-DenseMetadata metadata = DenseIndex.MetadataRead("index.safegraphs", pool);  // Geometry without loading
-
-using DenseIndex restored = DenseIndex.LoadRam("index.safegraphs", executor: pool); // Checkpoint freezes the geometry
-using DenseIndex served = DenseIndex.ViewRam("index.safegraphs");                    // Mapped in place, read-only
-
-Monolith buffer = index.On(pool).SaveBuffer(arena);                         // Or one monolith in memory
-using DenseIndex copied = DenseIndex.LoadRamBuffer(buffer.Bytes, executor: pool);
-```
-
-`DenseMetadata` holds the four fields a checkpoint froze: dimensions, metric, quantization and connectivity.
-Residency is absent because a checkpoint records where it was written rather than where a reader must keep it, and `ValuesPerKey` is absent because it bounds a live handle's mutable state rather than the serialized form.
-A monolith reports its `Length` as a `long`, and one past 2 GiB refuses to expose its `Bytes` as one run of memory with `Status.Overflow`.
 
 ## Dense Indexes
 
@@ -305,6 +153,18 @@ Disposing an index releases its memory and files at once and makes every later c
 A cursor keeps no executor: a pull on it runs on the caller's thread, and one through `cursor.On(executor)` blocks on that executor; a stream pulls on the executor of the receiver that opened it.
 Every pull takes its arena, so one arena serves a scan and any other verb between pulls, and a drained pull answers an empty view.
 
+### Sampling
+
+Draw a connected sample of 256 keys around a focus for a 3D view, placed beside the keys already on screen:
+
+```csharp
+Sample drawn = index.On(pool).Sample(
+    256, arena, new DenseSampleConfig { Shown = shown, ShownCoordinates = shownXyz, Focus = near, Seed = 42 });
+```
+
+`Sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
+Its `Keys`, `EntryOrdinals`, `Parents` and `Coordinates` read in place from the arena.
+
 ### Refinement
 
 Once insertions are done, run one refinement pass over the whole index, with a wider expansion than the inserts used:
@@ -321,7 +181,7 @@ On a loaded NVMe handle `memoryLimit` bounds the bytes a round holds for the one
 
 ```csharp
 DenseRefinePlan plan = new();
-index.On(pool).Refine(progress: (completed, total) => !userStopped, plan: plan);  // A stop keeps the round
+index.On(pool).Refine(progress: (completed, total) => !userStopped, plan: plan);    // A stop keeps the round
 PhaseProgress stopped = plan.Phase;                                                 // Phase.Gather, 3 of 5, say
 index.On(pool).Refine(plan: plan);                                                  // Continues where it stopped
 RefineReport whole = index.On(pool).RefinePlanFinish(plan);                         // Closes and frees the plan
@@ -344,18 +204,6 @@ index.On(pool).Reshard([index], [index], memoryDomains: [], shardCapacity: 10_00
 `Reshard` moves the entries of its sources into its targets, keeping their links rather than re-inserting their vectors, then runs a round on every target that took entries.
 Every handle is checked before the first entry moves, so a refusal moves nothing, and every handle stays yours: a source the targets do not name ends empty and live.
 Its `progress` delegate stops only the closing rounds, never a move, and a `DenseReshardPlan` keeps a stopped reshard for the next call as a refine plan does, closed by `ReshardPlanFinish`.
-
-### Sampling
-
-Draw a connected sample of 256 keys around a focus for a 3D view, placed beside the keys already on screen:
-
-```csharp
-Sample drawn = index.On(pool).Sample(
-    256, arena, new DenseSampleConfig { Shown = shown, ShownCoordinates = shownXyz, Focus = near, Seed = 42 });
-```
-
-`Sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
-Its `Keys`, `EntryOrdinals`, `Parents` and `Coordinates` read in place from the arena.
 
 ### Sparse Multiplication
 
@@ -397,9 +245,9 @@ That is what a values-per-key bound above one exists for, and a graph frozen und
 Describe an index, audit how much of its graph a search reaches, count the entries under a key, and list the kernel families this machine runs:
 
 ```csharp
-DenseIndexDescription description = index.Describe();    // Metadata, size, capacity, memory, capabilities
+DenseIndexDescription description = index.Describe();       // Metadata, size, capacity, memory, capabilities
 DenseReachability reachability = index.On(pool).Health();   // Audited, Reachable, DepthFromRoot
-ulong stored = index.On(pool).Count(key);                 // Entries under the key; Contains(key) tests for any
+ulong stored = index.On(pool).Count(key);                   // Entries under the key; Contains(key) tests for any
 string kernels = USearchCapabilities.CapabilitiesAvailable();
 ```
 
@@ -478,10 +326,145 @@ ReadOnlySpan<double> chords = nearby.Scores(0);   // In chord metres
 The relation is an argument of each call: `Near` widens the radius by both positions' accuracies, `Sees` and `Seen` test the view cones, and `Visible` needs the `GeospatialTerrain` the handle was built over, which no checkpoint holds, so every load names it again.
 `Get` returns a key's observations within the stored rounding, and `Count` reports how many a key holds.
 
-## Interop
+## Keys
 
-Every entry point is declared with `[LibraryImport]`, so the marshalling stubs are source-generated and compiled in rather than reflected at runtime, and the assembly stays trimmable and ahead-of-time compilable.
-Every verb takes one argument struct, as the C interface does, and holds a reference on each `SafeHandle` the struct names for the length of the C call, so a finalizer can never free a handle out from under a running verb, and the free of one a deferred call still names waits for that call.
+Integer identities convert implicitly, so `42UL` is a key and `TryGetUInt64` reads one back, while `Key.FromGuid` and `Key.ToGuid` cross to `System.Guid`, where a time-ordered `Guid.CreateVersion7()` key comes from.
+`Key.Parse` reads dashes as separators rather than positions, so they may sit anywhere or nowhere, and `Key.TryParse` takes text that may be malformed.
+
+```csharp
+Key small = 42UL;                                                 // 00000000-0000-0000-0000-00000000002a
+Key parsed = Key.Parse("0123abcd-4567-89ef-fedc-ba9876543210");
+Key ordered = Key.FromGuid(Guid.CreateVersion7());
+bool integral = small.TryGetUInt64(out ulong identity);
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+
+```csharp
+using DenseIndex inRam = DenseIndex.InitRam(options, memoryDomains: [0, 1]);      // One graph per socket
+using DenseIndex inVram = DenseIndex.InitVram(options, devices: [0, 1, 2, 3]);    // Sharded, never replicated
+using DenseIndex uploaded = DenseIndex.LoadVram("index.safegraphs", devices: [0, 1]);
+using DenseIndex onDisk = DenseIndex.ViewNvme("index.safegraphs.json", paths: ["/mnt/nvme0"]);
+```
+
+`ViewNvme` holds a key table of up to `keyTableLimit` bytes, and without one, counts, reads, samples, MaxSim and hinted searches answer `Status.Unsupported`.
+`LoadNvme` takes the same arguments and opens a manifest writable for `Refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```csharp
+await index.Deferred(pool).Save("index.safegraphs");                        // Or: index.On(pool).Save(path)
+
+DenseMetadata metadata = DenseIndex.MetadataRead("index.safegraphs", pool);  // Geometry without loading
+
+using DenseIndex restored = DenseIndex.LoadRam("index.safegraphs", executor: pool); // Checkpoint freezes the geometry
+using DenseIndex served = DenseIndex.ViewRam("index.safegraphs");                   // Mapped in place, read-only
+
+Monolith buffer = index.On(pool).SaveBuffer(arena);                         // Or one monolith in memory
+using DenseIndex copied = DenseIndex.LoadRamBuffer(buffer.Bytes, executor: pool);
+```
+
+`DenseMetadata` holds the four fields a checkpoint froze, so the placement and `ValuesPerKey` stay the constructor's to set.
+A monolith reports its `Length` as a `long`, and one past 2 GiB refuses to expose its `Bytes` as one run of memory with `Status.Overflow`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses where a verb runs, and the verb stays the same.
+Called on the index, a verb runs on the caller's own thread, single-threaded on RAM and on the handle's device and default stream on VRAM.
+On `index.On(executor)` it blocks on that executor.
+On `index.Deferred(executor)` it submits there and answers a `Deferred<TResult>` at once.
+
+```csharp
+Matches local = index.Search(queries, wanted: 10, arena);                 // The caller's thread
+Matches pooled = index.On(pool).Search(queries, wanted: 10, arena);       // Blocking, on the pool
+Matches awaited = await index.Deferred(pool).Search(queries, 10, arena);  // Or: .Wait() in place of await
+```
+
+A `Deferred<TResult>` owns its outcome and the pins on every input it passes the library until the call is final, and uses its index and arena exactly as a blocking call does, so `Wait()` answers the same view a blocking call would, over the same arena.
+`Status` reads `Status.Deferred` until then, `Wait()` blocks and answers the result or raises the failure, and `await` polls `Status` through 16 `Task.Yield` turns and then every millisecond, so no thread is parked on the call.
+Verbs that produce nothing answer a plain `Deferred`, as `Task` stands beside `Task<TResult>`.
+
+```csharp
+using Deferred<Matches> call = index.Deferred(pool).Search(queries, wanted: 10, arena);
+if (call.Status == Status.Deferred)
+{
+    // other work
+}
+Matches matches = await call;                                       // Or: call.Wait()
+```
+
+Waiting again answers the same result or raises the same failure.
+A deferred call has one owner at a time, which polls, waits and disposes it; the binding takes no lock around it.
+Disposing a call nobody waited for waits for it, discards what it produced, and lets its arena serve the next call.
+One left unfinished and unreachable keeps its outputs and pins alive until a collection finds it final, rather than freeing memory the library still writes.
+Disposing an index or an arena that a deferred call names waits for that call first.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns host threads or device streams, and there is one factory per C constructor, each taking only what its hardware has:
+
+```csharp
+using Executor threads = Executor.ForRam(threads: 8);                                 // Zero derives 7/8 of the cores
+using Executor domains = Executor.ForRam(16, memoryDomains: [0, 1]);                  // Threads across two NUMA nodes
+using Executor streams = Executor.ForVram(scratchLimit: 1 << 30);                     // One stream per device
+using Executor devices = Executor.ForVram([0, 1], cudaStreams);                       // Your streams, one per device
+using Executor uring = Executor.ForNvme(threads: 4, nvmeClass: NVMeClass.LinuxUring); // io_uring or refused
+
+threads.Drain(Mood.Spinning);                                          // Waits out the holding call, then keeps spinning
+```
+
+`ForVram` has no thread count, since a single host thread drives one stream per device.
+`ForNvme` submits through the `NVMeClass` it names, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
+Handles stay freely concurrent, so a caller wanting genuine concurrency gives each thread its own executor.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`new Arena(executor)` places it where that executor computes, and `new Arena()` makes host pages for the calling thread.
+A view ends at its arena's next call or disposal, and an arena holds its executor open until disposed.
+
+```csharp
+using Arena arena = new(pool);                                     // new Arena() is host pages for the calling thread
+foreach (RowsView batch in batches)
+{
+    Matches matches = index.On(pool).Search(batch, 10, arena);   // Rewinds: the last batch's matches are gone
+    foreach (double distance in matches[0].Distances) total += distance;
+}
+
+using Arena found = new(), fetched = new();                        // Two live results, two arenas
+foreach (Key key in index.Search(query, 10, found)[0].Keys)
+{
+    Rerank(key, index.Get<F32>(key, fetched));
+}
+```
+
+An arena's `Describe()` says where it lives and whether the host may read it, and views over device memory refuse every host read with `Status.Device`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every failure arrives as a `USearchException` holding a `Status`, one enumerator per `usearch_status_*_k`, such as `ShapeMismatch`, `Io`, `Unsupported`, or `InvalidArgument`.
+Width and geometry checks belong to the library, which sees every row view's `columns`; the binding checks only what the C interface cannot see, like a key count against the rows it accompanies or a negative `wanted`.
+
+The closed sets spell themselves through the library's own name tables, so a message reads `usearch: shape-mismatch: ...` and parsing user text never restates a table:
+
+```csharp
+string spelled = Status.ShapeMismatch.Name();          // "shape-mismatch"
+bool known = Names.TryParse("bf16", out Scalar scalar);
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 
@@ -516,3 +499,8 @@ Every verb takes one argument struct, as the C interface does, and holds a refer
   A blocking call keeps its outputs on the stack and answers a view by value; a deferred one allocates its handle and one pinned outputs struct.
 - __Callbacks never raise.__
   A `predicate` or `progress` delegate runs on the engine's threads and must not throw; an exception escaping one terminates the process.
+
+### Interop
+
+Every entry point is declared with `[LibraryImport]`, so the marshalling stubs are source-generated and compiled in rather than reflected at runtime, and the assembly stays trimmable and ahead-of-time compilable.
+Every verb takes one argument struct, as the C interface does, and holds a reference on each `SafeHandle` the struct names for the length of the C call, so a finalizer can never free a handle out from under a running verb, and the free of one a deferred call still names waits for that call.

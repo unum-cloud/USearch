@@ -1,15 +1,14 @@
 # USearch for C++
 
 The C++ SDK is a header-only C++23 layer over the stable C ABI in `c/usearch/`, linking the same pre-instantiated `libusearch_static` or `libusearch_shared`, so no index template is instantiated in your build.
-Its headers need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
-Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
 It includes nothing but the C headers and the standard library, throws nothing, and allocates nothing on any call path.
-It exposes dense, sequence, shape and geospatial indexes, and the Apache Arrow converters.
-Every symbol is documented in its header under `cpp/usearch/`, and `usearch/usearch.hpp` includes them all.
+It exposes dense, sequence, shape and geospatial indexes and the Apache Arrow converters, each symbol documented in its header under `cpp/usearch/`.
 
 ## Installation
 
-The SDK's headers call into the compiled library, so build it first from a checkout:
+Its headers need a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026; CUDA code needs nvcc 13.5.
+Building from source needs CMake 4.3, or 4.4 with CUDA, which `pip install cmake` provides where the system package is older.
+The SDK's headers call into the compiled library, so build it first from a checkout, then include `usearch/usearch.hpp`, which pulls in every header:
 
 ```sh
 cmake -B build_release -D CMAKE_BUILD_TYPE=Release -D USEARCH_BUILD_LIBRARIES=1 && cmake --build build_release
@@ -66,209 +65,6 @@ int main() {
 Each verb names the scalar of the rows it passes, as in `insert<float>`, and every fallible call answers its value beside a `status_t`, unpacked as `auto [value, status]`.
 The index itself runs its verbs on the calling thread, and an arena made without an executor is host pages for it.
 
-## Receivers & Deferred Calls
-
-The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
-
-- `index.search<float>(..)` runs on the calling thread.
-- `index.on(executor).search<float>(..)` blocks on the executor.
-- `index.deferred(executor).search<float>(..)` submits the call and answers a `deferred`.
-
-All three are one class template over its receiver, `dense_index<receiver>`, so each verb is written once: `dense_index_t` owns the index, while `on` and `deferred` answer a `dense_index_on<completion>` naming it and the executor, both owned by the caller.
-Only the owning `dense_index_t` opens, loads and hands out cursors and streams.
-A blocking verb answers a `status_t` when it outputs nothing else and an `expected<T>` otherwise, so nothing about asynchrony reaches a caller who never asks for it.
-Each class spells that choice once, as its `deferrable<T>`, which names a `deferred<T>` under a deferred receiver.
-A `caller_owned` receiver names an index and an executor the caller owns, so neither may die while it, or a `deferred` it submitted, lives.
-
-Any coroutine type awaits a deferred call, with any loop offering `post(void (*)(void*) noexcept, void*)`, so two shards are searched at once:
-
-```cpp
-app::task search_both(us::dense_index_t const& east, us::dense_index_t const& west,
-                      us::executor_t const& east_executor, us::executor_t const& west_executor,
-                      us::rows_view<float> queries, app::loop& loop) {
-    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
-    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
-    us::deferred<usearch_matches_view_t> east_call = east.deferred(east_executor).search<float>(queries, 10, east_arena);
-    us::deferred<usearch_matches_view_t> west_call = west.deferred(west_executor).search<float>(queries, 10, west_arena);
-    auto [east_matches, east_status] = co_await east_call.wait(loop); // both shards were already running
-    auto [west_matches, west_status] = co_await west_call.wait(loop);
-    if (east_status.failed() || west_status.failed()) co_return;
-    merge(east_matches, west_matches);
-}
-```
-
-A `deferred` holds the outcome and the outputs the library writes until the call is final, and never moves, so it lives on the caller's stack or in the awaiting coroutine's frame.
-The waited result is what a blocking search answers, a view into the same arena, valid until its next call.
-`status` answers `status_code_t::deferred_k` while the call is not final, then its final status.
-Inside a coroutine, `co_await call.wait(loop)` posts a poll to `loop` that reads the status and posts itself again until the call is final, so other tasks run meanwhile, while `call.wait()` blocks the thread without spinning.
-A `loop` is any type with `post(void (*poll)(void*) noexcept, void* state)` that later runs `poll(state)` on its own thread, storing the two words; a fixed ring of them, like `test_loop_t` in `cpp/test.cpp`, is enough.
-The SDK starts no thread and keeps no task, so the coroutine type and its frame are yours.
-Destroying an unfinished `deferred` waits for the call.
-
-The library reads a deferred call's inputs after the verb returns, so the keys, rows, configs, handlers and plans a deferred receiver is handed stay alive and unchanged until the call is final.
-A deferred call allocates nothing: its outcome and outputs live inside the `deferred`, wherever the caller put it.
-
-One call holds an executor at a time, so a second call finding it held finishes at once with `status_code_t::contended_k`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second, since no call carries an ordering field.
-
-## Executors
-
-An executor owns host threads and their I/O queues, or orders work on the device streams it opens or adopts, and owns the traversal scratch each of them walks with, grown to a high-water mark.
-One executor serves any number of indexes, and its residency must match the one their handles were built for.
-There is a constructor per residency, each taking only what its own hardware has, and the placement lists are the ones the indexes were built with, which keeps compute and memory domains in agreement.
-
-```cpp
-std::int32_t const nodes[2] = {0, 1}, devices[2] = {0, 1};
-usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
-
-// Eight workers, where zero takes 7/8 of the cores, and threads interleaved across two NUMA nodes.
-auto [threads, threads_status] = us::executor_t::for_ram({.threads = 8});
-auto [domains, domains_status] = us::executor_t::for_ram({.ram = {.memory_domains = nodes, .memory_domains_count = 2}});
-// Waiters and atomics no newer than Haswell.
-auto [capped, capped_status] = us::executor_t::for_ram({.cpu_class_ceiling = usearch_cpu_class_intel_haswell_k});
-auto [rings, rings_status] = us::executor_t::for_nvme({.nvme = {.paths = drives, .paths_count = 1}, .threads = 4});
-auto [streams, streams_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 2}});
-us::executor_t const local;                                              // owns nothing, runs on the calling thread
-
-us::status_t const drained = threads.drain({.mood = usearch_mood_spinning_k}); // waits out the holding call, then spins
-```
-
-`for_ram` and `for_nvme` take a thread count, where zero derives one, and `for_nvme` gives every thread one submission ring.
-`for_vram` takes none, since one host thread drives one stream per device, which the executor opens with itself and destroys with itself, or adopts from `streams`, a CUDA or HIP stream becoming the executor's and a Metal queue retained.
-Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.
-A default `executor_t` owns nothing and runs every call handed to it on the calling thread.
-One call holds an executor at a time, so two threads that genuinely overlap take one apiece, while index handles stay freely shared.
-`drain` waits until no call holds the executor and sets the mood idle workers adopt, and destroying an executor drains it, so every arena it made is destroyed first.
-`us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being the ordinal `for_vram` names it by, while `us::version_name()` spells the linked library's version.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `arena_t` you pass, and the verb answers a view over it without copying.
-`arena_t::make({.executor = executor.handle()})` places it where that executor computes, decided once, and `arena_t::make()` makes host pages for the calling thread.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-Nothing in C++ retires a stale view at compile time, so a view read after its arena's next call reads whatever that call wrote: copy what you keep instead of holding a span across calls.
-An arena from a VRAM executor holds device memory; `arena.describe()` answers where its outputs live, and its `host_access` decides whether host code may read them: refused for CUDA and HIP device memory, readable for Apple's shared memory.
-It grows, fills and frees on that executor's first stream, so it serves only calls on that executor, any other refused with `status_code_t::device_k`.
-Destroy every arena before the executor that made it, and every cursor and plan before its index.
-
-```cpp
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()}); // make() is host pages
-for (us::rows_view<float> const& batch : batches) {
-    auto [matches, status] = index.on(executor).search<float>(batch, 10, arena); // rewinds: the last batch's matches are gone
-    if (!status.failed()) total += matches.scores[0];
-}
-
-auto [found_arena, found_arena_status] = us::arena_t::make();     // two live results, two arenas
-auto [fetched_arena, fetched_arena_status] = us::arena_t::make();
-auto [found, status] = index.search<float>({query, 1, 768}, 10, found_arena);
-for (std::size_t rank = 0; rank != found.counts[0]; ++rank) {
-    auto [vectors, get_status] = index.get<float>(found.keys[rank], fetched_arena); // rewinds fetched, never found
-    rerank(found.keys[rank], vectors.row(0));
-}
-
-task_t search_shard(us::dense_index_t const& shard, us::executor_t const& executor, us::arena_t& arena) {
-    us::deferred<usearch_matches_view_t> call = shard.deferred(executor).search<float>(queries, 10, arena);
-    auto [matches, status] = co_await call.wait(loop); // or: call.wait()
-    if (!status.failed()) consume(matches);
-}
-for (std::size_t shard = 0; shard != shards_count; ++shard) // one executor and one arena per submitted call
-    search_shard(shards[shard], executors[shard], arenas[shard]);
-loop.run();
-```
-
-A `deferred` never moves, so many calls in flight are named locals or one coroutine frame each.
-The library never frees an arena under a call: destroying one waits for the calls writing into it, and a call naming an arena that serves another call finishes with `status_code_t::contended_k` and rewinds nothing, so even an abandoned call leaves it safe.
-Fixed-size reports, such as stats, descriptions and `required`, stay plain values.
-
-## Keys
-
-A key is `usearch_key_t`, a 128-bit identity of sixteen bytes.
-Integer identities park in the low eight bytes, big-endian, so a key whose last byte is 42 prints as `00000000-0000-0000-0000-00000000002a`.
-
-```cpp
-usearch_key_t key {};
-key.bytes[15] = 42;
-std::span<usearch_key_t const> const keys {stored_keys}; // a std::vector, a C array or a std::array
-```
-
-Keys need not be unique: an index admits up to `values_per_key` entries under one, `count` reports how many it holds, and `get` returns them all.
-The all-zero key is the nil key.
-
-## Errors
-
-Every fallible call answers a `status_t`, or an `expected<T>` carrying one, and a `status_t` is a `status_code_t` beside a static `note`, so nothing allocates on the failure path and nothing throws.
-Recovery branches on the code, while the note names the broken invariant, step or resource for logs, falling back to the status name.
-A failure the binding catches before the call crosses the boundary reports the status the engine would have used.
-
-```cpp
-auto [matches, status] = index.on(executor).search<float>(queries, 10, arena);
-if (status == us::status_code_t::contended_k) retry();
-else if (status.failed()) fmt::println(stderr, "{}", status.note);
-```
-
-`status_code_t` carries the C enumerators' values, so `status_code_t::deferred_k` reaches only `deferred::status`, never a final answer.
-An `expected<T>` is a plain pair of `value` and `status`, unpacked as `auto [value, status]`, and a failure default-constructs the value.
-The C tables spell every enumerator, as `usearch_status_name`, `usearch_scalar_name` or `usearch_dense_metric_name` do, and read them back through the `*_from_name` twins, so nothing is compared as a string.
-Handlers are `noexcept` callables, since a fault cannot unwind through the library, so they report through what they capture.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
-
-```cpp
-std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3};
-usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
-
-auto [in_ram, in_ram_status] = us::dense_index_t::init_ram( // one graph per socket
-    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
-     .ram = {.memory_domains = sockets, .memory_domains_count = 2}});
-auto [in_vram, in_vram_status] = us::dense_index_t::init_vram( // sharded, never replicated
-    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
-     .vram = {.devices = gpus, .devices_count = 4}});
-auto [on_nvme, on_nvme_status] = us::dense_index_t::view_nvme(
-    {.path = us::bytes_view("index.safegraphs"), .nvme = {.paths = drives, .paths_count = 1}, // striped across the drives
-     .key_table_limit = std::size_t {1} << 30},                                               // keys resolved through RAM
-    rings);
-```
-
-An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `status_code_t::read_only_k`.
-Without a `key_table_limit`, it holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `status_code_t::unsupported_k`.
-With one, the key table sits on the memory domain of the executor the view opens on.
-`load_nvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith fails with `status_code_t::unsupported_k`.
-Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
-
-## Serialization
-
-The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
-
-```cpp
-usearch_bytes_view_t const path = us::bytes_view("index.safegraphs");
-us::status_t const saved = index.on(executor).save(path);
-auto [loaded, loaded_status] = us::dense_index_t::load_ram({.path = path});
-auto [gpu, gpu_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 1}});
-auto [placed, placed_status] = us::dense_index_t::load_vram({.path = path, .vram = {.devices = devices, .devices_count = 1}}, gpu);
-auto [viewed, viewed_status] = us::dense_index_t::view_ram({.path = path});        // read-only, served from the mapping
-auto [metadata, metadata_status] = us::dense_index_t::metadata_read({.path = path}); // geometry without loading a shard
-```
-
-Checkpoints are residency-portable: one file materializes into RAM, uploads to a device, or opens in place on disk, decided by the constructor that reads it.
-The metadata carries only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load arguments.
-`view_ram` answers `status_code_t::unsupported_k` until RAM shards can serve a mapping in place.
-A stopped `save` leaves leftovers every reader rejects, which are yours to remove.
-
-In-memory buffers hold single monoliths only, through `save_buffer`, `load_ram_buffer` or `load_vram_buffer`, and `metadata_read_buffer`.
-
-```cpp
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
-auto [monolith, status] = index.on(executor).save_buffer(arena);
-auto [restored, restored_status] = us::dense_index_t::load_ram_buffer({.buffer = monolith});
-```
-
 ## Dense Indexes
 
 A `dense_index_t` holds equidimensional dense vectors, built from `usearch_dense_init_ram_t`: `dimensions`, `metric`, the stored `quantization`, and the `connectivity` and `values_per_key` bounds, where zero derives.
@@ -304,6 +100,29 @@ us::status_t const inserted = index.insert<us::u1x8_t>(keys, {slab, 2, 8});
 ```
 
 An `insert` batch is all-or-nothing and becomes visible at once, and it overlaps safely with concurrent searches on the same handle.
+
+### Apache Arrow
+
+The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place, living until the arena's next call.
+`usearch/arrow.hpp` wraps each of them in a `noexcept` function answering a `status_t`, with the views beside an entry count:
+
+```cpp
+#include <usearch/arrow.hpp>
+
+auto [vectors, get_status] = index.get<float>(key, arena);
+ArrowSchema schema {};
+ArrowDeviceArray array {};
+if (us::rows_view_to_arrow(vectors.view, vectors.written, arena, schema, array).failed()) return 1;
+
+auto [column, view_status] = us::rows_view_from_arrow(schema, array.array); // the same rows, in place
+us::rows_view<float> const queries {static_cast<float const*>(column.view.data), column.count, column.view.columns,
+                                    column.view.stride};
+auto [matches, status] = index.search<float>(queries, 10, other);
+schema.release(&schema); // schema and array release apart
+array.array.release(&array.array);
+```
+
+`keys_view_from_arrow`, `rows_view_from_arrow` and `tape_view_from_arrow` read keys, rows and sequence or shape tapes, and `keys_view_to_arrow`, `rows_view_to_arrow`, `tape_view_to_arrow`, `keys_tape_view_to_arrow` and `matches_tape_view_to_arrow` write keys, rows, tapes, a cursor's links and ragged matches.
 
 ### Search
 
@@ -413,6 +232,20 @@ for (bool pulling = !stream_status.failed(); pulling;) {
 }
 ```
 
+### Sampling
+
+`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
+
+```cpp
+auto [drawn, status] = index.on(executor).sample(256, arena, {
+    .shown = shown,
+    .shown_coordinates = {&xyz[0][0], shown.size(), 3},
+    .focus = near,
+    .seed = 42,
+});
+for (std::size_t draw = 0; draw != drawn.written; ++draw) place(drawn.keys.data[draw], drawn.coordinate(draw));
+```
+
 ### Refinement
 
 `refine` re-runs the neighbor selection over entries already in the graph and answers a `usearch_refine_report_t` of the nodes re-selected, those whose neighbors `changed`, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `verdict`, and the `opening` and `reachability` health checks around the round, so a batch built at a low expansion factor reaches the quality of a slower build afterwards.
@@ -462,20 +295,6 @@ us::status_t const cut = index.on(executor).reshard(source, parts).status; // tw
 ```
 
 A stopped `reshard` cuts only its closing rounds, every entry already moved, and reports `status_code_t::cancelled_k`; a `dense_reshard_plan_t` continues it as a refine plan does, and `reshard_plan_finish` closes it.
-
-### Sampling
-
-`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
-
-```cpp
-auto [drawn, status] = index.on(executor).sample(256, arena, {
-    .shown = shown,
-    .shown_coordinates = {&xyz[0][0], shown.size(), 3},
-    .focus = near,
-    .seed = 42,
-});
-for (std::size_t draw = 0; draw != drawn.written; ++draw) place(drawn.keys.data[draw], drawn.coordinate(draw));
-```
 
 ### Sparse Multiplication
 
@@ -596,28 +415,170 @@ The relation is an argument of each call: `near` widens the radius by both posit
 The index keeps that handler for its whole life and calls it from the executor's threads at once, so its call operator is `const`.
 `get` answers a key's observations within the stored rounding.
 
-## Apache Arrow
+## Keys
 
-The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place, living until the arena's next call.
-`usearch/arrow.hpp` wraps each of them in a `noexcept` function answering a `status_t`, with the views beside an entry count:
+A key is `usearch_key_t`, a 128-bit identity of sixteen bytes, so a key whose last byte is 42 prints as `00000000-0000-0000-0000-00000000002a`.
+The all-zero key is the nil key.
 
 ```cpp
-#include <usearch/arrow.hpp>
-
-auto [vectors, get_status] = index.get<float>(key, arena);
-ArrowSchema schema {};
-ArrowDeviceArray array {};
-if (us::rows_view_to_arrow(vectors.view, vectors.written, arena, schema, array).failed()) return 1;
-
-auto [column, view_status] = us::rows_view_from_arrow(schema, array.array); // the same rows, in place
-us::rows_view<float> const queries {static_cast<float const*>(column.view.data), column.count, column.view.columns,
-                                    column.view.stride};
-auto [matches, status] = index.search<float>(queries, 10, other);
-schema.release(&schema); // schema and array release apart
-array.array.release(&array.array);
+usearch_key_t key {};
+key.bytes[15] = 42;
+std::span<usearch_key_t const> const keys {stored_keys}; // a std::vector, a C array or a std::array
 ```
 
-`keys_view_from_arrow`, `rows_view_from_arrow` and `tape_view_from_arrow` read keys, rows and sequence or shape tapes, and `keys_view_to_arrow`, `rows_view_to_arrow`, `tape_view_to_arrow`, `keys_tape_view_to_arrow` and `matches_tape_view_to_arrow` write keys, rows, tapes, a cursor's links and ragged matches.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+
+```cpp
+std::int32_t const sockets[2] = {0, 1}, gpus[4] = {0, 1, 2, 3};
+usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
+
+auto [in_ram, in_ram_status] = us::dense_index_t::init_ram( // one graph per socket
+    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
+     .ram = {.memory_domains = sockets, .memory_domains_count = 2}});
+auto [in_vram, in_vram_status] = us::dense_index_t::init_vram( // sharded, never replicated
+    {.metric = metric, .quantization = usearch_scalar_bf16_k, .dimensions = 768,
+     .vram = {.devices = gpus, .devices_count = 4}});
+auto [on_nvme, on_nvme_status] = us::dense_index_t::view_nvme(
+    {.path = us::bytes_view("index.safegraphs"), .nvme = {.paths = drives, .paths_count = 1}, // striped across the drives
+     .key_table_limit = std::size_t {1} << 30},                                               // keys resolved through RAM
+    rings);
+```
+
+Without a `key_table_limit`, an NVMe view holds nothing per entry, so `count`, `get`, `sample`, MaxSim and hinted searches fail with `status_code_t::unsupported_k`.
+With one, the key table sits on the memory domain of the executor the view opens on, and `load_nvme` takes the same arguments to open a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```cpp
+usearch_bytes_view_t const path = us::bytes_view("index.safegraphs");
+us::status_t const saved = index.on(executor).save(path);
+auto [loaded, loaded_status] = us::dense_index_t::load_ram({.path = path});
+auto [gpu, gpu_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 1}});
+auto [placed, placed_status] = us::dense_index_t::load_vram({.path = path, .vram = {.devices = devices, .devices_count = 1}}, gpu);
+auto [viewed, viewed_status] = us::dense_index_t::view_ram({.path = path});        // read-only, served from the mapping
+auto [metadata, metadata_status] = us::dense_index_t::metadata_read({.path = path}); // geometry without loading a shard
+auto [monolith, monolith_status] = index.on(executor).save_buffer(arena);           // one monolith, in memory
+auto [restored, restored_status] = us::dense_index_t::load_ram_buffer({.buffer = monolith});
+```
+
+The metadata carries only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load arguments.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
+
+- `index.search<float>(..)` runs on the calling thread.
+- `index.on(executor).search<float>(..)` blocks on the executor.
+- `index.deferred(executor).search<float>(..)` submits the call and answers a `deferred`.
+
+All three are one class template over its receiver, `dense_index<receiver>`, so each verb is written once: `dense_index_t` owns the index, while `on` and `deferred` answer a `dense_index_on<completion>` naming it and the executor, both owned by the caller.
+Only the owning `dense_index_t` opens, loads and hands out cursors and streams.
+A blocking verb answers a `status_t` when it outputs nothing else and an `expected<T>` otherwise, so nothing about asynchrony reaches a caller who never asks for it.
+Each class spells that choice once, as its `deferrable<T>`, which names a `deferred<T>` under a deferred receiver.
+A `caller_owned` receiver names an index and an executor the caller owns, so neither may die while it, or a `deferred` it submitted, lives.
+
+Any coroutine type awaits a deferred call, with any loop offering `post(void (*)(void*) noexcept, void*)`, so two shards are searched at once:
+
+```cpp
+app::task search_both(us::dense_index_t const& east, us::dense_index_t const& west,
+                      us::executor_t const& east_executor, us::executor_t const& west_executor,
+                      us::rows_view<float> queries, app::loop& loop) {
+    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
+    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
+    us::deferred<usearch_matches_view_t> east_call = east.deferred(east_executor).search<float>(queries, 10, east_arena);
+    us::deferred<usearch_matches_view_t> west_call = west.deferred(west_executor).search<float>(queries, 10, west_arena);
+    auto [east_matches, east_status] = co_await east_call.wait(loop); // both shards were already running
+    auto [west_matches, west_status] = co_await west_call.wait(loop);
+    if (east_status.failed() || west_status.failed()) co_return;
+    merge(east_matches, west_matches);
+}
+```
+
+A `deferred` holds the outcome and the outputs the library writes until the call is final, and never moves, so it lives on the caller's stack or in the awaiting coroutine's frame.
+`status` answers `status_code_t::deferred_k` while the call is not final, then its final status.
+Inside a coroutine, `co_await call.wait(loop)` posts a poll to `loop` that reads the status and posts itself again until the call is final, so other tasks run meanwhile, while `call.wait()` blocks the thread without spinning.
+A `loop` is any type with `post(void (*poll)(void*) noexcept, void* state)` that later runs `poll(state)` on its own thread, storing the two words; a fixed ring of them, like `test_loop_t` in `cpp/test.cpp`, is enough.
+The SDK starts no thread and keeps no task, so the coroutine type and its frame are yours.
+Destroying an unfinished `deferred` waits for the call, and a deferred call allocates nothing, since its outcome and outputs live inside the `deferred`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns host threads and their I/O queues, or orders work on the device streams it opens or adopts, and owns the traversal scratch each of them walks with.
+There is a constructor per residency, each taking only what its own hardware has:
+
+```cpp
+std::int32_t const nodes[2] = {0, 1}, devices[2] = {0, 1};
+usearch_bytes_view_t const drives[1] = {us::bytes_view("/mnt/nvme0")};
+
+// Eight workers, where zero takes 7/8 of the cores, and threads interleaved across two NUMA nodes.
+auto [threads, threads_status] = us::executor_t::for_ram({.threads = 8});
+auto [domains, domains_status] = us::executor_t::for_ram({.ram = {.memory_domains = nodes, .memory_domains_count = 2}});
+// Waiters and atomics no newer than Haswell.
+auto [capped, capped_status] = us::executor_t::for_ram({.cpu_class_ceiling = usearch_cpu_class_intel_haswell_k});
+auto [rings, rings_status] = us::executor_t::for_nvme({.nvme = {.paths = drives, .paths_count = 1}, .threads = 4});
+auto [streams, streams_status] = us::executor_t::for_vram({.vram = {.devices = devices, .devices_count = 2}});
+us::executor_t const local;                                              // owns nothing, runs on the calling thread
+
+us::status_t const drained = threads.drain({.mood = usearch_mood_spinning_k}); // waits out the holding call, then spins
+```
+
+Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead of opened: a stream dies with the executor, a queue is retained, and every one stays yours when creation fails.
+Two threads that genuinely overlap take one executor apiece, while index handles stay freely shared.
+Destroying an executor drains it, so every arena it made is destroyed first.
+`us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being the ordinal `for_vram` names it by, while `us::version_name()` spells the linked library's version.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `arena_t` you pass, and the verb answers a view over it without copying.
+`arena_t::make({.executor = executor.handle()})` places it where that executor computes, and `arena_t::make()` makes host pages for the calling thread.
+Nothing in C++ retires a stale view at compile time, so a view read after its arena's next call reads whatever that call wrote: copy what you keep instead of holding a span across calls.
+RAII orders the teardown: destroy every arena before the executor that made it, and every cursor and plan before its index.
+
+```cpp
+auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()}); // make() is host pages
+for (us::rows_view<float> const& batch : batches) {
+    auto [matches, status] = index.on(executor).search<float>(batch, 10, arena); // rewinds: the last batch's matches are gone
+    if (!status.failed()) total += matches.scores[0];
+}
+
+auto [found_arena, found_arena_status] = us::arena_t::make();     // two live results, two arenas
+auto [fetched_arena, fetched_arena_status] = us::arena_t::make();
+auto [found, status] = index.search<float>({query, 1, 768}, 10, found_arena);
+for (std::size_t rank = 0; rank != found.counts[0]; ++rank) {
+    auto [vectors, get_status] = index.get<float>(found.keys[rank], fetched_arena); // rewinds fetched, never found
+    rerank(found.keys[rank], vectors.row(0));
+}
+```
+
+`arena.describe()` answers where its outputs live, and its `host_access` decides whether host code may read them: refused for CUDA and HIP device memory, readable for Apple's shared memory.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every fallible call answers a `status_t`, or an `expected<T>` carrying one, and a `status_t` is a `status_code_t` beside a static `note`, so nothing allocates on the failure path and nothing throws.
+Recovery branches on the code, while the note names the broken invariant, step or resource for logs, falling back to the status name.
+
+```cpp
+auto [matches, status] = index.on(executor).search<float>(queries, 10, arena);
+if (status == us::status_code_t::contended_k) retry();
+else if (status.failed()) fmt::println(stderr, "{}", status.note);
+```
+
+`status_code_t::deferred_k` reaches only `deferred::status`, never a final answer.
+An `expected<T>` is a plain pair of `value` and `status`, unpacked as `auto [value, status]`, and a failure default-constructs the value.
+Handlers are `noexcept` callables, since a fault cannot unwind through the library, so they report through what they capture.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 
@@ -651,9 +612,9 @@ No verb throws, so a caller wanting exceptions wraps `status_t` in one place of 
 - __Shared pieces, no base classes.__
   Statuses, expected values, deferred calls, owners, plans, tapes, executors and arenas live in `usearch/types.hpp`, held as members, and each index header adds only its own verbs.
 
-| Path | C++ | Rust |
-|---|---|---|
-| Blocking call | 0 | 0 |
-| Refusal before the call | 0 | 1 error |
+| Path                     | C++                                     | Rust                                           |
+| ------------------------ | --------------------------------------- | ---------------------------------------------- |
+| Blocking call            | 0                                       | 0                                              |
+| Refusal before the call  | 0                                       | 1 error                                        |
 | Deferred submit and wait | 0: the `deferred` lives with the caller | 0: the `Deferred` is pinned where it is polled |
-| Each callback | 0 | 0 |
+| Each callback            | 0                                       | 0                                              |

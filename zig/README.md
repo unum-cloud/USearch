@@ -1,11 +1,11 @@
 # USearch for Zig
 
 The Zig SDK binds the stable C ABI in `c/usearch/` with hand-written `extern fn` declarations rather than `@cImport`, so a dependent needs no include path of its own, only the library.
-It requires Zig 0.16 or later and links the engine's shared library, built by CMake.
 It exposes dense indexes, and the sequence, shape and geospatial indexes beside them, each with the same receivers, plans and arenas.
 
 ## Installation
 
+It requires Zig 0.16 or later and links the engine's shared library, built by CMake.
 Fetch the package, which records its URL and hash in your `build.zig.zon`:
 
 ```sh
@@ -50,188 +50,6 @@ for (matches.query(0).keys) |key| std.debug.print("{f}\n", .{key});
 var executor = try usearch.Executor.forRam(.{});
 defer executor.deinit();
 _ = try index.on(executor).search(try .of(f32, &query, 4), 10, &arena, .{}); // the same verb, on an executor
-```
-
-## Receivers & Deferred Calls
-
-The receiver chooses where a verb runs and how it completes, and the verb stays the same.
-The index runs it on the calling thread, `index.on(executor)` blocks on an executor, refused while another call holds it, and `index.deferred(executor, &call)` submits it there into a `usearch.Deferred` you hold:
-
-```zig
-const here = try index.search(queries, 10, &arena, .{});               // the calling thread
-const there = try index.on(executor).search(queries, 10, &other, .{}); // blocking, on the executor
-var call: usearch.Deferred(usearch.Matches) = undefined;
-try index.deferred(executor, &call).search(queries, 10, &spare, .{});  // submitted, into `call`
-defer call.deinit();
-```
-
-`DenseIndex.On` and `DenseIndex.DeferredOn(Result)` offer every verb the index does, with the same arguments, the `*Arena` included, because one generic writes each verb once for both; a deferred receiver compiles only the verbs answering the result its storage holds.
-Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `executor` in their config, and run on the calling thread without one.
-
-A `Deferred` owns what the library reports into until its call is final, the outcome and the result slot the call fills, and reads the rest in place from memory the caller keeps alive, as a blocking call does.
-The handles it names, such as the index, the executor, the arena, a cursor or a stream, need nothing more: freeing one waits for every deferred call naming it.
-The plain memory it reads, such as the rows, the keys, the path, the carry and the handlers' contexts, stays yours, and must outlive the call.
-
-```zig
-var call: usearch.Deferred(usearch.DenseVectors(f32)) = undefined;
-try index.deferred(executor, &call).get(f32, key, &arena);
-defer call.deinit();
-if (call.status() == .deferred) {
-    // other work
-}
-const vectors = try call.wait(); // the view a blocking `get` answers, valid until the next call given `arena`
-```
-
-The storage is yours to place, so submitting allocates nothing: a stack slot, a field, or an array of them for a batch of submitted calls.
-The library reports into the storage, so a submitted `Deferred` stays put until `deinit`; a heap slot comes from `allocator.create` and is destroyed after `deinit`.
-Zig has no async keyword left to lean on, so a deferred call is waited on and nothing else: `status` reads the outcome with acquire ordering and never blocks, and `wait` blocks in the library until the call is final and answers its result or error, read from the final outcome however often it is asked.
-`deinit` waits the same way, and the slot can then hold another call.
-A `Deferred` has one owner: `wait` and `deinit` never run on two threads at once, while `status` reads from any.
-`message` answers the static detail of the final status, empty until the call is final and on success.
-One call holds an executor at a time, so a second call finding it held finishes at once with `Error.Contended`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second.
-A shape only the binding can check, like a key run longer than its rows, is refused before anything is submitted, so the submitting call itself fails and the slot holds nothing to `deinit`.
-
-## Executors
-
-One executor serves any number of indexes, and its kind must match the residency their handles were built for.
-There is a constructor per C one, each taking a config of exactly what its C structure takes:
-
-```zig
-var sockets = try usearch.Executor.forRam(.{ .memory_domains = &.{ 0, 1 }, .threads = 0 });
-var gpus = try usearch.Executor.forVram(.{ .devices = &.{ 0, 1 }, .streams = null, .scratch_limit = 0 });
-var drives = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
-var uring = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .nvme_class = .linux_uring });
-```
-
-Zero threads takes 7/8 of the cores, since full occupancy starves the ordered publication path; `forVram` takes no thread count at all, driving from the calling thread one stream per device, which the executor opens and destroys with itself, or adopts from your `.streams`, one CUDA or HIP stream or Metal command queue per device.
-`forNvme` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch as.
-`drain(mood)` waits until no call holds the executor, then lets the threads go `.parked` or stay `.spinning` once idle.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena.init(executor)` places it where that executor computes, decided once, and `Arena.init(null)` makes host pages for the calling thread.
-Each call rewinds its arena and grows it only past its high-water mark, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-Every output is a host slice, so `Arena.init` refuses with `error.Device` an executor whose memory the host may not read; `describe` reports where an arena lives, its vendor and whether the host may read it.
-It grows and frees on that executor's stream, so it serves only calls on that executor, any other answering `Error.Device`, and is freed before it, like every arena before its executor.
-
-```zig
-var arena = try usearch.Arena.init(executor); // `Arena.init(null)` is host pages for the calling thread
-defer arena.deinit();
-for (batches) |batch| {
-    const matches = try index.on(executor).search(batch, 10, &arena, .{}); // rewinds: the last batch's matches are gone
-    total += matches.query(0).scores[0];
-}
-
-var found = try usearch.Arena.init(null); // two live results, two arenas
-defer found.deinit();
-var fetched = try usearch.Arena.init(null);
-defer fetched.deinit();
-const nearest = try index.search(query, 10, &found, .{});
-for (nearest.query(0).keys) |key| rerank(key, try index.get(f32, key, &fetched));
-
-var calls: [shards.len]usearch.Deferred(usearch.Matches) = undefined;
-for (&calls, shards, executors, &arenas) |*call, shard, pool, *own|
-    try shard.deferred(pool, call).search(queries, 10, own, .{}); // one executor and one arena per submitted call
-defer for (&calls) |*call| call.deinit();
-for (&calls) |*call| consume(try call.wait());
-```
-
-A call that finds its arena serving another call finishes with `Error.Contended` and rewinds nothing, so the holder's views stay readable.
-A call that fails for any other reason still rewinds it.
-Only fixed-size reports like `DenseTraversalStats` stay your fields.
-
-## Keys
-
-A key is 128 bits of opaque identity, and integer identities park in the low eight bytes, so a UUID rendering and an integer identity sort alike.
-Keys need not be unique: several entries may share one, `count` reports how many, `contains` whether any, and `get` returns their vectors.
-
-```zig
-const key: usearch.Key = .fromInteger(42);
-const value = key.asInteger(); // 42, or null when the high eight bytes are set
-
-std.debug.print("{f}\n", .{key}); // 00000000-0000-0000-0000-00000000002a
-const parsed = try usearch.Key.parse("00000000-0000-0000-0000-00000000002a");
-```
-
-`format` renders the canonical lowercase dashed UUID, so a key prints through `{f}` and through any writer.
-`parse` reads that rendering back, taking dashes anywhere or nowhere and either case of digit, and refusing anything else with `Error.Malformed`.
-
-## Errors
-
-Every verb answers `Error!T`, one error per final status of the C interface.
-The engine checks every shape it can see; the binding checks only what never crosses the boundary, like a key run longer than its rows, and reports the status the engine would have.
-The engine's static detail message rides an `Outcome` you pass: `diagnosed(&outcome)` on the index or a blocking receiver copies every call's final outcome into it, a constructor's config takes one as `diagnostics`, and a `Deferred` answers its own through `message`.
-The binding's own refusals land there too, with a message of their own.
-One set covers every verb rather than a narrower one per verb, since nothing in the ABI bounds which status a given call may report.
-
-```zig
-var outcome: usearch.Outcome = .{};
-_ = index.on(executor).diagnosed(&outcome).search(queries, 10, &arena, .{}) catch |failure| {
-    std.log.err("{s}: {s}", .{ @errorName(failure), outcome.text() });
-    return failure;
-};
-var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .diagnostics = &outcome });
-```
-
-`Status`, `Scalar`, `Mood`, `Residency` and `DenseMetric` carry the C enumerators' values, and their `name` and `fromName` spell them through the C name tables, `fromName` answering null for text no table spells.
-
-```zig
-std.debug.print("{s}\n", .{usearch.Status.contended.name()}); // contended
-const metric = usearch.DenseMetric.fromName("inner") orelse return error.UnknownMetric;
-```
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each names the hardware its shards are placed across, one shard per memory domain, device or path, and an empty slice derives one from the machine.
-
-```zig
-// One graph per socket.
-var in_memory = try usearch.DenseIndex.initRam(.{ .dimensions = 768 }, &.{ 0, 1 });
-// Sharded across the devices, never replicated.
-var on_device = try usearch.DenseIndex.initVram(.{ .dimensions = 768 }, &.{ 0, 1 });
-// Served in place, read-only, and sized past RAM.
-var on_disk = try usearch.DenseIndex.viewNvme("index.safegraphs.json", .{
-    .executor = nvme_executor,
-    .paths = &.{.of("/mnt/nvme0")},
-    .key_table_limit = 1 << 30,
-});
-```
-
-An NVMe index is never initialized, only viewed in place, and it is read-only, so every mutating verb on it fails with `Error.ReadOnly`.
-A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Error.Unsupported`.
-`loadNvme` takes the same config and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Error.Unsupported`.
-
-## Serialization
-
-The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
-
-```zig
-try index.on(executor).save("index.safegraphs", .{});
-var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
-var uploaded = try usearch.DenseIndex.loadVram("index.safegraphs", .{ .executor = gpu, .devices = &.{0} });
-var mapped = try usearch.DenseIndex.viewRam("index.safegraphs"); // read-only, served in place
-
-const metadata = try usearch.DenseIndex.metadataRead("index.safegraphs", .{}); // without loading a shard
-```
-
-The result holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
-
-Checkpoints are residency-portable: one file copies into RAM, uploads to a device, or is served in place on disk, decided by the constructor that reads it.
-In-memory buffers hold single monoliths only.
-`saveBuffer` lands one in an `Arena`, since only the call knows its length, and `loadRamBuffer` or `loadVramBuffer` reads it back.
-
-```zig
-const monolith = try index.saveBuffer(&arena, .{});
-var restored = try usearch.DenseIndex.loadRamBuffer(monolith.bytes(), .{});
 ```
 
 ## Dense Indexes
@@ -368,6 +186,19 @@ while (true) {
 
 A drained walk answers an empty query, as the C interface does, so a loop ends on the first pull that lands nothing.
 
+### Sampling
+
+`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
+Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
+
+```zig
+const draws = try index.on(executor).sample(256, &arena, .{ .shown = shown, .shown_coordinates = places, .focus = near, .seed = 42 });
+for (draws.keys(), draws.entryOrdinals(), draws.coordinates(), 0..) |key, entry_ordinal, point, position| {
+    const parent = draws.parents().query(position); // empty for a root
+    _ = .{ key, entry_ordinal, parent, point };
+}
+```
+
 ### Refinement
 
 `refine` runs one round over the finished graph and returns a `DenseRefineReport`: the entries re-selected and changed, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `verdict`, and the health checks opening the round and closing the heal.
@@ -412,19 +243,6 @@ _ = try index.on(executor).reshard(&.{index}, &.{index}, .{ .memory_domains = &.
 
 The handles come from the two lists and the executor from the receiver, and `DenseIndex.reshard` runs it on the calling thread.
 A cancel stops the closing rounds, never a move, and a `DenseReshardPlan` with `reshardPlanFinish` keeps and closes them as `refine` does.
-
-### Sampling
-
-`sample` draws keys around `focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `shown` keys already on screen, so a view grows one connected sample as it zooms.
-Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
-
-```zig
-const draws = try index.on(executor).sample(256, &arena, .{ .shown = shown, .shown_coordinates = places, .focus = near, .seed = 42 });
-for (draws.keys(), draws.entryOrdinals(), draws.coordinates(), 0..) |key, entry_ordinal, point, position| {
-    const parent = draws.parents().query(position); // empty for a root
-    _ = .{ key, entry_ordinal, parent, point };
-}
-```
 
 ### Sparse Multiplication
 
@@ -557,6 +375,146 @@ const ranked = try index.search(stops[0..1], 1, &arena, .{ .relation = .near });
 The relation is a field of each call's config: `.near` widens the radius by both positions' accuracies, `.sees` and `.seen` test the view cones, and `.visible` tests a line of sight over the `GeospatialTerrain` the handle was built with, refused with `Error.Unsupported` on a handle without one.
 A terrain points at heights that outlive the handle, or fills windows of them on demand through `GeospatialTerrainFill.of`, a trampoline generated per call site that runs on the executor's threads; no checkpoint holds it, so every load and view names it again.
 `get` returns a key's observations within the stored rounding.
+
+## Keys
+
+A key is 128 bits of opaque identity, and `format` renders it as the canonical lowercase dashed UUID, so it prints through `{f}` and through any writer.
+`parse` reads that rendering back, taking dashes anywhere or nowhere and either case of digit, and refusing anything else with `Error.Malformed`.
+
+```zig
+const key: usearch.Key = .fromInteger(42);
+const value = key.asInteger(); // 42, or null when the high eight bytes are set
+
+std.debug.print("{f}\n", .{key}); // 00000000-0000-0000-0000-00000000002a
+const parsed = try usearch.Key.parse("00000000-0000-0000-0000-00000000002a");
+```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each names the hardware its shards are placed across, and an empty slice derives one from the machine.
+
+```zig
+// One graph per socket.
+var in_memory = try usearch.DenseIndex.initRam(.{ .dimensions = 768 }, &.{ 0, 1 });
+// Sharded across the devices, never replicated.
+var on_device = try usearch.DenseIndex.initVram(.{ .dimensions = 768 }, &.{ 0, 1 });
+// Served in place, read-only, and sized past RAM.
+var on_disk = try usearch.DenseIndex.viewNvme("index.safegraphs.json", .{
+    .executor = nvme_executor,
+    .paths = &.{.of("/mnt/nvme0")},
+    .key_table_limit = 1 << 30,
+});
+```
+
+A nonzero `key_table_limit` holds a key table of up to that many bytes on the executor's memory domain; without one, `count`, `get`, `sample`, MaxSim and hinted searches answer `Error.Unsupported`.
+`loadNvme` takes the same config and opens a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```zig
+try index.on(executor).save("index.safegraphs", .{});
+var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
+var uploaded = try usearch.DenseIndex.loadVram("index.safegraphs", .{ .executor = gpu, .devices = &.{0} });
+var mapped = try usearch.DenseIndex.viewRam("index.safegraphs");               // read-only, served in place
+const metadata = try usearch.DenseIndex.metadataRead("index.safegraphs", .{}); // without loading a shard
+const monolith = try index.saveBuffer(&arena, .{});                            // one monolith, in memory
+var restored = try usearch.DenseIndex.loadRamBuffer(monolith.bytes(), .{});
+```
+
+The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses where a verb runs and how it completes, and the verb stays the same.
+The index runs it on the calling thread, `index.on(executor)` blocks on an executor, and `index.deferred(executor, &call)` submits it there into a `usearch.Deferred` you hold:
+
+```zig
+const here = try index.search(queries, 10, &arena, .{});               // the calling thread
+const there = try index.on(executor).search(queries, 10, &other, .{}); // blocking, on the executor
+var call: usearch.Deferred(usearch.Matches) = undefined;
+try index.deferred(executor, &call).search(queries, 10, &spare, .{});  // submitted, into `call`
+defer call.deinit();
+```
+
+`DenseIndex.On` and `DenseIndex.DeferredOn(Result)` offer every verb the index does, with the same arguments, the `*Arena` included, because one generic writes each verb once for both; a deferred receiver compiles only the verbs answering the result its storage holds.
+Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `executor` in their config, and run on the calling thread without one.
+
+A `Deferred` owns the outcome and the result slot the call fills, and reads the rest in place from memory the caller keeps alive, such as the rows, the keys, the path and the handlers' contexts.
+The storage is yours to place, so submitting allocates nothing: a stack slot, a field, or an array of them for a batch of submitted calls.
+A submitted `Deferred` stays put until `deinit`, and a heap slot comes from `allocator.create` and is destroyed after `deinit`.
+Zig has no async keyword left to lean on, so a deferred call is waited on and nothing else: `status` reads the outcome and never blocks, and `wait` blocks in the library until the call is final and answers its result or error.
+`deinit` waits the same way, and the slot can then hold another call.
+A `Deferred` has one owner: `wait` and `deinit` never run on two threads at once, while `status` reads from any.
+`message` answers the static detail of the final status, empty until the call is final and on success.
+A shape only the binding can check, like a key run longer than its rows, is refused before anything is submitted, so the submitting call itself fails and the slot holds nothing to `deinit`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+There is an executor constructor per C one, each taking a config of exactly what its C structure takes:
+
+```zig
+var sockets = try usearch.Executor.forRam(.{ .memory_domains = &.{ 0, 1 }, .threads = 0 });
+var gpus = try usearch.Executor.forVram(.{ .devices = &.{ 0, 1 }, .streams = null, .scratch_limit = 0 });
+var drives = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .threads = 0 });
+var uring = try usearch.Executor.forNvme(.{ .paths = &.{.of("/mnt/nvme0")}, .nvme_class = .linux_uring });
+```
+
+`forVram` takes no thread count, and adopts your `.streams`, one CUDA or HIP stream or Metal command queue per device, when given.
+`forNvme` submits through its `nvme_class`, opened exactly or refused, while `.unknown` tries io_uring, then AIO, then blocking reads, and its `cpu_class_ceiling` caps the class its threads dispatch as.
+`drain(mood)` lets the threads go `.parked` or stay `.spinning` once idle.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`Arena.init(executor)` places it where that executor computes, and `Arena.init(null)` makes host pages for the calling thread, each released by a `defer arena.deinit()` before its executor.
+A view read after a later call took its arena fails as `Contended`, and a slice or segment an accessor returned is valid only until the arena's next call.
+
+```zig
+var arena = try usearch.Arena.init(executor); // `Arena.init(null)` is host pages for the calling thread
+defer arena.deinit();
+for (batches) |batch| {
+    const matches = try index.on(executor).search(batch, 10, &arena, .{}); // rewinds: the last batch's matches are gone
+    total += matches.query(0).scores[0];
+}
+
+var found = try usearch.Arena.init(null); // two live results, two arenas
+defer found.deinit();
+var fetched = try usearch.Arena.init(null);
+defer fetched.deinit();
+const nearest = try index.search(query, 10, &found, .{});
+for (nearest.query(0).keys) |key| rerank(key, try index.get(f32, key, &fetched));
+```
+
+Every output is a host slice, so `Arena.init` refuses with `error.Device` an executor whose memory the host may not read, and `describe` reports where an arena lives.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every verb answers `Error!T`, one error per final status of the C interface.
+The engine's static detail message rides an `Outcome` you pass: `diagnosed(&outcome)` on the index or a blocking receiver copies every call's final outcome into it, a constructor's config takes one as `diagnostics`, and a `Deferred` answers its own through `message`.
+The binding's own refusals land there too, with a message of their own, reporting the status the engine would have.
+
+```zig
+var outcome: usearch.Outcome = .{};
+_ = index.on(executor).diagnosed(&outcome).search(queries, 10, &arena, .{}) catch |failure| {
+    std.log.err("{s}: {s}", .{ @errorName(failure), outcome.text() });
+    return failure;
+};
+var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .diagnostics = &outcome });
+```
+
+One error set covers every verb, since nothing in the ABI bounds which status a given call may report.
+`Status`, `Scalar`, `Mood`, `Residency` and `DenseMetric` carry the C enumerators' values, and their `name` and `fromName` spell them through the C name tables, `fromName` answering null for text no table spells, as `usearch.DenseMetric.fromName("inner")` does.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 

@@ -1244,7 +1244,7 @@ struct nvme_index {
         }
     };
 
-    /** The tokens of an @ref attend: each slot imports its token's heads, which rescore every
+    /** The tokens of an @c attend: each slot imports its token's heads, which rescore every
      *  scored quad, a node ranking by its best head, and keeps every head's dots of the latest
      *  quad beside the scratch of the token's fold, which @p sink_type_ opens as the token primes
      *  and closes once its walk ends. */

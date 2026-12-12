@@ -1,12 +1,11 @@
 # USearch for Java
 
 The Java SDK binds the flat C interface in `c/usearch/` through the FFM API, so it compiles no JNI shim and ships no native artifact of its own to cross-compile.
-It instantiates no index template: every verb is a downcall into the pre-instantiated `libusearch_shared`, so one compiled engine serves every language binding.
-Java 25 or newer is required, and the runtime needs `--enable-native-access` for the module or class path the SDK loads from.
-It exposes dense, sequence, shape and geospatial indexes.
+It exposes dense, sequence, shape and geospatial indexes, every verb a downcall into the pre-instantiated `libusearch_shared`, and Kotlin and Scala call it directly.
 
 ## Installation
 
+Java 25 or newer is required, and the runtime needs `--enable-native-access` for the module or class path the SDK loads from.
 Gradle is the recommended route, since Maven Central does not hold the native builds; this Groovy script downloads a "fat JAR" holding builds for Linux, Windows, macOS, and Android:
 
 ```groovy
@@ -44,7 +43,7 @@ gradle -PusearchPrebuilt=$PWD/build_release test      # against a library built 
 The SDK looks for the shared object on the system library path first, which a locally built tree offers, and otherwise extracts the platform's copy packaged inside the JAR to a temporary directory.
 
 The JAR holds the default selection: the `bf16`, `u1x8`, `i8` and `e4m3` dense types, and no sequence, shapes or geospatial member, which answer `Status.UNSUPPORTED`.
-A source build compiles more when the environment names them at its first configure, as `USEARCH_SEQUENCE_METRICS="utf8-containment" gradle build` does, through the lists [the main README](../README.md#compatibility) names.
+A source build compiles more when the environment names them at its first configure, as `USEARCH_SEQUENCE_METRICS="utf8-containment" gradle build` does, through the lists [the build controls](../cmake/README.md#library-contents) name.
 `Types.denseDTypesCompiled()`, `shapesMetricsCompiled()`, `shapesDTypesCompiled()`, `sequenceMetricsCompiled()` and `geospatialRelationsCompiled()` report what the loaded library holds, as masks.
 
 ### Source Layout & Imports
@@ -99,197 +98,6 @@ public class Main {
 }
 ```
 
-## Receivers & Deferred Calls
-
-The receiver chooses how a call completes, and the verb stays the same.
-`DenseIndex` runs a verb on the caller's thread, `index.on(executor)` answers an `On` whose verbs block on that executor, and `index.deferred(executor)` answers a `DeferredOn` whose verbs submit there and answer a `Deferred`.
-A `Deferred` owns its outcome, its argument structure and its inputs until the call is final; `status` polls without blocking, and `join` blocks, then answers or raises.
-It uses the index, executor and arena it names exactly as a blocking call does, and `join` answers the same view a blocking call would, over that arena.
-
-```java
-try (Arena arena = new Arena(pool);
-        Deferred<Matches> call = index.deferred(pool).search(queries, 10, arena)) {
-    if (call.status() == Status.DEFERRED) {
-        // other work
-}
-    Matches matches = call.join();    // valid until the next call given `arena`
-}
-```
-
-The first `join` frees the outcome and keeps what it answered or raised, so a later `status` or `join` repeats it; only a closed `Deferred` raises `IllegalStateException`.
-Closing an unfinished `Deferred` waits for the call before freeing what it passed, so a native slab passed to one must stay open until then.
-Dropping one never blocks the collector: what it passed stays reachable until the call is final, and only then is it freed.
-One thread owns a `Deferred` at a time: it takes no lock, so polling, joining and closing one from two threads at once is a race, and handing it over through a queue or a future is safe.
-One call holds an executor at a time, so a second call finding it held finishes with `Status.CONTENDED`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `status` alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by joining the first before submitting the second, since no call holds an ordering field.
-
-## Executors
-
-An executor owns the host threads or device streams a fanned-out verb runs on; an index owns entries.
-Keeping them apart is what lets one pool serve several indexes, and what makes the cost of spawning visible at the line that spawns.
-Its residency must match the residency of every handle it drives.
-The index itself runs a call on the calling thread instead: single-threaded on RAM, on the handle's device and default stream on VRAM.
-
-There is one factory per C constructor, and each takes every argument its C twin takes.
-
-```java
-Executor.forRam(new int[] {0, 1}, null, 16);                        // two NUMA nodes, sixteen workers
-Executor.forRam(new int[0], CPUClass.INTEL_HASWELL, 0);             // ceiling at Haswell
-Executor.forVram(new int[] {0, 1, 2, 3}, null, new MemorySegment[0], 0); // four devices, one stream each
-Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8, null); // two drives, eight submission rings
-Executor.forNvme(new String[0], null, 8, NVMeClass.LINUX_URING);    // io_uring or refused
-```
-
-`forNvme` also takes an `NVMeClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
-
-`forVram` takes no thread count: one host thread keeps every device fed, so the width of that pool is the device list itself.
-It opens one stream per device, created and destroyed with the executor, or adopts your own CUDA or HIP streams or Metal command queues, one per device, and caps scratch bytes per device at a non-zero `scratchLimit`.
-Naming no hardware derives it: an empty domain list spreads over every memory domain the process may allocate on, an empty device list takes device zero, and an empty path list leaves every shard where its manifest already points.
-
-```java
-try (Executor pool = Executor.forRam(new int[0], null, 16)) {
-    DenseIndex.On receiver = index.on(pool);
-    receiver.insert(keys, vectors);
-    Matches matches = receiver.search(queries, 10, arena);
-    receiver.save("index.safegraphs");
-    pool.drain(Mood.PARKED);
-}
-```
-
-One call holds an executor at a time, and handles themselves stay freely concurrent.
-`drain` waits until no call holds the executor, then sets what it does once idle: `Mood.PARKED` lets its threads sleep, `Mood.SPINNING` keeps them hot for the next call's latency.
-
-### Concurrency
-
-A handle may be shared across threads.
-On a RAM handle, insertions and searches overlap freely: searches read only entries published behind the visibility watermark and never write to the graph, while insertions synchronize through per-node locks and publish in order.
-Serialization is the one exception, demanding a mutation-free window, though concurrent readers keep searching throughout.
-
-Every call references the index it names through the FFM scope its handle lives in, so the handle is never freed under a call, and an index's `close()` waits out the calls running on it, deferred ones included.
-A pull references its cursor or stream in place of the index, and a call references one scope only, so an executor, or the index under a pull, is closed once no other thread still calls through it.
-An index, executor, arena or deferred call the program drops without closing is released once it is unreachable, and never while a call naming it is unfinished.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`new Arena(executor)` places it where that executor computes, decided once, and `new Arena()` makes host pages for the calling thread.
-Each call rewinds its arena, so a view ends at the arena's next call and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-Closing the arena closes every view's segments, so reading one then throws `IllegalStateException`.
-`arena.describe()` reports where the outputs live; every result is a host view, so `new Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, before any call runs, while Apple's shared memory passes.
-It grows, fills and frees on that executor's first stream, so it serves only calls on that executor, keeps it reachable, and must be closed before it; free every arena before its executor, while one made without an executor lives until it is freed.
-
-```java
-try (Arena arena = new Arena(pool)) {
-    for (RowsView batch : batches) {
-        Matches matches = index.on(pool).search(batch, 10, arena);    // rewinds: last batch's matches are gone
-        total += matches.score(0, 0);
-}
-}
-try (Arena found = new Arena(); Arena fetched = new Arena()) {       // two live results, two arenas
-    Matches hits = index.search(query, 10, found);
-    for (int rank = 0; rank < hits.count(0); ++rank) {
-        rerank(hits.key(0, rank), index.get(hits.key(0, rank), Scalar.F32, fetched));
-}
-}
-List<Deferred<Matches>> calls = new ArrayList<>();
-for (int shard = 0; shard < shards.length; ++shard) {
-    calls.add(shards[shard].deferred(pools[shard]).search(queries, 10, arenas[shard]));    // one executor and one arena per submitted call
-}
-for (Deferred<Matches> call : calls) {
-    try (call) {
-        consume(call.join());
-}
-}
-```
-
-A blocking call holds its arena until it returns, and a deferred one until it is joined, closed or collected.
-A call that finds its arena serving another call finishes with `Status.CONTENDED` and rewinds nothing, so the holder's views stay readable.
-Closing an arena waits for the deferred calls naming it, and joining one of them afterwards throws `IllegalStateException`.
-Fixed-size reports, like `DenseTraversalStats` and `describe`, stay the caller's own objects.
-Every output verb takes an arena, so there is one verb per operation with no allocating twin, and no index holds an arena of its own.
-
-## Keys
-
-A key is sixteen opaque bytes rendered as a lowercase dashed UUID, and integer identities park in the low eight bytes.
-`Key.of(42)` therefore prints as `00000000-0000-0000-0000-00000000002a`, byte for byte the same rendering every other USearch SDK produces.
-Keys need not be unique: several entries may share one, and `count` reports how many.
-
-Those sixteen bytes are a `java.util.UUID`'s two big-endian longs, so `toUUID` and `fromUUID` convert without reordering anything.
-`Key.parse` is the wider reader of the two: it takes thirty-two hexadecimal digits with dashes anywhere or nowhere, in either case, which is the spelling every USearch SDK writes and reads.
-`Key` also orders its bytes unsigned, where `UUID.compareTo` reads the same two longs as signed.
-
-```java
-Key key = Key.of(42);
-Key parsed = Key.parse("00000000-0000-0000-0000-00000000002a");
-Key adopted = Key.fromUUID(UUID.randomUUID());
-long identity = key.toLong();
-```
-
-## Errors
-
-Every failure is an unchecked `USearchException`, since nearly every verb can report one, and its `status()` is a `Status` mirroring the C interface's `usearch_status_*_k`.
-The SDK checks only what the engine cannot see, such as a key count against a row count, since the C call holds one count; everything else is the engine's status, forwarded, and a code this build cannot name reads as `Status.INVALID_ARGUMENT`, as in C.
-`Status.DEFERRED` is the one non-final status, which only a `Deferred` reports before its call is final.
-Any verb on a closed executor, arena, cursor or deferred call raises `IllegalStateException` instead, while a closed index answers `Status.UNINITIALIZED`.
-
-```java
-try {
-    served.insert(keys, vectors);
-} catch (USearchException failure) {
-    if (failure.status() != Status.READ_ONLY) {
-        throw failure;
-}
-}
-```
-
-`Status`, `Scalar`, `DenseMetric`, `Residency`, `Traversal` and `Mood` hold their C enumerators' values in `code()`, and their `toString` spells the names the C tables own, so nothing is compared as a string.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, one shard per memory domain, device or path, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
-
-```java
-DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             // one graph per socket
-DenseIndex inVram = DenseIndex.initVram(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
-DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
-DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
-DenseIndex mapped = DenseIndex.viewRam("index.safegraphs");
-DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
-```
-
-`initRam` and `initVram` create an empty, mutable index, and the `load` family copies a checkpoint in, each taking the executor its read fans out over, or `null` for the calling thread.
-`viewRam` serves a checkpoint in place through a memory mapping, and `viewNvme` from NVMe drives.
-A served handle is read-only, so every mutating verb on it fails with `Status.READ_ONLY`.
-`viewNvme` holds a key table of up to as many bytes as its last argument names, on the executor's memory domain; without one, zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
-`loadNvme` takes the same arguments and opens a manifest writable, so `refine` rewrites its parts one at a time, while a lone monolith answers `Status.UNSUPPORTED`.
-
-## Serialization
-
-Checkpoints ride the SafeGraphs interchange format, and the path extension picks the layout: a `.safegraphs` path is one monolith, a `.safegraphs.json` path is a manifest cataloging many.
-A loaded index takes its geometry and metric from the checkpoint's own headers, and only the placement and `valuesPerKey` from its constructor.
-
-```java
-index.on(pool).save("index.safegraphs");
-DenseIndex loaded = DenseIndex.loadRam("index.safegraphs");
-
-DenseMetadata described = DenseIndex.metadataRead("index.safegraphs", pool);
-
-Monolith monolith = index.saveBuffer(arena);
-DenseIndex copied = DenseIndex.loadRamBuffer(monolith.segment());
-```
-
-Only the call can size a monolith, so `saveBuffer` lands it in an arena, as [Arenas](#arenas) describes, and `segment` reads it in place.
-
-`DenseMetadata` holds the four fields a checkpoint froze: dimensions, metric, quantization and connectivity.
-The placement is absent because a checkpoint records where it was written rather than where a reader must keep it, and `valuesPerKey` is absent because it bounds a live handle's mutable state rather than the serialized form.
-
 ## Dense Indexes
 
 `DenseIndex` holds the modality's options, metric, telemetry and per-call settings as nested types.
@@ -334,6 +142,22 @@ matches = index.on(pool).search(queries, new DenseSearchConfig(10).traversal(Tra
 System.out.println(stats.computedDistances() + " distances computed by the wider search");
 ```
 
+### Filtered Search
+
+A `java.util.function.Predicate<Key>` on the search, multiply and MaxSim configs decides which candidate keys a walk may report, and a `Progress` on every long verb hears its advance and cancels it by answering false, which the call reports as `Status.CANCELLED`.
+An insertion is all-or-nothing, so its progress handler cannot cancel it.
+Each runs as an upcall straight into your object, the predicate on the executor's threads together and the progress handler never concurrently.
+Neither may throw: an exception escaping a callback terminates the process.
+A `Predicate<Key>` answers one key at a time, asked as candidates are scored, while a `BatchPredicate` answers an array of keys into an array of admissions, each starting as `false`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
+`predicate(batch, PredicateCost.CHEAP)` asks it as candidates arrive instead.
+
+```java
+DenseSearchConfig filtered = new DenseSearchConfig(10).predicate(key -> allowed.contains(key));
+DenseSearchConfig looked = new DenseSearchConfig(10).predicate((keys, admissions) -> database.admit(keys, admissions));
+DenseSearchConfig watched = new DenseSearchConfig(10).progress((completed, total) -> !cancelRequested());
+index.save("index.safegraphs", (completed, total) -> { bar.set(completed, total); return true; });
+```
+
 ### Retrieval and Streaming
 
 `get` returns every vector the key holds, however many there turn out to be, at the natural width of the kind asked for, with the `columns` and `strideBytes` the library reported.
@@ -364,6 +188,16 @@ A search stream is a resumable best-first traversal of one query row, so a calle
 try (DenseSearchStream stream = index.on(pool).searchStream(query)) {
     Matches next = stream.next(16, arena);
 }
+```
+
+### Sampling
+
+`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
+
+```java
+Sample drawn = index.on(pool).sample(
+        256, arena, new DenseSampleConfig().shown(shown, shownCoordinates).focus(near).seed(42));
+float x = drawn.coordinate(0, 0);
 ```
 
 ### Refinement
@@ -406,16 +240,6 @@ index.on(pool).reshard(new DenseIndex[] {index}, new DenseIndex[] {left, right},
 index.on(pool).reshard(
         new DenseIndex[] {index}, new DenseIndex[] {index},
         new DenseReshardConfig().memoryDomains(new int[0]).shardCapacity(10_000_000));
-```
-
-### Sampling
-
-`sample` draws keys around a focus, each hanging from a shown or earlier draw, and places them in three dimensions beside the keys already shown, so a view grows one connected sample as it zooms.
-
-```java
-Sample drawn = index.on(pool).sample(
-        256, arena, new DenseSampleConfig().shown(shown, shownCoordinates).focus(near).seed(42));
-float x = drawn.coordinate(0, 0);
 ```
 
 ### Sparse Multiplication
@@ -488,11 +312,11 @@ try (Executor pool = Executor.forRam(new int[0], null, 0);
 }
 ```
 
-| Metric              | Sequences   | Score                             | Default costs               |
-| :------------------ | :---------- | :-------------------------------- | :-------------------------- |
-| `PROTEIN_ALIGNMENT` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7             |
-| `DNA_OVERLAP`       | DNA and RNA | shifted overlap¹                  | transitions at half², gap 2 |
-| `UTF8_CONTAINMENT`  | UTF-8 text  | missing windows³                  | none                        |
+| Metric              | Sequences   | Score                             | Default costs                |
+| :------------------ | :---------- | :-------------------------------- | :--------------------------- |
+| `PROTEIN_ALIGNMENT` | proteins    | global alignment with linear gaps | BLOSUM62, gap 7              |
+| `DNA_OVERLAP`       | DNA and RNA | shifted overlap ¹                 | transitions at half ², gap 2 |
+| `UTF8_CONTAINMENT`  | UTF-8 text  | missing windows ³                 | none                         |
 
 > ¹ Also as the reverse complement.
 > ² A transition costs half a transversion.
@@ -553,46 +377,144 @@ try (Executor pool = Executor.forRam(new int[0], null, 0);
 The relation is an argument of each call: `NEAR` widens the radius by both positions' accuracies, `SEES` and `SEEN` test the view cones, and `VISIBLE` needs the terrain `GeospatialOptions.terrain` passes, refusing without one.
 `get` returns a key's observations within the stored rounding.
 
-## Kotlin & Scala
+## Keys
 
-The published surface is Java, and both other JVM languages consume it directly, so there is no separate artifact for either.
-
-Nullness is part of the contract.
-The package is `@NullMarked`, so a Kotlin caller gets real non-null types across the whole boundary rather than platform types, and the compiler refuses a null where the API does not accept one.
-`AutoCloseable` is Kotlin's `use`, and a coroutine waits on a `Deferred` with `withContext(Dispatchers.IO)`:
-
-```kotlin
-val index: DenseIndex = DenseIndex.initRam(DenseOptions().dimensions(2).quantization(Scalar.BF16), intArrayOf())
-index.use {
-Arena(pool).use { arena ->
-    val matches = withContext(Dispatchers.IO) { index.deferred(pool).search(queries, 10, arena).use { it.join() } }
-    println(matches.key(0, 0))          // valid until the next call given `arena`, or its close
-}
-}
-```
-
-Scala reads no nullness annotations, so what it gets instead is that the array-based batch verbs take `Array[Key]` and `Array[Float]` with no conversion, since both are JVM arrays already:
-
-```scala
-val keys: Array[Key] = Array(Key.of(1), Key.of(2))
-index.on(pool).insert(keys, RowsView.of(Array(1.0f, 0.0f, 0.0f, 1.0f), 2))
-```
-
-## Callbacks
-
-A `java.util.function.Predicate<Key>` on the search, multiply and MaxSim configs decides which candidate keys a walk may report, and a `Progress` on every long verb hears its advance and cancels it by answering false, which the call reports as `Status.CANCELLED`.
-An insertion is all-or-nothing, so its progress handler cannot cancel it.
-Each runs as an upcall straight into your object, the predicate on the executor's threads together and the progress handler never concurrently.
-Neither may throw: an exception escaping a callback terminates the process.
-A `Predicate<Key>` answers one key at a time, asked as candidates are scored, while a `BatchPredicate` answers an array of keys into an array of admissions, each starting as `false`, and is asked once per traversal round, for a handler that pays per call, such as a lookup in an external database.
-`predicate(batch, PredicateCost.CHEAP)` asks it as candidates arrive instead.
+A `Key` is sixteen opaque bytes rendered as a lowercase dashed UUID, so `Key.of(42)` prints as `00000000-0000-0000-0000-00000000002a`.
+Those sixteen bytes are a `java.util.UUID`'s two big-endian longs, so `toUUID` and `fromUUID` convert without reordering anything.
+`Key.parse` takes thirty-two hexadecimal digits with dashes anywhere or nowhere, in either case, and `Key` orders its bytes unsigned, where `UUID.compareTo` reads the same two longs as signed.
 
 ```java
-DenseSearchConfig filtered = new DenseSearchConfig(10).predicate(key -> allowed.contains(key));
-DenseSearchConfig looked = new DenseSearchConfig(10).predicate((keys, admissions) -> database.admit(keys, admissions));
-DenseSearchConfig watched = new DenseSearchConfig(10).progress((completed, total) -> !cancelRequested());
-index.save("index.safegraphs", (completed, total) -> { bar.set(completed, total); return true; });
+Key key = Key.of(42);
+Key parsed = Key.parse("00000000-0000-0000-0000-00000000002a");
+Key adopted = Key.fromUUID(UUID.randomUUID());
+long identity = key.toLong();
 ```
+
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+
+```java
+DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             // one graph per socket
+DenseIndex inVram = DenseIndex.initVram(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
+DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
+DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
+DenseIndex mapped = DenseIndex.viewRam("index.safegraphs");
+DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
+```
+
+The `load` family takes the executor its read fans out over, or `null` for the calling thread.
+`viewNvme` holds a key table of up to as many bytes as its last argument names, and with zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
+`loadNvme` takes the same arguments and opens a manifest writable for `refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```java
+index.on(pool).save("index.safegraphs");
+DenseIndex loaded = DenseIndex.loadRam("index.safegraphs");
+
+DenseMetadata described = DenseIndex.metadataRead("index.safegraphs", pool);
+
+Monolith monolith = index.saveBuffer(arena);
+DenseIndex copied = DenseIndex.loadRamBuffer(monolith.segment());
+```
+
+Only the call can size a monolith, so `saveBuffer` lands it in an arena, and `segment` reads it in place.
+`DenseMetadata` holds the four fields a checkpoint froze, so the placement and `valuesPerKey` stay the constructor's to set.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver chooses how a call completes, and the verb stays the same.
+`DenseIndex` runs a verb on the caller's thread, `index.on(executor)` answers an `On` whose verbs block on that executor, and `index.deferred(executor)` answers a `DeferredOn` whose verbs submit there and answer a `Deferred`.
+A `Deferred` owns its outcome, its argument structure and its inputs until the call is final; `status` polls without blocking, and `join` blocks, then answers or raises.
+It uses the index, executor and arena it names exactly as a blocking call does, and `join` answers the same view a blocking call would, over that arena.
+
+```java
+try (Arena arena = new Arena(pool);
+        Deferred<Matches> call = index.deferred(pool).search(queries, 10, arena)) {
+    if (call.status() == Status.DEFERRED) {
+        // other work
+}
+    Matches matches = call.join();    // valid until the next call given `arena`
+}
+```
+
+The first `join` frees the outcome and keeps what it answered or raised, so a later `status` or `join` repeats it; only a closed `Deferred` raises `IllegalStateException`.
+Closing an unfinished `Deferred` waits for the call before freeing what it passed, so a native slab passed to one must stay open until then.
+Dropping one never blocks the collector: what it passed stays reachable until the call is final, and only then is it freed.
+One thread owns a `Deferred` at a time: it takes no lock, so polling, joining and closing one from two threads at once is a race, and handing it over through a queue or a future is safe.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns the host threads or device streams a fanned-out verb runs on, while the index itself runs a call on the calling thread.
+There is one factory per C constructor, and each takes every argument its C twin takes:
+
+```java
+Executor.forRam(new int[] {0, 1}, null, 16);                             // two NUMA nodes, sixteen workers
+Executor.forRam(new int[0], CPUClass.INTEL_HASWELL, 0);                  // ceiling at Haswell
+Executor.forVram(new int[] {0, 1, 2, 3}, null, new MemorySegment[0], 0); // four devices, one stream each
+Executor.forNvme(new String[] {"/mnt/a", "/mnt/b"}, null, 8, null);      // two drives, eight submission rings
+Executor.forNvme(new String[0], null, 8, NVMeClass.LINUX_URING);         // io_uring or refused
+```
+
+`forNvme` takes an `NVMeClass` to submit through, opened exactly or refused, while `null` tries io_uring, then AIO, then blocking reads.
+`forVram` takes no thread count, and opens one stream per device or adopts your own CUDA or HIP streams or Metal command queues, one per device.
+Handles may be shared across threads, and every call references the index it names through the FFM scope its handle lives in, so an index's `close()` waits out the calls running on it, deferred ones included.
+An index, executor, arena or deferred call the program drops without closing is released once it is unreachable, and never while a call naming it is unfinished.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`new Arena(executor)` places it where that executor computes, and `new Arena()` makes host pages for the calling thread.
+A slice or segment an accessor returned is valid only until the arena's next call, and closing the arena closes every view's segments, so reading one then throws `IllegalStateException`.
+
+```java
+try (Arena arena = new Arena(pool)) {
+    for (RowsView batch : batches) {
+        Matches matches = index.on(pool).search(batch, 10, arena);    // rewinds: last batch's matches are gone
+        total += matches.score(0, 0);
+    }
+}
+try (Arena found = new Arena(); Arena fetched = new Arena()) {       // two live results, two arenas
+    Matches hits = index.search(query, 10, found);
+    for (int rank = 0; rank < hits.count(0); ++rank) {
+        rerank(hits.key(0, rank), index.get(hits.key(0, rank), Scalar.F32, fetched));
+    }
+}
+```
+
+Every result is a host view, so `new Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, while Apple's shared memory passes.
+Closing an arena waits for the deferred calls naming it, and joining one of them afterwards throws `IllegalStateException`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every failure is an unchecked `USearchException`, since nearly every verb can report one, and its `status()` is a `Status` mirroring the C interface's `usearch_status_*_k`.
+The SDK checks only what the engine cannot see, such as a key count against a row count, since the C call holds one count; everything else is the engine's status, forwarded, and a code this build cannot name reads as `Status.INVALID_ARGUMENT`, as in C.
+`Status.DEFERRED` is the one non-final status, which only a `Deferred` reports before its call is final.
+Any verb on a closed executor, arena, cursor or deferred call raises `IllegalStateException` instead, while a closed index answers `Status.UNINITIALIZED`.
+
+```java
+try {
+    served.insert(keys, vectors);
+} catch (USearchException failure) {
+    if (failure.status() != Status.READ_ONLY) {
+        throw failure;
+}
+}
+```
+
+`Status`, `Scalar`, `DenseMetric`, `Residency`, `Traversal` and `Mood` hold their C enumerators' values in `code()`, and their `toString` spells the names the C tables own, so nothing is compared as a string.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 
@@ -618,3 +540,28 @@ The Arrow converters of `c/usearch/arrow.h` are not bound, since a `Tape` reads 
   `index.search(queries, 10, arena)` takes no executor, completion or callback and returns its result; nothing about asynchrony reaches a caller who never asks for it.
 - __Argument structures live in FFM arenas.__
   A blocking call fills its C argument structure in a confined arena freed on return and takes no lock; a deferred one keeps it in a shared arena until the call is final.
+
+### Kotlin & Scala
+
+The published surface is Java, and both other JVM languages consume it directly, so there is no separate artifact for either.
+
+Nullness is part of the contract.
+The package is `@NullMarked`, so a Kotlin caller gets real non-null types across the whole boundary rather than platform types, and the compiler refuses a null where the API does not accept one.
+`AutoCloseable` is Kotlin's `use`, and a coroutine waits on a `Deferred` with `withContext(Dispatchers.IO)`:
+
+```kotlin
+val index: DenseIndex = DenseIndex.initRam(DenseOptions().dimensions(2).quantization(Scalar.BF16), intArrayOf())
+index.use {
+Arena(pool).use { arena ->
+    val matches = withContext(Dispatchers.IO) { index.deferred(pool).search(queries, 10, arena).use { it.join() } }
+    println(matches.key(0, 0))          // valid until the next call given `arena`, or its close
+}
+}
+```
+
+Scala reads no nullness annotations, so what it gets instead is that the array-based batch verbs take `Array[Key]` and `Array[Float]` with no conversion, since both are JVM arrays already:
+
+```scala
+val keys: Array[Key] = Array(Key.of(1), Key.of(2))
+index.on(pool).insert(keys, RowsView.of(Array(1.0f, 0.0f, 0.0f, 1.0f), 2))
+```

@@ -4,22 +4,30 @@ USearch comes with command-line tools for building, merging and placing multi-bi
 `usearch` runs every verb in one process, and `usearch-mpi` runs the same verbs across an MPI world, where every CPU or GPU in the network constructs its own shard and saves them together as one distributed SafeGraphs dataset.
 Like every driver, they call the library through its C interface alone, and the library itself never links MPI, so the same library still loads on a laptop.
 
-## How the Tools Are Organized
+## Commands
 
 A command names a modality and its verb, like `usearch dense insert`, or a verb over checkpoints of any modality, like `usearch copy`, and prints one line per step.
-
-- `usearch.cpp` parses the command line and dispatches to the verb, through the flag tables of `arguments.hpp`.
-- `dense.cpp` implements the dense verbs.
-- `sequence.cpp`, `shapes.cpp` and `geospatial.cpp` read their modality's entries and queries, and run the checkpoint verbs `world.hpp` writes once for every modality.
-- `checkpoints.cpp` implements the verbs over checkpoints of every modality, at the header and at the byte level.
-- `arrow_checkpoints.hpp` turns a checkpoint's columns into Apache Arrow fields and back, and reads and writes Arrow files and streams on paths and pipes, over the codec in `arrow_ipc.hpp`.
-- `world.hpp` declares the process group a verb runs on: its rank, its size, a barrier and a gather, and the insert, refine, reshard, health and search steps every modality shares.
-- `world_local.cpp` is a world of one process, which `usearch` links.
-- `world_mpi.cpp` is the MPI world, which `usearch-mpi` links, and the only file including `<mpi.h>`.
-
-## Verbs
-
 The verbs are named after the C interface they call:
+
+| Command                                    | Does                                                         |
+| :----------------------------------------- | :----------------------------------------------------------- |
+| `usearch dense insert`                     | Builds an index from a RetriEval or Arrow file, and saves it |
+| `usearch dense refine`                     | Runs refinement rounds over a checkpoint                     |
+| `usearch dense reshard`                    | Packs checkpoints into one, or cuts them into parts          |
+| `usearch dense health`                     | Counts the entries a search reaches                          |
+| `usearch dense search`                     | Searches a checkpoint, printing matches or writing Arrow     |
+| `usearch dense get`                        | Retrieves the vectors stored under a column of keys          |
+| `usearch sequence`, `shapes`, `geospatial` | The same verbs over texts, clouds and observations ¹         |
+| `usearch metadata`                         | Prints a checkpoint's header and modality metadata           |
+| `usearch copy`                             | Copies a checkpoint byte for byte, then compares             |
+| `usearch export`, `usearch import`         | Converts between checkpoints and Arrow IPC files             |
+| `usearch recall`                           | Judges one search's matches against another's                |
+
+> ¹ `insert`, `refine`, `reshard`, `health` and `search`, on one process.
+
+### Verb Details
+
+The details follow the order of the table.
 
 - `usearch dense insert <vectors> --save <address>` creates an index, inserts a slice of one RetriEval file on a GPU or in RAM, and saves it.
   Each row is keyed by the same row of `--keys`, or by its dataset row number without one, so slices built apart keep distinct keys when merged.
@@ -63,6 +71,19 @@ The command then prints `stopped in <phase>`, saves what stands where it saves, 
 `copy` and `export` finish the file in hand and `health` runs to its end, then each exits with 130.
 A second Ctrl-C ends the process at once.
 
+### Sources
+
+The tools are a handful of files over the C interface, and only one of them includes MPI.
+
+- `usearch.cpp` parses the command line and dispatches to the verb, through the flag tables of `arguments.hpp`.
+- `dense.cpp` implements the dense verbs.
+- `sequence.cpp`, `shapes.cpp` and `geospatial.cpp` read their modality's entries and queries, and run the checkpoint verbs `world.hpp` writes once for every modality.
+- `checkpoints.cpp` implements the verbs over checkpoints of every modality, at the header and at the byte level.
+- `arrow_checkpoints.hpp` turns a checkpoint's columns into Apache Arrow fields and back, and reads and writes Arrow files and streams on paths and pipes, over the codec in `arrow_ipc.hpp`.
+- `world.hpp` declares the process group a verb runs on: its rank, its size, a barrier and a gather, and the insert, refine, reshard, health and search steps every modality shares.
+- `world_local.cpp` is a world of one process, which `usearch` links.
+- `world_mpi.cpp` is the MPI world, which `usearch-mpi` links, and the only file including `<mpi.h>`.
+
 ## Addresses
 
 Every verb takes an address wherever it reads or writes a checkpoint, so a build writes straight into a slot of a raw drive:
@@ -101,7 +122,11 @@ usearch copy /data/index/sift.safegraphs /dev/nvme1n1
 usearch metadata /dev/nvme1n1@96GiB
 ```
 
-## Building
+## Recipes
+
+The recipes below build, merge, judge and place indexes with nothing but these tools and the shell.
+
+### Building
 
 The tools build on Linux, where `copy` reaches block devices, writing them `O_DIRECT` and exclusively, and `usearch-mpi` builds wherever CMake's `FindMPI` finds an MPI implementation with its C compiler wrappers, such as Open MPI or MPICH.
 
@@ -113,7 +138,7 @@ cmake --install build_release --component tools
 
 Add `-D USEARCH_CUDA_ARCH=native` for `--residency vram`, `-D USEARCH_WITH_LINUX_SPDK=ON` for `spdk://` addresses, and `-D USEARCH_DENSE_DTYPES` naming `u8` to store it, as `-D USEARCH_SEQUENCE_METRICS` naming a metric does for sequences.
 
-## Recipe
+### SIFT 100M
 
 SIFT's 100M vectors build as ten slices of 10M on one GPU, merge into one graph in RAM, and land in the first free slots of a raw drive:
 
@@ -131,7 +156,7 @@ usearch metadata /scratch/sift100m-refined.safegraphs
 usearch copy /scratch/sift100m-refined.safegraphs /dev/nvme1n1
 ```
 
-## Evaluating Recall
+### Evaluating Recall
 
 An exact scan writes the truth, a walk writes the run, and `recall` judges one against the other through the same files, so no evaluation needs anything past the C interface:
 
@@ -143,7 +168,7 @@ usearch dense search graph.safegraphs --query-vectors queries.u1x8bin --query-ke
 usearch recall truth.arrow run.arrow --wanted 1,10
 ```
 
-## Arrow Pipes
+### Arrow Pipes
 
 Vectors, keys, matches and checkpoints all cross a pipe, so object stores are reached through their own tools and USearch holds no network code:
 
@@ -154,15 +179,15 @@ aws s3 cp s3://bucket/index.safegraphs - | usearch metadata -
 usearch dense get --index index.safegraphs --input wanted.arrows --keys-column id --outputs-dtype f32 --output vectors.arrow
 ```
 
-| Flag                      | Verbs                     | Meaning                                                |
-| :------------------------ | :------------------------ | :----------------------------------------------------- |
-| `--input <path\|->`       | `insert`, `search`, `get` | An Arrow file or stream, or standard input             |
-| `--vectors-column <name>` | `insert`, `search`        | The rows¹                                              |
-| `--keys-column <name>`    | `insert`, `search`, `get` | A `fixed_size_binary(16)`, `uint64` or `int64` column² |
-| `--index <address\|->`    | `search`, `get`           | The checkpoint, or standard input                      |
-| `--save -`                | `insert`                  | Writes the checkpoint to standard output               |
-| `--output <path\|->`      | `search`, `get`           | Arrow to standard output for `-`                       |
-| `--outputs-dtype <name>`  | `get`                     | The scalar the vectors convert to³                     |
+| Flag                      | Verbs                     | Meaning                                                 |
+| :------------------------ | :------------------------ | :------------------------------------------------------ |
+| `--input <path\|->`       | `insert`, `search`, `get` | An Arrow file or stream, or standard input              |
+| `--vectors-column <name>` | `insert`, `search`        | The rows ¹                                              |
+| `--keys-column <name>`    | `insert`, `search`, `get` | A `fixed_size_binary(16)`, `uint64` or `int64` column ² |
+| `--index <address\|->`    | `search`, `get`           | The checkpoint, or standard input                       |
+| `--save -`                | `insert`                  | Writes the checkpoint to standard output                |
+| `--output <path\|->`      | `search`, `get`           | Arrow to standard output for `-`                        |
+| `--outputs-dtype <name>`  | `get`                     | The scalar the vectors convert to ³                     |
 
 > ¹ By default the only `fixed_size_list` or `numkong.u1x8` column.
 > ² By default the row numbers.
@@ -177,7 +202,7 @@ A `-` is one pipe, so `usearch-mpi` refuses it on more than one rank, and one ve
 While a checkpoint or Arrow bytes take standard output, every status line goes to standard error.
 A checkpoint on standard input loads into RAM alone, under `--residency ram`.
 
-## Running Across a Cluster
+### Cluster Runs
 
 Under `usearch-mpi`, `dense insert` is a distributed build, and every other verb refuses to run on more than one rank.
 Every rank takes one GPU or one memory domain and indexes a contiguous share of the `--first-entry` and `--entries` slice of a single dataset file that all of them can read.
@@ -291,7 +316,7 @@ The other modalities' `insert` takes the flags `dense insert` does but `--stored
 
 - `sequence insert <texts>` reads one entry per line, a carriage return before a newline dropped, under the required `--metric` set to `protein-alignment`, `dna-overlap` or `utf8-containment`; each scores by its own costs unless `--costs` names a file of 65,537 bytes, 256x256 int8 similarities between bytes then an int8 gap cost, which the library folds into classes, bytes sharing their rows and columns sharing one, and which `utf8-containment` refuses; the checkpoint records the folded costs and classes, so `sequence search` takes `--query-texts` alone, and `sequence reshard --parts` takes the `--costs` the index was built with and opens its parts under them.
 - `shapes insert <points> --counts <path>` reads every cloud's points end to end, an `.fbin` or `.f16bin` of 3 columns, and the points per cloud, an `.ibin` of 1 column, under `--metric` set to `chamfer`, `hausdorff`, `gromov-wasserstein`, `wasserstein-procrustes`, `warping-procrustes`, `protein-superposition` or `rna-superposition`; `shapes search` takes `--query-points` and `--query-counts`.
-- `geospatial insert <observations>` reads an `.f64bin` of eleven columns per observation, and builds without a terrain; `geospatial search` takes `--query-observations`, `--relation` set to `near`, `sees` or `seen`, and `--radius` in metres.
+- `geospatial insert <observations>` reads an `.f64bin` of eleven columns per observation, and builds without a terrain; `geospatial search` takes `--query-observations`, `--relation` set to `near`, `sees` or `seen`, and `--radius` in meters.
 
 Every flag also reads its default from a `RETRIEVAL_` variable named after it, as the benchmarks do, so `--entries` defaults to `RETRIEVAL_ENTRIES`.
 Byte counts take `K`, `M`, `G` or `T` and an optional `B`, so `24G` and RetriEval's `24GB` read alike.

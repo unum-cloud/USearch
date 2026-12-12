@@ -207,7 +207,7 @@ typedef enum usearch_shapes_metric_t {
      *  GW(A,B) = min_P ½ √( Σ_{i,k,j,l} (d(aᵢ,aₖ) − d(bⱼ,bₗ))² · P[i,j] · P[k,l] )
      *
      *  @code{.py}
-     *  DA, DB = cdist(A, A), cdist(B, B) # [|A|,|A|] and [|B|,|B|]; never A vs B
+     *  DA, DB = cdist(A, A), cdist(B, B)                      # [|A|,|A|] and [|B|,|B|]; never A vs B
      *  L = (DA[:, None, :, None] - DB[None, :, None, :]) ** 2 # [|A|,|B|,|A|,|B|]
      *  gromov = min(sqrt(einsum("ijkl,ij,kl->", L, P, P)) / 2 for P in plans)
      *  @endcode
@@ -282,10 +282,10 @@ typedef enum usearch_shapes_metric_t {
      *  L = (A.shape[0] + B.shape[0]) / 2
      *  d0 = max(0.5, 1.24 * cbrt(L - 15) - 1.8)                # Å
      *  best = 0
-     *  for R, t in seeds:                                      # 4 proper flips, local features
+     *  for R, t in seeds:                                       # 4 proper flips, local features
      *      for round in rounds:
      *          S = 1 / (1 + (cdist(A, B @ R.T + t) / d0) ** 2)  # [|A|,|B|]
-     *          path = align(S, gap=0.6)                          # order-keeping, free ends
+     *          path = align(S, gap=0.6)                         # order-keeping, free ends
      *          best = max(best, S[path].sum())
      *          R, t = kabsch(B[path.j], A[path.i])               # proper rotation
      *  superposition = 1 - best / L

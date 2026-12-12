@@ -45,7 +45,7 @@ If this is your first experience with CMake, use the following commands to get s
 
 ```sh
 sudo apt-get update && sudo apt-get install cmake build-essential libjemalloc-dev # Ubuntu
-brew install llvm cmake # macOS
+brew install llvm cmake                                                           # macOS
 ```
 
 Using modern syntax, this is how you build and run the test suite:
@@ -461,7 +461,7 @@ template <typename query_type_>
 concept a_hinted_query = requires(query_type_& query) { query.find_hinted(0u); };
 
 if constexpr (a_hinted_query<query_type_>) seeds = query.find_hinted(shard); // allowed: a named concept
-else if constexpr (serial_class_k) seeds = {};                            // allowed: one chain, one level
+else if constexpr (serial_class_k) seeds = {};                               // allowed: one chain, one level
 ```
 
 The hook refuses each of these, in the directories its `gated_source_directories` names:
@@ -530,15 +530,15 @@ Every dense verb reads the same left to right on every residency: inputs, output
 One type fills each slot: `rows_view_t` queries, one output triple, `dense::search_config_t`, `dense::insert_config_t`, `dense::search_result_t` and `dense::insert_result_t`.
 Only the runner and its extras are typed by residency.
 
-| Slot | Single shard | Sharded |
-| :- | :- | :- |
-| inputs | `rows_view_t` rows¹ | the same |
-| outputs | the output triple²; a product matrix; or a sink | `ranked_matches_span` or `products_tape`³ |
-| config | `dense::search_config_t`, `dense::insert_config_t`, `maxsim_config_t` | the same |
-| predicate | `predicate_type_&&` | the same |
-| runner | the caller's `traversal_context_t&`⁴ | `executor_t&`, then `traversals_t traversals` |
-| extras | none | `ranked_hints_view<key_t> hints = {}` |
-| completion | `completion_t completion = completion_t::blocking_k`⁵ | none⁶ |
+| Slot       | Single shard                                                          | Sharded                                       |
+| :--------- | :-------------------------------------------------------------------- | :-------------------------------------------- |
+| inputs     | `rows_view_t` rows ¹                                                  | the same                                      |
+| outputs    | the output triple ²; a product matrix; or a sink                      | `ranked_matches_span` or `products_tape` ³    |
+| config     | `dense::search_config_t`, `dense::insert_config_t`, `maxsim_config_t` | the same                                      |
+| predicate  | `predicate_type_&&`                                                   | the same                                      |
+| runner     | the caller's `traversal_context_t&` ⁴                                 | `executor_t&`, then `traversals_t traversals` |
+| extras     | none                                                                  | `ranked_hints_view<key_t> hints = {}`         |
+| completion | `completion_t completion = completion_t::blocking_k` ⁵                | none ⁶                                        |
 
 > ¹ Queries, left rows or heads; keys and rows for an insert.
 > ² `nk::matrix_span<node_id_t> node_ids`, `nk::matrix_span<distance_t> distances` and `std::span<u32_t> counts`.
@@ -562,10 +562,10 @@ Every core verb keeps two entry points on every residency, since they serve two 
 The latency form walks one query on the caller's own context and writes the caller's spans, so many external threads, each with its own context, call it on one index at once, with no claim and no view to build.
 The batch form takes rows of any castable dtype for throughput and fans them over its runner.
 
-| Form | Inputs | Outputs | Runner | Used by |
-| :- | :- | :- | :- | :- |
-| latency | `vector_view_t query`¹ | two spans² | the caller's context | an application's own threads³ |
-| batch | `rows_view_t queries` | the output triple | the context or the executor⁴ | `src/` and throughput callers |
+| Form    | Inputs                  | Outputs           | Runner                        | Used by                        |
+| :------ | :---------------------- | :---------------- | :---------------------------- | :----------------------------- |
+| latency | `vector_view_t query` ¹ | two spans ²       | the caller's context          | an application's own threads ³ |
+| batch   | `rows_view_t queries`   | the output triple | the context or the executor ⁴ | `src/` and throughput callers  |
 
 > ¹ One row of the stored dtype.
 > ² `std::span<node_id_t> node_ids` and `std::span<distance_t> distances`, with `result.count` written.
@@ -583,35 +583,35 @@ Every difference between residencies is listed here with its hardware reason, or
 A verb written with its first parameter, like `count(key_t const&)`, names only the overloads taking it.
 The other rows name differences the signatures do not show.
 
-| Verb | Residency | Reason |
-| :- | :- | :- |
-| the batch form's runner, `executor_t&` | NVMe | its walks run on the executor's per-thread I/O queues |
-| `insert`, `plan_insert`, `reserve`, `reshard` | NVMe | read-only; rewrites go out of place¹ |
-| single-shard `refine`, `plan_refine`, `health` | NVMe | read-only; a part is rewritten, never refined in place |
-| single-shard `count`, `get`, `key_of` | NVMe | the sharded view scans the key columns in bulk |
-| single-shard `get` | NVIDIA, AMD | device rows cross the bus |
-| `vector` and `neighbors` forms | RAM, NVIDIA, AMD | host rows read in place; device rows copy on the stream |
-| single-shard `health` | RAM | its audit state lives in the plan, so it takes no context |
-| single-shard `get`, `vector`, `neighbors` | Apple | its readers lock the storage, and a locking member is non-const |
-| single-shard `plan_refine` | RAM | its tasks run on many threads, each on its own context² |
-| sharded `count(key_t const&)`, `contains(key_t const&)` | NVMe | every probe confirms on the media through the executor |
-| `traversals_t` holds contexts | RAM, sharded | `src/` carves one per executor thread³ |
-| `row_executor_t` is a context | RAM, sharded | a RAM context walks every shard; a device one never leaves its device |
-| predicate verbs refuse with `unsupported_k` | GPUs | a host predicate cannot run inside a device walk |
-| a deferred result's `count` reads zero | GPUs | counts cross from the device at the drain |
-| device-memory outputs | NVIDIA, AMD | the device writes them through a pitched copy |
-| sink entry points per lane, with storage | GPUs | device bodies are per-lane warp code; host walks are one thread |
-| the sink brings its MSL | Apple | Metal compiles kernels from source at run time |
-| `submit_search` | RAM, NVMe, Apple | only NVIDIA and AMD chain from a lead stream⁴ |
-| device tape element types | NVIDIA, AMD | the device writes dots natively or widens them to f64 |
-| `plan_reshard`'s executor type | every residency | overloads resolve on the executor's type |
-| non-empty hints refused | GPUs | a debt |
-| MaxSim's ragged refusal and lower bound | Apple | a debt |
-| MaxSim offsets requiring a zero front | GPUs | a debt |
-| scan multiplies refused | NVMe, NVIDIA, AMD, Apple | a debt |
-| scans refused | AMD, Apple | a debt |
-| VRAM-to-RAM reshard | Apple | a debt |
-| per-call allocations | NVIDIA, Apple | a debt⁵ |
+| Verb                                                    | Residency                | Reason                                                                |
+| :------------------------------------------------------ | :----------------------- | :-------------------------------------------------------------------- |
+| the batch form's runner, `executor_t&`                  | NVMe                     | its walks run on the executor's per-thread I/O queues                 |
+| `insert`, `plan_insert`, `reserve`, `reshard`           | NVMe                     | read-only; rewrites go out of place ¹                                 |
+| single-shard `refine`, `plan_refine`, `health`          | NVMe                     | read-only; a part is rewritten, never refined in place                |
+| single-shard `count`, `get`, `key_of`                   | NVMe                     | the sharded view scans the key columns in bulk                        |
+| single-shard `get`                                      | NVIDIA, AMD              | device rows cross the bus                                             |
+| `vector` and `neighbors` forms                          | RAM, NVIDIA, AMD         | host rows read in place; device rows copy on the stream               |
+| single-shard `health`                                   | RAM                      | its audit state lives in the plan, so it takes no context             |
+| single-shard `get`, `vector`, `neighbors`               | Apple                    | its readers lock the storage, and a locking member is non-const       |
+| single-shard `plan_refine`                              | RAM                      | its tasks run on many threads, each on its own context ²              |
+| sharded `count(key_t const&)`, `contains(key_t const&)` | NVMe                     | every probe confirms on the media through the executor                |
+| `traversals_t` holds contexts                           | RAM, sharded             | `src/` carves one per executor thread ³                               |
+| `row_executor_t` is a context                           | RAM, sharded             | a RAM context walks every shard; a device one never leaves its device |
+| predicate verbs refuse with `unsupported_k`             | GPUs                     | a host predicate cannot run inside a device walk                      |
+| a deferred result's `count` reads zero                  | GPUs                     | counts cross from the device at the drain                             |
+| device-memory outputs                                   | NVIDIA, AMD              | the device writes them through a pitched copy                         |
+| sink entry points per lane, with storage                | GPUs                     | device bodies are per-lane warp code; host walks are one thread       |
+| the sink brings its MSL                                 | Apple                    | Metal compiles kernels from source at run time                        |
+| `submit_search`                                         | RAM, NVMe, Apple         | only NVIDIA and AMD chain from a lead stream ⁴                        |
+| device tape element types                               | NVIDIA, AMD              | the device writes dots natively or widens them to f64                 |
+| `plan_reshard`'s executor type                          | every residency          | overloads resolve on the executor's type                              |
+| non-empty hints refused                                 | GPUs                     | a debt                                                                |
+| MaxSim's ragged refusal and lower bound                 | Apple                    | a debt                                                                |
+| MaxSim offsets requiring a zero front                   | GPUs                     | a debt                                                                |
+| scan multiplies refused                                 | NVMe, NVIDIA, AMD, Apple | a debt                                                                |
+| scans refused                                           | AMD, Apple               | a debt                                                                |
+| VRAM-to-RAM reshard                                     | Apple                    | a debt                                                                |
+| per-call allocations                                    | NVIDIA, Apple            | a debt ⁵                                                              |
 
 > ¹ Through `nvme_reshard_plan`.
 > ² Each thread passes its own to `run`, so the plan takes none.
@@ -646,7 +646,7 @@ The other rows name differences the signatures do not show.
 ### CPU Classes
 
 Engines never reach for the standard library's waits or yields, and never hard-code a waiter.
-Each template in `include/` takes its kits, cache hints, waiter and atomic reference as template arguments, and `src/` picks them per CPU class, as [Dispatch over Capability Kits](src/README.md#dispatch-over-capability-kits) describes.
+Each template in `include/` takes its kits, cache hints, waiter and atomic reference as template arguments, and `src/` picks them per CPU class, as [Dispatch](src/README.md#dispatch) describes.
 An engine that needs richer behavior, like prefetching whole objects, wraps the primitive it was handed.
 No template names a CPU class, an ISA instruction or a topology query, and capability masks stay in `src/`, where rungs are chosen.
 
@@ -679,20 +679,20 @@ The `cpu_class_ceiling` and `gpu_class_ceiling` options name the newest class di
 |    19 | `wasm32-v128`     | `simd128` kits                                                         |
 |    20 | `wasm64-extended` | relaxed SIMD, shared memory and 64-bit addressing                      |
 
-| Value | GPU class             | Unit codes in the release set                   |
-| ----: | --------------------- | ----------------------------------------------- |
-|     1 | `nvidia-ampere`       | `80-virtual`                                    |
-|     2 | `nvidia-ada`          | `89-virtual`                                    |
-|     3 | `nvidia-hopper`       | `90a-real`                                      |
-|     4 | `nvidia-blackwell`    | `100f-real`                                     |
-|     5 | `nvidia-blackwellrtx` | `120-virtual`                                   |
-|     6 | `nvidia-rubin`        | none yet                                        |
-|     7 | `amd-cdna3`           | `gfx942 gfx950`                                 |
-|     8 | `amd-cdna4`           | `gfx950`                                        |
-|     9 | `amd-cdna5`           | `gfx1250 gfx1251`                               |
-|    10 | `apple-metal7`        | the Apple7 family, compiled on the device       |
-|    11 | `apple-metal9`        | the Apple9 family, compiled on the device       |
-|    12 | `apple-metal10`       | the Apple10 family, compiled on the device      |
+| Value | GPU class             | Unit codes in the release set              |
+| ----: | --------------------- | ------------------------------------------ |
+|     1 | `nvidia-ampere`       | `80-virtual`                               |
+|     2 | `nvidia-ada`          | `89-virtual`                               |
+|     3 | `nvidia-hopper`       | `90a-real`                                 |
+|     4 | `nvidia-blackwell`    | `100f-real`                                |
+|     5 | `nvidia-blackwellrtx` | `120-virtual`                              |
+|     6 | `nvidia-rubin`        | none yet                                   |
+|     7 | `amd-cdna3`           | `gfx942 gfx950`                            |
+|     8 | `amd-cdna4`           | `gfx950`                                   |
+|     9 | `amd-cdna5`           | `gfx1250 gfx1251`                          |
+|    10 | `apple-metal7`        | the Apple7 family, compiled on the device  |
+|    11 | `apple-metal9`        | the Apple9 family, compiled on the device  |
+|    12 | `apple-metal10`       | the Apple10 family, compiled on the device |
 
 Every compiled CPU class must advance past its parent for at least one dtype, and `dense_class_tables` asserts it at compile time.
 
@@ -729,8 +729,8 @@ A view or span holds `std::size_t` extents unless its name spells a narrower wid
 | Concept                                              | Word                       | Refused                                    |
 | :--------------------------------------------------- | :------------------------- | :----------------------------------------- |
 | a kind of work in a plan, ended by a barrier         | phase                      | stage, step, pass                          |
-| the same work again, counted                         | repetition¹                | phase, pass                                |
-| an independent unit of one phase²                    | task                       | step, chunk                                |
+| the same work again, counted                         | repetition ¹               | phase, pass                                |
+| an independent unit of one phase ²                   | task                       | step, chunk                                |
 | sequential work                                      | step                       | task                                       |
 | a per-capability kernel bundle                       | kit                        | trait                                      |
 | a compiled alternative per class, dtype or residency | variant                    | arm, cell                                  |
@@ -739,37 +739,37 @@ A view or span holds `std::size_t` extents unless its name spells a narrower wid
 | a fixed-shape collection a verb fills                | outputs                    | landing, lander                            |
 | a member of a plan, cursor or walk                   | what it holds              | bits, current, state, data, flags          |
 | a member's lifetime                                  | when it holds it           | tmp, scratch                               |
-| `*_index` in prose                                   | mono-index                 | singular, mono, standalone³                |
+| `*_index` in prose                                   | mono-index                 | singular, mono, standalone ³               |
 | `*_indexes` in prose                                 | sharded index              | plural, group, collection, multi           |
 | a mono-index inside a sharded index                  | shard                      | …                                          |
-| one shard's graph in one file; several               | monolith; parts⁴           | …                                          |
+| one shard's graph in one file; several               | monolith; parts ⁴          | …                                          |
 | which device or NUMA domain a shard sits on          | placement                  | …                                          |
-| a residency split by vendor⁵                         | vendored residency         | home, tower                                |
+| a residency split by vendor ⁵                        | vendored residency         | home, tower                                |
 | a stored item; its ID in a shard; its batch ordinal  | entry; node; offset        | row, value, member, item                   |
 | a horizontal slice of a physical matrix              | row                        | …                                          |
 | one query and its results                            | query                      | row                                        |
-| a dedicated implementation⁶; its C-facing side       | tower; face                | backend, engine class                      |
-| the two long operations                              | refine, reshard            | absorb, split, compact, merge⁷             |
+| a dedicated implementation ⁶; its C-facing side      | tower; face                | backend, engine class                      |
+| the two long operations                              | refine, reshard            | absorb, split, compact, merge ⁷            |
 | the handles a reshard reads from and moves into      | sources, targets           | donor, receiver, recipient                 |
-| the three shapes of a reshard⁸                       | gather; cut; recut         | pack, absorb, merge, split⁹                |
+| the three shapes of a reshard ⁸                      | gather; cut; recut         | pack, absorb, merge, split ⁹               |
 | a callback consuming intermediate results            | sink                       | landing                                    |
 | the device fan-out's wait                            | await                      | join                                       |
 | the nodes a refinement round re-selects              | picked                     | dirty, seam, marked                        |
 | the nodes a walk met; the ones left to expand        | visited, frontier          | met, seen, queue                           |
-| the reachability check¹⁰; what it returns            | health; reachability       | check, scan, sweep, audit                  |
-| the phases of a refine or a reshard                  | one word per phase¹¹       | stage, audit, step, picking¹²              |
-| what a sample returns, starts from and keeps near    | draws; shown; focus        | pick, anchor, landmark¹³                   |
-| a strong component outside the root's                | island¹⁴                   | orphan, remainder                          |
+| the reachability check ¹⁰; what it returns           | health; reachability       | check, scan, sweep, audit                  |
+| the phases of a refine or a reshard                  | one word per phase ¹¹      | stage, audit, step, picking ¹²             |
+| what a sample returns, starts from and keeps near    | draws; shown; focus        | pick, anchor, landmark ¹³                  |
+| a strong component outside the root's                | island ¹⁴                  | orphan, remainder                          |
 | an entry with no link nearer the target              | dead end                   | trap, local minimum, stall                 |
-| what a round gathers around; the check's start       | hubs; root                 | centre, pivot, landmark, seed¹⁵            |
-| a hub's nearest entries; how many fit a core's cache | neighborhood; its capacity | region, bucket, cluster¹⁶                  |
+| what a round gathers around; the check's start       | hubs; root                 | centre, pivot, landmark, seed ¹⁵           |
+| a hub's nearest entries; how many fit a core's cache | neighborhood; its capacity | region, bucket, cluster ¹⁶                 |
 | what a matrix engine multiplies at once              | kit tile                   | tile alone                                 |
-| what one round concludes                             | a verdict¹⁷                | settled, done                              |
+| what one round concludes                             | a verdict ¹⁷               | settled, done                              |
 | device row storage                                   | flat matrix, flat column   | plane                                      |
 | node ID width under `utilities/` and `basic/`        | `node_id_type_`            | `node_id_t`, `u32_t node`                  |
 | the candidates a walk keeps                          | candidates                 | pool                                       |
-| a bit run of a plan, cursor or walk                  | a `growing_bitset_t`¹⁸     | bitset, buffer                             |
-| how a batch's entries are shared among shards        | split_batch_into_shards¹⁹  | seat, deal, landed                         |
+| a bit run of a plan, cursor or walk                  | a `growing_bitset_t` ¹⁸    | bitset, buffer                             |
+| how a batch's entries are shared among shards        | split_batch_into_shards ¹⁹ | seat, deal, landed                         |
 | who owns what a call reads                           | owner                      | lent, lend, lends, lending, lender         |
 | what a call reads and keeps                          | the caller allocates       | borrow, borrowed, borrows, borrowing       |
 | how long what a call reads lives                     | valid until final          | loan, loans, loaned, lease, leases, leased |
@@ -842,7 +842,7 @@ export AR="llvm-ar"
 export NM="llvm-nm"
 export RANLIB="llvm-ranlib"
 export TARGET_ARCH="aarch64-linux-gnu" # Or "x86_64-linux-gnu"
-export BUILD_ARCH="arm64" # Or "amd64"
+export BUILD_ARCH="arm64"              # Or "amd64"
 
 cmake -D CMAKE_BUILD_TYPE=Release \
     -D CMAKE_C_COMPILER_TARGET=${TARGET_ARCH} \
@@ -978,16 +978,16 @@ pytest prints the same header, opening with `USearch <version> from <path>` and 
 
 ### Environment
 
-| Variable                  | Flag                | Default               | Meaning                                   |
-| :------------------------ | :------------------ | :-------------------- | :---------------------------------------- |
-| `USEARCH_SEED`            | `--seed`            | `42`                  | the seed every stream derives from¹       |
-| `USEARCH_FILTER`          | `--filter`          | unset                 | C++ cases and benchmark rows to run²      |
-| `USEARCH_SCALE`           | `--scale`           | `1`                   | the C++ iteration multiplier³             |
-| `USEARCH_TRAP_ON_FAILURE` | `--trap-on-failure` | unset                 | C++: `SIGTRAP` at the first failed check⁴ |
-| `USEARCH_NO_SKIPS`        | `--no-skips`        | unset                 | C++: exit 3 when any case skipped⁵        |
-| `USEARCH_DEVICES`         | `--devices`         | first of every vendor | C++: device ordinals, like `0,2`⁶         |
-| `USEARCH_NVME_PATHS`      | `--nvme-paths`      | unset                 | C++: NVMe namespaces⁷                     |
-| `USEARCH_DIMS`            |                     | ten counts⁸           | Python: the dense dimensions swept        |
+| Variable                  | Flag                | Default               | Meaning                                    |
+| :------------------------ | :------------------ | :-------------------- | :----------------------------------------- |
+| `USEARCH_SEED`            | `--seed`            | `42`                  | the seed every stream derives from ¹       |
+| `USEARCH_FILTER`          | `--filter`          | unset                 | C++ cases and benchmark rows to run ²      |
+| `USEARCH_SCALE`           | `--scale`           | `1`                   | the C++ iteration multiplier ³             |
+| `USEARCH_TRAP_ON_FAILURE` | `--trap-on-failure` | unset                 | C++: `SIGTRAP` at the first failed check ⁴ |
+| `USEARCH_NO_SKIPS`        | `--no-skips`        | unset                 | C++: exit 3 when any case skipped ⁵        |
+| `USEARCH_DEVICES`         | `--devices`         | first of every vendor | C++: device ordinals, like `0,2` ⁶         |
+| `USEARCH_NVME_PATHS`      | `--nvme-paths`      | unset                 | C++: NVMe namespaces ⁷                     |
+| `USEARCH_DIMS`            |                     | ten counts ⁸          | Python: the dense dimensions swept         |
 
 > ¹ Any unsigned 64-bit value, or `random` to draw one.
 > ² A regex searched in their labels.
@@ -1007,10 +1007,10 @@ A value that does not parse stops the run with one line naming it, like `USEARCH
 A case's inputs therefore never depend on which cases ran before it, so the seed together with the filter reproduces a failure:
 
 ```sh
-USEARCH_SEED=random build_debug/usearch_test                         # A fresh seed, which the header prints
+USEARCH_SEED=random build_debug/usearch_test                             # A fresh seed, which the header prints
 USEARCH_FILTER='^test_ram_' USEARCH_SCALE=0.1 build_debug/usearch_test   # A fast inner loop over the RAM cases
-USEARCH_SEED=1528003704 python -m pytest test/ --count 3             # Replays that seed, then two more repeats
-python -m pytest test/ -k quantization                               # Only the tests whose names mention it
+USEARCH_SEED=1528003704 python -m pytest test/ --count 3                 # Replays that seed, then two more repeats
+python -m pytest test/ -k quantization                                   # Only the tests whose names mention it
 ```
 
 ### Writing a Test
@@ -1100,7 +1100,7 @@ __Partial depths are named constants.__
 The doc comment names the hardware property the depth trades.
 
 ```c
-#pragma unroll 16                    // Before
+#pragma unroll 16                     // Before
 #pragma unroll band_loads_in_flight_k // After, documented as the loads kept ahead of the ordered sum
 ```
 
@@ -1270,8 +1270,8 @@ Testing:
 ```sh
 npm install --ignore-scripts    # the dependencies alone
 npm run prebuild                # `build-native` compiles `javascript/lib.c` and the engine, then stages them under `prebuilds/`
-npm run build-js            # Generate JS from TS
-npm test                    # Run the test suite
+npm run build-js                # Generate JS from TS
+npm test                        # Run the test suite
 ```
 
 To compile for AWS Lambda you'd need to recompile the binding.
@@ -1419,10 +1419,10 @@ Name `./golang/...` rather than `./...`, which would also walk `node_modules`.
 Compilation and the static checks need only the headers, not the library, so they run before it links:
 
 ```sh
-go build ./golang/...      # compiles the cgo preamble and shim.c against the real headers
-go vet ./golang/...        # catches the cgo pointer-rule violations the headers cannot
-gofmt -l golang            # must print nothing
-staticcheck ./golang/...   # if installed
+go build ./golang/...          # compiles the cgo preamble and shim.c against the real headers
+go vet ./golang/...            # catches the cgo pointer-rule violations the headers cannot
+gofmt -l golang                # must print nothing
+staticcheck ./golang/...       # if installed
 golangci-lint run ./golang/... # if installed
 ```
 
@@ -1486,9 +1486,9 @@ dotnet test -c Release
 On Linux, the process is similar:
 
 ```sh
-mkdir -p "csharp/lib/runtimes/linux-x64/native" # for x86
-cp "build_artifacts/libusearch_shared.so" "csharp/lib/runtimes/linux-x64/native" # for x86
-mkdir -p "csharp/lib/runtimes/linux-arm64/native" # for ARM
+mkdir -p "csharp/lib/runtimes/linux-x64/native"                                    # for x86
+cp "build_artifacts/libusearch_shared.so" "csharp/lib/runtimes/linux-x64/native"   # for x86
+mkdir -p "csharp/lib/runtimes/linux-arm64/native"                                  # for ARM
 cp "build_artifacts/libusearch_shared.so" "csharp/lib/runtimes/linux-arm64/native" # for ARM
 cd csharp
 dotnet test -c Debug --logger "console;verbosity=detailed"

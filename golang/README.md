@@ -1,12 +1,12 @@
 # USearch for Go
 
 The Go package binds the C ABI in `c/usearch/` through cgo, linking the pre-instantiated C library, so nothing but the vocabulary below crosses the boundary.
-It needs Go 1.24 or newer with cgo enabled and a C toolchain, on Linux, macOS or Windows.
-Building `libusearch_static` needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 It exposes dense, sequence, shape and geospatial indexes, each with the same receivers, plans and reports.
 
 ## Installation
 
+The package needs Go 1.24 or newer with cgo enabled and a C toolchain, on Linux, macOS or Windows.
+Building `libusearch_static` needs a C++23 compiler: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, Xcode 26 or VS 2026, and CMake 4.3.
 The package takes its headers from the module itself and links `libusearch_static`, which you build once from a checkout of this repository and point cgo at, then fetch the module by branch or by commit:
 
 ```sh
@@ -102,227 +102,6 @@ func main() {
 `go test` runs these same lines as the package's `Example`.
 Every verb takes a pointer to its optional config last, and `nil` derives every setting.
 
-## Receivers & Deferred Calls
-
-The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
-
-- `index.Search(..)` runs on the calling goroutine.
-- `index.On(executor).Search(..)` blocks on the executor.
-- `index.Deferred(executor).Search(..)` submits the call and answers a `*usearch.Deferred`.
-
-`DenseIndexOn` and `DenseIndexDeferredOn` offer the same verbs with the same arguments; only the blocking one adds `Contains`.
-A blocking verb returns its result and an `error` directly, so nothing about asynchrony reaches a caller who never asks for it.
-
-```go
-call, err := index.Deferred(executor).Search(queries, 10, arena, nil) // *usearch.Deferred[usearch.MatchesView]
-if err != nil {
-	return err // refused before anything was submitted
-}
-if call.Status() == usearch.StatusDeferred {
-	// other work
-}
-matches, err := call.Wait() // a view into arena, as a blocking call's is
-```
-
-A deferred verb answers `(*Deferred[T], error)`: a fault this binding catches, such as keys and rows of different counts or a closed handle, comes back at once with no `Deferred`, while the engine's own failures arrive through `Status` and `Wait`.
-A `Deferred` holds what the library reads or writes until its call is final: the outcome, the result slot and the pinned inputs.
-`Status` reads the outcome without blocking, and `Wait` blocks until the call is final and hands back what it produced, as many times as it is asked.
-`Close` waits the same way and drops the result, so a call no one reads is closed rather than waited on; it is idempotent and safe after `Wait`.
-A goroutine that wants to overlap the wait simply calls `Wait` there, and a `select` waits on a channel that goroutine closes.
-A `Deferred` dropped without `Wait` or `Close` is released by the collector once its call is final, which checks it again at every later collection rather than blocking on it.
-
-The library reads a deferred call's inputs after the verb returns, so the slices a deferred verb is handed must not change until it is final.
-One call holds an executor at a time, so a second call finding it held finishes at once with `StatusContended`, and nothing queues.
-A deferred call on a RAM or NVMe executor is handed to its pool, whose first worker runs the sequential steps and forks and joins each parallel step, so polling `Status` alone finishes it, and its progress handler and predicate run on the pool's threads.
-A call without an executor, or any call in a build without OS threads, runs inline, and a VRAM verb returns with the call final unless its documentation says its stream finishes it.
-Calls depending on each other are ordered by waiting on the first before submitting the second, since no call carries an ordering field.
-
-## Executors
-
-An executor owns host threads or device streams, and the traversal scratch each of them walks with, grown to a high-water mark.
-One executor serves any number of indexes, and its residency must match the one their handles were built for, or the engine reports `StatusDevice`.
-There is a constructor per residency, each taking only what its own hardware has, and the placement lists are the ones the indexes were built with, which keeps compute and memory domains in agreement.
-
-```go
-threads, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 8, 0)           // eight workers
-domains, err := usearch.ExecutorForRam([]int32{0, 1}, usearch.CPUClassUnknown, 0, 0) // threads across two NUMA nodes
-capped, err := usearch.ExecutorForRam(nil, usearch.CPUClassIntelHaswell, 0, 1<<28)   // nothing newer than Haswell, 256 MiB of scratch each
-rings, err := usearch.ExecutorForNvme([]string{"/mnt/nvme0"}, nil, usearch.CPUClassUnknown, 4, usearch.NvmeClassUnknown, 0) // one submission ring apiece
-streams, err := usearch.ExecutorForVram([]int32{0, 1}, usearch.GPUClassUnknown, nil, 0) // one stream it opens per device
-
-err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then keeps spinning
-```
-
-`ExecutorForRam` and `ExecutorForNvme` take a thread count, where zero derives one: seven eighths of the cores for RAM, since full occupancy starves the ordered publication path, and the drives' queue capabilities for NVMe.
-The last argument caps each thread's scratch, past which a call fails with `StatusOutOfMemory`, and zero takes 1 GiB; an NVMe executor's memory domains place its threads over the drives' own domain.
-`ExecutorForVram` takes no thread count, since one host thread drives one stream per device, which the executor opens with itself and destroys when it closes; your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, are adopted instead, a stream destroyed when the executor closes and a queue retained.
-A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
-`Drain(mood)` waits until no call holds the executor and sets the `Mood` idle workers adopt, and the executor's finalizer releases them.
-Constructors address no index yet, so no receiver offers them; the ones the C interface lets fan out take an `Executor` in their config, and run on the calling goroutine without one.
-
-One call holds an executor at a time, so goroutines that genuinely overlap take one apiece, while index handles stay freely shared with no lock of your own.
-Searches read only entries published behind the visibility watermark and never write to the graph, while insertions synchronize through per-node locks and publish in order, so the two overlap freely:
-
-```go
-var work sync.WaitGroup
-for worker := range workers {
-	work.Add(1)
-	go func() {
-		defer work.Done()
-		if _, err := index.On(executors[worker]).Search(queries, 10, arenas[worker], nil); err != nil {
-			log.Print(err)
-		}
-	}()
-}
-work.Wait()
-```
-
-Serialization is the one exception to the free overlap: saving demands a mutation-free window, though concurrent readers keep searching throughout.
-
-## Arenas
-
-Every output whose length only the call knows, such as matches, rows, products, monoliths and cursor or stream batches, lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`NewArena(executor)` places it where that executor computes, decided once, and `NewArena(nil)` makes host pages for the calling goroutine.
-Each call rewinds its arena, so the previous call's views die and a steady loop allocates once.
-To keep a result past the next call, or to read one while making the next, pass that call another arena.
-An arena serves one call at a time, so each deferred call needs its own.
-A view read after a later call took its arena fails as `Contended`.
-A slice or segment an accessor returned is valid only until the arena's next call.
-Closing the arena ends every view over it.
-An arena from a VRAM executor may hold device memory: `Describe` reports its `HostAccess`, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
-It grows and frees on that executor's stream, so it serves only calls on that executor, any other finishing `StatusDevice`.
-`Close` on an executor or arena only marks it closed, so later calls naming it fail with `StatusUninitialized`, while a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
-
-```go
-arena, err := usearch.NewArena(executor) // NewArena(nil) makes host pages for the calling goroutine
-if err != nil {
-	return err
-}
-defer arena.Close()
-for _, batch := range batches {
-	matches, err := index.On(executor).Search(batch, 10, arena, nil) // rewinds: the last batch's matches are gone
-	if err != nil {
-		return err
-	}
-	keys, _, err := matches.Query(0)
-	if err != nil {
-		return err
-	}
-	kept = append(kept, keys...) // a slice into the arena goes stale unchecked, so copy what outlives the loop
-}
-
-found, _ := usearch.NewArena(nil) // two live results, two arenas
-defer found.Close()
-fetched, _ := usearch.NewArena(nil)
-defer fetched.Close()
-matches, _ := index.Search(query, 10, found, nil)
-neighbors, _, _ := matches.Query(0)
-for _, key := range neighbors {
-	vectors, _ := index.Get(key, usearch.ScalarF32, fetched) // rewinds fetched, never found
-	rerank(key, vectors)
-}
-
-calls := make([]*usearch.Deferred[usearch.MatchesView], len(shards))
-for position, shard := range shards { // one executor and one arena per submitted call
-	if calls[position], err = shard.Deferred(executors[position]).Search(queries, 10, arenas[position], nil); err != nil {
-		return err
-	}
-}
-for position, call := range calls {
-	if results[position], err = call.Wait(); err != nil {
-		return err
-	}
-}
-```
-
-A call that finds its arena serving another call finishes with `StatusContended` and rewinds nothing, so the holder's views stay readable.
-The arena's finalizer waits for every deferred call naming it before freeing its memory, so a dropped `Deferred` never leaves it unsafe.
-Fixed-size reports, such as stats, descriptions and `Required`, stay plain values.
-
-## Keys
-
-A `Key` is a 128-bit identity, rendered as a lowercase dashed UUID.
-Integer identities park in the low eight bytes, so `KeyFromUint64(42)` prints as `00000000-0000-0000-0000-00000000002a`.
-
-```go
-key := usearch.KeyFromUint64(42)
-parsed, err := usearch.ParseKey("00000000-0000-0000-0000-00000000002a")
-value, integral := parsed.Uint64() // 42, true; false when the high eight bytes are set
-```
-
-Keys need not be unique: an index admits up to `ValuesPerKey` entries under one, `Count` reports how many it holds, and `Get` returns them all.
-`NilKey` is the all-zero key, and keys satisfy `encoding.TextMarshaler` and `encoding.TextUnmarshaler`, so they round-trip through JSON as those same strings.
-
-## Errors
-
-Every failure holds a status shared with the C interface, so a fault this binding catches before the boundary reports the identity the engine would have reported for the same fault.
-A `Status` is itself an `error`, so `errors.Is` matches any failure holding it, and an `*usearch.Error` adds its message:
-
-```go
-matches, err := index.On(executor).Search(usearch.RowsOf(query, 4), 10, arena, nil)
-var failure *usearch.Error
-switch {
-case err == nil:
-	fmt.Println(matches.Queries(), "queries")
-case errors.Is(err, usearch.StatusContended):
-	fmt.Println("the arena serves another call")
-case errors.As(err, &failure):
-	fmt.Println(failure.Status, failure.Message)
-}
-```
-
-`Status`, like `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar`, holds the C enumerators' values, and its `String` spells the name the C tables own.
-An executor or arena used after its `Close` answers `StatusUninitialized` before anything crosses, rather than handing the library a dangling handle, and so does every index call after the index's `Close`.
-`StatusUnsupported` marks a verb declared for every residency that this one does not implement yet, and `StatusContended` a call refused rather than waited for.
-A predicate, a progress handler or a value lookup must not panic: a panic unwinding through the library's frames is a bug, and nothing here recovers it.
-
-## Residency
-
-Where the payload lives is the constructor's name, as in the C lifecycle verbs, so a residency an index lacks has no constructor to call.
-Each takes only the placement its own hardware has, as memory domains, devices or paths with one shard per entry, and an empty list derives the placement: every NUMA node, device zero, or wherever the manifest points.
-
-```go
-inRam, err := usearch.DenseInitRam(options, []int32{0, 1})         // one graph per socket
-inVram, err := usearch.DenseInitVram(options, []int32{0, 1, 2, 3}) // sharded, never replicated
-onNvme, err := usearch.DenseViewNvme("index.safegraphs", &usearch.DenseViewNvmeConfig{
-	Paths:         []string{"/mnt/nvme0"}, // striped across the drives named
-	KeyTableLimit: 1 << 30,                // keys resolved through RAM by the executor
-})
-```
-
-An NVMe handle serves a checkpoint in place and is read-only, so every mutating verb fails on it with `StatusReadOnly`.
-With a zero `KeyTableLimit`, it holds nothing per entry, so `Count`, `Get`, `Sample`, `Maxsim` and hinted searches fail with `StatusUnsupported`.
-`DenseLoadNvme` takes the same config and opens a manifest writable, so `Refine` rewrites its parts one at a time, while a lone monolith fails with `StatusUnsupported`.
-Bigger indexes come from merging, never mutating: shards build in RAM, serialize, and join a manifest.
-
-## Serialization
-
-The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
-
-```go
-err := index.On(executor).Save("index.safegraphs", nil)
-loaded, err := usearch.DenseLoadRam("index.safegraphs", nil)
-gpu, err := usearch.ExecutorForVram([]int32{0}, usearch.GPUClassUnknown, nil, 0)
-placed, err := usearch.DenseLoadVram("index.safegraphs", &usearch.DenseLoadVramConfig{
-	Executor: gpu,
-	Devices:  []int32{0},
-})
-viewed, err := usearch.DenseViewRam("index.safegraphs")             // read-only, served from the mapping
-metadata, err := usearch.DenseMetadataRead("index.safegraphs", nil) // geometry without loading a shard
-```
-
-Checkpoints are residency-portable: one file materializes into RAM, uploads to a device, or opens in place on disk, decided by the constructor that reads it.
-The metadata carries only the four fields a checkpoint froze, so `ValuesPerKey` and the placement stay yours to set in the load config.
-A stopped `Save` leaves leftovers every reader rejects, which are yours to remove.
-
-In-memory buffers hold single monoliths only, through `SaveBuffer`, `DenseLoadRamBuffer` or `DenseLoadVramBuffer`, and `DenseMetadataReadBuffer`.
-
-```go
-monolith, err := index.On(executor).SaveBuffer(arena, nil)
-serialized, err := monolith.Bytes()
-restored, err := usearch.DenseLoadRamBuffer(serialized, nil)
-```
-
 ## Dense Indexes
 
 A `DenseIndex` holds equidimensional dense vectors, built from `DenseOptions`: `Dimensions`, `Metric`, the stored `Quantization`, and the `Connectivity` and `ValuesPerKey` bounds, where zero derives.
@@ -352,6 +131,27 @@ Sub-byte kinds count logical dimensions rather than bytes, so 128 dimensions of 
 packed := make([]usearch.U1x8Scalar, rows*128/8)
 vectors := usearch.RowsOf(packed, 128) // 128 dimensions, 16 bytes per row
 ```
+
+### Apache Arrow
+
+The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place.
+An export pins its arena until the array is released: every call naming the arena answers `StatusContended`, and the arena's `Close` comes after the release, as deferring it before the release's `defer` does:
+
+```go
+vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)
+var schema usearch.ArrowSchema
+var array usearch.ArrowDeviceArray
+if err := usearch.RowsViewToArrow(vectors, arena, &schema, &array); err != nil {
+	return err
+}
+defer schema.Release()
+defer array.Release()
+
+rows, err := usearch.RowsViewFromArrow(&schema, array.Array()) // the same rows, as a RowsView
+matches, err := index.Search(rows, 10, other, nil)
+```
+
+`KeysViewFromArrow`, `RowsViewFromArrow` and `TapeViewFromArrow` read keys, rows and sequence or shape tapes, and `KeysViewToArrow`, `RowsViewToArrow`, `TapeViewToArrow`, `KeysTapeViewToArrow` and `MatchesTapeViewToArrow` write keys, rows, tapes, a cursor's links and ragged matches.
 
 ### Search
 
@@ -512,6 +312,21 @@ for accepted := 0; accepted < 10; {
 }
 ```
 
+### Sampling
+
+`Sample` draws keys around `Focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `Shown` keys already on screen, so a view grows one connected sample as it zooms.
+Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
+
+```go
+draws, err := index.On(executor).Sample(256, arena, &usearch.DenseSampleConfig{
+	Shown: shown, ShownCoordinates: places, Focus: near, Seed: 42,
+})
+keys, err := draws.Keys()
+entryOrdinals, err := draws.EntryOrdinals()
+parent, distance, err := draws.Parents().Query(0) // empty for a root
+points, err := usearch.DenseValues[float32](draws.Coordinates())
+```
+
 ### Refinement
 
 `Refine` re-runs the neighbor selection over entries already in the graph, returning a `RefineReport`: the entries re-selected and changed, the islands found and reconnected, the neighborhoods re-stitched with the links added and dropped, the `Verdict`, and the health checks opening the round and closing the heal.
@@ -567,21 +382,6 @@ for plan.Progress.Phase != usearch.PhaseDone {
 	}
 }
 report, err := index.On(executor).RefinePlanFinish(&plan)
-```
-
-### Sampling
-
-`Sample` draws keys around `Focus`, or across the whole index, each hanging from a shown or earlier draw and placed in three dimensions beside the `Shown` keys already on screen, so a view grows one connected sample as it zooms.
-Equal seeds, shown keys and focus draw equally, and a larger `wanted` draws a superset.
-
-```go
-draws, err := index.On(executor).Sample(256, arena, &usearch.DenseSampleConfig{
-	Shown: shown, ShownCoordinates: places, Focus: near, Seed: 42,
-})
-keys, err := draws.Keys()
-entryOrdinals, err := draws.EntryOrdinals()
-parent, distance, err := draws.Parents().Query(0) // empty for a root
-points, err := usearch.DenseValues[float32](draws.Coordinates())
 ```
 
 ### Sparse Multiplication
@@ -734,26 +534,160 @@ found, chords, err := nearby.Query(0) // both stops within 500 metres, in chord 
 The relation is an argument of each call: `Near` widens the radius by both positions' accuracies, `Sees` and `Seen` test the view cones, and `Visible` needs a terrain, which this binding does not bind.
 `Get` returns a key's observations within the stored rounding, and every verb takes its own `Geospatial*Config`.
 
-## Apache Arrow
+## Keys
 
-The converters of `c/usearch/arrow.h` view an Arrow column as a verb's input in place, and export what a call wrote into an arena as a column in place.
-An export pins its arena until the array is released: every call naming the arena answers `StatusContended`, and the arena's `Close` comes after the release, as deferring it before the release's `defer` does:
+A `Key` is a 128-bit identity, rendered as a lowercase dashed UUID, so `KeyFromUint64(42)` prints as `00000000-0000-0000-0000-00000000002a`.
+`NilKey` is the all-zero key, and keys satisfy `encoding.TextMarshaler` and `encoding.TextUnmarshaler`, so they round-trip through JSON as those same strings.
 
 ```go
-vectors, err := index.Get(usearch.KeyFromUint64(42), usearch.ScalarF32, arena)
-var schema usearch.ArrowSchema
-var array usearch.ArrowDeviceArray
-if err := usearch.RowsViewToArrow(vectors, arena, &schema, &array); err != nil {
-	return err
-}
-defer schema.Release()
-defer array.Release()
-
-rows, err := usearch.RowsViewFromArrow(&schema, array.Array()) // the same rows, as a RowsView
-matches, err := index.Search(rows, 10, other, nil)
+key := usearch.KeyFromUint64(42)
+parsed, err := usearch.ParseKey("00000000-0000-0000-0000-00000000002a")
+value, integral := parsed.Uint64() // 42, true; false when the high eight bytes are set
 ```
 
-`KeysViewFromArrow`, `RowsViewFromArrow` and `TapeViewFromArrow` read keys, rows and sequence or shape tapes, and `KeysViewToArrow`, `RowsViewToArrow`, `TapeViewToArrow`, `KeysTapeViewToArrow` and `MatchesTapeViewToArrow` write keys, rows, tapes, a cursor's links and ragged matches.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#keys).
+
+## Residency
+
+Where the payload lives is the constructor's name, so a residency an index lacks has no constructor to call.
+Each takes only the placement its own hardware has, as memory domains, devices or paths, and an empty list derives the placement.
+
+```go
+inRam, err := usearch.DenseInitRam(options, []int32{0, 1})         // one graph per socket
+inVram, err := usearch.DenseInitVram(options, []int32{0, 1, 2, 3}) // sharded, never replicated
+onNvme, err := usearch.DenseViewNvme("index.safegraphs", &usearch.DenseViewNvmeConfig{
+	Paths:         []string{"/mnt/nvme0"}, // striped across the drives named
+	KeyTableLimit: 1 << 30,                // keys resolved through RAM by the executor
+})
+```
+
+With a zero `KeyTableLimit`, an NVMe view holds nothing per entry, so `Count`, `Get`, `Sample`, `Maxsim` and hinted searches fail with `StatusUnsupported`.
+`DenseLoadNvme` takes the same config and opens a manifest writable for `Refine`.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
+
+## Serialization
+
+The path extension picks the layout: a `.safegraphs` path is one monolith, and a `.safegraphs.json` path is a manifest cataloging many.
+
+```go
+err := index.On(executor).Save("index.safegraphs", nil)
+loaded, err := usearch.DenseLoadRam("index.safegraphs", nil)
+gpu, err := usearch.ExecutorForVram([]int32{0}, usearch.GPUClassUnknown, nil, 0)
+placed, err := usearch.DenseLoadVram("index.safegraphs", &usearch.DenseLoadVramConfig{
+	Executor: gpu,
+	Devices:  []int32{0},
+})
+viewed, err := usearch.DenseViewRam("index.safegraphs")             // read-only, served from the mapping
+metadata, err := usearch.DenseMetadataRead("index.safegraphs", nil) // geometry without loading a shard
+monolith, err := index.On(executor).SaveBuffer(arena, nil)          // one monolith, in memory
+serialized, err := monolith.Bytes()
+restored, err := usearch.DenseLoadRamBuffer(serialized, nil)
+```
+
+The metadata carries only the four fields a checkpoint froze, so `ValuesPerKey` and the placement stay yours to set in the load config.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
+
+## Receivers & Deferred Calls
+
+The receiver decides where a verb runs and how it completes, while the verb and its arguments stay the same:
+
+- `index.Search(..)` runs on the calling goroutine.
+- `index.On(executor).Search(..)` blocks on the executor.
+- `index.Deferred(executor).Search(..)` submits the call and answers a `*usearch.Deferred`.
+
+`DenseIndexOn` and `DenseIndexDeferredOn` offer the same verbs with the same arguments; only the blocking one adds `Contains`.
+A blocking verb returns its result and an `error` directly, so nothing about asynchrony reaches a caller who never asks for it.
+
+```go
+call, err := index.Deferred(executor).Search(queries, 10, arena, nil) // *usearch.Deferred[usearch.MatchesView]
+if err != nil {
+	return err // refused before anything was submitted
+}
+if call.Status() == usearch.StatusDeferred {
+	// other work
+}
+matches, err := call.Wait() // a view into arena, as a blocking call's is
+```
+
+A deferred verb answers `(*Deferred[T], error)`: a fault this binding catches, such as keys and rows of different counts or a closed handle, comes back at once with no `Deferred`, while the engine's own failures arrive through `Status` and `Wait`.
+A `Deferred` holds the outcome, the result slot and the pinned inputs, so the slices a deferred verb is handed must not change until it is final.
+`Status` reads the outcome without blocking, and `Wait` blocks until the call is final and hands back what it produced, as many times as it is asked.
+`Close` waits the same way and drops the result; it is idempotent and safe after `Wait`.
+A goroutine that wants to overlap the wait simply calls `Wait` there, and a `select` waits on a channel that goroutine closes.
+A `Deferred` dropped without `Wait` or `Close` is released by the collector once its call is final.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#receivers--deferred-calls).
+
+## Executors
+
+An executor owns host threads or device streams, and the traversal scratch each of them walks with.
+There is a constructor per residency, each taking only what its own hardware has:
+
+```go
+threads, err := usearch.ExecutorForRam(nil, usearch.CPUClassUnknown, 8, 0)           // eight workers
+domains, err := usearch.ExecutorForRam([]int32{0, 1}, usearch.CPUClassUnknown, 0, 0) // threads across two NUMA nodes
+capped, err := usearch.ExecutorForRam(nil, usearch.CPUClassIntelHaswell, 0, 1<<28)   // nothing newer than Haswell, 256 MiB of scratch each
+rings, err := usearch.ExecutorForNvme([]string{"/mnt/nvme0"}, nil, usearch.CPUClassUnknown, 4, usearch.NvmeClassUnknown, 0) // one submission ring apiece
+streams, err := usearch.ExecutorForVram([]int32{0, 1}, usearch.GPUClassUnknown, nil, 0) // one stream it opens per device
+
+err = threads.Drain(usearch.MoodSpinning) // waits out the holding call, then keeps spinning
+```
+
+`ExecutorForVram` adopts your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one per device, instead of opening its own.
+A nil `*Executor` owns nothing, and every call handed it runs on the calling goroutine.
+Goroutines that genuinely overlap take one executor and one arena apiece, while index handles stay freely shared with no lock of your own.
+`Close` marks an executor closed, so later calls naming it fail with `StatusUninitialized`, and its finalizer frees it once nothing reaches it.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
+
+## Arenas
+
+Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
+`NewArena(executor)` places it where that executor computes, and `NewArena(nil)` makes host pages for the calling goroutine.
+A slice an accessor returned is valid only until the arena's next call and goes stale unchecked, so copy what outlives it, while a view read after a later call took its arena fails as `Contended`.
+
+```go
+arena, err := usearch.NewArena(executor) // NewArena(nil) makes host pages for the calling goroutine
+if err != nil {
+	return err
+}
+defer arena.Close()
+for _, batch := range batches {
+	matches, err := index.On(executor).Search(batch, 10, arena, nil) // rewinds: the last batch's matches are gone
+	if err != nil {
+		return err
+	}
+	keys, _, err := matches.Query(0)
+	if err != nil {
+		return err
+	}
+	kept = append(kept, keys...) // a slice into the arena goes stale unchecked, so copy what outlives the loop
+}
+```
+
+`Close` on an arena ends every view over it, and a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
+`Describe` reports its `HostAccess`, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
+
+## Errors
+
+Every failure holds a status shared with the C interface, so a fault this binding catches before the boundary reports the status the engine would have used.
+A `Status` is itself an `error`, so `errors.Is` matches any failure holding it, and an `*usearch.Error` adds its message:
+
+```go
+matches, err := index.On(executor).Search(usearch.RowsOf(query, 4), 10, arena, nil)
+var failure *usearch.Error
+switch {
+case err == nil:
+	fmt.Println(matches.Queries(), "queries")
+case errors.Is(err, usearch.StatusContended):
+	fmt.Println("the arena serves another call")
+case errors.As(err, &failure):
+	fmt.Println(failure.Status, failure.Message)
+}
+```
+
+`Status`, like `Mood`, `Residency`, `Traversal`, `Phase`, `RefineVerdict`, `DenseMetric` and `Scalar`, holds the C enumerators' values, and its `String` spells the name the C tables own.
+A predicate, a progress handler or a value lookup must not panic: a panic unwinding through the library's frames is a bug, and nothing here recovers it.
+The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#errors).
 
 ## Left Unbound
 
@@ -784,12 +718,12 @@ These parts of the C interface have no Go counterpart yet:
 - __A fixed allocation budget per call.__
   cgo pins only heap objects, so each call opens one pinned frame holding its outcome, the handles its callbacks reach Go through, its argument structure and its result.
 
-| Path | Go | Rust |
-|---|---|---|
-| Blocking call | 1 frame | 0 |
-| Refusal before the call | 1 `Error` | 1 error |
-| Deferred submit and wait | 4: frame, `Deferred`, 2 in `AddCleanup` | 0 |
-| Each callback | 1 handle | 0 |
+| Path                     | Go                                      | Rust    |
+| ------------------------ | --------------------------------------- | ------- |
+| Blocking call            | 1 frame                                 | 0       |
+| Refusal before the call  | 1 `Error`                               | 1 error |
+| Deferred submit and wait | 4: frame, `Deferred`, 2 in `AddCleanup` | 0       |
+| Each callback            | 1 handle                                | 0       |
 
 A blocking call allocates its frame, and a refusal only the `*Error` it answers, before anything is pinned.
 A deferred call adds the `Deferred` holding the frame and what `runtime.AddCleanup` spends registering its release, two allocations on Go 1.27.

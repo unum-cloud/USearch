@@ -662,7 +662,12 @@ struct vram_apple_index {
      *  or load holds the claim word at a time, so another one in flight, or a closed word, answers
      *  @c contended_k.
      *
+     *  @param[in] keys One key per row; several rows may share one.
+     *  @param[in] new_rows One row per entry, in any scalar NumKong casts into the stored one,
+     *      imported as each row is stored.
      *  @param[out] node_ids The ID each row took, or empty to read them from @c first_id.
+     *  @param[in] config Optional tuning knobs; zeros mean "derive from connectivity".
+     *  @param[in,out] context The command buffers the walk rides.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p keys or the non-empty @p node_ids are not one per row, the
@@ -825,9 +830,14 @@ struct vram_apple_index {
      *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
      *  the outputs land at the context's @c wait.
      *
+     *  @param[in] queries The query rows, in any scalar NumKong casts, as in @c attend.
      *  @param[out] node_ids @b [queries,width], each row contiguous.
      *  @param[out] distances Parallel to @p node_ids, or empty to skip them.
      *  @param[out] counts The live matches per query, or empty to skip them.
+     *  @param[in] config The per-call breadth, widened to the width where it is narrower.
+     *  @param[in,out] context The command buffers the walk rides.
+     *  @param[in] completion Blocking waits on the context and reports the telemetry;
+     *      deferred returns once committed, and the caller waits before reading any output.
      *  @return The live matches summed over the queries, and the walks' telemetry.
      *
      *  @par Statuses:
@@ -968,7 +978,15 @@ struct vram_apple_index {
      *  Under @c deferred_k the walks are committed and the call returns at once, its count zero;
      *  the outputs land at the context's @c wait.
      *
+     *  @param[in] left The left-hand rows, in any scalar NumKong casts, as in @c search.
+     *  @param[out] node_ids The node ID of each kept pair, @b [rows,wanted] in walk order, sentinel
+     *      past the kept pairs.
+     *  @param[out] products The device's native dot of each kept pair, parallel to @p node_ids and
+     *      unspecified past them.
      *  @param[out] counts The pairs each row scored, above the width when truncated.
+     *  @param[in] config The per-call breadth.
+     *  @param[in,out] context The command buffers the walk rides.
+     *  @param[in] completion As in @c search.
      *  @return The pairs scored summed over the rows, and the walks' telemetry.
      *
      *  @par Statuses:
@@ -1036,6 +1054,7 @@ struct vram_apple_index {
      *  @param[in] sink The caller's fold, copied to the kernels as its bytes.
      *  @param[in] config The per-call breadth.
      *  @param[in,out] context The command buffers the walk rides.
+     *  @param[in] completion As in @c multiply.
      *  @return The query rows walked, zero when deferred, and this call's traversal telemetry.
      *
      *  @par Statuses:

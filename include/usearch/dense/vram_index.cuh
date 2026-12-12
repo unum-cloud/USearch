@@ -184,7 +184,7 @@ __device__ __forceinline__ u32_t vram_reduce_max(u32_t value) noexcept {
 
 /** The bits of the largest magnitude in the f32 @p row across the block that @p dtype_ can hold,
  *  classified per value before the reduction: a NaN counts as zero, an infinity as
- *  @ref vram_f32_infinity_bits_k, and for an unsigned @p dtype_ a negative as zero. Every thread of
+ *  @c vram_f32_infinity_bits_k, and for an unsigned @p dtype_ a negative as zero. Every thread of
  *  the block must call it. */
 template <typename warp_type_, nk_dtype_t dtype_>
 __device__ __forceinline__ u32_t vram_block_absmax(f32_t const* row, std::size_t columns) noexcept {
@@ -206,7 +206,7 @@ __device__ __forceinline__ u32_t vram_block_absmax(f32_t const* row, std::size_t
     return largest;
 }
 
-/** The integer dtypes an angular VRAM index narrows into through @ref vram_absmax_cast. */
+/** The integer dtypes an angular VRAM index narrows into through @c vram_absmax_cast. */
 template <nk_dtype_t dtype_>
 concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtype_ == nk_i4_k || dtype_ == nk_u4_k;
 
@@ -2631,9 +2631,9 @@ struct vram_attend_heads_rescoring {
     }
 };
 
-/** The walk's sink over a caller's @ref an_attend_sink: opens the caller's fold past every
- *  head's batch dots in the warp's scratch, hands it each scored batch with those dots, and lets
- *  the caller close the token. */
+/** The walk's sink over a caller's @c an_attend_sink: opens the caller's fold past every head's
+ *  batch dots in the warp's scratch, hands it each scored batch with those dots, and lets the
+ *  caller close the token. */
 template <a_vram_quads_kit kit_, typename warp_type_, typename sink_type_>
 struct vram_attend_sink {
     using warp_t = warp_type_;

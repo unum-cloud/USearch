@@ -20,7 +20,7 @@ Beside `key`, `value` and `neighbors`, a header may hold producer columns, each 
 Each one starts on the `alignment` boundary past the columns before it, and the file's length counts it.
 A reader takes the names it knows, after checking their dtype, shape and row count, and skips the rest.
 
-| Name    | Writer      | Dtype                   | Shape | Row                                   |
+| Name    | Writer      | DType                   | Shape | Row                                   |
 | ------- | ----------- | ----------------------- | ----- | ------------------------------------- |
 | `norms` | dense index | the dot product's dtype | 2     | a node's sum, then its sum of squares |
 

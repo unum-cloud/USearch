@@ -751,6 +751,7 @@ struct vram_apple_indexes {
          *      executor is held only for the call.
          *
          *  @param[in,out] executor The executor the plan was opened over.
+         *  @param[in] traversals Nothing: every shard walks on the executor's own contexts.
          *  @param[in] on_visited Fires at every barrier of a round with the units its phase did so
          *      far and in all, summed over the shards; @c cancel_k stops before the next phase.
          *
@@ -2117,6 +2118,7 @@ struct vram_apple_indexes {
      *
      *  @param[in] keys The keys to count, repeats and absent ones included.
      *  @param[out] entries The entries under each key, parallel to @p keys; zero means absent.
+     *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *
      *  The executor is unused, since every shard's key map lives on the host; it rides in the
      *  signature so a caller drives every residency alike.
@@ -2157,6 +2159,7 @@ struct vram_apple_indexes {
      *  @param[out] entries The true total under each key, parallel to @p keys; above @p wanted
      *      when its rows truncated, zero when absent.
      *  @param[in] wanted Rows kept per key.
+     *  @param[in,out] executor The streams and their scratch, paired positionally with the shards.
      *
      *  @par Statuses:
      *  - @c config_mismatch_k The @p entries are not as many as the @p keys, or @p vectors hold

@@ -109,7 +109,7 @@
  *      get.key = keys[i], get.vectors = &rows, get.written = &rows_count, get.arena = arena;
  *      usearch_dense_get(&get);
  *      if (get.outcome->status != usearch_status_success_k) break; // blocking, so already final
- *      consume(rows, rows_count); // valid until the next call given `arena`
+ *      consume(rows, rows_count);                                  // valid until the next call given `arena`
  *  }
  *  usearch_arena_free(arena);
  *  @endcode
