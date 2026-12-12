@@ -10,6 +10,7 @@ Date: May 4, 2023
 
 from __future__ import annotations
 
+import operator
 import struct
 
 import numpy as np
@@ -75,7 +76,8 @@ def load_matrix(
         if file.tell() != expected:
             raise ValueError(f"{filename} holds {file.tell():,} bytes, but its header declares {expected:,}")
 
-        count = rows - start_row if count_rows is None else count_rows
+        start_row = operator.index(start_row)
+        count = rows - start_row if count_rows is None else operator.index(count_rows)
         if not 0 <= start_row <= start_row + count <= rows:
             raise ValueError(f"rows {start_row}:{start_row + count} fall outside the {rows} rows of {filename}")
         offset = 8 + start_row * columns * scalar.itemsize
