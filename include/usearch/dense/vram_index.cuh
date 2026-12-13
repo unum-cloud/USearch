@@ -975,8 +975,8 @@ __device__ __forceinline__ u32_t vram_keep_diverse( //
                 f32_t const between = kit_::distance(storage.geometry.kernel, accumulator,
                                                      candidate_norms[candidate_index], candidate_norms[kept_position]);
                 lane_diverse = between >= to_query;
-                ++telemetry.scored;
             }
+            telemetry.scored += min_of(selected_count - base, warp_t::width_k);
             diverse = warp_t::all(lane_diverse);
         }
         if (diverse) {

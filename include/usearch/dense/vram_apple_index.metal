@@ -314,8 +314,8 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
                                                          walk.code_fragments_per_row, walk.scales_offset);
                 lane_diverse = kit_t::distance(walk.metric, accumulator, walk.candidate_norms[candidate],
                                                walk.candidate_norms[kept]) >= to_query;
-                ++walk.scored_count;
             }
+            walk.scored_count += min(selected - base, warp_t::width_k);
             diverse = simd_all(lane_diverse);
         }
         if (diverse) {
@@ -396,8 +396,8 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
                                                       walk.candidate_norms[candidate_position],
                                                       walk.candidate_norms[kept_position]);
                 lane_diverse = between >= to_query;
-                ++walk.scored_count;
             }
+            walk.scored_count += min(refined_count - base, warp_t::width_k);
             diverse = simd_all(lane_diverse);
         }
         if (diverse) {
