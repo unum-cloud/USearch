@@ -522,7 +522,7 @@ struct ram_indexes {
             shared_lock_t const held {owner_->gate_};
             // Sized contexts stay sized, so a later task re-sizing the first one's allocates
             // nothing and only zeroes the counters it reports.
-            if (status_t const sized = owner_->size_traversals_(traversals, config_, 0); failed(sized))
+            if (status_t const sized = owner_->reserve_traversals_(traversals, config_, 0); failed(sized))
                 return keep_(sized);
             if (ranges_.empty()) {
                 std::lock_guard<fu::spin_mutex_t> const dispensing {owner_->dispensing_};
@@ -861,8 +861,8 @@ struct ram_indexes {
         /** Sizes the caller's @p traversals for every shard's round: a walk's queues and what a
          *  gather or restitch task touches. */
         status_t reserve(traversals_t traversals) const noexcept {
-            if (status_t const sized = owner_->size_traversals_(traversals, insert_config_t {config_.expansion_factor},
-                                                                0);
+            if (status_t const sized = owner_->reserve_traversals_(traversals,
+                                                                   insert_config_t {config_.expansion_factor}, 0);
                 failed(sized))
                 return sized;
             for (typename index_t::refine_plan_t const& plan : shard_plans_)
@@ -2586,7 +2586,7 @@ struct ram_indexes {
     /** Sizes the caller's context of every executor thread for a walk of @p config staging
      *  @p staged_bytes of queries, seeded apart and with its counters zeroed, so the call reports
      *  only what it spent. */
-    status_t size_traversals_(traversals_t traversals, insert_config_t config, std::size_t staged_bytes) noexcept {
+    status_t reserve_traversals_(traversals_t traversals, insert_config_t config, std::size_t staged_bytes) noexcept {
         for (std::size_t thread = 0; thread != traversals.size(); ++thread) {
             traversal_context_t& traversal = traversals[thread];
             // Apart, and apart across calls: identically seeded contexts would send every
@@ -3127,8 +3127,8 @@ struct ram_indexes {
         if (traversals.size() != executor.size()) return {{}, status_code_t::config_mismatch_k};
         auto [executor_claim, claim_status] = executor.claim();
         if (failed(claim_status)) return {{}, claim_status};
-        if (status_t const sized = size_traversals_(traversals, insert_config_t {config.expansion_factor},
-                                                    staged_bytes);
+        if (status_t const sized = reserve_traversals_(traversals, insert_config_t {config.expansion_factor},
+                                                       staged_bytes);
             failed(sized))
             return {{}, sized};
         if (status_t const opened = open_predicate(predicate, executor); failed(opened)) return {{}, opened};

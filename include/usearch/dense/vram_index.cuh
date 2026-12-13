@@ -1135,10 +1135,14 @@ template <a_vram_quads_kit kit_>
 struct vram_search_view {
     vram_flat_view<kit_> storage;
 
-    /** The query rows, @b [queries,fragments_per_row], device-resident. */
+    /** The query rows, @c queries_stride fragments apart, device-resident. */
     typename kit_::fragment_t const* queries;
 
     u32_t queries_count;
+
+    /** Fragments from one query row to the next: a row's own, or every head of a token where an
+     *  attend navigates by its first head. */
+    u32_t queries_stride;
 
     /** The watermark snapshotted at launch: landmarks are drawn below it and no neighbor at or past
      *  it is followed, while the walk still gates on slot-0 words, which concurrent insertions
@@ -1718,8 +1722,7 @@ __device__ __forceinline__ void vram_walk_one( //
     vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t lane) noexcept {
 
     using warp_t = typename schedule_::warp_t;
-    typename kit_::fragment_t const* query_row = vram_row(view.queries, query_index,
-                                                          view.storage.geometry.fragments_per_row);
+    typename kit_::fragment_t const* query_row = vram_row(view.queries, query_index, view.queries_stride);
     u32_t const scales_offset = view.storage.geometry.scales_offset;
     typename kit_::norms_accumulator_t norms_accumulator {};
     for (u32_t operand = lane; operand < view.storage.geometry.code_fragments_per_row; operand += warp_t::width_k) {
@@ -2334,6 +2337,7 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
     return {vram_view<kit_>(search.storage),
             reinterpret_cast<typename kit_::fragment_t const*>(search.queries),
             search.queries_count,
+            search.queries_stride,
             search.sampling_bound,
             search.scratch_bytes_per_warp,
             search.query_span_bytes,

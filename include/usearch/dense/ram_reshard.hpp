@@ -243,8 +243,8 @@ struct [[nodiscard]] ram_reshard_plan {
     status_t reserve(traversals_t traversals) const noexcept {
         if (!splits_()) return rounds_.reserve(traversals);
         // The targets keep the geometry once the source empties.
-        if (status_t const sized = targets_[0]->size_traversals_(traversals, insert_config_t {config_.expansion_factor},
-                                                                 0);
+        if (status_t const sized = targets_[0]->reserve_traversals_(traversals,
+                                                                    insert_config_t {config_.expansion_factor}, 0);
             failed(sized))
             return sized;
         for (shard_plan_t const& plan : shard_plans_)

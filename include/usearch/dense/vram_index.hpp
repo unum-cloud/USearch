@@ -85,6 +85,7 @@ struct vram_search_t {
     vram_flat_storage_t storage;
     byte_t const* queries = nullptr;
     u32_t queries_count = 0;
+    u32_t queries_stride = 0;
     u32_t sampling_bound = 0;
     u32_t scratch_bytes_per_warp = 0;
     u32_t query_span_bytes = 0;
@@ -624,7 +625,8 @@ struct vram_shard_core {
           grown_((static_cast<void>(vendor_t::select(vectors_allocator.api(), vectors_allocator.device())),
                   event_t {vectors_allocator.api()})),
           keyed_(keys_allocator), keys_staging_(typename vendor_t::pinned_allocator_t {vectors_allocator.api()}),
-          keys_crossed_ {event_t {vectors_allocator.api()}, event_t {vectors_allocator.api()}} {
+          keys_crossed_ {event_t {vectors_allocator.api()}, event_t {vectors_allocator.api()}},
+          batch_built_ {vectors_allocator.api()} {
         // Every grid sizes from the device's specs, an index that never grew included.
         auto const [specs, query_status] = device_specs_t::query(api(), device_.ordinal);
         if (failed(query_status)) status_ = query_status;
@@ -891,6 +893,27 @@ struct vram_shard_core {
         return {capacity(), mapped};
     }
 
+    /**
+     *  @brief Grows @p context 's insert staging for batches of up to @p insert_rows rows of the
+     *      stored scalar until the capacity, and its arena for inserts under @p config, so no such
+     *      insert on it allocates; @ref reserve runs first.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p context rides another device or cannot walk.
+     *  - @c out_of_memory_k The staging or the arena cannot grow.
+     */
+    status_t reserve_traversal(traversal_context_t& context, std::size_t insert_rows,
+                               insert_config_t config = {}) noexcept {
+        if (!context || context.device() != device_.ordinal)
+            return {status_code_t::config_mismatch_k, "Context not bound to this GPU"};
+        if (failed(context.reserve_staging(insert_links_offset_(insert_rows, vector_dtype_) +
+                                           insert_links_bytes_(insert_rows, capacity()))))
+            return {status_code_t::out_of_memory_k, "No room for the staging buffer"};
+        if (failed(context.reserve_arena(insert_arena_bytes_(config))))
+            return {status_code_t::out_of_memory_k, "No room for the insert arena"};
+        return status_code_t::success_k;
+    }
+
     /** Maps the storage for those of @p devices that can reach this one, as the sharded index
      *  holding the shard names its devices, so their copies read the rows directly; precedes
      *  @ref reserve. */
@@ -968,9 +991,12 @@ struct vram_shard_core {
      *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
      *    bits address, or @ref status keeps it.
      *  - @c cancelled_k The index keeps it, as @ref status says.
+     *
+     *  With @c deferred_k returns once queued, the rows invisible until @ref publish.
      */
     expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
-                                     insert_config_t config, traversal_context_t& context) noexcept {
+                                     insert_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
         // Zeroed per call rather than per launch, so the launches of a sharded plan on one context
         // add up.
         if (context && context.device() == device_.ordinal && failed(zero_telemetry_(context)))
@@ -989,12 +1015,12 @@ struct vram_shard_core {
             unclaim_(first_id, rows_count);
             return {inserted, insert_status};
         }
-        if (status_t const drained = context.wait(); failed(drained)) {
+        if (failed(context.record()) || failed(batch_built_.record(context.stream()))) {
             drain_failed_(context);
-            return {{inserted.new_size, inserted.first_id}, fail_(drained)};
+            return {{inserted.new_size, inserted.first_id}, fail_(status_code_t::device_k)};
         }
-        publish_keys_({first_id, static_cast<node_id_t>(first_id + rows_count)});
-        if (status_t const published = publish_(inserted.first_id, rows_count); failed(published))
+        if (completion == completion_t::deferred_k) return {inserted, insert_status};
+        if (status_t const published = publish(inserted, context); failed(published))
             return {{inserted.new_size, inserted.first_id}, published};
         vram_telemetry_block_t const spent = context.spent();
         inserted.visited_members = spent.hops;
@@ -1005,6 +1031,27 @@ struct vram_shard_core {
         inserted.tail_dropped = spent.tail_dropped;
         inserted.visited_saturations = spent.visited_saturations;
         return {inserted, insert_status};
+    }
+
+    /**
+     *  @brief Waits for @p context 's stream to pass a deferred insert, then files its keys and
+     *      turns the watermark; the context keeps the insert's telemetry for @c spent.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p inserted batch is not the one in flight.
+     *  - @c device_k Or any status the insert's launches failed with, which @ref status keeps.
+     */
+    status_t publish(insert_result_t const& inserted, traversal_context_t& context) noexcept {
+        std::size_t const rows_count = inserted.new_size - inserted.first_id;
+        if (inserted.first_id != size() || inserted.new_size != claimed_())
+            return {status_code_t::config_mismatch_k, "Batch not in flight"};
+        if (!rows_count) return status_code_t::success_k;
+        if (status_t const drained = batch_built_.wait(); failed(drained)) {
+            drain_failed_(context);
+            return fail_(drained);
+        }
+        publish_keys_({inserted.first_id, static_cast<node_id_t>(inserted.new_size)});
+        return publish_(inserted.first_id, rows_count);
     }
 
     /**
@@ -1265,8 +1312,8 @@ struct vram_shard_core {
      *  One warp walks one token: a node ranks by 1 − maxₕ qₕ · k, and each scored batch reaches the
      *  sink's fold with every head's dot, so the sink computes whatever attention it wants without
      *  this index knowing its values or outputs. The vendor's @c submit_attend_ stages a token's
-     *  first heads to navigate by and all its heads beside them, widens each warp's scratch by the
-     *  heads' dots and the sink's scratch, and launches the attend kernel over the sink's type.
+     *  heads once, the walk navigating by the first, widens each warp's scratch by the heads' dots
+     *  and the sink's scratch, and launches the attend kernel over the sink's type.
      *
      *  @param[in] queries The query heads, in any scalar NumKong casts as in @c search; row t ·
      *      @p heads_count + h is head h of token t.
@@ -1298,19 +1345,16 @@ struct vram_shard_core {
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (!heads_count || rows_count % heads_count) return {{}, status_code_t::shape_mismatch_k};
         if (!rows_count) return {{}, status_code_t::success_k};
-        // Every head's batch dots, then the sink's scratch, past each warp's query span.
-        std::size_t const attend_scratch_bytes = round_up_to_multiple<std::size_t>(
-            heads_count * kernels_type_::wave_lanes() * sizeof(f32_t) + sink.scratch_bytes(heads_count), 16);
-        if (!kernels_.walk_scratch_fits(*this, attend_scratch_bytes)) return {{}, status_code_t::config_mismatch_k};
+        std::size_t const attend_scratch_bytes = attend_scratch_bytes_(heads_count, sink);
+        if (!kernels_.walk_scratch_fits(*this, attend_resident_blocks_(config), attend_scratch_bytes))
+            return {{}, status_code_t::config_mismatch_k};
         auto const [kernels, kernels_status] = kernels_type_::kernel_table_of(context);
         if (failed(kernels_status)) return {{}, kernels_status};
-        rows_view_t const first_heads {queries.start, rows_count / heads_count, queries.columns,
-                                       queries.stride * heads_count, queries.dtype};
         vram_arguments_t arguments {};
         std::memcpy(arguments.attend.sink_bytes, &sink, sizeof(sink_type_));
         status_t const launched = kernels_.template submit_attend_<sink_type_>(
-            *this, *kernels, first_heads, vram_attend_heads_t {queries, heads_count},
-            static_cast<u32_t>(attend_scratch_bytes), arguments, context, vram_search_config_t {config, 0}, size());
+            *this, *kernels, vram_attend_heads_t {queries, heads_count}, static_cast<u32_t>(attend_scratch_bytes),
+            arguments, context, vram_search_config_t {config, 0}, size());
         return settle_({{rows_count}, launched}, rows_count, {}, context, completion);
     }
 
@@ -1319,6 +1363,28 @@ struct vram_shard_core {
     expected<search_result_t> attend(vectors_view_t heads, sink_type_ const& sink, search_config_t config,
                                      traversal_context_t& context) noexcept {
         return attend(heads, heads.extent(0), sink, config, context);
+    }
+
+    /** Walks an @c attend of @p heads_count heads into @p sink under @p config runs at once on this
+     *  device, the most a launch keeps busy; zero when its scratch fits no walk or before the first
+     *  growth binds the device. */
+    template <an_attend_sink sink_type_>
+    std::size_t concurrent_walks(search_config_t config, std::size_t heads_count,
+                                 sink_type_ const& sink) const noexcept {
+        u32_t const resident_blocks = attend_resident_blocks_(config);
+        if (!heads_count ||
+            !kernels_.walk_scratch_fits(*this, resident_blocks, attend_scratch_bytes_(heads_count, sink)))
+            return 0;
+        return std::size_t {device_.multiprocessor_count} * resident_blocks * vram_warps_per_block_k;
+    }
+
+    /** Rows an @c insert under @p config walks at once on this device; zero before the first
+     *  growth binds the device. */
+    std::size_t concurrent_inserts(insert_config_t config) const noexcept {
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        return std::size_t {device_.multiprocessor_count} *
+               kernels_type_::resident_blocks_(vram_kernel_t::insert_k, candidate_slots_for_(expansion)) *
+               vram_warps_per_block_k;
     }
 
 #pragma endregion Search
@@ -2358,9 +2424,12 @@ struct vram_shard_core {
         /** The stream every device-to-host copy queues on. */
         stream_handle_t stream = nullptr;
 
-        /** Page-locked host bytes in two halves of @ref half_rows rows each: packed vector rows,
-         *  then their neighbor IDs, then their norms. */
+        /** Page-locked host bytes @ref plan_save pins for the halves. */
         bounce_t bounce {typename vendor_t::pinned_allocator_t {}};
+
+        /** Page-locked host bytes in two halves of @ref half_rows rows each: packed vector rows,
+         *  then their neighbor IDs, then their norms; the @ref bounce, or the caller's staging. */
+        bytes_span_t staging {};
 
         /** Rows under the watermark at planning. */
         node_id_t visible = 0;
@@ -2371,15 +2440,16 @@ struct vram_shard_core {
         save_plan_t() noexcept = default;
 
         /** The index snapshotted into @p columns on @p stream under the watermark at @p visible;
-         *  only @ref plan_save calls it, with the index's device current, where the events are
-         *  born, and sizes the bounce afterwards. */
+         *  only @ref plan_save_ calls it, with the index's device current, where the events are
+         *  born, and its caller sets the staging afterwards. */
         save_plan_t(vram_shard_core const& index, columns_t columns, typename executor_t::stream_t const& stream,
                     node_id_t visible) noexcept
             : columns(columns), stream(stream.handle), bounce(typename vendor_t::pinned_allocator_t {stream}),
               visible(visible), crossed_ {event_t {index.api()}, event_t {index.api()}}, index_(&index) {}
         save_plan_t(save_plan_t&& other) noexcept
-            : columns(other.columns), stream(other.stream), bounce(std::move(other.bounce)), visible(other.visible),
-              covered(other.covered), crossed_ {std::move(other.crossed_[0]), std::move(other.crossed_[1])},
+            : columns(other.columns), stream(other.stream), bounce(std::move(other.bounce)), staging(other.staging),
+              visible(other.visible), covered(other.covered),
+              crossed_ {std::move(other.crossed_[0]), std::move(other.crossed_[1])},
               pending_(std::exchange(other.pending_, {})), pending_half_(other.pending_half_),
               index_(std::exchange(other.index_, nullptr)) {}
         save_plan_t& operator=(save_plan_t&&) = delete;
@@ -2424,14 +2494,13 @@ struct vram_shard_core {
             return {this, index_ && visible ? divide_round_up<std::size_t>(visible, batch_rows()) : 0};
         }
 
-        /** Rows one batch moves - a bounce's worth, or every row when fewer. */
-        std::size_t batch_rows() const noexcept {
-            return min_of(static_cast<std::size_t>(visible), checkpoint_batch_rows(index_->row_bytes()));
-        }
+        /** Rows one batch moves - both halves' worth, or every row when fewer. */
+        std::size_t batch_rows() const noexcept { return min_of(static_cast<std::size_t>(visible), 2 * half_rows()); }
 
-        /** Rows one half of the bounce moves: half a batch, so two halves pin what one batch
-         *  would. */
-        std::size_t half_rows() const noexcept { return divide_round_up<std::size_t>(batch_rows(), 2); }
+        /** Rows one half of the staging moves, or half of every row when fewer. */
+        std::size_t half_rows() const noexcept {
+            return min_of(divide_round_up<std::size_t>(visible, 2), staging.size() / (2 * index_->crossing_bytes_()));
+        }
 
         /**
          *  @brief Copies task @p task 's rows off the device into the plan's own columns.
@@ -2466,7 +2535,7 @@ struct vram_shard_core {
                 // Every half but the pending one has finished, so the other one is free.
                 std::size_t const half = pending_.index_nodes.empty() ? 0 : pending_half_ ^ 1;
                 byte_t* const bounce_vectors =
-                    bounce.data() + half * half_rows() * (scalar_row_bytes + neighbors_row_bytes + sizeof(norms_t));
+                    staging.data() + half * half_rows() * (scalar_row_bytes + neighbors_row_bytes + sizeof(norms_t));
                 byte_t* const bounce_neighbors = bounce_vectors + half_rows() * scalar_row_bytes;
                 byte_t* const bounce_norms = bounce_neighbors + half_rows() * neighbors_row_bytes;
                 std::size_t const count = bound - chunk;
@@ -2525,7 +2594,7 @@ struct vram_shard_core {
             std::size_t const scalar_row_bytes = index_->packed_row_bytes();
             std::size_t const connectivity = index_->connectivity();
             std::size_t const neighbors_row_bytes = connectivity * sizeof(node_id_t);
-            byte_t* const bounce_vectors = bounce.data() +
+            byte_t* const bounce_vectors = staging.data() +
                                            pending_half_ * half_rows() *
                                                (scalar_row_bytes + neighbors_row_bytes + sizeof(norms_t));
             byte_t* const bounce_neighbors = bounce_vectors + half_rows() * scalar_row_bytes;
@@ -2539,11 +2608,13 @@ struct vram_shard_core {
             if (!norms_rows.empty()) [[maybe_unused]]
                 status_t const copied_norms = copy_bytes(norms_rows, bytes_of(bounce_norms, norms_rows.size()));
 
-            std::span<node_id_t> const neighbors_view {reinterpret_cast<node_id_t*>(bounce_neighbors),
-                                                       rows.size() * connectivity};
-            for (node_id_t& neighbor : neighbors_view) neighbor = neighbor < visible ? neighbor : node_id_unknown_k;
-            [[maybe_unused]] status_t const copied_neighbors = copy_bytes(neighbors_rows,
-                                                                          std::as_bytes(neighbors_view));
+            // Staging and column may sit at any byte of a caller's buffer, so IDs move as bytes.
+            for (std::size_t word = 0; word != rows.size() * connectivity; ++word) {
+                node_id_t neighbor;
+                std::memcpy(&neighbor, bounce_neighbors + word * sizeof(node_id_t), sizeof(node_id_t));
+                node_id_t const folded = neighbor < visible ? neighbor : node_id_unknown_k;
+                std::memcpy(neighbors_rows.data() + word * sizeof(node_id_t), &folded, sizeof(node_id_t));
+            }
             fu::standard_atomic_ref<std::size_t> {covered}.store_add(rows.size(), std::memory_order_acq_rel);
             return status_code_t::success_k;
         }
@@ -2580,39 +2651,38 @@ struct vram_shard_core {
      */
     expected<save_plan_t> plan_save(columns_t columns, synchronization_t synchronization,
                                     typename executor_t::stream_t const& stream) const noexcept {
-        if (synchronization == synchronization_t::concurrent_k)
-            return {{}, {status_code_t::config_mismatch_k, "Concurrent synchronization unsupported"}};
-        std::size_t const rows = size();
-        if (!columns.norms.empty() && !stores_norms())
-            return {{}, {status_code_t::config_mismatch_k, "Index stores no norms"}};
-        if (columns.vectors.size() < rows * packed_row_bytes() ||
-            columns.neighbors.size() < rows * connectivity() * sizeof(node_id_t) ||
-            (!columns.norms.empty() && columns.norms.size() < rows * sizeof(norms_t)))
-            return {{}, {status_code_t::config_mismatch_k, "Columns too small for the rows"}};
-        if (failed(vendor_t::select(api(), device_.ordinal)))
-            return {{}, {status_code_t::device_k, "Device could not be made current"}};
-        save_plan_t plan {*this, columns, stream, static_cast<node_id_t>(rows)};
-        std::size_t const bounce_bytes = 2 * plan.half_rows() *
-                                         (packed_row_bytes() + connectivity() * sizeof(node_id_t) + sizeof(norms_t));
-        if (bounce_bytes && failed(plan.bounce.resize_uninitialized(bounce_bytes)))
+        auto [plan, status] = plan_save_(columns, synchronization, stream);
+        if (failed(status)) return {{}, status};
+        std::size_t const half_rows = divide_round_up<std::size_t>(min_of(size(), checkpoint_batch_rows(row_bytes())),
+                                                                   2);
+        if (half_rows && failed(plan.bounce.resize_uninitialized(2 * half_rows * crossing_bytes_())))
             return {{}, {status_code_t::out_of_memory_k, "No room for the bounce buffer"}};
+        plan.staging = plan.bounce;
         return {std::move(plan), status_code_t::success_k};
     }
 
     /**
      *  @brief Serializes every row under the watermark into @p columns on the calling thread - the
-     *      one-shot over @ref plan_save for a caller with no streams to fan the tasks out over.
+     *      one-shot over @ref plan_save for a caller with no streams to fan the tasks out over -
+     *      crossing through the caller's page-locked @p staging, two rows of every column at least.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
-     *    short for the rows.
+     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, @p columns are too short
+     *    for the rows, or @p staging holds less than two rows.
      */
-    status_t save(columns_t columns, synchronization_t synchronization,
-                  typename executor_t::stream_t const& stream) const noexcept {
-        auto [plan, status] = plan_save(columns, synchronization, stream);
+    status_t save(columns_t columns, synchronization_t synchronization, typename executor_t::stream_t const& stream,
+                  bytes_span_t staging) const noexcept {
+        if (size() && staging.size() < 2 * crossing_bytes_())
+            return {status_code_t::config_mismatch_k, "Staging holds less than two rows"};
+        auto [plan, status] = plan_save_(columns, synchronization, stream);
         if (failed(status)) return status;
+        plan.staging = staging;
         for (typename save_plan_t::task_t const task : plan.tasks())
-            if (status_t const saved = plan.save(task); failed(saved)) return saved;
+            if (status_t const saved = plan.save(task); failed(saved)) {
+                // A refused task may leave copies into the caller's staging queued.
+                drain_failed_(plan.stream);
+                return saved;
+            }
         return plan.finish();
     }
 
@@ -3066,12 +3136,10 @@ struct vram_shard_core {
         if (status_t const uploaded = upload_keys_({first_id, total_nodes}, stream); failed(uploaded))
             return {{}, uploaded};
         std::size_t const import_bytes = import_bytes_(rows, new_rows.dtype);
-        // Past the rows and their import window: the chain heads over every row, then the batch's
-        // pick links, the touched nodes and their count.
-        std::size_t const links_offset = round_up_to_multiple<std::size_t>(rows * row_bytes() + import_bytes, 16);
-        std::size_t const links_bytes = (total_nodes + 2 * picks + 1) * sizeof(u32_t);
-        byte_t* const staging = context.ensure_staging(links_offset + links_bytes);
-        if (!staging) return {{}, {status_code_t::out_of_memory_k, "No room for the staging buffer"}};
+        std::size_t const links_offset = insert_links_offset_(rows, new_rows.dtype);
+        if (failed(context.reserve_staging(links_offset + insert_links_bytes_(rows, total_nodes))))
+            return {{}, {status_code_t::out_of_memory_k, "No room for the staging buffer"}};
+        byte_t* const staging = context.staging_.get();
         u32_t* const link_heads = reinterpret_cast<u32_t*>(staging + links_offset);
         if (failed(vendor_t::fill(api(), link_heads, 0xFF, total_nodes * sizeof(u32_t), stream)))
             return {{}, {status_code_t::device_k, "Link heads fill failed"}};
@@ -3084,12 +3152,10 @@ struct vram_shard_core {
             failed(imported))
             return {{}, imported};
 
-        std::size_t const arena_warps = device_.multiprocessor_count *
-                                        kernels_type_::resident_blocks_(vram_kernel_t::insert_k, candidate_slots) *
-                                        vram_warps_per_block_k;
         std::size_t const arena_bytes_before = context.arena_bytes_;
-        byte_t* const arena = context.ensure_arena(arena_warps * arena_shape.slice_bytes<node_id_t>());
-        if (!arena) return {{}, {status_code_t::out_of_memory_k, "No room for the insert arena"}};
+        if (failed(context.reserve_arena(insert_arena_bytes_(config))))
+            return {{}, {status_code_t::out_of_memory_k, "No room for the insert arena"}};
+        byte_t* const arena = context.arena_.get();
 
         // Monotone, so an un-claim below only forfeits epoch space.
         auto const [epoch_base, epochs_status] = context.take_epochs(
@@ -3264,6 +3330,70 @@ struct vram_shard_core {
         return walk_bytes + divide_round_up<std::size_t>(heads_bytes, default_alignment_k) * default_alignment_k;
     }
 
+    /** Bytes of the arena an insert under @p config carves: a slice for every warp the device
+     *  keeps resident, or none for a slice past 32 bits, which the insert itself refuses. */
+    std::size_t insert_arena_bytes_(insert_config_t config) const noexcept {
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        u32_t const candidate_slots = candidate_slots_for_(expansion);
+        u32_t const slice_bytes = build_arena_shape_(expansion, candidate_slots, 1).template slice_bytes<node_id_t>();
+        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return 0;
+        return std::size_t {device_.multiprocessor_count} *
+               kernels_type_::resident_blocks_(vram_kernel_t::insert_k, candidate_slots) * vram_warps_per_block_k *
+               slice_bytes;
+    }
+
+    /** Bytes of an insert's staging ahead of its link chains: @p rows rows and the window importing
+     *  them from @p dtype. */
+    std::size_t insert_links_offset_(std::size_t rows, nk_dtype_t dtype) const noexcept {
+        return round_up_to_multiple<std::size_t>(rows * row_bytes() + import_bytes_(rows, dtype), 16);
+    }
+
+    /** Bytes of an insert's link chains over @p total_nodes: a head per node, then the pick links
+     *  of @p rows rows, the touched nodes and their count. */
+    std::size_t insert_links_bytes_(std::size_t rows, std::size_t total_nodes) const noexcept {
+        return (total_nodes + 2 * rows * connectivity() + 1) * sizeof(u32_t);
+    }
+
+    /** A save into @p columns under @p synchronization on @p stream with no staging yet, as
+     *  @ref plan_save and @ref save open it. */
+    expected<save_plan_t> plan_save_(columns_t columns, synchronization_t synchronization,
+                                     typename executor_t::stream_t const& stream) const noexcept {
+        if (synchronization == synchronization_t::concurrent_k)
+            return {{}, {status_code_t::config_mismatch_k, "Concurrent synchronization unsupported"}};
+        std::size_t const rows = size();
+        if (!columns.norms.empty() && !stores_norms())
+            return {{}, {status_code_t::config_mismatch_k, "Index stores no norms"}};
+        if (columns.vectors.size() < rows * packed_row_bytes() ||
+            columns.neighbors.size() < rows * connectivity() * sizeof(node_id_t) ||
+            (!columns.norms.empty() && columns.norms.size() < rows * sizeof(norms_t)))
+            return {{}, {status_code_t::config_mismatch_k, "Columns too small for the rows"}};
+        if (failed(vendor_t::select(api(), device_.ordinal)))
+            return {{}, {status_code_t::device_k, "Device could not be made current"}};
+        return {save_plan_t {*this, columns, stream, static_cast<node_id_t>(rows)}, status_code_t::success_k};
+    }
+
+    /** Bytes one row takes crossing a save's staging: its packed vector, neighbor IDs and norms. */
+    std::size_t crossing_bytes_() const noexcept {
+        return packed_row_bytes() + connectivity() * sizeof(node_id_t) + sizeof(norms_t);
+    }
+
+    /** Blocks the attend kernel on the rung @p config walks keeps resident per multiprocessor. */
+    u32_t attend_resident_blocks_(search_config_t config) const noexcept {
+        u32_t const expansion = non_zero_expansion_factor(config);
+        u32_t const rung_slots = expansion > vram_widest_candidate_slots_k * kernels_type_::wave_lanes()
+                                     ? 0
+                                     : candidate_slots_for_(expansion);
+        return kernels_type_::resident_blocks_(vram_dense_kernel_t::attend_k, rung_slots);
+    }
+
+    /** Bytes an attend of @p heads_count heads keeps past each warp's query span: every head's
+     *  batch dots, then the @p sink 's scratch. */
+    template <an_attend_sink sink_type_>
+    static std::size_t attend_scratch_bytes_(std::size_t heads_count, sink_type_ const& sink) noexcept {
+        return round_up_to_multiple<std::size_t>(
+            heads_count * kernels_type_::wave_lanes() * sizeof(f32_t) + sink.scratch_bytes(heads_count), 16);
+    }
+
     /** Blocking drains the context's stream, adds the telemetry the walks spent and sums the
      *  @p counts the walks wrote, when any; deferred records the submission for
      *  @c context.finished and returns it as queued. A failure drains the stream first, so no
@@ -3301,8 +3431,12 @@ struct vram_shard_core {
     /** Waits out the stream of @p context, when it rides this device, after a failed submission,
      *  straight on the stream so the wait queues no copy or event of its own. */
     void drain_failed_(traversal_context_t& context) const noexcept {
-        if (context && context.device() == device_.ordinal && succeeded(vendor_t::select(api(), device_.ordinal)))
-            static_cast<void>(api().stream_synchronize(context.stream()));
+        if (context && context.device() == device_.ordinal) drain_failed_(context.stream());
+    }
+
+    /** Waits out @p stream of this device after a failed submission. */
+    void drain_failed_(stream_handle_t stream) const noexcept {
+        if (succeeded(vendor_t::select(api(), device_.ordinal))) static_cast<void>(api().stream_synchronize(stream));
     }
 
 #pragma endregion Search
@@ -3526,7 +3660,8 @@ struct vram_shard_core {
         plan.gather_staged_bytes_ = kernels_.round_scratch_fits(*this, gather_staged)
                                         ? static_cast<u32_t>(gather_staged)
                                         : 0u;
-        if (!scratch_shared && !context.ensure_arena(restitch_arena_bytes_())) return status_code_t::out_of_memory_k;
+        if (!scratch_shared && failed(context.reserve_arena(restitch_arena_bytes_())))
+            return status_code_t::out_of_memory_k;
         return failed(
                    vendor_t::fill(api(), context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), context.stream()))
                    ? status_code_t::device_k
@@ -3728,8 +3863,9 @@ struct vram_shard_core {
             failed(vendor_t::fill(api(), &scratch.health.counters->claimed, 0, sizeof(u32_t), stream)))
             return status_code_t::device_k;
         gpu_arena_shape_t const arena_shape = plan.restitch_arena_shape_;
-        byte_t* const arena = arena_shape.scratch_bytes ? context.ensure_arena(restitch_arena_bytes_()) : nullptr;
-        if (arena_shape.scratch_bytes && !arena) return status_code_t::out_of_memory_k;
+        if (arena_shape.scratch_bytes && failed(context.reserve_arena(restitch_arena_bytes_())))
+            return status_code_t::out_of_memory_k;
+        byte_t* const arena = arena_shape.scratch_bytes ? context.arena_.get() : nullptr;
         u32_t const selection_nodes = reselection_nodes_();
         vram_arguments_t arguments {};
         vram_restitch_t& restitch = arguments.restitch;
@@ -4144,7 +4280,8 @@ struct vram_shard_core {
             return {status_code_t::device_k, "Device could not be made current"};
         // Geometry no walk can fit is refused here; a builder whose scratch shared memory cannot
         // fit keeps it in its arena slice.
-        if (!kernels_.walk_scratch_fits(*this)) return {status_code_t::config_mismatch_k, "Walk scratch does not fit"};
+        if (!kernels_.walk_scratch_fits(*this, kernels_type_::resident_blocks_(vram_kernel_t::search_k, 0)))
+            return {status_code_t::config_mismatch_k, "Walk scratch does not fit"};
         // Device storage maps at most the device's memory, which bounds the ceiling independent of
         // the first growth; the reservation itself is the ceiling, no cached row count shadows it.
         bool const normed = kernel_ != nk_kernel_dot_k;
@@ -4658,6 +4795,9 @@ struct vram_shard_core {
 
     /** Marks the last copy out of each staging half, born on the index's device. */
     event_t keys_crossed_[2];
+
+    /** Marks the end of the batch in flight on its context's stream, which @ref publish awaits. */
+    event_t batch_built_;
 
     /** Halves the uploads filled so far, alternating between the two; the claim's holder alone
      *  advances it. */

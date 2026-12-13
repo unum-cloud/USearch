@@ -1632,10 +1632,10 @@ struct hip_traversal_context {
     /** The point on the stream @ref wait and @ref finished await. */
     hip_event_t event_;
 
-    /** Grow-only traversal arena for @p bytes: the exact visited sets and spill tails of every
-     *  resident warp, and a builder's scratch when shared memory cannot fit it, kept across
-     *  calls. @return The base, or null on exhaustion. */
-    byte_t* ensure_arena(std::size_t bytes) noexcept { return ensure_(arena_, arena_bytes_, bytes); }
+    /** Grows the traversal arena to @p bytes where it holds less: the exact visited sets and spill
+     *  tails of every resident warp, and a builder's scratch when shared memory cannot fit it,
+     *  kept across calls; @c out_of_memory_k on exhaustion. */
+    status_t reserve_arena(std::size_t bytes) noexcept { return reserve_(arena_, arena_bytes_, bytes); }
 
     /**
      *  @brief Takes @p count epochs off the floor for one launch's walks, answering the first.
@@ -1661,19 +1661,20 @@ struct hip_traversal_context {
         return {first, status_code_t::success_k};
     }
 
-    /** Grow-only staging for one batch's device transport: an insert's padded vectors, or a
-     *  search's queries and result IDs. */
-    byte_t* ensure_staging(std::size_t bytes) noexcept { return ensure_(staging_, staging_bytes_, bytes); }
+    /** Grows the staging for one batch's device transport to @p bytes where it holds less, an
+     *  insert's padded vectors or a search's queries and result IDs; @c out_of_memory_k when the
+     *  pool has no room. */
+    status_t reserve_staging(std::size_t bytes) noexcept { return reserve_(staging_, staging_bytes_, bytes); }
 
-    /** Grows @p buffer to @p bytes when @p capacity falls short; @return the base, or null. */
-    byte_t* ensure_(device_bytes_ptr_t& buffer, std::size_t& capacity, std::size_t bytes) noexcept {
-        if (bytes <= capacity) return buffer.get();
+    /** Grows @p buffer to @p bytes when @p capacity falls short. */
+    status_t reserve_(device_bytes_ptr_t& buffer, std::size_t& capacity, std::size_t bytes) noexcept {
+        if (bytes <= capacity) return status_code_t::success_k;
         // The deleter already holds the stream's pool, so only the allocation and its count
         // change; the old one frees behind the work queued on it.
         buffer.reset(buffer.get_deleter().allocator.allocate(bytes));
         buffer.get_deleter().count = bytes;
         capacity = buffer ? bytes : 0;
-        return buffer.get();
+        return buffer ? status_code_t::success_k : status_code_t::out_of_memory_k;
     }
 };
 

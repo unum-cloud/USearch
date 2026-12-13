@@ -1516,15 +1516,19 @@ struct ram_index {
      *  - @c contended_k The dispenser is closed by a refine or a load.
      *  - @c overflow_k A queue capacity of @p context wraps when rounded, or the batch passes the
      *    reserved ceiling or the chunk directory.
+     *
+     *  With @c deferred_k returns once wired, the rows invisible until @ref publish, and every
+     *  batch dispensed after it waits behind it for its turn.
      */
     expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
-                                     insert_config_t config, traversal_context_t& context) noexcept {
+                                     insert_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
         std::size_t const rows_count = new_rows.rows;
         if (keys.size() != rows_count) return {{size()}, status_code_t::config_mismatch_k};
         if (node_ids.size() && node_ids.size() != rows_count) return {{size()}, status_code_t::config_mismatch_k};
         // Every row goes into a slot as wide as the geometry, so a wider row would overflow it.
         if (rows_count && new_rows.columns != dimensions()) return {{size()}, status_code_t::config_mismatch_k};
-        if (!rows_count) return {{size()}, status_code_t::success_k};
+        if (!rows_count) return {{size(), static_cast<node_id_t>(size())}, status_code_t::success_k};
 
         // Snapshot the context's running telemetry, to report this batch's share on return.
         std::size_t const visited_members_before = context.visited_members;
@@ -1540,12 +1544,12 @@ struct ram_index {
         // forward to publishing every ID it claims.
         auto [batch_claim, status] = claim(rows_count);
         if (failed(status)) return {{size()}, status};
-        auto const [first_id, insert_status] = insert(std::move(batch_claim), keys, new_rows, node_ids, config,
-                                                      context);
+        auto const [first_id, insert_status] = insert(std::move(batch_claim), keys, new_rows, node_ids, config, context,
+                                                      completion_t::deferred_k);
         if (failed(insert_status)) return {{size()}, insert_status};
 
         insert_result_t result;
-        result.new_size = size();
+        result.new_size = first_id + rows_count;
         result.first_id = first_id;
         result.visited_members = context.visited_members - visited_members_before;
         result.computed_distances = context.computed_distances - computed_distances_before;
@@ -1554,7 +1558,25 @@ struct ram_index {
                                                        reverse_refines_before;
         result.restarts = context.restarts - restarts_before;
         result.saturated_walks = context.saturated_walks - saturated_walks_before;
-        return {result, status_code_t::success_k};
+        if (completion == completion_t::deferred_k) return {result, status_code_t::success_k};
+        return {result, publish(result, context)};
+    }
+
+    /**
+     *  @brief Files the keys of a deferred insert and turns the watermark over its rows, once every
+     *      batch dispensed before it has turned it.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p inserted rows are published already.
+     */
+    status_t publish(insert_result_t const& inserted, [[maybe_unused]] traversal_context_t& context) noexcept {
+        iota_view<node_id_t> const range {inserted.first_id, static_cast<node_id_t>(inserted.new_size)};
+        if (range.empty()) return status_code_t::success_k;
+        if (range.first < size()) return status_code_t::config_mismatch_k;
+        await_turn_(range);
+        keyed_.publish(range);
+        publish_(range);
+        return status_code_t::success_k;
     }
 
     /** Entry removals are banned to simplify concurrency management. */
@@ -5795,11 +5817,11 @@ struct ram_index {
      *  @brief Inserts against capacity @p claim already obtained and scratch already reserved - the
      *      half of an insertion that fails only on a closed dispenser, before dispensing any ID.
      *
-     *  A batch spanning several indexes so commits or is refused as a whole. Consumes @p claim
-     *  unless refused; telemetry accrues in @p context. One compare-exchange dispenses the claim's
-     *  IDs, every row stores its key of @p keys and is wired, and one watermark turn files the keys
-     *  and publishes them together: the turn holder is the key map's one writer, so its filing
-     *  takes no read-modify-write at all.
+     *  A batch spanning several indexes so commits or is refused as a whole; @c deferred_k leaves
+     *  the turn to @ref publish. Consumes @p claim unless refused; telemetry accrues in @p context.
+     *  One compare-exchange dispenses the claim's IDs, every row stores its key of @p keys and is
+     *  wired, and one watermark turn files the keys and publishes them together: the turn holder is
+     *  the key map's one writer, so its filing takes no read-modify-write at all.
      *
      *  @return The first of the claim's IDs.
      *
@@ -5808,8 +5830,8 @@ struct ram_index {
      *    releases its rows.
      */
     expected<node_id_t> insert(capacity_claim_t&& claim, keys_view_t keys, rows_view_t new_rows,
-                               node_ids_span_t node_ids, insert_config_t config,
-                               traversal_context_t& context) noexcept {
+                               node_ids_span_t node_ids, insert_config_t config, traversal_context_t& context,
+                               completion_t completion = completion_t::blocking_k) noexcept {
         assert(claim.entries() == new_rows.rows && claim.entries() == keys.size() &&
                "A claim holds exactly its batch's rows and keys");
         // An empty range takes no turn: its first ID opens the next range, which may publish first.
@@ -5822,6 +5844,7 @@ struct ram_index {
             keyed_.assign(new_node_id, keys[row]);
             wire_(new_node_id, new_rows, row, context, config);
         }
+        if (completion == completion_t::deferred_k) return {range.first, status_code_t::success_k};
         await_turn_(range);
         keyed_.publish(range);
         publish_(range);

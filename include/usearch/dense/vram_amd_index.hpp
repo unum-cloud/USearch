@@ -242,10 +242,12 @@ struct vram_amd_kernels {
      *  fragments. */
     u32_t query_span_bytes(core_t const& core) const noexcept;
 
-    /** Whether a search, multiply or attend launch fits on this device: per warp, the query span
-     *  and the @p attend_scratch_bytes an attend keeps past it, beside the static batch buffers.
-     *  Defined in @c vram_amd_index.hip, where the kits are visible. */
-    bool walk_scratch_fits(core_t const& core, std::size_t attend_scratch_bytes = 0) const noexcept;
+    /** Whether a search, multiply or attend launch fits on this device: per wavefront, the query
+     *  span and the @p attend_scratch_bytes an attend keeps past it, beside the static batch
+     *  buffers, on each of the @p resident_blocks blocks a compute unit keeps resident. Defined in
+     *  @c vram_amd_index.hip, where the kits are visible. */
+    bool walk_scratch_fits(core_t const& core, u32_t resident_blocks,
+                           std::size_t attend_scratch_bytes = 0) const noexcept;
 
     /** Whether a builder launch fits @p scratch_bytes_per_warp of per-warp scratch in shared
      *  memory beside the batch buffers and schedule state, on every block a multiprocessor keeps
@@ -329,8 +331,11 @@ struct vram_amd_kernels {
                                         u32_t expansion, std::size_t outputs_bytes, std::size_t visible) noexcept {
         constexpr bool indexer_k = std::is_same_v<heads_type_, indexer_heads<scalar_t>>;
         constexpr bool attend_k = std::is_same_v<heads_type_, attend_heads_t>;
-        std::size_t const queries_count = queries.rows;
+        // An attend walks one token per run of its heads' rows, navigating by the first of them.
+        std::size_t queries_count = queries.rows, queries_stride = core.fragments_per_row();
+        if constexpr (attend_k) queries_count /= heads.heads_count, queries_stride *= heads.heads_count;
         if (context.device() != core.device_.ordinal || !context) return {{}, status_code_t::config_mismatch_k};
+        if (queries_stride > (std::numeric_limits<u32_t>::max)()) return {{}, status_code_t::overflow_k};
         // Validated with the rest: past here a refusal would already have burned epoch space.
         if (status_t const refusal = core.rows_refusal_(queries); failed(refusal)) return {{}, refusal};
         std::size_t heads_rows = 0;
@@ -340,10 +345,7 @@ struct vram_amd_kernels {
                 return {{}, status_code_t::config_mismatch_k};
             if (status_t const refusal = core.rows_refusal_(heads.heads); failed(refusal)) return {{}, refusal};
         }
-        if constexpr (attend_k) {
-            heads_rows = heads.rows.rows;
-            if (status_t const refusal = core.rows_refusal_(heads.rows); failed(refusal)) return {{}, refusal};
-        }
+        if constexpr (attend_k) heads_rows = queries.rows;
         hip_stream_handle_t const stream = context.stream();
 
         // Past the register ladder's widest rung the arena-backed walk serves.
@@ -364,16 +366,20 @@ struct vram_amd_kernels {
         std::size_t const arena_warps = std::size_t {core.walk_blocks_(queries_count, resident_blocks)} *
                                         vram_warps_per_block_k;
         std::size_t const arena_bytes_before = context.arena_bytes_;
-        byte_t* const arena = context.ensure_arena(arena_warps * arena_shape.slice_bytes<node_id_t>());
-        if (!arena) return {{}, status_code_t::out_of_memory_k};
+        if (failed(context.reserve_arena(arena_warps * arena_shape.slice_bytes<node_id_t>())))
+            return {{}, status_code_t::out_of_memory_k};
+        byte_t* const arena = context.arena_.get();
         // The staging holds the query rows and any head rows first, since they need the widest
         // alignment, then the window importing them, the heads' weights, then the outputs; stream
-        // order serializes its reuse across calls.
-        std::size_t const rows_bytes = (queries_count + heads_rows) * core.row_bytes();
+        // order serializes its reuse across calls. An attend's walks navigate by each token's first
+        // head where it sits among the heads.
+        std::size_t const queries_bytes = attend_k ? 0 : queries_count * core.row_bytes();
+        std::size_t const rows_bytes = queries_bytes + heads_rows * core.row_bytes();
         std::size_t const import_bytes = core.import_bytes_(attend_k ? heads_rows : queries_count, queries.dtype);
         std::size_t const weights_bytes = indexer_k ? heads_rows * sizeof(f32_t) : 0;
-        byte_t* const staging = context.ensure_staging(rows_bytes + import_bytes + weights_bytes + outputs_bytes);
-        if (!staging) return {{}, status_code_t::out_of_memory_k};
+        if (failed(context.reserve_staging(rows_bytes + import_bytes + weights_bytes + outputs_bytes)))
+            return {{}, status_code_t::out_of_memory_k};
+        byte_t* const staging = context.staging_.get();
         byte_t* const window = staging + rows_bytes;
         auto const [epoch_base, epochs_status] = context.take_epochs(queries_count, arena_bytes_before,
                                                                      arena_shape.slice_bytes<node_id_t>(),
@@ -384,8 +390,10 @@ struct vram_amd_kernels {
         if ((import_bytes || core.packed_row_bytes() != core.row_bytes()) &&
             core.api().fill_async(staging, 0, rows_bytes + import_bytes, stream) != hip_success_k)
             return {{}, status_code_t::device_k};
-        if (status_t const imported = core.import_rows_(kernels, staging, queries, window, stream); failed(imported))
-            return {{}, imported};
+        if constexpr (!attend_k)
+            if (status_t const imported = core.import_rows_(kernels, staging, queries, window, stream);
+                failed(imported))
+                return {{}, imported};
         if (core.api().fill_async(context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream) !=
                 hip_success_k ||
             core.api().fill_async(context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream) != hip_success_k)
@@ -393,7 +401,7 @@ struct vram_amd_kernels {
 
         vram_rescoring_t rescoring {};
         if constexpr (indexer_k) {
-            byte_t* const staged_heads = staging + queries_count * core.row_bytes();
+            byte_t* const staged_heads = staging + queries_bytes;
             byte_t* const staged_weights = staging + rows_bytes + import_bytes;
             std::size_t const weights_row_bytes = heads.weights.extent(1) * sizeof(f32_t);
             if (failed(core.import_rows_(kernels, staged_heads, heads.heads, window, stream)) ||
@@ -405,7 +413,7 @@ struct vram_amd_kernels {
                          static_cast<u32_t>(heads.weights.extent(1))};
         }
         if constexpr (attend_k) {
-            byte_t* const staged_heads = staging + queries_count * core.row_bytes();
+            byte_t* const staged_heads = staging + queries_bytes;
             if (status_t const imported = core.import_rows_(kernels, staged_heads, heads.rows, window, stream);
                 failed(imported))
                 return {{}, imported};
@@ -415,6 +423,7 @@ struct vram_amd_kernels {
         vram_search_t const view {core.storage(),
                                   staging,
                                   static_cast<u32_t>(queries_count),
+                                  static_cast<u32_t>(queries_stride),
                                   static_cast<u32_t>(visible),
                                   query_span_bytes(core),
                                   query_span_bytes(core),
@@ -550,15 +559,15 @@ struct vram_amd_kernels {
         return {{}, status_code_t::success_k};
     }
 
-    /** The submission half of @c attend: stages the @p first_heads the walks navigate by and every
-     *  token's @p heads beside them, widens each wavefront's scratch by @p attend_scratch_bytes,
-     *  and launches the attend kernel of @p kernels over @p sink_type_ on the @p visible rows.
-     *  Until the context drains, the heads and the context stay live. */
+    /** The submission half of @c attend: stages every token's @p heads once, each walk navigating
+     *  by its token's first, widens each wavefront's scratch by @p attend_scratch_bytes, and
+     *  launches the attend kernel of @p kernels over @p sink_type_ on the @p visible rows. Until
+     *  the context drains, the heads and the context stay live. */
     template <typename sink_type_>
-    status_t submit_attend_(core_t& core, kernel_table_t const& kernels, rows_view_t first_heads, attend_heads_t heads,
+    status_t submit_attend_(core_t& core, kernel_table_t const& kernels, attend_heads_t heads,
                             u32_t attend_scratch_bytes, vram_arguments_t& arguments, traversal_context_t& context,
                             vram_search_config_t config, std::size_t visible) noexcept {
-        auto staged = stage_walk_(core, kernels, first_heads, heads, context, core.non_zero_expansion_factor(config), 0,
+        auto staged = stage_walk_(core, kernels, heads.rows, heads, context, core.non_zero_expansion_factor(config), 0,
                                   visible);
         if (!staged) return staged.status;
         walk_launch_t& walk = staged.value;
@@ -669,9 +678,10 @@ struct vram_amd_kernels {
         if (fold.arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
             return status_code_t::overflow_k;
         fold.scratch_bytes_per_warp = shared ? scratch_bytes : 0u;
-        fold.arena = context.ensure_arena(std::size_t {blocks} * vram_warps_per_block_k *
-                                          fold.arena_shape.slice_bytes<node_id_t>());
-        if (!fold.arena && fold.arena_shape.scratch_bytes) return status_code_t::out_of_memory_k;
+        if (failed(context.reserve_arena(std::size_t {blocks} * vram_warps_per_block_k *
+                                         fold.arena_shape.slice_bytes<node_id_t>())))
+            return status_code_t::out_of_memory_k;
+        fold.arena = context.arena_.get();
         fold.telemetry = context.telemetry_.get();
         fold.assigned_nodes = context.assigned_nodes_.get();
         if (core.api().fill_async(fold.telemetry, 0, sizeof(vram_telemetry_block_t), context.stream()) !=
@@ -899,6 +909,15 @@ struct vram_amd_index {
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept { return core_.reserve(config); }
 
+    /** Grows @p context 's insert staging for batches of up to @p insert_rows rows of the stored
+     *  scalar until the capacity, and its arena for inserts under @p config, so no such insert on
+     *  it allocates; @c reserve runs first. @c config_mismatch_k for a @p context of another
+     *  device and @c out_of_memory_k when the staging or the arena cannot grow. */
+    status_t reserve_traversal(traversal_context_t& context, std::size_t insert_rows,
+                               insert_config_t config = {}) noexcept {
+        return core_.reserve_traversal(context, insert_rows, config);
+    }
+
     std::size_t traversal_memory_usage(std::size_t rows, insert_config_t config = {}) const noexcept {
         return core_.traversal_memory_usage(rows, config);
     }
@@ -933,10 +952,25 @@ struct vram_amd_index {
      *  - @c overflow_k The rows pass the ceiling or the reserved range, a walker's slice what 32
      *    bits address, or @c status keeps it.
      *  - @c cancelled_k The index keeps it, as @c status says.
+     *
+     *  With @c deferred_k returns once queued, the rows invisible until @c publish.
      */
     expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
-                                     insert_config_t config, traversal_context_t& context) noexcept {
-        return core_.insert(keys, new_rows, node_ids, config, context);
+                                     insert_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
+        return core_.insert(keys, new_rows, node_ids, config, context, completion);
+    }
+
+    /**
+     *  @brief Waits for @p context 's stream to pass a deferred insert, then files its keys and
+     *      turns the watermark; the context keeps the insert's telemetry.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p inserted batch is not the one in flight.
+     *  - @c device_k Or any status the insert's launches failed with, which @c status keeps.
+     */
+    status_t publish(insert_result_t const& inserted, traversal_context_t& context) noexcept {
+        return core_.publish(inserted, context);
     }
 
     /**
@@ -1131,6 +1165,17 @@ struct vram_amd_index {
         return core_.attend(heads, sink, config, context);
     }
 
+    /** Walks an @c attend of @p heads_count heads into @p sink under @p config runs at once; zero
+     *  when its scratch fits no walk or before the first growth. */
+    template <an_attend_sink sink_type_>
+    std::size_t concurrent_walks(search_config_t config, std::size_t heads_count,
+                                 sink_type_ const& sink) const noexcept {
+        return core_.concurrent_walks(config, heads_count, sink);
+    }
+
+    /** Rows an @c insert under @p config walks at once; zero before the first growth. */
+    std::size_t concurrent_inserts(insert_config_t config) const noexcept { return core_.concurrent_inserts(config); }
+
     /**
      *  @brief Opens one refinement round over the published nodes on @p context 's stream, as the
      *      core's @c plan_refine does.
@@ -1229,15 +1274,16 @@ struct vram_amd_index {
     }
 
     /**
-     *  Serializes every row under the watermark into @p columns on the calling thread.
+     *  @brief Serializes every row under the watermark into @p columns on the calling thread,
+     *      crossing through the caller's page-locked @p staging.
      *
      *  @par Statuses:
-     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, or @p columns are too
-     *    short for the rows.
+     *  - @c config_mismatch_k The @p synchronization is @c concurrent_k, @p columns are too short
+     *    for the rows, or @p staging holds less than two rows.
      */
-    status_t save(columns_t columns, synchronization_t synchronization,
-                  typename executor_t::stream_t const& stream) const noexcept {
-        return core_.save(columns, synchronization, stream);
+    status_t save(columns_t columns, synchronization_t synchronization, typename executor_t::stream_t const& stream,
+                  bytes_span_t staging) const noexcept {
+        return core_.save(columns, synchronization, stream, staging);
     }
 
     /**

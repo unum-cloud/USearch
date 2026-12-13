@@ -164,7 +164,9 @@ enum metal_round_staging_t : unsigned int {
 /** Every scalar a launch passes, bound at @c metal_arguments_buffer_k; an attend's scratch, its
  *  @c attend_scratch_bytes, closes each walk's slice. A row's @c code_fragments_per_row are what
  *  a kit dots, its fragments or a block-scaled row's code fragments, whose scales start
- *  @c scales_offset bytes in, past the whole packed row for a scalar without them. */
+ *  @c scales_offset bytes in, past the whole packed row for a scalar without them. A walk's query
+ *  rows sit @c queries_stride fragments apart, a token's heads apart in an attend, which navigates
+ *  by each token's first head. */
 struct metal_arguments_t {
     unsigned int fragments_per_row, code_fragments_per_row, scales_offset, lanes_per_row, code_fragments_per_lane,
         connectivity;
@@ -174,7 +176,7 @@ struct metal_arguments_t {
     unsigned int heads_count, fragments_per_row_magic, expansion, tail_entries;
     unsigned int round, concurrent_walks, filling_nodes, packed_row_bytes;
     unsigned int part_capacity, depth, islands_count, pass;
-    unsigned int runs_count, neighborhoods_count, attend_scratch_bytes;
+    unsigned int runs_count, neighborhoods_count, attend_scratch_bytes, queries_stride;
 };
 
 } // namespace unum::usearch::dense

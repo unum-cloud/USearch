@@ -630,10 +630,8 @@ struct vram_apple_indexes {
         for (std::size_t shard = 0; shard != shards; ++shard) {
             std::size_t const claimed_entries = plan.shares_[shard].first_id + plan.shares_[shard].rows;
             if (!plan.shares_[shard].rows) continue;
-            reserve_capacity_t grown {};
-            grown.capacity = claimed_entries;
-            if (status_t const reserved = shards_[shard].index->reserve(grown).status; failed(reserved))
-                return {{}, reserved};
+            if (status_t const mapped = shards_[shard].index->map_nodes_(claimed_entries); failed(mapped))
+                return {{}, mapped};
         }
         // Every shard grew, binding its pipelines, so the contexts size for what its walks hold.
         if (status_t const readied = fanout_t::pair_persistent(shards_, plan.traversals_, executor); failed(readied))

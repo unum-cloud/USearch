@@ -726,12 +726,20 @@ bytes_span_t dense_matrix_bytes(nk::matrix_span<value_type_> span) noexcept {
 }
 
 /** Saves every row of @p index into @p columns in one call, on the stream of the cell
- *  @p make_index where the index takes one. */
+ *  @p make_index where the index takes one, through the two rows of pinned staging a save takes at
+ *  least, so every save crosses in many batches. */
 template <typename index_type_, typename make_index_type_>
 status_t dense_save(index_type_& index, make_index_type_ const& make_index, typename index_type_::columns_t columns,
                     synchronization_t synchronization) {
-    if constexpr (requires { index.save(columns, synchronization, make_index.stream); })
-        return index.save(columns, synchronization, make_index.stream);
+    if constexpr (requires { index.save(columns, synchronization, make_index.stream, bytes_span_t {}); }) {
+        using pinned_allocator_t = typename index_type_::vendor_t::pinned_allocator_t;
+        growing_buffer<byte_t, pinned_allocator_t> staging {pinned_allocator_t {make_index.stream}};
+        std::size_t const row_bytes = index.row_bytes() +
+                                      index.connectivity() * sizeof(typename index_type_::node_id_t) +
+                                      sizeof(typename index_type_::norms_t);
+        if (failed(staging.resize_uninitialized(2 * row_bytes))) return status_code_t::out_of_memory_k;
+        return index.save(columns, synchronization, make_index.stream, staging);
+    }
     else return index.save(columns, synchronization);
 }
 
@@ -969,12 +977,30 @@ void dense_expect_three_vectors(make_index_type_ const& make_index, allocation_l
     nk::vector<node_id_t> assigned_ids = make_vector<node_id_t>(3);
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(3);
     auto const [insert_result, insert_status] = index.insert(to_span(keys), vectors.view(), assigned_ids.span(), {},
-                                                             context);
+                                                             context, completion_t::deferred_k);
     expect_true(insert_status == status_code_t::success_k);
     expect_equal(insert_result.new_size, 3u);
+
+    // A deferred insert stays invisible to a search on another context until it publishes.
+    typename index_type_::traversal_context_t searching = dense_make_context<index_type_>(make_index);
+    dense_nearest_t nearest;
+    expect_equal(index.size(), 0u);
+    auto const [unpublished, unpublished_status] = index.search(vectors.view().row(0).as_vector(), nearest.node_ids,
+                                                                nearest.distances, {}, searching);
+    expect_true(unpublished_status == status_code_t::success_k && unpublished.count == 0);
+    expect_true(!index.contains(keys[0]));
+    expect_equal(index.publish(insert_result, context), status_code_t::success_k);
+    expect_equal(index.publish(insert_result, context), status_code_t::config_mismatch_k);
+    expect_equal(index.size(), 3u);
+    expect_true(index.contains(keys[0]));
+    // An empty deferred insert publishes at once, at the watermark.
+    auto const [empty_result, empty_status] = index.insert(typename index_type_::keys_view_t {},
+                                                           vectors[nk::range(0, 0), nk::slice], {}, {}, context,
+                                                           completion_t::deferred_k);
+    expect_true(empty_status == status_code_t::success_k && empty_result.first_id == 3u);
+    expect_equal(index.publish(empty_result, context), status_code_t::success_k);
     expect_equal(index.size(), 3u);
 
-    dense_nearest_t nearest;
     for (std::size_t row = 0; row != 3; ++row) {
         auto const [search_result, search_status] = index.search(vectors.view().row(row).as_vector(), nearest.node_ids,
                                                                  nearest.distances, {}, context);

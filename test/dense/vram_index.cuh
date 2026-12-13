@@ -80,8 +80,9 @@ void test_dense_vram_wide_build(make_index_type_ const& make_index, u64_t seed) 
 /** Builds and refines the growth set at an expansion past the widest register candidates of 32
  *  lanes, so both walk the arena frontier's rung: no tail entry drops, the walks still find the
  *  entries, and the ledger must balance. Nothing reserves, so two batches grow the index on demand,
- *  the first binding the device, and every key counts exactly once, its first node its own. An
- *  insert or a search at a breadth of 2²⁷, whose slice passes what 32 bits address, is refused. */
+ *  the first binding the device, the second deferred and invisible to a walk on another stream
+ *  until it publishes, and every key counts exactly once, its first node its own. An insert or a
+ *  search at a breadth of 2²⁷, whose slice passes what 32 bits address, is refused. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -99,14 +100,28 @@ void test_dense_vram_broad_build(make_index_type_ const& make_index, u64_t seed)
         typename index_type_::insert_config_t broad_insert;
         broad_insert.expansion_factor = 1024;
         std::size_t const half = dense_growth_nodes_k / 2;
-        expect_equal(
-            index.insert({keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, broad_insert, context).status,
-            status_code_t::success_k);
-        auto const [inserted, inserted_status] = index.insert({keys.data() + half, keys.size() - half},
-                                                              vectors[nk::range(half, keys.size()), nk::slice], {},
-                                                              broad_insert, context);
+        auto const [inserted, inserted_status] = index.insert(
+            {keys.data(), half}, vectors[nk::range(0, half), nk::slice], {}, broad_insert, context);
         expect_true(inserted_status == status_code_t::success_k && inserted.tail_compactions == 0 &&
                     inserted.tail_dropped == 0);
+        // The second half, deferred, stays invisible to a walk on another stream until published.
+        auto const [deferred, deferred_status] = index.insert({keys.data() + half, keys.size() - half},
+                                                              vectors[nk::range(half, keys.size()), nk::slice], {},
+                                                              broad_insert, context, completion_t::deferred_k);
+        expect_true(deferred_status == status_code_t::success_k);
+        typename index_type_::traversal_context_t searching = dense_make_context<index_type_>(make_index);
+        std::array<node_id_t, 10> unpublished_ids;
+        std::array<distance_t, 10> unpublished_distances;
+        auto const [unpublished, unpublished_status] = index.search(vectors.row(half).as_vector(),
+                                                                    std::span {unpublished_ids},
+                                                                    std::span {unpublished_distances}, {}, searching);
+        std::size_t unpublished_found = 0;
+        for (std::size_t rank = 0; rank != unpublished.count; ++rank)
+            unpublished_found += unpublished_ids[rank] >= half;
+        expect_true(succeeded(unpublished_status) && unpublished.count != 0 && unpublished_found == 0);
+        expect_equal(index.size(), half);
+        expect_true(!index.contains(keys[half]));
+        expect_equal(index.publish(deferred, context), status_code_t::success_k);
         expect_equal(index.size(), dense_growth_nodes_k);
         std::size_t miscounted = 0, mislabeled = 0;
         for (std::size_t row = 0; row != keys.size(); ++row) {
@@ -522,11 +537,41 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         nk::vector<key_t> keys = make_vector<key_t>(nodes_count);
         for (std::size_t row = 0; row != nodes_count; ++row) keys[row] = dense_key<key_t>(1 + row);
         expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
+        expect_equal(index.reserve_traversal(context, nodes_count), status_code_t::success_k);
+        // A reserved context holds the insert's staging and arena, so the first insert grows none.
+        std::size_t reserved_staging_bytes = 0, reserved_arena_bytes = 0;
+        if constexpr (requires { context.staging_bytes_; })
+            reserved_staging_bytes = context.staging_bytes_, reserved_arena_bytes = context.arena_bytes_;
         if (!expect_true(index.insert(to_span(keys), vectors.view(), {}, {}, context).status ==
                          status_code_t::success_k))
             return;
+        if constexpr (requires { context.staging_bytes_; }) {
+            expect_equal(context.staging_bytes_, reserved_staging_bytes);
+            expect_equal(context.arena_bytes_, reserved_arena_bytes);
+        }
 
         expect_true(expect_walk(index, random.view(), 0, completion_t::blocking_k) > 0);
+
+        // Every multiprocessor keeps its share of walks and inserts resident; where shared memory
+        // holds a walk's scratch, each resident block takes its own, so the widest heads an attend
+        // takes still fit all their dots on one multiprocessor, and one more head is refused.
+        typename index_type_::device_specs_t const& device = index.device_specs();
+        std::size_t const concurrent_walks = index.concurrent_walks(exhaustive, heads_count, sink_of(0));
+        expect_true(concurrent_walks && concurrent_walks % device.multiprocessor_count == 0);
+        expect_true(index.concurrent_inserts({}) && index.concurrent_inserts({}) % device.multiprocessor_count == 0);
+        if constexpr (requires { device.shared_memory_per_multiprocessor_bytes; }) {
+            std::size_t widest_heads = heads_count;
+            while (widest_heads != dense_thread_nodes_k &&
+                   index.concurrent_walks(exhaustive, widest_heads + 1, sink_of(0)))
+                ++widest_heads;
+            expect_true(widest_heads != dense_thread_nodes_k);
+            expect_true(concurrent_walks / device.multiprocessor_count * widest_heads * 32 * sizeof(f32_t) <=
+                        device.shared_memory_per_multiprocessor_bytes);
+            nk::matrix<scalar_t> const too_wide = make_vectors<scalar_t>(widest_heads + 1, dimensions,
+                                                                         stream_key(seed, "vram_attend", 2));
+            expect_true(index.attend(too_wide.view(), widest_heads + 1, sink_of(0), exhaustive, context).status ==
+                        status_code_t::config_mismatch_k);
+        }
         std::size_t const row_bytes = static_cast<std::size_t>(random.view().stride_bytes(0));
         for (std::size_t slot = 0; slot != heads_count; ++slot) {
             nk::matrix<scalar_t> live = make_matrix<scalar_t>(heads_count, dimensions);

@@ -987,9 +987,19 @@ struct metal_traversal_context {
     u32_t slice_bytes_ = 0;
     u32_t visited_bytes_ = 0;
 
+    /** Grows the staging to at least @p bytes; @p fresh answers whether it was reallocated,
+     *  zeroed by Metal. */
+    status_t reserve_staging(std::size_t bytes, bool& fresh) noexcept { return reserve_(staging_, bytes, fresh); }
+
+    /** Grows the traversal arena to at least @p bytes, as @ref reserve_staging grows staging. */
+    status_t reserve_arena(std::size_t bytes, bool& fresh) noexcept { return reserve_(arena_, bytes, fresh); }
+
+    /** Grows a round's buffer to at least @p bytes, as @ref reserve_staging grows the staging. */
+    status_t reserve_round(std::size_t bytes, bool& fresh) noexcept { return reserve_(round_, bytes, fresh); }
+
     /** Grows @p buffer to at least @p bytes; answers whether it was reallocated, zeroed by
      *  Metal. */
-    status_t ensure_(metal_buffer_t& buffer, std::size_t bytes, bool& fresh) noexcept {
+    status_t reserve_(metal_buffer_t& buffer, std::size_t bytes, bool& fresh) noexcept {
         fresh = false;
         if (bytes <= buffer.bytes) return status_code_t::success_k;
         buffer = buffers_allocator_.allocate(bytes);

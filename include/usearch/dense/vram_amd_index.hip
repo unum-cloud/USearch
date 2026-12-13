@@ -44,7 +44,7 @@ template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_,
           typename key_type_, typename key_hash_type_>
 bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                       neighbors_allocator_type_, traversals_allocator_type_, key_type_,
-                      key_hash_type_>::walk_scratch_fits(core_t const& core,
+                      key_hash_type_>::walk_scratch_fits(core_t const& core, u32_t resident_blocks,
                                                          std::size_t attend_scratch_bytes) const noexcept {
     using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
     using warp_t = typename schedule_ladder<capability_k>::schedule_t::warp_t;
@@ -53,9 +53,12 @@ bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type
                   "The host sizes walk scratch by the core's norms and fragments, so the kit must use the same");
     static_assert(warp_t::width_k == wave_lanes(),
                   "Walk scratch is sized per wavefront, so the schedule's warp must span the device's wave");
-    return std::size_t {vram_warps_per_block_k} *
-               (query_span_bytes(core) + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>)) <=
-           core.device_.shared_memory_per_block_bytes;
+    std::size_t const block_bytes = std::size_t {vram_warps_per_block_k} *
+                                    (query_span_bytes(core) + attend_scratch_bytes +
+                                     sizeof(vram_gathered<kit_t, warp_t>));
+    // Every resident block takes its own scratch, as a builder's does.
+    return block_bytes <= core.device_.shared_memory_per_block_bytes &&
+           resident_blocks * block_bytes <= core.device_.shared_memory_per_multiprocessor_bytes;
 }
 
 template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,

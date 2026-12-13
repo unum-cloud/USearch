@@ -634,7 +634,7 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + query + 1;
         walk.random = metal_lane_generator(query, lane);
-        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, query, walk.fragments_per_row));
+        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, query, arguments.queries_stride));
         typename metal_frontier_of<slots_>::type frontier;
         frontier.clear(walk);
         metal_fold_t fold {};
@@ -794,9 +794,9 @@ template [[host_name("metal_search_kernel_16")]] kernel void metal_search_kernel
 
 /** One simdgroup walks one token at a time by the best of its heads, as @ref metal_search walks a
  *  query, folding every scored batch into the caller's @p sink_, whose fold writes @p memory. The
- *  tokens' first heads open the staging, every token's heads follow, and each walk's slice closes
- *  with the heads' batch dots, then the sink's scratch. Instantiated only beside a sink's MSL, so a
- *  library without one exports none. */
+ *  tokens' heads open the staging, each walk navigating by its token's first, and each walk's slice
+ *  closes with the heads' batch dots, then the sink's scratch. Instantiated only beside a sink's
+ *  MSL, so a library without one exports none. */
 template <uint slots_, typename sink_>
 kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
                                 device uint4* vectors [[buffer(metal_vectors_buffer_k)]],
@@ -813,7 +813,6 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
     uint const slice = group * metal_simdgroups_k + simdgroup;
     metal_walk_t walk = metal_open(arguments, vectors, norms, neighbors, arena, counters, slice, lane);
     sink_ const caller = sink;
-    device uint4 const* const heads = metal_row(queries, arguments.queries_count, walk.fragments_per_row);
     device uchar* const scratch = metal_row(arena, slice + 1, arguments.slice_bytes) - arguments.attend_scratch_bytes;
     device float* const head_dots = (device float*)scratch;
     device uchar* const sink_scratch = scratch + arguments.heads_count * warp_t::width_k * sizeof(float);
@@ -827,12 +826,12 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + token + 1;
         walk.random = metal_lane_generator(token, lane);
-        norms_t const query_norms = metal_stage_query(walk, metal_row(queries, token, walk.fragments_per_row));
+        device uint4 const* const token_heads = metal_row(queries, token, arguments.queries_stride);
+        norms_t const query_norms = metal_stage_query(walk, token_heads);
         typename metal_frontier_of<slots_>::type frontier;
         frontier.clear(walk);
-        metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane),
-                                       metal_row(heads, token, arguments.heads_count * walk.fragments_per_row),
-                                       head_dots, arguments.heads_count};
+        metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
+                                       arguments.heads_count};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
         if (lane == 0) atomic_fetch_sub_explicit(counters + metal_live_k, 1u, memory_order_relaxed);
         walk.tail_compactions += frontier.compactions();

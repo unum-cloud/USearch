@@ -596,17 +596,44 @@ struct vram_apple_index {
      *  - @c config_mismatch_k The dimensions are zero, the connectivity is not a power of two, or
      *    the neighbors live on another device.
      *  - @c overflow_k The capacity passes the ID space.
+     *  - @c contended_k A batch is in flight, such as a deferred insert not yet published.
      *  - @c device_k The device is not listed.
      *  - @c unsupported_k A pipeline's simdgroups or threadgroups are narrower than the kernels
      *    need, or the device's registry lists no core count.
      */
     expected<std::size_t> reserve(reserve_capacity_t config) noexcept {
-        if (config.capacity > max_node_count_k) return {capacity(), status_code_t::overflow_k};
-        batch_lock_t batch {batch_};
-        if (!counters_) ceiling_nodes_ = min_of(config.ceiling, max_node_count_k);
-        if (status_t const bound = bind_(); failed(bound)) return {capacity(), bound};
-        status_t const grown = grow_nodes_(config.capacity);
-        return {capacity(), grown};
+        // A closed word is the caller's, who grows around its window; an open one is closed here,
+        // so no batch claims while the growth relocates the storage, nor writes it unpublished.
+        bool const closing = !claims_.closed();
+        if (closing)
+            if (status_t const closed = close_(); failed(closed)) return {capacity(), closed};
+        status_t const mapped = map_nodes_(config.capacity, config.ceiling);
+        if (closing) reopen_();
+        return {capacity(), mapped};
+    }
+
+    /**
+     *  @brief Grows @p context 's insert staging for batches of up to @p insert_rows rows of the
+     *      stored scalar until the capacity, and its arena for inserts under @p config, so no such
+     *      insert on it allocates; @ref reserve runs first.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p context rides another device or cannot walk.
+     *  - @c out_of_memory_k The staging or the arena cannot grow.
+     */
+    status_t reserve_traversal(traversal_context_t& context, std::size_t insert_rows,
+                               insert_config_t config = {}) noexcept {
+        if (context.device() != device_.ordinal || !context) return status_code_t::config_mismatch_k;
+        // As an insert lays out its staging: rows, wave counters, the widened row, then the chains;
+        // a batch from ID zero splits into the most waves.
+        std::size_t const waves = insert_waves_(0, insert_rows);
+        std::size_t const links_offset = insert_rows * row_bytes() + waves * 2 * counters_bytes_k + widened_bytes_();
+        bool fresh = false;
+        if (status_t const staged = context.reserve_staging(links_offset + links_bytes_(insert_rows, capacity(), waves),
+                                                            fresh);
+            failed(staged))
+            return staged;
+        return context.reserve_arena(insert_arena_bytes_(config), fresh);
     }
 
 #pragma endregion Measures and Reservation
@@ -677,9 +704,13 @@ struct vram_apple_index {
      *  - @c contended_k Another batch or load is in flight, or the claim word is closed.
      *  - @c overflow_k The rows pass the ceiling, or a walker's slice what 32 bits address.
      *  - @c cancelled_k The index keeps it, as @c status says.
+     *
+     *  With @c deferred_k returns once committed, the rows invisible until @c publish, and
+     *  @p context carries nothing else until then.
      */
     expected<insert_result_t> insert(keys_view_t keys, rows_view_t new_rows, node_ids_span_t node_ids,
-                                     insert_config_t config, traversal_context_t& context) noexcept {
+                                     insert_config_t config, traversal_context_t& context,
+                                     completion_t completion = completion_t::blocking_k) noexcept {
         if (keys.size() != new_rows.rows || (node_ids.size() && node_ids.size() != new_rows.rows) ||
             new_rows.columns != dimensions() || context.device() != device_.ordinal || !context)
             return {{}, status_code_t::config_mismatch_k};
@@ -689,16 +720,37 @@ struct vram_apple_index {
         if (status_t const kept = status(); failed(kept)) return {{}, kept};
         auto const [first_id, claim_status] = claim_(new_rows.rows);
         if (failed(claim_status)) return {{}, claim_status};
-        auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config);
+        auto [inserted, insert_status] = submit_insert_(keys, new_rows, first_id, node_ids, context, config,
+                                                        completion);
         if (failed(insert_status)) {
             // A refusal that kept no failure launched nothing.
             if (succeeded(status())) unclaim_(first_id, new_rows.rows);
             return {inserted, insert_status};
         }
+        if (completion == completion_t::deferred_k) return {inserted, insert_status};
         publish_keys_({first_id, static_cast<node_id_t>(first_id + new_rows.rows)});
         if (status_t const published = publish_(inserted.first_id, new_rows.rows); failed(published))
             return {{inserted.new_size, inserted.first_id}, published};
         return {inserted, insert_status};
+    }
+
+    /**
+     *  @brief Waits for @p context to finish a deferred insert, folds its telemetry into the
+     *      index's counters, then files its keys and turns the watermark.
+     *
+     *  @par Statuses:
+     *  - @c config_mismatch_k The @p inserted batch is not the one in flight.
+     *  - @c device_k Or any status the insert's launches failed with, which @c status keeps.
+     */
+    status_t publish(insert_result_t const& inserted, traversal_context_t& context) noexcept {
+        std::size_t const rows = inserted.new_size - inserted.first_id;
+        if (inserted.first_id != size() || inserted.new_size != claimed_()) return status_code_t::config_mismatch_k;
+        if (!rows) return status_code_t::success_k;
+        if (status_t const waited = context.wait(); failed(waited)) return fail_(waited);
+        insert_result_t settled = inserted;
+        settle_batch_(settled, context);
+        publish_keys_({inserted.first_id, static_cast<node_id_t>(inserted.new_size)});
+        return publish_(inserted.first_id, rows);
     }
 
 #pragma endregion Insertion
@@ -1088,9 +1140,7 @@ struct vram_apple_index {
             batch_lock_t batch {batch_};
             if (status_t const bound = bind_(); failed(bound)) return {{}, bound};
         }
-        // Every head's batch dots, then the sink's scratch, close each walk's slice.
-        std::size_t const attend_scratch_bytes = round_up_to_multiple<std::size_t>(
-            heads_count * wave_lanes() * sizeof(f32_t) + sink.scratch_bytes(heads_count), fragment_bytes_k);
+        std::size_t const attend_scratch_bytes = attend_scratch_bytes_(heads_count, sink);
         if (!walk_scratch_fits(attend_scratch_bytes)) return {{}, status_code_t::config_mismatch_k};
         u32_t const expansion = non_zero_expansion_factor(config);
         u32_t const candidate_slots = candidate_slots_for_(expansion);
@@ -1101,15 +1151,11 @@ struct vram_apple_index {
             symbol.text);
         if (failed(state_status)) return {{}, state_status};
         std::size_t const tokens = rows_count / heads_count;
-        rows_view_t const first_heads {queries.start, tokens, queries.columns, queries.stride * heads_count,
-                                       queries.dtype};
-        std::size_t const staging_bytes = (tokens + rows_count) * row_bytes();
-        auto staged = stage_walk_(first_heads, context, expansion, candidate_slots, staging_bytes, size(),
-                                  static_cast<u32_t>(attend_scratch_bytes));
+        auto staged = stage_walk_(queries, context, expansion, candidate_slots, rows_count * row_bytes(), size(),
+                                  static_cast<u32_t>(attend_scratch_bytes), heads_count);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.heads_count = static_cast<u32_t>(heads_count);
-        stage_rows_(context.staging_.host + tokens * row_bytes(), queries, context.staging_.host + staging_bytes);
         shared_lock_t storage {storage_};
         metal_launch_t launch {context.api(), context.commands(), state.pipeline};
         if (!launch) return {{}, status_code_t::device_k};
@@ -1131,6 +1177,26 @@ struct vram_apple_index {
         }
         if (status_t const drained = context.wait(); failed(drained)) return {{}, drained};
         return {spent_(context, rows_count), status_code_t::success_k};
+    }
+
+    /** Walks an @c attend of @p heads_count heads into @p sink under @p config runs at once on this
+     *  device, the most a launch keeps busy; zero when its scratch fits no walk or before the first
+     *  growth binds the device. */
+    template <a_metal_attend_sink sink_type_>
+    std::size_t concurrent_walks(search_config_t config, std::size_t heads_count,
+                                 sink_type_ const& sink) const noexcept {
+        if (!heads_count || !walk_scratch_fits(attend_scratch_bytes_(heads_count, sink))) return 0;
+        u32_t const candidate_slots = candidate_slots_for_(non_zero_expansion_factor(config));
+        return std::size_t {device_.multiprocessor_count} * resident_blocks_(vram_kernel_t::search_k, candidate_slots) *
+               metal_simdgroups_k;
+    }
+
+    /** Rows an @c insert under @p config walks at once on this device; zero before the first
+     *  growth binds the device. */
+    std::size_t concurrent_inserts(insert_config_t config) const noexcept {
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        return std::size_t {device_.multiprocessor_count} *
+               resident_blocks_(vram_kernel_t::insert_k, candidate_slots_for_(expansion)) * metal_simdgroups_k;
     }
 
 #pragma endregion Search
@@ -2175,7 +2241,7 @@ struct vram_apple_index {
             round_layout_t const part_layout = round_layout_(
                 split.part_capacity, round_sizing_(split.part_capacity, split.config.cache_bytes));
             bool fresh = false;
-            if (status_t const grown = context.ensure_(context.round_, part_layout.bytes, fresh); failed(grown))
+            if (status_t const grown = context.reserve_round(part_layout.bytes, fresh); failed(grown))
                 return {std::move(plan), grown};
             seed_partition_(split, config.seed);
         }
@@ -2324,10 +2390,12 @@ struct vram_apple_index {
             if (!norms_rows.empty())
                 std::memcpy(norms_rows.data(), index_->norms_column_.host + rows.first * sizeof(norms_t),
                             norms_rows.size());
+            // The column may sit at any byte of a caller's buffer, so each ID is stored as bytes.
             node_id_t const* const source = index_->neighbor_rows_() + rows.first * connectivity;
-            node_id_t* const neighbor_slots = reinterpret_cast<node_id_t*>(neighbors_rows.data());
-            for (std::size_t slot = 0; slot != rows.size() * connectivity; ++slot)
-                neighbor_slots[slot] = source[slot] < visible ? source[slot] : node_id_unknown_k;
+            for (std::size_t word = 0; word != rows.size() * connectivity; ++word) {
+                node_id_t const folded = source[word] < visible ? source[word] : node_id_unknown_k;
+                std::memcpy(neighbors_rows.data() + word * sizeof(node_id_t), &folded, sizeof(node_id_t));
+            }
             fu::standard_atomic_ref<std::size_t> {covered}.store_add(rows.size(), std::memory_order_acq_rel);
             return status_code_t::success_k;
         }
@@ -2661,7 +2729,8 @@ struct vram_apple_index {
      *  before the launch keeps no failure, one after it keeps the failure. */
     expected<insert_result_t> submit_insert_(keys_view_t keys, rows_view_t new_rows, node_id_t first_id,
                                              node_ids_span_t node_ids, traversal_context_t& context,
-                                             insert_config_t config) noexcept {
+                                             insert_config_t config,
+                                             completion_t completion = completion_t::blocking_k) noexcept {
         std::size_t const rows = new_rows.rows;
         if ((node_ids.size() && node_ids.size() != rows) || new_rows.columns != dimensions() ||
             context.device() != device_.ordinal || !context)
@@ -2693,8 +2762,8 @@ struct vram_apple_index {
         std::size_t const waves_bytes = waves * 2 * counters_bytes_k;
         std::size_t const links_offset = rows_bytes + waves_bytes + widened_bytes_();
         bool fresh = false;
-        if (status_t const staged = context.ensure_(context.staging_,
-                                                    links_offset + links_bytes_(rows, first_id + rows, waves), fresh);
+        if (status_t const staged = context.reserve_staging(links_offset + links_bytes_(rows, first_id + rows, waves),
+                                                            fresh);
             failed(staged))
             return {{}, staged};
         stage_rows_(context.staging_.host, new_rows, context.staging_.host + rows_bytes + waves_bytes);
@@ -2719,11 +2788,26 @@ struct vram_apple_index {
         {
             shared_lock_t storage {storage_};
             launched = launch_insert_(arguments, candidate_slots, blocks, links_offset, context);
-            if (succeeded(launched)) launched = context.wait();
+            if (succeeded(launched) && completion == completion_t::blocking_k) launched = context.wait();
         }
         if (failed(launched)) return {{first_id, static_cast<node_id_t>(first_id)}, fail_(launched)};
-        // Every launch's published rows and tallies fold into the batch's counters; their assigned
-        // words are spent.
+        insert_result_t result;
+        result.first_id = first_id;
+        result.new_size = first_id + rows;
+        for (std::size_t row = 0; row != node_ids.size(); ++row) node_ids[row] = static_cast<node_id_t>(first_id + row);
+        if (completion == completion_t::deferred_k) {
+            context.record();
+            return {result, status_code_t::success_k};
+        }
+        settle_batch_(result, context);
+        return {result, status_code_t::success_k};
+    }
+
+    /** Folds every launch's published rows and tallies of the finished @p batch from @p context 's
+     *  staging into the batch's counters, spending their words, and reports them in @p batch. */
+    void settle_batch_(insert_result_t& batch, traversal_context_t& context) noexcept {
+        std::size_t const rows_bytes = (batch.new_size - batch.first_id) * row_bytes();
+        std::size_t const waves_bytes = insert_waves_(batch.first_id, batch.new_size) * 2 * counters_bytes_k;
         u32_t* const counters = metal_words(counters_);
         for (std::size_t offset = rows_bytes; offset != rows_bytes + waves_bytes; offset += counters_bytes_k) {
             u32_t const* const wave = reinterpret_cast<u32_t const*>(context.staging_.host + offset);
@@ -2733,19 +2817,13 @@ struct vram_apple_index {
                 counters[word] = static_cast<u32_t>(total), counters[word + 1] = static_cast<u32_t>(total >> 32);
             }
         }
-
-        insert_result_t result;
-        result.first_id = first_id;
-        result.new_size = first_id + rows;
-        result.visited_members = metal_tally(counters, metal_hops_k);
-        result.computed_distances = metal_tally(counters, metal_scored_k);
-        result.restarts = metal_tally(counters, metal_restarts_k);
-        result.unlinked_neighbors = metal_tally(counters, metal_lock_skips_k);
-        result.visited_saturations = metal_tally(counters, metal_saturations_k);
-        result.tail_compactions = metal_tally(counters, metal_tail_compactions_k);
-        result.tail_dropped = metal_tally(counters, metal_tail_dropped_k);
-        for (std::size_t row = 0; row != node_ids.size(); ++row) node_ids[row] = static_cast<node_id_t>(first_id + row);
-        return {result, status_code_t::success_k};
+        batch.visited_members = metal_tally(counters, metal_hops_k);
+        batch.computed_distances = metal_tally(counters, metal_scored_k);
+        batch.restarts = metal_tally(counters, metal_restarts_k);
+        batch.unlinked_neighbors = metal_tally(counters, metal_lock_skips_k);
+        batch.visited_saturations = metal_tally(counters, metal_saturations_k);
+        batch.tail_compactions = metal_tally(counters, metal_tail_compactions_k);
+        batch.tail_dropped = metal_tally(counters, metal_tail_dropped_k);
     }
 
 #pragma endregion Batches
@@ -2809,8 +2887,7 @@ struct vram_apple_index {
             return status_code_t::overflow_k;
         std::size_t const slices = blocks * metal_simdgroups_k;
         bool fresh = false;
-        if (status_t const sized = context.ensure_(context.arena_, slices * shape.template slice_bytes<node_id_t>(),
-                                                   fresh);
+        if (status_t const sized = context.reserve_arena(slices * shape.template slice_bytes<node_id_t>(), fresh);
             failed(sized))
             return sized;
         u32_t const slice_bytes = shape.template slice_bytes<node_id_t>(),
@@ -3134,6 +3211,14 @@ struct vram_apple_index {
         return {counts_offset, status_code_t::success_k};
     }
 
+    /** Bytes an attend of @p heads_count heads keeps closing each walk's slice: every head's batch
+     *  dots, then the @p sink 's scratch. */
+    template <a_metal_attend_sink sink_type_>
+    std::size_t attend_scratch_bytes_(std::size_t heads_count, sink_type_ const& sink) const noexcept {
+        return round_up_to_multiple<std::size_t>(
+            heads_count * wave_lanes() * sizeof(f32_t) + sink.scratch_bytes(heads_count), fragment_bytes_k);
+    }
+
     /** Ends a walk submitted on @p context: under @c deferred_k commits it and answers no count,
      *  its outputs landing at the context's @c wait; otherwise awaits it, which lands them, and
      *  sums the @p rows counts at @p counts_offset in the staging into the telemetry. */
@@ -3170,10 +3255,11 @@ struct vram_apple_index {
      *  walking verb does before its kernel, on the rung of @p candidate_slots for a walk expanding
      *  @p expansion; the row an import widens through follows the @p staging_bytes the verb asks
      *  for. An attend's @p attend_scratch_bytes then close each slice, after the spans that
-     *  @c metal_open carves for every walk. */
+     *  @c metal_open carves for every walk, and its walks navigate by the first of every
+     *  @p heads_count rows. */
     expected<metal_arguments_t> stage_walk_(rows_view_t queries, traversal_context_t& context, u32_t expansion,
                                             u32_t candidate_slots, std::size_t staging_bytes, std::size_t visible,
-                                            u32_t attend_scratch_bytes = 0) noexcept {
+                                            u32_t attend_scratch_bytes = 0, std::size_t heads_count = 1) noexcept {
         if (!geometry_.dimensions) return {{}, status_code_t::uninitialized_k};
         if (queries.columns != dimensions() || context.device() != device_.ordinal || !context)
             return {{}, status_code_t::config_mismatch_k};
@@ -3182,23 +3268,26 @@ struct vram_apple_index {
         metal_arguments_t arguments = arguments_();
         gpu_arena_shape_t shape = walk_arena_shape_(expansion, candidate_slots);
         shape.scratch_bytes = saturating_add(shape.scratch_bytes, attend_scratch_bytes);
+        std::size_t const walks = queries.rows / heads_count;
+        std::size_t const queries_stride = std::size_t {fragments_per_row()} * heads_count;
+        if (queries_stride > (std::numeric_limits<u32_t>::max)()) return {{}, status_code_t::overflow_k};
         if (status_t const sized = shape_arena_(
                 context, arguments, shape,
-                walk_blocks_(queries.rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots)), queries.rows);
+                walk_blocks_(walks, resident_blocks_(vram_kernel_t::search_k, candidate_slots)), walks);
             failed(sized))
             return {{}, sized};
         arguments.attend_scratch_bytes = attend_scratch_bytes;
+        arguments.queries_stride = static_cast<u32_t>(queries_stride);
         arguments.expansion = expansion;
         arguments.concurrent_walks = device_.multiprocessor_count *
                                      resident_blocks_(vram_kernel_t::search_k, candidate_slots) * metal_simdgroups_k;
         arguments.filling_nodes = filling_nodes<u32_t>(expansion, static_cast<u32_t>(connectivity()));
         bool fresh = false;
-        if (status_t const staged = context.ensure_(context.staging_, staging_bytes + widened_bytes_(), fresh);
-            failed(staged))
+        if (status_t const staged = context.reserve_staging(staging_bytes + widened_bytes_(), fresh); failed(staged))
             return {{}, staged};
         stage_rows_(context.staging_.host, queries, context.staging_.host + staging_bytes);
         arguments.sampling_bound = static_cast<u32_t>(visible);
-        arguments.queries_count = static_cast<u32_t>(queries.rows);
+        arguments.queries_count = static_cast<u32_t>(walks);
         std::memset(context.counters_.host, 0, context.counters_.bytes);
         return {arguments, status_code_t::success_k};
     }
@@ -3332,7 +3421,7 @@ struct vram_apple_index {
                           traversal_context_t& context) noexcept {
         round_layout_t const layout = round_layout_(rows, sizing);
         bool fresh = false;
-        if (status_t const grown = context.ensure_(context.round_, layout.bytes, fresh); failed(grown)) return grown;
+        if (status_t const grown = context.reserve_round(layout.bytes, fresh); failed(grown)) return grown;
         health.bind(*this, static_cast<node_id_t>(rows), layout, context.round_.host);
         return status_code_t::success_k;
     }
@@ -3582,8 +3671,7 @@ struct vram_apple_index {
                 return {nullptr, status_code_t::config_mismatch_k};
         std::size_t const outputs_offset = round_up_to_multiple(rows.size_bytes(), default_alignment_k);
         bool fresh = false;
-        if (status_t const staged = context.ensure_(context.staging_, outputs_offset + output_rows * packed_row_bytes(),
-                                                    fresh);
+        if (status_t const staged = context.reserve_staging(outputs_offset + output_rows * packed_row_bytes(), fresh);
             failed(staged))
             return {nullptr, staged};
         std::memcpy(context.staging_.host, rows.data(), rows.size_bytes());
@@ -3632,6 +3720,28 @@ struct vram_apple_index {
 #pragma endregion Round Launches
 
 #pragma region State
+
+    /** Binds the index at its first growth under @p ceiling, then grows the storage to @p rows;
+     *  callers hold the claim or the closed claim word, as the sharded index holds its shards'. */
+    status_t map_nodes_(std::size_t rows, std::size_t ceiling = max_node_count_k) noexcept {
+        if (rows > max_node_count_k) return status_code_t::overflow_k;
+        batch_lock_t batch {batch_};
+        if (!counters_) ceiling_nodes_ = min_of(ceiling, max_node_count_k);
+        if (status_t const bound = bind_(); failed(bound)) return bound;
+        return grow_nodes_(rows);
+    }
+
+    /** Bytes of the arena an insert under @p config carves, a slice for every inserting simdgroup
+     *  the device keeps resident, or zero for a slice past what 32 bits address, as the insert
+     *  refuses it then. */
+    std::size_t insert_arena_bytes_(insert_config_t config) const noexcept {
+        u32_t const expansion = static_cast<u32_t>(vram_insert_expansion(config.expansion_factor));
+        u32_t const candidate_slots = candidate_slots_for_(expansion);
+        u32_t const slice_bytes = build_arena_shape_(expansion, candidate_slots, 1).template slice_bytes<node_id_t>();
+        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return 0;
+        return std::size_t {device_.multiprocessor_count} * resident_blocks_(vram_kernel_t::insert_k, candidate_slots) *
+               metal_simdgroups_k * slice_bytes;
+    }
 
     /** Keeps @p failure as the status unless one is kept already. */
     status_t fail_(status_t failure) noexcept {

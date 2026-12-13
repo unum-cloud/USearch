@@ -84,7 +84,7 @@ template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_,
           typename key_type_, typename key_hash_type_>
 bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type_, vectors_allocator_type_,
                          neighbors_allocator_type_, traversals_allocator_type_, key_type_,
-                         key_hash_type_>::walk_scratch_fits(core_t const& core,
+                         key_hash_type_>::walk_scratch_fits(core_t const& core, u32_t resident_blocks,
                                                             std::size_t attend_scratch_bytes) const noexcept {
     using kit_t = typename quads_ladder<scalar_t, capability_k>::kit_t;
     using schedule_t = typename schedule_ladder<capability_k>::schedule_t;
@@ -93,10 +93,13 @@ bool vram_nvidia_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_t
                       sizeof(typename kit_t::fragment_t) == sizeof(fragment_t) &&
                       sizeof(fragment_t) == core_t::fragment_bytes_k,
                   "The host sizes walk scratch by the core's norms and fragments, so the kit must use the same");
-    return std::size_t {vram_warps_per_block_k} *
-               (query_span_bytes(core) + attend_scratch_bytes + sizeof(vram_gathered<kit_t, warp_t>) +
-                cuda_gather_bytes_per_warp<schedule_t>()) <=
-           core.device_.shared_memory_per_block_bytes;
+    std::size_t const block_bytes = std::size_t {vram_warps_per_block_k} *
+                                    (query_span_bytes(core) + attend_scratch_bytes +
+                                     sizeof(vram_gathered<kit_t, warp_t>) + cuda_gather_bytes_per_warp<schedule_t>());
+    // Every resident block takes its own scratch, as a builder's does.
+    return block_bytes <= core.device_.shared_memory_per_block_bytes &&
+           resident_blocks * (block_bytes + core.device_.reserved_shared_memory_per_block_bytes) <=
+               core.device_.shared_memory_per_multiprocessor_bytes;
 }
 
 template <nk_dtype_t vector_dtype_, typename kernels_type_, typename wait_type_, typename cache_hints_type_,
@@ -393,7 +396,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
         if (threadIdx.x < 3) staging_full[threadIdx.x] = 0;
         for (u32_t local = warp; local < tile_k; local += vram_warps_per_block_k) {
             fragment_t const* const query_row = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
-                                                         storage.geometry.fragments_per_row);
+                                                         view.queries_stride);
             typename kit_::norms_accumulator_t accumulator {};
             for (u32_t operand = lane; operand < storage.geometry.code_fragments_per_row; operand += width_k)
                 accumulator = kit_::accumulate_norms(
@@ -413,7 +416,7 @@ __device__ __forceinline__ void cuda_scan(vram_search_view<kit_> const& view, vr
             for (u32_t half = 0; half != 2; ++half) {
                 u32_t const local = warp_queries + tile * 16 + half * 8 + group;
                 query_rows[tile][half] = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
-                                                  storage.geometry.fragments_per_row);
+                                                  view.queries_stride);
                 lane_norms[tile][half] = query_norms[local];
             }
 

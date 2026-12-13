@@ -306,8 +306,7 @@ struct metal_load_step {
         std::size_t const sums_bytes = saved_offsets ? (count + 1) * sizeof(u64_t) : 0;
         saved_offsets_at_ = round_up_to_multiple<std::size_t>(saved.size() + sizeof(u64_t), sizeof(u64_t));
         bool fresh = false;
-        if (status_t const grown = context_->ensure_(context_->staging_, saved_offsets_at_ + sums_bytes, fresh);
-            failed(grown))
+        if (status_t const grown = context_->reserve_staging(saved_offsets_at_ + sums_bytes, fresh); failed(grown))
             return grown;
         byte_t* const staging = context_->staging_.host;
         if (!saved.empty()) std::memcpy(staging, saved.data(), saved.size());
@@ -917,8 +916,7 @@ struct vram_apple_graph {
                                                                           default_alignment_k);
         std::size_t const launches = 4 * waves;
         bool fresh = false;
-        if (status_t const staged = context.ensure_(context.staging_, counters_at + launches * metal_counters_bytes_k,
-                                                    fresh);
+        if (status_t const staged = context.reserve_staging(counters_at + launches * metal_counters_bytes_k, fresh);
             failed(staged))
             return refuse(staged);
         metal_basic_arguments_t arguments = arguments_();
@@ -1102,8 +1100,8 @@ struct vram_apple_graph {
             seed_counters_at + (seeds_count ? metal_counters_bytes_k : 0), sizeof(u64_t));
         std::size_t const finished_ranges_at = range_matches_at + queries_count * ranges * config.count * sizeof(u64_t);
         bool fresh = false;
-        if (status_t const staged = context.ensure_(
-                context.staging_, finished_ranges_at + (scanning ? queries_count * sizeof(u32_t) : 0), fresh);
+        if (status_t const staged = context.reserve_staging(
+                finished_ranges_at + (scanning ? queries_count * sizeof(u32_t) : 0), fresh);
             failed(staged))
             return {{}, staged};
         // Seeding walks score sketches, which kits building by them compile on their first rung.
@@ -1111,8 +1109,7 @@ struct vram_apple_graph {
         if constexpr (sketching_k)
             if (!scanning) seeding = walk_launch_(0, 0, 0, vram_kernel_t::seed_k, queries_count, config);
         // Both walks fit the arena before either takes its epochs, so the second never moves it.
-        if (status_t const sized = context.ensure_(context.arena_,
-                                                   max_of(searching.arena_bytes(), seeding.arena_bytes()), fresh);
+        if (status_t const sized = context.reserve_arena(max_of(searching.arena_bytes(), seeding.arena_bytes()), fresh);
             failed(sized))
             return {{}, sized};
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
@@ -3225,7 +3222,7 @@ struct vram_apple_graph {
                           std::size_t blocks, std::size_t work) const noexcept {
         std::size_t const slices = blocks * metal_simdgroups_k;
         bool fresh = false;
-        if (status_t const sized = context.ensure_(context.arena_, slices * shape.template slice_bytes<u32_t>(), fresh);
+        if (status_t const sized = context.reserve_arena(slices * shape.template slice_bytes<u32_t>(), fresh);
             failed(sized))
             return sized;
         if (fresh || context.epoch_floor_ + work > 0xFFFFFFFEull) {
@@ -3688,7 +3685,7 @@ struct vram_apple_graph {
      *  plan adds its telemetry to them. */
     static status_t carve_round_(traversal_context_t& context, std::size_t bytes) noexcept {
         bool fresh = false;
-        if (status_t const grown = context.ensure_(context.round_, bytes, fresh); failed(grown)) return grown;
+        if (status_t const grown = context.reserve_round(bytes, fresh); failed(grown)) return grown;
         std::memset(context.counters_.host, 0, context.counters_.bytes);
         return status_code_t::success_k;
     }
@@ -3720,7 +3717,7 @@ struct vram_apple_graph {
         plan.reach_shape_ = reach;
         std::size_t const slices = std::size_t {build_blocks_(reach, entries)} * metal_simdgroups_k;
         bool fresh = false;
-        return context.ensure_(context.arena_, slices * reach.arena_shape.template slice_bytes<u32_t>(), fresh);
+        return context.reserve_arena(slices * reach.arena_shape.template slice_bytes<u32_t>(), fresh);
     }
 
     /** One column of the round buffer and the slot it binds at. */
