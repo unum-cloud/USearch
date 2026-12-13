@@ -3355,6 +3355,21 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
                               .status));
     expect_equal(indexes.size(), 2 * rows + 1);
     expect_true(indexes.capacity() >= indexes.size());
+
+    // Queries narrower than the index refuse before any shard reads them, walked or scanned.
+    using distance_t = typename indexes_type_::distance_t;
+    nk::matrix<scalar_t> const narrower = make_vectors<scalar_t>(
+        2, dense_dimensions_for<scalar_t>(dense_tiny_dimensions_k / 2), stream_key(seed, "guards", 2));
+    nk::matrix<key_t> narrow_keys = make_matrix<key_t>(2, 4);
+    nk::matrix<distance_t> narrow_distances = make_matrix<distance_t>(2, 4);
+    nk::vector<std::size_t> narrow_counts = make_vector<std::size_t>(2);
+    ranked_matches_span<key_t, distance_t> const narrow_matches {narrow_keys.span(), narrow_distances.span(),
+                                                                 to_writable_span(narrow_counts)};
+    for (traversal_t const traversal : {traversal_t::walk_k, traversal_t::scan_k})
+        expect_equal(indexes.search(narrower.view(), narrow_matches, {.traversal = traversal}, executor,
+                                    driver.traversals())
+                         .status,
+                     status_code_t::config_mismatch_k);
 }
 
 /** A composition grows past any reservation: entries well beyond it are inserted one at a time and

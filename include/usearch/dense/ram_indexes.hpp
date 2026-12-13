@@ -1277,6 +1277,7 @@ struct ram_indexes {
         std::size_t const rows_count = left.rows, stride = products.stride;
         if (kernel() != nk_kernel_dot_k) return {{}, status_code_t::config_mismatch_k};
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
+        if (rows_count && left.columns != dimensions()) return {{}, status_code_t::config_mismatch_k};
         if (status_t const refusal = products.refusal(rows_count, scored); failed(refusal)) return {{}, refusal};
         if (!rows_count) return {{}, status_code_t::success_k};
         if (!config.cache_bytes) config.cache_bytes = executor.cache_bytes_per_core();
@@ -2958,7 +2959,7 @@ struct ram_indexes {
         std::size_t const queries_count = queries.rows;
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
         if (counts.size() != queries_count || keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
-            distances.extent(1) != keys.extent(1))
+            distances.extent(1) != keys.extent(1) || (queries_count && queries.columns != dimensions()))
             return {{}, status_code_t::config_mismatch_k};
         if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
             return {{}, status_code_t::unsupported_layout_k};
@@ -3056,7 +3057,8 @@ struct ram_indexes {
         if (shards_.empty()) return {{}, status_code_t::uninitialized_k};
         if (counts.size() != queries_count || keys.extent(0) != queries_count || distances.extent(0) != queries_count ||
             distances.extent(1) != keys.extent(1) ||
-            (hints.counts.size() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count)))
+            (hints.counts.size() && (hints.counts.size() != queries_count || hints.keys.extent(0) != queries_count)) ||
+            (queries_count && queries.columns != dimensions()))
             return {{}, status_code_t::config_mismatch_k};
         if (keys.stride_bytes(1) != sizeof(key_t) || distances.stride_bytes(1) != sizeof(score_type_))
             return {{}, status_code_t::unsupported_layout_k};

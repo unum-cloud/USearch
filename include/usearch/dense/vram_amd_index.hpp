@@ -453,11 +453,12 @@ struct vram_amd_kernels {
         bool const wants_distances = distances.extent(0) != 0;
         if (node_ids.extent(0) != queries_count || node_ids.extent(1) < config.count ||
             (wants_distances && (distances.extent(0) != queries_count || distances.extent(1) < config.count)) ||
-            (!counts.empty() && counts.size() != queries_count))
+            (!counts.empty() && counts.size() != queries_count) || queries.columns != core.dimensions())
             return {{}, status_code_t::config_mismatch_k};
         if (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(node_id_t)) ||
             (wants_distances &&
-             distances.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(distance_t))))
+             distances.stride_bytes(0) < static_cast<std::ptrdiff_t>(config.count * sizeof(distance_t))) ||
+            (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
             return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (!queries_count) return {{}, status_code_t::success_k};
@@ -519,10 +520,11 @@ struct vram_amd_kernels {
         std::size_t const rows_count = left.rows;
         std::size_t const wanted = node_ids.extent(1);
         if (node_ids.extent(0) != rows_count || products.extent(0) != rows_count || products.extent(1) != wanted ||
-            counts.size() != rows_count)
+            counts.size() != rows_count || left.columns != core.dimensions())
             return {{}, status_code_t::config_mismatch_k};
         if (rows_count && (node_ids.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(node_id_t)) ||
-                           products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_result_t))))
+                           products.stride_bytes(0) < static_cast<std::ptrdiff_t>(wanted * sizeof(dot_result_t)) ||
+                           (left.stride && left.stride < packed_bytes(left.dtype, left.columns))))
             return {{}, status_code_t::unsupported_layout_k};
         if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         if (!rows_count) return {{}, status_code_t::success_k};
