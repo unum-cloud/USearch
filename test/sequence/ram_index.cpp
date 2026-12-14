@@ -996,15 +996,12 @@ void test_sequence_sharded_clear_race(u64_t seed) {
     std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0xC1EA0000ull + entry);
     keep_diverse_t const selector {basic_connectivity_k};
-    std::vector<index_t::traversal_context_t> contexts;
+    index_t::traversal_context_t insert_context(stream_key(seed, "plural_clear_race"), allocator);
+    expect_equal(index_t::reserve_traversal(insert_context, basic_connectivity_k, {}), status_code_t::success_k);
     std::vector<metric_t> metrics;
-    contexts.reserve(searchers_k + 1);
     metrics.reserve(searchers_k + 1);
-    for (std::size_t thread = 0; thread != searchers_k + 1; ++thread) {
-        contexts.emplace_back(stream_key(seed, "plural_clear_race") + thread, allocator);
-        expect_equal(index_t::reserve_traversal(contexts.back(), basic_connectivity_k, {}), status_code_t::success_k);
+    for (std::size_t thread = 0; thread != searchers_k + 1; ++thread)
         metrics.push_back(unit_alignment_fixture_t::make_metric());
-    }
 
     indexes_t indexes {allocator};
     expect_equal(indexes.emplace(forkunion_allocator_t {no_memory_domain_k}), status_code_t::success_k);
@@ -1016,7 +1013,8 @@ void test_sequence_sharded_clear_race(u64_t seed) {
         auto [plan, plan_status] = indexes.plan_insert(entries_k);
         expect_equal(plan_status, status_code_t::success_k);
         if (failed(plan_status)) return;
-        plan.insert(0, std::span<value_t>(values), std::span<uuid128_t const>(keys), metrics[0], contexts[0], selector);
+        plan.insert(0, std::span<value_t>(values), std::span<uuid128_t const>(keys), metrics[0], insert_context,
+                    selector);
         expect_equal(plan.finish(), status_code_t::success_k);
     };
 
@@ -1042,6 +1040,8 @@ void test_sequence_sharded_clear_race(u64_t seed) {
                 fu::standard_atomic_ref<bool>(cleared).store(true, std::memory_order_release);
                 return;
             }
+            index_t::traversal_context_t context(stream_key(seed, "plural_clear_race") + thread, allocator);
+            expect_equal(index_t::reserve_traversal(context, basic_connectivity_k, {}), status_code_t::success_k);
             std::vector<u32_t> watermarks;
             std::array<uuid128_t, wanted_k> found_keys;
             std::array<distance_t, wanted_k> found_distances;
@@ -1052,7 +1052,7 @@ void test_sequence_sharded_clear_race(u64_t seed) {
                 if (indexes.snapshot(watermarks).status == status_code_t::shape_mismatch_k) continue;
                 auto const [found, status] = indexes.search_if(std::string_view {texts[entry]}, watermarks, found_keys,
                                                                found_distances, {}, unfiltered, metrics[thread],
-                                                               contexts[thread]);
+                                                               context);
                 if (entry == thread)
                     fu::standard_atomic_ref<std::size_t>(searched).store_add(1, std::memory_order_release);
                 if (status == status_code_t::contended_k) continue;

@@ -200,18 +200,17 @@ void basic_build(index_type_& index, metric_type_& metric, std::vector<typename 
     }
 }
 
-/** Per-thread state of the concurrent scenarios: distinctly-seeded values, the
- *  matching sequential keys, one context, and one metric per thread. */
+/** Per-thread state of the concurrent scenarios: distinctly-seeded values, the matching sequential
+ *  keys, and one metric per thread; each thread builds its own context as it starts. */
 template <typename fixture_type_>
 struct basic_threads {
     using index_t = typename fixture_type_::index_t;
     std::vector<std::vector<typename index_t::value_t>> values;
     std::vector<std::vector<typename index_t::key_t>> keys;
-    std::vector<typename index_t::traversal_context_t> contexts;
     std::vector<decltype(std::declval<fixture_type_ const&>().make_metric())> metrics;
 };
 
-/** Prepares @p threads_count threads: per-thread draws & contexts take the @p name stream at the
+/** Prepares @p threads_count threads: per-thread draws take the @p name stream at the
  *  thread's index, and keys run sequentially from @p first_key_ordinal across the threads. */
 template <typename fixture_type_>
 basic_threads<fixture_type_> basic_make_threads(allocation_ledger_t& ledger, std::size_t threads_count,
@@ -225,7 +224,6 @@ basic_threads<fixture_type_> basic_make_threads(allocation_ledger_t& ledger, std
         for (std::size_t ordinal = 0; ordinal != nodes_per_thread; ++ordinal)
             keys[ordinal] = fixture_type_::make_key(first_key_ordinal + thread * nodes_per_thread + ordinal);
         threads.keys.push_back(std::move(keys));
-        threads.contexts.emplace_back(stream_key(seed, name, thread), counting_allocator_t {ledger});
         threads.metrics.push_back(fixture_type_::make_metric());
     }
     return threads;
@@ -3374,9 +3372,11 @@ void test_basic_concurrent_build(u64_t seed) {
         std::size_t thread_failures = 0;
         expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
             if (thread >= basic_threads_k) return;
+            typename index_t::traversal_context_t context(stream_key(seed, "build_thread", thread),
+                                                          counting_allocator_t {ledger});
             auto const [result, status] = index.insert(
                 {threads.values[thread]}, {threads.keys[thread]}, threads.metrics[thread],
-                {assigned_ids.data() + thread * basic_thread_nodes_k, basic_thread_nodes_k}, threads.contexts[thread],
+                {assigned_ids.data() + thread * basic_thread_nodes_k, basic_thread_nodes_k}, context,
                 keep_diverse_t {basic_connectivity_k});
             if (status != status_code_t::success_k) fu::standard_atomic_ref<std::size_t>(thread_failures).store_add(1);
             assert_no_locks_held();
@@ -3445,8 +3445,9 @@ void test_basic_concurrent_search(u64_t seed) {
         fu::standard_atomic_ref<std::size_t> const writer_threads_remaining {writer_threads_remaining_count};
         expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
             if (thread < writer_threads_k) {
+                context_t context(stream_key(seed, "search_writer", thread), counting_allocator_t {ledger});
                 auto const [result, status] = index.insert({threads.values[thread]}, {threads.keys[thread]},
-                                                           threads.metrics[thread], {}, threads.contexts[thread],
+                                                           threads.metrics[thread], {}, context,
                                                            keep_diverse_t {basic_connectivity_k});
                 if (status != status_code_t::success_k) thread_failures.store_add(1);
                 writer_threads_remaining.store_sub(1, std::memory_order_release);
@@ -3517,14 +3518,9 @@ void test_basic_planned_batch(u64_t seed) {
             batch_keys[ordinal] = fixture_type_::make_key(prefill_k + ordinal);
         auto queries = fixture_type_::make_values(basic_reader_minimal_searches_k, stream_key(seed, "planned", 2),
                                                   counting_allocator_t {ledger});
-        std::vector<heap_context_t> contexts;
         std::vector<metric_t> metrics;
-        for (std::size_t thread = 0; thread != basic_threads_k; ++thread) {
-            contexts.emplace_back(stream_key(seed, "planned", 3 + thread));
+        for (std::size_t thread = 0; thread != basic_threads_k; ++thread)
             metrics.push_back(fixture_type_::make_metric());
-            expect_equal(index_t::reserve_traversal(contexts.back(), basic_connectivity_k, {}),
-                         status_code_t::success_k);
-        }
         // Spawned before the plan: past its dispense, nothing may refuse.
         fu::topology_t topology;
         fu::pool_t pool;
@@ -3554,10 +3550,13 @@ void test_basic_planned_batch(u64_t seed) {
         bool finished = false;
         expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
             if (thread < basic_threads_k) {
+                heap_context_t thread_context {stream_key(seed, "planned", 3 + thread)};
+                expect_equal(index_t::reserve_traversal(thread_context, basic_connectivity_k, {}),
+                             status_code_t::success_k);
                 std::size_t const first = thread * basic_thread_nodes_k;
                 plan.insert(first, std::span(batch_values).subspan(first, basic_thread_nodes_k),
                             std::span<key_t const>(batch_keys).subspan(first, basic_thread_nodes_k), metrics[thread],
-                            contexts[thread], keep_diverse_t {basic_connectivity_k});
+                            thread_context, keep_diverse_t {basic_connectivity_k});
                 if (thread != 0) return assert_no_locks_held();
                 // The calling thread runs thread zero and holds the plan, so it finishes, retrying
                 // the refusal until every slice placed.
@@ -3635,19 +3634,20 @@ void test_basic_wide_pool(u64_t seed) {
         expect_true(bool(index.reserve(entries_k)));
         auto threads = basic_make_threads<fixture_type_>(ledger, entries_k, 1, stream_key(seed, "wide_pool", build),
                                                          "wide_pool", 0);
-        for (context_t& context : threads.contexts)
-            expect_equal(index_t::reserve_traversal(context, basic_connectivity_k, {}), status_code_t::success_k);
         auto [plan, plan_status] = index.plan_insert(entries_k);
         expect_equal(plan_status, status_code_t::success_k);
         std::size_t arrived_count = 0;
         fu::standard_atomic_ref<std::size_t> const arrived {arrived_count};
         expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
+            context_t context(stream_key(stream_key(seed, "wide_pool", build), "wide_pool", thread),
+                              counting_allocator_t {ledger});
+            expect_equal(index_t::reserve_traversal(context, basic_connectivity_k, {}), status_code_t::success_k);
             // Staggered wake-ups wire most entries before the last ones walk, hiding the race.
             arrived.store_add(1, std::memory_order_acq_rel);
             [[maybe_unused]] bool const rendezvoused = spin_until(
                 [&]() noexcept { return arrived.load(std::memory_order_acquire) == entries_k; });
             plan.insert(thread, std::span(threads.values[thread]), std::span<key_t const>(threads.keys[thread]),
-                        threads.metrics[thread], threads.contexts[thread], keep_diverse_t {basic_connectivity_k});
+                        threads.metrics[thread], context, keep_diverse_t {basic_connectivity_k});
             // The caller runs as thread 0 and holds the plan's shared side until `finish`.
             if (thread != 0) assert_no_locks_held();
         })));
@@ -3871,6 +3871,8 @@ void test_basic_growth_race(u64_t seed) {
             return void(expect_true(false));
         expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
             if (thread >= threads_k) return;
+            typename index_t::traversal_context_t context(stream_key(seed, "growth_race", thread),
+                                                          counting_allocator_t {ledger});
             std::span<node_id_t> const thread_ids =
                 std::span(assigned_ids).subspan(thread * per_thread_k, per_thread_k);
             status_t status = status_code_t::success_k;
@@ -3878,8 +3880,8 @@ void test_basic_growth_race(u64_t seed) {
                 status = index
                              .insert(std::span(threads.values[thread]).subspan(batch * batch_k, batch_k),
                                      std::span<key_t const>(threads.keys[thread]).subspan(batch * batch_k, batch_k),
-                                     threads.metrics[thread], thread_ids.subspan(batch * batch_k, batch_k),
-                                     threads.contexts[thread], keep_diverse_t {basic_connectivity_k})
+                                     threads.metrics[thread], thread_ids.subspan(batch * batch_k, batch_k), context,
+                                     keep_diverse_t {basic_connectivity_k})
                              .status;
             thread_statuses[thread] = status;
             assert_no_locks_held();
