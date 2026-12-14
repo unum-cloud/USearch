@@ -465,7 +465,7 @@ struct sequence_variants_of {
 };
 
 /** The fold of the newest CPU class this machine runs, picked once on the CPU ladder for a
- *  variant whose own class is a GPU's; defined in the dispatch unit. */
+ *  variant whose own class is a GPU's; defined in @c sequence_folding.cpp. */
 fold_texts_t host_fold_texts() noexcept;
 
 /** What the sequence verbs differ in: protein alignment, DNA overlap and UTF-8 containment over

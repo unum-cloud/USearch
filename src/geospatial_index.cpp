@@ -2,52 +2,15 @@
  *  @file src/geospatial_index.cpp
  *  @author Ash Vardanian
  *  @date October 14, 2026
- *  @brief The geospatial modality's C surface: the handle over the picked geospatial variant, every
- *      exported entry point as one forward apiece, and the containment walk only this modality
- *      takes.
- *
- *  The variants' bodies compile in the geospatial class units, never here: a handle reaches its
- *  variant only through the residency table the ladder picked.
+ *  @brief The geospatial modality's C surface: every exported entry point as one forward apiece,
+ *      and the containment walk only this modality takes.
  */
-#include <iterator> // `std::size` - the relation spellings
-
-#include "basic_index.cuh"
-
-struct usearch_geospatial_index_handle_t {
-    using traits_t = geospatial_traits_t;
-    using cursor_handle_t = struct usearch_geospatial_cursor_handle_t;
-    basic_handle<traits_t> basic;
-
-    /** The calls naming the handle, its plans as children, and its close. */
-    fu::lifetime_t lifetime;
-
-    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
-    void release() noexcept { basic.release(); }
-};
-
-struct usearch_geospatial_cursor_handle_t {
-    basic_cursor<usearch_geospatial_index_handle_t> basic;
-
-    /** The executor calls naming the cursor, which its free waits out. */
-    fu::lifetime_t lifetime;
-};
-
-struct usearch_geospatial_refine_plan_handle_t {
-    basic_held_plan<plan_operation_t::refine_k, usearch_geospatial_index_handle_t> held;
-};
-
-struct usearch_geospatial_reshard_plan_handle_t {
-    basic_held_plan<plan_operation_t::reshard_k, usearch_geospatial_index_handle_t> held;
-};
+#include "geospatial_index.cuh"
 
 extern "C" {
 
-/** The spelling of each relation, indexed by its value, from the unknown one on. */
-static char const* const relation_names_k[] = {"unknown", "near", "visible", "sees", "seen"};
-
 USEARCH_EXPORT char const* usearch_geospatial_relation_name(usearch_geospatial_relation_t relation) {
-    std::size_t const value = static_cast<std::size_t>(relation);
-    return value < std::size(relation_names_k) ? relation_names_k[value] : "unrecognized";
+    return geospatial_relation_name(relation);
 }
 
 USEARCH_EXPORT void usearch_geospatial_init_ram(usearch_geospatial_init_ram_t* arguments) {

@@ -6,7 +6,7 @@
  *      classes, the executor and arena handles, and the one entry every verb's call goes through.
  *
  *  Each modality's dispatch unit includes this, so one verb reads the same on every modality. The
- *  executor, arena and outcome verbs are defined once, in @c dense_index.cuh.
+ *  executor, arena and outcome verbs are exported once, from @c executor.cpp.
  */
 #pragma once
 

@@ -2,55 +2,18 @@
  *  @file src/shapes_index.cpp
  *  @author Ash Vardanian
  *  @date October 13, 2026
- *  @brief The shapes modality's C surface: the handle over the picked shapes variant, and every
- *      exported entry point as one forward apiece.
- *
- *  The variants' bodies compile in the shapes class units, never here: a handle reaches its variant
- *  only through the residency table the ladder picked.
+ *  @brief The shapes modality's C surface: every exported entry point as one forward apiece.
  */
-#include "basic_index.cuh"
-
-struct usearch_shapes_index_handle_t {
-    using traits_t = shapes_traits_t;
-    using cursor_handle_t = struct usearch_shapes_cursor_handle_t;
-    basic_handle<traits_t> basic;
-
-    /** The calls naming the handle, its plans as children, and its close. */
-    fu::lifetime_t lifetime;
-
-    /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
-    void release() noexcept { basic.release(); }
-};
-
-struct usearch_shapes_cursor_handle_t {
-    basic_cursor<usearch_shapes_index_handle_t> basic;
-
-    /** The executor calls naming the cursor, which its free waits out. */
-    fu::lifetime_t lifetime;
-};
-
-struct usearch_shapes_refine_plan_handle_t {
-    basic_held_plan<plan_operation_t::refine_k, usearch_shapes_index_handle_t> held;
-};
-
-struct usearch_shapes_reshard_plan_handle_t {
-    basic_held_plan<plan_operation_t::reshard_k, usearch_shapes_index_handle_t> held;
-};
+#include "shapes_index.cuh"
 
 extern "C" {
 
 USEARCH_EXPORT char const* usearch_shapes_metric_name(usearch_shapes_metric_t metric) {
-    if (metric == usearch_shapes_metric_unknown_k) return "unknown";
-    std::string_view const token = token_of(metric);
-    // Every token is a string literal, so its data ends in a terminator.
-    return token.empty() ? "unrecognized" : token.data();
+    return shapes_metric_name(metric);
 }
 USEARCH_EXPORT usearch_status_t usearch_shapes_metric_from_name(usearch_bytes_view_t name,
                                                                 usearch_shapes_metric_t* metric) {
-    if (as_text(name) == "unknown") return *metric = usearch_shapes_metric_unknown_k, usearch_status_success_k;
-    usearch_shapes_metric_t const parsed = shapes_metric_of(as_text(name));
-    if (parsed == usearch_shapes_metric_unknown_k) return usearch_status_invalid_argument_k;
-    return *metric = parsed, usearch_status_success_k;
+    return shapes_metric_from_name(name, metric);
 }
 USEARCH_EXPORT void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     run_alone<&serve_basic_init_ram<usearch_shapes_init_ram_t>>(arguments);

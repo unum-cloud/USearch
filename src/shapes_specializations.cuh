@@ -6,8 +6,8 @@
  *      kernels, the geometry every shapes variant adopts, the metric factory, the packing of
  *      clouds, and the variants over the basic indexes.
  *
- *  Every shapes class unit in @c src/shapes/ includes this to instantiate its variants, and
- *  @c shapes_index.cpp adds the variant, the traits and the exported C entry points on top of it.
+ *  Every shapes class unit in @c src/shapes/ includes this to instantiate its variants.
+ *  Their handles live in @c shapes_index.cuh, whose verbs @c shapes_index.cpp exports.
  */
 #pragma once
 

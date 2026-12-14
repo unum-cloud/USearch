@@ -6,9 +6,8 @@
  *      observation, the geometry every geospatial variant adopts, the terrain and the judging of
  *      relations, and the variants over the basic indexes.
  *
- *  Every geospatial class unit in @c src/geospatial/ includes this to instantiate its variants, and
- *  @c geospatial_index.cpp adds the variant, the traits and the exported C entry points on top of
- *  it.
+ *  Every geospatial class unit in @c src/geospatial/ includes this to instantiate its variants.
+ *  Their handles live in @c geospatial_index.cuh, whose verbs @c geospatial_index.cpp exports.
  */
 #pragma once
 

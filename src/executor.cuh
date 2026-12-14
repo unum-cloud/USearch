@@ -1,0 +1,440 @@
+/**
+ *  @file src/executor.cuh
+ *  @author Ash Vardanian
+ *  @date August 14, 2026
+ *  @brief The executor, arena and outcome verbs every modality shares, which @c executor.cpp
+ *      exports, and the foreign-stream checks a GPU executor's follow and accepts take.
+ */
+#pragma once
+
+#include <cstring> // `std::memcpy` - device names
+
+#include <limits>  // `std::numeric_limits` - the cap on an arena's exports
+#include <new>     // `std::nothrow`
+#include <utility> // `std::move` - a spawned executor into its handle
+
+#include "lib.hpp" // the executor and arena handles, the holding call and the outcome helpers
+
+/** Answers whether the foreign stream @p foreign sits on the device @p stream queues on. The null,
+ *  legacy and per-thread handles name the default streams of whichever device is current, which a
+ *  consumer means as this device's, so they pass without asking the driver. */
+inline static util::status_t foreign_stream_on_device(util::cuda_executor_t::stream_t& stream, void* foreign) noexcept {
+    if (reinterpret_cast<std::uintptr_t>(foreign) <= 2) return {};
+    util::cuda_api_t const& api = stream.handle.api();
+    util::cuda_context_handle_t context = nullptr;
+    if (api.stream_get_context(static_cast<util::cuda_stream_handle_t>(foreign), &context) != util::cuda_success_k)
+        return {util::status_code_t::device_k, "The driver could not name the stream's context"};
+    if (context != api.primary_contexts[stream.ordinal])
+        return {util::status_code_t::config_mismatch_k, "The stream sits on another device"};
+    return {};
+}
+
+inline static util::status_t foreign_stream_on_device(util::hip_executor_t::stream_t& stream, void* foreign) noexcept {
+    if (reinterpret_cast<std::uintptr_t>(foreign) <= 2) return {};
+    int device = -1;
+    if (stream.handle.api().stream_get_device(static_cast<util::hip_stream_handle_t>(foreign), &device) !=
+        util::hip_success_k)
+        return {util::status_code_t::device_k, "The runtime could not name the stream's device"};
+    if (device < 0 || static_cast<std::size_t>(device) != stream.ordinal)
+        return {util::status_code_t::config_mismatch_k, "The stream sits on another device"};
+    return {};
+}
+
+/** Queues on @p stream a wait for the foreign event @p event points at, or for what the foreign
+ *  @p foreign queued so far, through the stream's own event, its device bound, as @c follow_foreign
+ *  asks it to; a null event behind @p event leaves nothing to wait for. */
+template <typename stream_handle_type_, typename event_handle_type_, auto success_, typename stream_type_>
+inline static util::status_t queue_foreign_wait(stream_type_& stream, void* event, void* foreign) noexcept {
+    if (util::status_t const bound = stream.bind(); bound.failed()) return bound;
+    event_handle_type_ awaited = nullptr;
+    if (foreign) {
+        // The mark is this stream's own event, which a driver records only on its device's streams
+        if (util::status_t const placed = foreign_stream_on_device(stream, foreign); placed.failed()) return placed;
+        if (stream.event.record(static_cast<stream_handle_type_>(foreign)).failed())
+            return {util::status_code_t::device_k, "The foreign stream refused the mark"};
+        awaited = static_cast<event_handle_type_>(stream.event);
+    }
+    else awaited = *static_cast<event_handle_type_ const*>(event);
+    if (!awaited) return {}; // Arrow's producer had nothing left to wait for
+    if (stream.handle.api().stream_wait_event(stream.handle, awaited, 0) != success_)
+        return {util::status_code_t::device_k, "The stream refused the foreign wait"};
+    return {};
+}
+
+inline static util::status_t follow_foreign(util::cuda_executor_t::stream_t& stream, void* event,
+                                            void* foreign) noexcept {
+    return queue_foreign_wait<util::cuda_stream_handle_t, util::cuda_event_handle_t, util::cuda_success_k>(
+        stream, event, foreign);
+}
+
+inline static util::status_t follow_foreign(util::hip_executor_t::stream_t& stream, void* event,
+                                            void* foreign) noexcept {
+    return queue_foreign_wait<util::hip_stream_handle_t, util::hip_event_handle_t, util::hip_success_k>(stream, event,
+                                                                                                        foreign);
+}
+
+#pragma region Executors
+
+inline static void close_arena(usearch_arena_t arena) noexcept {
+    if (!arena || !host_outcome_verbs().close(&arena->lifetime)) return;
+    arena->memory = util::growing_arena<util::forkunion_allocator_t> {
+        util::forkunion_allocator_t {util::no_memory_domain_k}};
+    arena->device_memory = {};
+    host_outcome_verbs().settle(&arena->lifetime);
+}
+
+inline static void free_arena(usearch_arena_t arena) noexcept {
+    if (!arena) return;
+    close_arena(arena);
+    usearch_executor_t const executor = arena->executor;
+    delete arena;
+    if (executor && host_outcome_verbs().leave_child(&executor->lifetime)) release_executor(*executor);
+}
+
+inline static void close_arena_export(usearch_arena_t arena) noexcept {
+    if (!arena) return;
+    auto exports = fu::standard_atomic_ref<util::u32_t>(arena->exports);
+    util::u32_t counted = exports.load(std::memory_order_relaxed);
+    do
+        if (!counted) return;
+    while (!exports.compare_exchange_weak(counted, counted - 1, std::memory_order_release, std::memory_order_relaxed));
+}
+
+inline static usearch_status_t open_arena_export(usearch_arena_t arena) noexcept {
+    if (!arena) return usearch_status_uninitialized_k;
+    auto exports = fu::standard_atomic_ref<util::u32_t>(arena->exports);
+    util::u32_t counted = exports.load(std::memory_order_relaxed);
+    do
+        if (counted == (std::numeric_limits<util::u32_t>::max)()) return usearch_status_overflow_k;
+    while (!exports.compare_exchange_weak(counted, counted + 1, std::memory_order_seq_cst, std::memory_order_relaxed));
+    // Counted first, then the holder read, so a call taking the arena meanwhile sees this export.
+    if (!fu::standard_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
+        return usearch_status_success_k;
+    close_arena_export(arena);
+    return usearch_status_contended_k;
+}
+
+inline static util::u64_t arena_generation(usearch_arena_t arena) noexcept {
+    if (!arena) return 0;
+    return fu::standard_atomic_ref<util::u64_t> {arena->generation}.load(std::memory_order_relaxed);
+}
+
+inline static void close_executor(usearch_executor_t executor) noexcept {
+    if (executor && host_outcome_verbs().close(&executor->lifetime)) release_executor(*executor);
+}
+
+inline static void free_executor(usearch_executor_t executor) noexcept {
+    if (!executor) return;
+    close_executor(executor);
+    delete executor;
+}
+
+inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.arena = nullptr;
+    usearch_arena_t const arena = new (std::nothrow) usearch_arena_handle_t {};
+    if (!arena)
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the arena"), prepared;
+    // A VRAM executor writes its outputs on its vendor's first stream; every other executor
+    // computes on the host.
+    usearch_executor_t const executor = arguments.executor;
+    // A child of its executor, which keeps its streams until the arena is freed
+    if (executor && !host_outcome_verbs().enter_child(&executor->lifetime))
+        return delete arena, propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"),
+               prepared;
+    arena->executor = executor;
+    if (executor)
+        if (util::gpu_executor_t* const devices = std::get_if<util::gpu_executor_t>(&executor->residency)) {
+            arena->device_memory = util::gpu_arena_t::on(*devices);
+            // Never taken: every VRAM executor is spawned over devices `gpu_devices` lists, and the
+            // runtime lists them once per process, so the arena's device always has a position.
+            if (arena_description(*arena).device < 0)
+                return free_arena(arena),
+                       propagate_error(usearch_status_device_k, outcome, "The arena's device is not listed"), prepared;
+        }
+    *arguments.arena = arena;
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_arena_describe(usearch_arena_describe_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.arena)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The arena must not be null"), prepared;
+    if (!arguments.description)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The description must not be NULL"),
+               prepared;
+    *arguments.description = arena_description(*arguments.arena);
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_for_ram(usearch_executor_for_ram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.executor = nullptr;
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
+    if (failed(pick_status)) return propagate_error(pick_status, outcome), prepared;
+    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    if (!executor)
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
+    if (!spawn_ram_executor(*executor, arguments.threads, ceiling, arguments.ram, arguments.scratch_limit, outcome))
+        return delete executor, prepared;
+    *arguments.executor = executor;
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    *arguments.executor = nullptr;
+    usearch_vram_options_t vram = arguments.vram;
+    std::span<util::gpu_device_t const> const listed = gpu_devices();
+    // An index naming no devices stays on device zero, as `named_ordinal` says; an executor drives
+    // every GPU `every_known_gpu` lists.
+    util::growing_buffer<std::int32_t> every {util::global_allocator};
+    if (!vram.devices || !vram.devices_count) {
+        if (arguments.streams)
+            return propagate_error(usearch_status_invalid_argument_k, outcome,
+                                   "Streams pair with the devices named beside them"),
+                   prepared;
+        if (failed(every_known_gpu(arguments.gpu_class_ceiling, every)))
+            return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the devices"), prepared;
+        if (!every.empty()) vram.devices = every.data(), vram.devices_count = every.size();
+    }
+    // Two adopted streams on one device would leave one unowned, whatever the listing holds.
+    for (std::size_t later = 1; arguments.streams && later != vram.devices_count; ++later)
+        for (std::size_t earlier = 0; earlier != later; ++earlier)
+            if (vram.devices[earlier] == vram.devices[later])
+                return propagate_error(usearch_status_invalid_argument_k, outcome,
+                                       "Each adopted stream needs its own device"),
+                       prepared;
+    // The ABI names USearch ordinals, which the listing resolves to each vendor's own; the spawn
+    // keeps one stream per distinct device.
+    util::growing_buffer<util::gpu_device_t> devices {util::global_allocator};
+    if (failed(devices.resize(named_count(vram))))
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the devices"), prepared;
+    for (std::size_t shard = 0; shard != devices.size(); ++shard) {
+        std::size_t const ordinal = named_ordinal(vram, shard);
+        if (ordinal >= listed.size())
+            return propagate_error(usearch_status_device_k, outcome, "A device ordinal is past the listing"), prepared;
+        devices[shard] = listed[ordinal];
+    }
+    auto const [placement, placed_status] = resolve_placement(vram, arguments.gpu_class_ceiling);
+    if (failed(placed_status) && placed_status != util::status_code_t::config_mismatch_k)
+        return propagate_error(placed_status, outcome), prepared;
+    std::span<void* const> const streams = arguments.streams
+                                               ? std::span<void* const> {arguments.streams, devices.size()}
+                                               : std::span<void* const> {};
+    // The handle comes first, so nothing fallible follows the spawn adopting the caller's streams.
+    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    if (!executor)
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
+    std::size_t scratch_limit = arguments.scratch_limit;
+    auto [spawned, status] = spawn_gpu_executor(gpu_drivers(), devices, streams, gpu_runtime(), scratch_limit);
+    if (failed(status)) return delete executor, propagate_error(status, outcome), prepared;
+    executor->residency.emplace<util::gpu_executor_t>(std::move(spawned));
+    *arguments.executor = executor;
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_gpu_devices(usearch_gpu_devices_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    std::span<util::gpu_device_t const> const listed = gpu_devices();
+    std::span<gpu_class_mask_t const> const loaded = gpu_classes_loaded();
+    std::size_t const copied = arguments.devices ? util::min_of(listed.size(), arguments.devices_capacity) : 0;
+    for (std::size_t position = 0; position != copied; ++position) {
+        util::gpu_device_t const& device = listed[position];
+        usearch_gpu_device_t& entry = arguments.devices[position];
+        gpu_class_t const gpu_class = pick_gpu_class(device.vendor, loaded[position], usearch_gpu_class_unknown_k);
+        entry = {static_cast<usearch_gpu_vendor_t>(device.vendor),
+                 device.vendor_ordinal,
+                 static_cast<usearch_gpu_class_t>(gpu_class),
+                 device.compute_units,
+                 device.memory_bytes,
+                 {}};
+        std::memcpy(entry.name, device.name, sizeof(entry.name));
+    }
+    if (arguments.devices_count) *arguments.devices_count = listed.size();
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    usearch_nvme_options_t const& nvme = arguments.nvme;
+    *arguments.executor = nullptr;
+    if (nvme.paths_count && !nvme.paths)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The paths must name storage"), prepared;
+    auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
+    if (failed(pick_status)) return propagate_error(pick_status, outcome), prepared;
+
+    // A transport identifier names a namespace outside the kernel, which only a userspace engine
+    // reaches, so one executor serves either kernel paths or transport identifiers, never a mix.
+    std::size_t transport_ids = 0;
+    [[maybe_unused]] std::size_t pcie_ids = 0;
+    for (std::size_t path = 0; path != nvme.paths_count; ++path) {
+        std::string_view const named = as_text(nvme.paths[path]);
+        transport_ids += util::names_transport_id(named);
+        pcie_ids += named.starts_with("spdk://") || named.find("trtype:PCIe") != std::string_view::npos;
+    }
+    if (transport_ids && transport_ids != nvme.paths_count)
+        return propagate_error(usearch_status_config_mismatch_k, outcome,
+                               "Kernel paths and transport identifiers need different engines"),
+               prepared;
+    usearch_nvme_class_t const nvme_class = arguments.nvme_class;
+    if (nvme_class != usearch_nvme_class_unknown_k && !listed(nvme_classes_k, nvme_class))
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown NVMe class"), prepared;
+    if (nvme_class != usearch_nvme_class_unknown_k &&
+        (nvme_class == usearch_nvme_class_linux_spdk_k) != (transport_ids != 0))
+        return propagate_error(usearch_status_config_mismatch_k, outcome,
+                               "SPDK serves transport identifiers, and the kernel engines serve paths"),
+               prepared;
+    // Zero leaves each call's depth to the block queues of the media it reads.
+    util::io_queue_config_t config;
+    switch (nvme_class) {
+    case usearch_nvme_class_posix_k: config.transport = util::io_transport_t::blocking_k; break;
+    case usearch_nvme_class_linux_aio_k: config.transport = util::io_transport_t::linux_aio_k; break;
+    case usearch_nvme_class_linux_uring_k: config.transport = util::io_transport_t::linux_uring_k; break;
+    case usearch_nvme_class_linux_uring_passthrough_k:
+        config.transport = util::io_transport_t::linux_uring_nvme_k;
+        break;
+    case usearch_nvme_class_windows_ioring_k: config.transport = util::io_transport_t::windows_ioring_k; break;
+    default: break;
+    }
+    if (transport_ids) {
+#if USEARCH_WITH_LINUX_SPDK
+        // Fabrics copy every byte through a socket, so only PCIe controllers need DMA hugepages.
+        util::linux_spdk_process_t::config_t environment;
+        environment.memory = pcie_ids ? util::linux_spdk_memory_t::hugepages_k
+                                      : util::linux_spdk_memory_t::plain_pages_k;
+        // The environment's scan probes only the controllers these paths name
+        util::growing_buffer<spdk_pci_addr> pci_addresses {util::global_allocator};
+        if (util::failed(pci_addresses.reserve_exactly(nvme.paths_count)))
+            return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to list the controllers"), prepared;
+        for (std::size_t path = 0; path != nvme.paths_count; ++path)
+            if (auto const [address, address_status] = util::pci_address_of(as_text(nvme.paths[path]));
+                util::succeeded(address_status))
+                pci_addresses.push_back_reserved(address);
+        environment.pci_addresses = util::to_writable_span(pci_addresses);
+        if (util::status_t const acquired = util::linux_spdk_runtime().acquire<fu::standard_yield_t>(environment);
+            util::failed(acquired))
+            return propagate_error(acquired, outcome), prepared;
+        config.transport = util::io_transport_t::linux_spdk_k;
+#else
+        return propagate_error(usearch_status_unsupported_k, outcome, "Transport identifiers need an SPDK build"),
+               prepared;
+#endif
+    }
+    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    if (!executor)
+        return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
+    if (!spawn_nvme_executor(*executor, arguments.threads, {nvme.paths, nvme.paths_count}, arguments.ram, config,
+                             ceiling, arguments.scratch_limit, outcome))
+        return delete executor, prepared;
+    *arguments.executor = executor;
+    propagate_error(usearch_status_success_k, outcome, nullptr);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_drain(usearch_executor_drain_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (arguments.mood != usearch_mood_parked_k && arguments.mood != usearch_mood_spinning_k)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown mood"), prepared;
+    // A null executor runs every call to completion before returning, so nothing waits behind it.
+    if (!arguments.executor) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
+    usearch_executor_handle_t& executor = *arguments.executor;
+    if (host_outcome_verbs().closed(&executor.lifetime))
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
+    if (runs_holding_call(executor))
+        return propagate_error(usearch_status_contended_k, outcome, "A callback cannot drain its executor"), prepared;
+    // Held through the park and the device drain, so no submitter joins or dispatches meanwhile.
+    take_idle_claim(executor);
+    // Threads spin after every dispatch already, so only parking needs a word to them.
+    if (util::ram_executor<fu::pool_t>* const threads = threads_of(executor);
+        threads && arguments.mood != usearch_mood_spinning_k)
+        threads->park();
+    util::status_t const drained = visit_executor(executor, [](auto& typed) noexcept { return typed.wait(); });
+    host_outcome_verbs().release_claim(&executor.holding_call.claim);
+    propagate_error(drained, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_stream(usearch_executor_stream_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.executor)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor must not be null"), prepared;
+    if (!arguments.stream)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The call needs an output for the stream"),
+               prepared;
+    *arguments.stream = nullptr;
+    propagate_error(
+        visit_executor_stream(*arguments.executor, arguments.position,
+                              [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept {
+                                  if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                                      *arguments.stream = stream.handle.queue();
+                                  else if constexpr (std::is_same_v<kind_type_, util::cuda_executor_t>)
+                                      *arguments.stream = static_cast<util::cuda_stream_handle_t>(stream.handle);
+                                  else *arguments.stream = static_cast<util::hip_stream_handle_t>(stream.handle);
+                                  return util::status_t {};
+                              }),
+        outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_follow(usearch_executor_follow_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    usearch_executor_t const executor = arguments.executor;
+    if (!executor)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor must not be null"), prepared;
+    if (!arguments.event == !arguments.stream)
+        return propagate_error(usearch_status_invalid_argument_k, outcome,
+                               "The call needs either an event or a stream to follow"),
+               prepared;
+    // The wait queues on a stream a call may drive, so it holds the executor as a call does
+    holding_call_t& call = executor->holding_call;
+    if (host_outcome_verbs().take_claim(&call.claim) == call_claim_t::held_k)
+        return propagate_error(usearch_status_contended_k, outcome, "A call holds the executor"), prepared;
+    util::status_t const followed = visit_executor_stream(
+        *executor, arguments.position,
+        [&]<typename kind_type_>(kind_type_& kind, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
+            if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                return {util::status_code_t::unsupported_k, "A Metal queue waits on no foreign mark"};
+            else {
+                auto [claim, claim_status] = kind.claim();
+                if (claim_status.failed()) return claim_status;
+                return follow_foreign(stream, arguments.event, arguments.stream);
+            }
+        });
+    host_outcome_verbs().release_claim(&call.claim);
+    propagate_error(followed, outcome);
+    return prepared;
+}
+
+inline static prepared_call_t serve_executor_accepts(usearch_executor_accepts_t& arguments) noexcept {
+    prepared_call_t prepared;
+    usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.executor)
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor must not be null"), prepared;
+    propagate_error(
+        visit_executor_stream(
+            *arguments.executor, arguments.position,
+            [&]<typename kind_type_>(kind_type_&, typename kind_type_::stream_t& stream) noexcept -> util::status_t {
+                if constexpr (std::is_same_v<kind_type_, util::metal_executor_t>)
+                    return {util::status_code_t::unsupported_k, "A Metal queue names no foreign stream's device"};
+                else return foreign_stream_on_device(stream, arguments.stream);
+            }),
+        outcome);
+    return prepared;
+}
+
+#pragma endregion Executors

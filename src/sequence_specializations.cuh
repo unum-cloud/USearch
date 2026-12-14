@@ -6,8 +6,8 @@
  *      StringZilla capabilities, the geometry every sequence variant adopts, and the variants
  *      over the basic indexes.
  *
- *  Every sequence class unit in @c src/sequence/ includes this to instantiate its variants, and
- *  @c sequence_index.cpp adds the variant, the traits and the exported C entry points on top of it.
+ *  Every sequence class unit in @c src/sequence/ includes this to instantiate its variants.
+ *  Their handles live in @c sequence_index.cuh, whose verbs @c sequence_index.cpp exports.
  */
 #pragma once
 

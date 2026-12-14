@@ -10,8 +10,9 @@ None of it is a public header: the C libraries, the C test and every binding lin
 - `classes.hpp` holds the CPU and GPU classes: what each lowers to, which ones this build compiled, the ladders a dispatch walks and the class a placement picks, without asking the machine.
 - `sequence_kits.hpp`, `shapes_kits.hpp`, `geospatial_kits.hpp` and `dense_kits.hpp` name the kit each GPU class runs and the device code each vendor's unit embeds, so class units, kernel units and tests share one copy.
 - `sequence_kernels.hpp` names the family of kernels each sequence score runs, so every modality's units read it without StringZilla's kernels.
-- `dense_index.cuh` implements `dense_index.h`: the handle owning one picked variant through its residency's verb table, the ladders that pick it, and every exported verb as one visit over five residencies apiece.
-- `dense_index.cpp` compiles that header with the host compiler for every build, and includes no tower.
+- `dense_index.cuh` holds the body of every verb `dense_index.h` declares: the handle owning one picked variant through its residency's verb table, the ladders that pick it, and each verb as one visit over five residencies apiece.
+- `dense_index.cpp` exports the dense verbs as one forward apiece, compiled with the host compiler for every build, and includes no tower.
+- `executor.cuh` holds the bodies of the executor, arena and outcome verbs of `types.h`, and `executor.cpp` exports them as one forward apiece, so a core replacing a modality's shim still links them.
 - `dense_punned.cuh` is what the dispatch unit and the class units agree on, and includes no tower: the verb table `dense_verbs<residency>` one variant compiles, every entry taking `(index, inputs, outputs, config, executor, ticks)` as C++ composites, the `dense_class_tables<residency, class>` a class unit instantiates, and `punned_dense_index<residency>`, the picked table beside its `void*` index.
 - `dense_specializations.cuh` is the one place dense variants are enumerated: the residency aliases, the static bodies of `specialized_index<indexes>` each table entry points at, and the fold over `dense_dtypes_t` that keeps the variants a class advances.
 - `dense/ram_variants_<class>.cpp`, `dense/nvme_variants_<class>.cpp` and `dense/vram_variants_<class>.{hip,cpp}` are the class units, each one line instantiating `dense_class_tables` for its residency and class.
@@ -19,7 +20,10 @@ None of it is a public header: the C libraries, the C test and every binding lin
 - `basic_specializations.cuh` holds what the basic modalities' variants share: the fan-outs that insert and search through an executor, each residency's lookups and cursors, the GPU verbs every NVIDIA variant calls, and the static bodies of `specialized_variant<traits, variant>` each table entry points at.
 - `sequence_specializations.cuh`, `shapes_specializations.cuh` and `geospatial_specializations.cuh` spell each modality's variants, such as `sequence_ram_variant<cpu_class>` and `shapes_ram_variant<scalar, cpu_class>`, with their NVMe and NVIDIA siblings, the `<modality>_variants_of` each class compiles per residency, and the `variant_bodies<traits>` that freeze, describe and place one variant.
 - `basic_index.cuh` holds the one handle over a modality's picked variant, the CPU and GPU ladders, and every verb once, each modality's traits supplying only what differs.
-- `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp` implement `sequence_index.h`, `shapes_index.h` and `geospatial_index.h`: the handle and one forward per verb.
+- `sequence_index.cuh`, `shapes_index.cuh` and `geospatial_index.cuh` hold each modality's handle, cursor and plans over `basic_index.cuh`, and the spellings of its metrics or relations.
+- `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp` export `sequence_index.h`, `shapes_index.h` and `geospatial_index.h` from those headers, one forward per verb.
+- `sequence_folding.cpp` picks the host fold the sequence GPU variants call, apart from the sequence exports.
+- A core built from these sources may include a modality's `.cuh` and define that modality's exports itself, linking every other object unchanged.
 - `arrow.cpp` implements `arrow.h`: Arrow columns read into views, and views exported as Arrow columns in place.
 - `<modality>/cpu_variants_<class>.cpp` are their class units, each instantiating its modality's RAM and NVMe tables for the class, and `<modality>/vram_variants_nvidia.cpp` holds the modality's NVIDIA table beside a `vram_kernels_nvidia_<key>.cu` per metric or dtype, where geospatial's one `vram_variants_nvidia.cu` compiles both ways.
 
@@ -32,7 +36,7 @@ Every exported verb crosses four steps: the router admits and holds the call, th
 Every exported verb takes one argument structure, and its body is a `serve_` function the router calls:
 
 ```cpp
-static prepared_call_t serve_dense_search(usearch_dense_search_t& arguments) noexcept {
+inline static prepared_call_t serve_dense_search(usearch_dense_search_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     // ... validate the shapes, claim the arena, carve the outputs
@@ -169,7 +173,7 @@ Each class unit compiles its variants with the class's own flags into a table of
 - `usearch_sequence_cpu_variants`, `usearch_shapes_cpu_variants` and `usearch_geospatial_cpu_variants` collect each modality's class units, `<modality>/cpu_variants_<class>.cpp`, each instantiating its RAM and NVMe tables, under the flags the dense rows computed for `intel_haswell`, `intel_skylake`, `aws_g2`, `apple_m2`, `alibaba_c930`, `ibm_power10` and `wasm64_extended`.
 - `usearch_<modality>_vram_variants_<class>` embeds a basic modality's NVIDIA fatbins or AMD code objects, one per sequence metric or shapes family and width and one for geospatial: on a multiversioned NVIDIA build the Ampere floor alone, datacenter Blackwell adding its packed `f16` Chamfer and Hausdorff, and on AMD every kept class, over its own wavefront.
   `usearch_sequence_vram_variants_apple` and `usearch_shapes_vram_variants_apple` compile for the Apple7 floor alone, splicing StringZilla's and NumKong's Metal sources, while geospatial sets and `f32` shapes have no Apple kernel.
-- `usearch_punned` - `types.cpp`, `arrow.cpp` and the dispatch units, `dense_index.cpp`, `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp`.
+- `usearch_punned` - `types.cpp`, `arrow.cpp`, `executor.cpp`, `sequence_folding.cpp` and the dispatch units, `dense_index.cpp`, `sequence_index.cpp`, `shapes_index.cpp` and `geospatial_index.cpp`.
 
 `USEARCH_PUNNED_LIBRARIES` and `USEARCH_PUNNED_OBJECTS` hand all of them to `usearch_shared`, `usearch_static` and `usearch_test_c`, and the static archive holds the yyjson, NumKong and ForkUnion objects too, so a binding links one library.
 `USEARCH_DENSE_DTYPES` lists the dtypes every unit keeps variants of, `bf16`, `u1x8`, `i8` and `e4m3` by default, and each GPU class bundles their kernels in ladder order, so the list's own order never moves a bundle.

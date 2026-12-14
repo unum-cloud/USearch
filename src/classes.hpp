@@ -833,7 +833,7 @@ constexpr gpu_class_t cuda_class_k =
 #endif
 
 /** The ceiling an NVIDIA device pass instantiates: its class's. */
-constexpr nk_capability_t cuda_class_capabilities_k = numkong_capabilities_of(cuda_class_k);
+[[maybe_unused]] constexpr nk_capability_t cuda_class_capabilities_k = numkong_capabilities_of(cuda_class_k);
 
 /** The AMD class a class unit and its device passes compile as, the one its CMake row sets
  *  @c USEARCH_TARGET_AMD_<CLASS> for; where gates name several, the newest. */
@@ -847,7 +847,7 @@ constexpr gpu_class_t hip_class_k =
 #endif
 
 /** The ceiling an AMD device pass instantiates: its class's. */
-constexpr nk_capability_t hip_class_capabilities_k = numkong_capabilities_of(hip_class_k);
+[[maybe_unused]] constexpr nk_capability_t hip_class_capabilities_k = numkong_capabilities_of(hip_class_k);
 
 template <gpu_class_t... classes_>
 consteval std::size_t compiled_rungs(gpu_ladder<classes_...>) noexcept {
