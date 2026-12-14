@@ -1137,7 +1137,7 @@ Metal unrolls are judged by benchmark only.
 These test files include a header from `src/`, which no public header declares, each for what that surface lacks:
 
 - `test/placement.cpp` includes `src/classes.hpp` for `resolve_placement`, `gpu_placement_t` and `gpu_class_bit`, the placement rules the C interface applies but does not export.
-- `test/dense/vram_nvidia.hpp`, `test/shapes/vram_index.cpp` and `test/sequence/vram_index.cpp` include `src/classes.hpp` and their modality's `src/<modality>_kits.hpp` for the class each vendor's cells run and the kit and device code the library declares for it.
+- `test/dense/vram_nvidia.hpp`, `test/dense/vram_amd.hpp`, `test/shapes/vram_index.cpp` and `test/sequence/vram_index.cpp` include `src/classes.hpp` and their modality's `src/<modality>_kits.hpp` for the class each vendor's cells run and the kit and device code the library declares for it.
 - `test/dense/ram_indexes.hpp` includes `src/dense_specializations.cuh` for `quads_kit_of` and its kin, the kits a CPU class runs a dtype on.
 - `test/dense/vram_attend_nvidia_bf16.cu` includes `src/classes.hpp` for `cuda_class_capabilities_k`, the class its fatbin compiles a test sink's attends for.
 - `bench/dense/ram_metric.cpp` and `bench/dense/ram_metric_numkong.cpp` include `src/dense_kits.hpp` for `dense_dtypes_t`, the storage dtypes the library compiles.

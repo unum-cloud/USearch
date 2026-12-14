@@ -80,10 +80,10 @@ function (usearch_test_vram_shards vendor_ architecture_macro_)
 endfunction ()
 
 # One row per vendor: NVIDIA's cells run the newest class the build keeps, on the devices the library picks it for, and
-# AMD compiles for the listed processors of the CDNA3 class, which CDNA3 and CDNA4 run, its sequence and shapes cells
-# running that class's library code objects. NVIDIA's `DEVICE` entry holds only the kernels pitting one device scorer
-# against another, compiled for every code the build resolves, AMD's holds them beside its dense cells' kernels, and
-# Apple's holds them as MSL the sequence cells splice behind their kit's sources.
+# AMD compiles for the listed processors of the CDNA3 class, which CDNA3 and CDNA4 run, its dense, sequence and shapes
+# cells running that class's library code objects. NVIDIA's `DEVICE` entry holds only the kernels pitting one device
+# scorer against another, compiled for every code the build resolves, AMD's holds them beside its bf16 attend cell's
+# kernels, and Apple's holds them as MSL the sequence cells splice behind their kit's sources.
 # None defines a NumKong or StringZilla kernel, as the library's class units define none.
 set(usearch_test_vram_shards_)
 # A modality's cells call the library's variants of its kept members, so a selection that compiles none leaves its cells

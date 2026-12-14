@@ -2,10 +2,14 @@
  *  @file test/dense/nvme_indexes.cpp
  *  @author Ash Vardanian
  *  @date October 10, 2026
- *  @brief One bf16 cell of @c dense::nvme_indexes per I/O queue the build holds: every read verb
- *      against the RAM group its parts came from and every rewrite against a fresh RAM build.
+ *  @brief One bf16 cell of @c dense::nvme_indexes per I/O queue the build holds, and where the
+ *      build keeps nvfp4, one over the blocking queue: every read verb against the RAM group its
+ *      parts came from and every rewrite against a fresh RAM build.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
+
+#include <usearch_features.h> // `dense_dtype_compiled` - whether the build keeps nvfp4
+
 #include "nvme_indexes.hpp"
 #include "verb_shapes.hpp"
 
@@ -138,6 +142,11 @@ void test::dense::run_nvme_indexes_cases() {
     run_test_case("test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>",
                   test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>, seed,
                   "blocking_files_queue is refused on this machine");
+    if constexpr (dense_dtype_compiled(usearch_scalar_nvfp4_k))
+        run_test_case(
+            "test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_nvfp4_k, nk_kernel_angular_k>",
+            test_nvme_configuration<blocking_files_queue<fu::standard_yield_t>, nk_nvfp4_k, nk_kernel_angular_k>, seed,
+            "blocking_files_queue is refused on this machine");
 #if USEARCH_WITH_LINUX_AIO
     run_test_case("test_nvme_configuration<linux_aio_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>",
                   test_nvme_configuration<linux_aio_files_queue<fu::standard_yield_t>, nk_bf16_k, nk_kernel_dot_k>,

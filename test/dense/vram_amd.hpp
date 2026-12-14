@@ -7,14 +7,17 @@
  *
  *  The shared composers include it for the AMD suite, so the scenarios stay vendor-neutral while
  *  the harness's live-bytes-must-balance ledger audits the AMD flat matrices. Plain C++ over the
- *  AMD faces, so the shared shards compile with the host compiler; the cells' kernels instantiate
- *  in @c vram_amd.hip.
+ *  AMD faces, so the shared shards compile with the host compiler; the rung cells run the
+ *  library's code objects of the CDNA3 class, and the attend cell's kernels instantiate in
+ *  @c vram_kernels_amd.hip.
  */
 #pragma once
 
 #include "usearch/dense/vram_amd_indexes.hpp"
 
 #include "dense.cuh"
+#include "classes.hpp"    // `gpu_class_t` - the class the rung cells run
+#include "dense_kits.hpp" // `dense_amd_code_object` - the library's code object of that class
 
 namespace unum::usearch::test::dense {
 
@@ -31,20 +34,14 @@ static_assert(a_hip_reservable_allocator<counting_hip_allocator_t>,
 /** The ceiling of the suite's own code object: the CDNA3 class's, which CDNA3 and CDNA4 run. */
 inline constexpr nk_capability_t dense_amd_capabilities_k = nk_cap_rocm_k | nk_cap_cdna3_k;
 
-/** The suite's own code object, holding the cells' kernels; @c vram_amd.hip defines @c bytes
- *  beside the bytes it embeds. */
-struct dense_amd_code_object_t {
-    inline static constexpr nk_capability_t capability_k = dense_amd_capabilities_k;
-    static bytes_view_t bytes() noexcept;
-};
-
 /** The AMD index of one (dtype, kernel) cell over the ledgered flat matrices and its sharded
  *  collection, built over the stream of the executor the ROCm entry opened. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_>
 struct vram_cell<gpu_vendor_t::amd_k, dtype_, kernel_> {
-    using index_t = vram_amd_index<dtype_, dense_amd_code_object_t, fu::standard_yield_t, dummy_cache_hints_t,
-                                   counting_hip_allocator_t, counting_hip_allocator_t, hip_device_allocator_t>;
-    using indexes_t = vram_amd_indexes<uuid128_t, dtype_, dense_amd_code_object_t>;
+    using index_t =
+        vram_amd_index<dtype_, dense_amd_code_object<gpu_class_t::amd_cdna3_k, dtype_>, fu::standard_yield_t,
+                       dummy_cache_hints_t, counting_hip_allocator_t, counting_hip_allocator_t, hip_device_allocator_t>;
+    using indexes_t = vram_amd_indexes<uuid128_t, dtype_, dense_amd_code_object<gpu_class_t::amd_cdna3_k, dtype_>>;
     inline static constexpr char const* vendor_prefix_k = "rocm";
 
     /** The stream the cell's contexts and checkpoints ride, on the device its indexes sit on. */

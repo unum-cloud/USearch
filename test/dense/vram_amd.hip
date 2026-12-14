@@ -36,19 +36,19 @@ static_assert(a_dense_shard_searcher<typename shapes_cell_t::index_t> &&
 static_assert(a_writable_sharded_dense_index<typename shapes_cell_t::indexes_t>,
               "The AMD tower takes every sharded verb in the shape every residency shares");
 
-/** The suite's code object, linked in as raw bytes beside its host half. */
 extern "C" byte_t const test_vram_amd_bundle_start[], test_vram_amd_bundle_end[];
 
-bytes_view_t dense_amd_code_object_t::bytes() noexcept {
-    return {test_vram_amd_bundle_start,
-            static_cast<std::size_t>(test_vram_amd_bundle_end - test_vram_amd_bundle_start)};
-}
+/** The suite's code object, bf16's kernels and its attends over @ref dense_vram_attend_sink_t. */
+struct dense_amd_attend_code_object_t {
+    inline static constexpr nk_capability_t capability_k = dense_amd_capabilities_k;
+    static bytes_view_t bytes() noexcept { return {test_vram_amd_bundle_start, test_vram_amd_bundle_end}; }
+};
 
 /** @ref dense_expect_vram_attend through the suite's code object, its sink's records copied back
  *  after every walk. */
 void test_dense_vram_attend(u64_t seed, hip_executor_t& executor) {
-    using cell_t = vram_cell<gpu_vendor_t::amd_k, nk_bf16_k, nk_kernel_dot_k>;
-    using index_t = typename cell_t::index_t;
+    using index_t = vram_amd_index<nk_bf16_k, dense_amd_attend_code_object_t, fu::standard_yield_t, dummy_cache_hints_t,
+                                   counting_hip_allocator_t, counting_hip_allocator_t, hip_device_allocator_t>;
     hip_executor_t::stream_t& stream = executor.stream(0);
     hip_api_t const& api = gpu_drivers().hip;
     auto make_index = [&](allocation_ledger_t& ledger, nk_kernel_kind_t kernel, typename index_t::geometry_t geometry) {
@@ -56,7 +56,7 @@ void test_dense_vram_attend(u64_t seed, hip_executor_t& executor) {
                                                   static_cast<int>(stream.ordinal)};
         return std::unique_ptr<index_t>(new (std::nothrow) index_t(kernel, geometry, allocator, allocator));
     };
-    typename index_t::traversal_context_t context = cell_t {stream}.context();
+    typename index_t::traversal_context_t context {hip_device_allocator_t {stream}};
     hip_device_arena_t arena {stream};
     byte_t* const records = arena.template allocate<byte_t>(dense_attend_records_bytes_k);
     if (!expect_true(records != nullptr)) return;

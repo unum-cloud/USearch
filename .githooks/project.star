@@ -52,7 +52,7 @@ settings(
     gated_source_directories = ["include", "src", "src_stub"],
     # Test and bench units waived to include a private header or source, each explained under CONTRIBUTING's
     # "Private Surface Waivers"; adding one is a decision for review, so it lands with the include it waives.
-    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_attend_nvidia_bf16.cu", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp"],
+    private_surface_tests = ["bench/dense/ram_metric.cpp", "bench/dense/ram_metric_numkong.cpp", "test/dense/ram_indexes.hpp", "test/dense/vram_amd.hpp", "test/dense/vram_attend_nvidia_bf16.cu", "test/dense/vram_nvidia.hpp", "test/placement.cpp", "test/sequence/vram_index.cpp", "test/shapes/vram_index.cpp"],
     # The Python test files that are scaffolding, the only ones that may skip from inside a function.
     python_test_scaffolding_paths = ["test/conftest.py", "test/base.py"],
     # The GPU vendors whose `<PREFIX>_ARCH_<VENDOR>_` switches one unit may carry together, empty without GPU code.
