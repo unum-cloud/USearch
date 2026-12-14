@@ -318,24 +318,22 @@ inline std::size_t dense_ranking_violations(dense_nearest_t const& nearest, std:
     return violations;
 }
 
-/** Per-thread state for the concurrent scenarios: one vector slice & one traversal context each. */
+/** Per-thread state for the concurrent scenarios: one vector slice each. Every thread builds its
+ *  own traversal context, as a context is the calling thread's own: an NVMe ring refuses entries
+ *  from any thread but the one that opened it. */
 template <typename index_type_>
 struct dense_threads {
     std::vector<nk::matrix<typename index_type_::scalar_t>> slices;
-    std::vector<typename index_type_::traversal_context_t> contexts;
 };
 
-/** Prepares @p threads_count threads with distinctly-seeded vector slices & fresh contexts for the
- *  index @p make_index builds. */
-template <typename index_type_, typename make_index_type_>
-dense_threads<index_type_> dense_make_threads(make_index_type_ const& make_index, std::size_t threads_count,
-                                              std::size_t nodes_per_thread, std::size_t dimensions, u64_t seed) {
+/** Prepares @p threads_count threads with distinctly-seeded vector slices. */
+template <typename index_type_>
+dense_threads<index_type_> dense_make_threads(std::size_t threads_count, std::size_t nodes_per_thread,
+                                              std::size_t dimensions, u64_t seed) {
     dense_threads<index_type_> threads;
-    for (std::size_t thread = 0; thread != threads_count; ++thread) {
+    for (std::size_t thread = 0; thread != threads_count; ++thread)
         threads.slices.push_back(
             make_vectors<typename index_type_::scalar_t>(nodes_per_thread, dimensions, seed + thread));
-        threads.contexts.push_back(dense_make_context<index_type_>(make_index));
-    }
     return threads;
 }
 
@@ -3068,7 +3066,7 @@ void dense_expect_concurrent_build(make_index_type_ const& make_index, allocatio
     index_type_& index = *index_ptr;
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
 
-    auto threads = dense_make_threads<index_type_>(make_index, writer_threads_count, dense_thread_nodes_k,
+    auto threads = dense_make_threads<index_type_>(writer_threads_count, dense_thread_nodes_k,
                                                    dense_dimensions_for<scalar_t>(dense_dimensions_k),
                                                    stream_key(seed, "concurrent_build"));
     nk::matrix<node_id_t> assigned_ids = make_matrix<node_id_t>(writer_threads_count, dense_thread_nodes_k);
@@ -3077,12 +3075,12 @@ void dense_expect_concurrent_build(make_index_type_ const& make_index, allocatio
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
         if (thread >= writer_threads_count) return;
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         status_t status = status_code_t::contended_k;
         while (status == status_code_t::contended_k)
             status = index
                          .insert({keys.data() + thread * dense_thread_nodes_k, dense_thread_nodes_k},
-                                 threads.slices[thread].view(), assigned_ids.row(thread).as_vector(), {},
-                                 threads.contexts[thread])
+                                 threads.slices[thread].view(), assigned_ids.row(thread).as_vector(), {}, context)
                          .status;
         if (status != status_code_t::success_k) fu::standard_atomic_ref<std::size_t>(thread_failures).store_add(1);
         assert_no_locks_held();
@@ -3141,7 +3139,7 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
     index_type_& index = *index_ptr;
     expect_true(index.reserve({nodes_count}).status == status_code_t::success_k);
 
-    auto threads = dense_make_threads<index_type_>(make_index, writer_threads_count + 1, dense_thread_nodes_k,
+    auto threads = dense_make_threads<index_type_>(writer_threads_count + 1, dense_thread_nodes_k,
                                                    dense_dimensions_for<scalar_t>(dense_dimensions_k),
                                                    stream_key(seed, "concurrent_search"));
     nk::matrix<scalar_t> query_vectors = make_vectors<scalar_t>(
@@ -3154,12 +3152,13 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
 
     std::vector<typename index_type_::key_t> const keys = dense_keys<index_type_>(nodes_count);
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         if (thread != 0 && thread <= writer_threads_count) {
             status_t status = status_code_t::contended_k;
             while (status == status_code_t::contended_k)
                 status = index
                              .insert({keys.data() + (thread - 1) * dense_thread_nodes_k, dense_thread_nodes_k},
-                                     threads.slices[thread].view(), {}, {}, threads.contexts[thread])
+                                     threads.slices[thread].view(), {}, {}, context)
                              .status;
             if (status != status_code_t::success_k) thread_failures.store_add(1);
             writer_lanes_remaining.store_sub(1, std::memory_order_release);
@@ -3177,12 +3176,11 @@ void dense_expect_concurrent_search(make_index_type_ const& make_index, allocati
         // host predicate, and takes the unfiltered tasks alone.
         bool const predicable = index
                                     .search_if(query_vectors.view().row(0).as_vector(), reader.node_ids,
-                                               reader.distances, {}, odd_only, threads.contexts[0])
+                                               reader.distances, {}, odd_only, context)
                                     .status != status_code_t::unsupported_k;
         auto search_step = [&](typename index_type_::vector_view_t query, bool predicated) {
-            if (predicated)
-                return index.search_if(query, reader.node_ids, reader.distances, {}, odd_only, threads.contexts[0]);
-            return index.search(query, reader.node_ids, reader.distances, {}, threads.contexts[0]);
+            if (predicated) return index.search_if(query, reader.node_ids, reader.distances, {}, odd_only, context);
+            return index.search(query, reader.node_ids, reader.distances, {}, context);
         };
         for (std::size_t task = 0; task < dense_reader_minimal_searches_k || //
                                    writer_lanes_remaining.load(std::memory_order_acquire) != 0;
@@ -3240,9 +3238,7 @@ void dense_expect_latency_concurrency(make_index_type_ const& make_index, alloca
     // Each thread's queries walk in order on a context of their own, so its landmark draws repeat.
     std::vector<dense_nearest_t> serial(queries_count), concurrent(queries_count);
     std::vector<std::size_t> serial_counts(queries_count), concurrent_counts(queries_count);
-    std::vector<typename index_type_::traversal_context_t> contexts;
     for (std::size_t thread = 0; thread != threads_count; ++thread) {
-        contexts.push_back(dense_make_context<index_type_>(make_index));
         typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         for (std::size_t query = thread * queries_per_thread; query != (thread + 1) * queries_per_thread; ++query) {
             auto const [found, status] = index.search(queries.view().row(query).as_vector(), serial[query].node_ids,
@@ -3256,9 +3252,11 @@ void dense_expect_latency_concurrency(make_index_type_ const& make_index, alloca
     fu::standard_atomic_ref<std::size_t> const failures {failures_count};
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
         if (thread >= threads_count) return;
+        // A context is the calling thread's own, so each thread builds its own here.
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         for (std::size_t query = thread * queries_per_thread; query != (thread + 1) * queries_per_thread; ++query) {
             auto const [found, status] = index.search(queries.view().row(query).as_vector(), concurrent[query].node_ids,
-                                                      concurrent[query].distances, {}, contexts[thread]);
+                                                      concurrent[query].distances, {}, context);
             if (failed(status)) failures.store_add(1);
             concurrent_counts[query] = found.count;
         }
@@ -4752,9 +4750,8 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
     index_type_& index = *index_ptr;
     expect_true(index.reserve({nodes_ceiling}).status == status_code_t::success_k);
 
-    auto threads = dense_make_threads<index_type_>(make_index, inserter_threads_count + 2,
-                                                   dense_thread_nodes_k + spare_rows_count, dimensions,
-                                                   stream_key(seed, "save_race"));
+    auto threads = dense_make_threads<index_type_>(inserter_threads_count + 2, dense_thread_nodes_k + spare_rows_count,
+                                                   dimensions, stream_key(seed, "save_race"));
     nk::matrix<scalar_t> prefill_vectors = make_vectors<scalar_t>(prefill_rows_count, dimensions,
                                                                   stream_key(seed, "save_race", 1));
     typename index_type_::traversal_context_t prefill_context {{}};
@@ -4836,9 +4833,10 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
     };
     auto inserter_thread = [&](std::size_t thread) noexcept { // A slice, then spare singles
                                                               // until the saver has contended.
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         auto slice = threads.slices[thread].view();
         auto main_rows = slice[nk::range(0, dense_thread_nodes_k), nk::slice];
-        if (index.insert({keys.data(), dense_thread_nodes_k}, main_rows, {}, {}, threads.contexts[thread]).status !=
+        if (index.insert({keys.data(), dense_thread_nodes_k}, main_rows, {}, {}, context).status !=
             status_code_t::success_k)
             thread_failures.store_add(1);
         for (std::size_t spare = 0; spare != spare_rows_count && //
@@ -4846,8 +4844,7 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
              ++spare) {
             auto spare_row =
                 slice[nk::range(dense_thread_nodes_k + spare, dense_thread_nodes_k + spare + 1), nk::slice];
-            if (index.insert({keys.data(), 1u}, spare_row, {}, {}, threads.contexts[thread]).status !=
-                status_code_t::success_k)
+            if (index.insert({keys.data(), 1u}, spare_row, {}, {}, context).status != status_code_t::success_k)
                 thread_failures.store_add(1);
             std::this_thread::yield();
         }
@@ -4857,13 +4854,13 @@ void dense_expect_save_race(make_index_type_ const& make_index, allocation_ledge
     dense_nearest_t searched;
     auto searcher_thread = [&](std::size_t thread) noexcept { // The reader-thread invariants.
         std::size_t const expansion_bound = static_cast<std::size_t>(connectivity_16_k) * 2;
+        typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
         auto query_slice = threads.slices[thread].view();
         for (std::size_t task = 0;
              task < dense_reader_minimal_searches_k || inserter_threads_remaining.load(std::memory_order_acquire) != 0;
              ++task) {
             auto query = query_slice.row(task % dense_thread_nodes_k).as_vector();
-            auto const [result, status] = index.search(query, searched.node_ids, searched.distances, {},
-                                                       threads.contexts[thread]);
+            auto const [result, status] = index.search(query, searched.node_ids, searched.distances, {}, context);
             if (status != status_code_t::success_k) thread_failures.store_add(1);
             thread_failures.store_add(dense_ranking_violations(searched, result.count, index.size(), expansion_bound));
         }
@@ -5400,7 +5397,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
                     status_code_t::success_k);
     }
 
-    auto threads = dense_make_threads<index_type_>(make_index, racing_threads_count, batch_rows_count, dimensions,
+    auto threads = dense_make_threads<index_type_>(racing_threads_count, batch_rows_count, dimensions,
                                                    stream_key(seed, "overflow_race"));
     nk::matrix<node_id_t> assigned_ids = make_matrix<node_id_t>(racing_threads_count, batch_rows_count);
     std::fill_n(assigned_ids.data(), assigned_ids.size(), node_id_unknown_k);
@@ -5411,10 +5408,11 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
                                                                                   batch_rows_count);
     expect_true(!fu::failed(pool.for_threads([&](std::size_t thread) noexcept {
         if (thread >= racing_threads_count) return;
+        typename index_type_::traversal_context_t thread_context = dense_make_context<index_type_>(make_index);
         thread_statuses[thread] = index
                                       .insert({keys.data() + thread * batch_rows_count, batch_rows_count},
                                               threads.slices[thread].view(), assigned_ids.row(thread).as_vector(), {},
-                                              threads.contexts[thread])
+                                              thread_context)
                                       .status;
         assert_no_locks_held();
     })));
@@ -5442,8 +5440,7 @@ void dense_expect_overflow_race(make_index_type_ const& make_index, allocation_l
     expect_true(refused_thread != racing_threads_count);
     expect_true(index
                     .insert({keys.data() + refused_thread * batch_rows_count, batch_rows_count},
-                            threads.slices[refused_thread].view(), {}, {}, //
-                            threads.contexts[refused_thread])
+                            threads.slices[refused_thread].view(), {}, {}, context)
                     .status == status_code_t::success_k);
     expect_equal(index.size(), capacity + batch_rows_count);
 }

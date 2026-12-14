@@ -1117,7 +1117,7 @@ class query_walker {
         // candidates outrank first, as the in-memory walk does.
         results_array_t const& stopping = queries_[walk.query_slot].stopping_candidates(walk);
         if (stopping.size() == shape_.expansion_factor && walk.frontier.capacity() - walk.frontier.size() < queued)
-            walk.frontier.erase_below(stopping.top());
+            walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
         for (std::size_t lane = 0; lane != queued; ++lane)
             if (failed(walk.frontier.insert(scored_node_t(scored[lane])))) return saturate_(walk);
     }
@@ -1142,7 +1142,7 @@ class query_walker {
         std::array<scored_node_t, extent_> contenders;
         std::size_t contending = 0;
         for (std::size_t lane = 0; lane != extent_; ++lane) {
-            if (admitted_full && !(scored[lane].distance < admitted.top().distance)) continue;
+            if (admitted_full && !typename results_array_t::comparator_t {}(scored[lane], admitted.top())) continue;
             flights[contending] = walk.staged[lane];
             contenders[contending] = scored[lane];
             ++contending;
@@ -1244,7 +1244,7 @@ class query_walker {
             scored_node_t const candidate = walk.frontier.top();
             if (stopping_full && candidate.distance > stopping.top().distance) break;
             if (stopping_full && walk.frontier.capacity() - walk.frontier.size() < parts_[walk.shard].connectivity)
-                walk.frontier.erase_below(stopping.top());
+                walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
             walk.frontier.pop();
             ++telemetry_.visited_members;
             u32_t const flight = take_flight_();

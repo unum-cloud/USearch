@@ -163,17 +163,20 @@ constexpr dtype_t dtype_of(nk_dtype_t dtype) noexcept {
     }
 }
 
-/** Orders scored nodes nearest-first; the comparator of the sorted result candidates. */
+/** Orders scored nodes nearest-first, equal distances by node ID, so ties rank alike whatever order
+ *  their reads land in; the comparator of the sorted result candidates. */
 struct closer_scored_node_t {
     static bool operator()(scored_node_t first, scored_node_t second) noexcept {
-        return first.distance < second.distance;
+        return first.distance < second.distance ||
+               (first.distance == second.distance && first.node_id < second.node_id);
     }
 };
 
-/** Orders scored nodes furthest-first; the comparator of the max-heap frontier. */
+/** Orders scored nodes furthest-first, the exact reverse of @ref closer_scored_node_t; the
+ *  comparator of the max-heap frontier. */
 struct further_scored_node_t {
     static bool operator()(scored_node_t first, scored_node_t second) noexcept {
-        return first.distance > second.distance;
+        return closer_scored_node_t {}(second, first);
     }
 };
 

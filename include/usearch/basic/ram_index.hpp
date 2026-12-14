@@ -49,18 +49,25 @@ struct scored_node {
     node_id_type_ node_id;
     distance_type_ distance;
 
-    /** Orders scored nodes nearest-first; the comparator of the sorted results. */
+    /** The last entry a ranking that breaks ties by node ID can hold at @p distance: a frontier
+     *  shedding below it keeps every tie at that distance. */
+    static constexpr scored_node furthest_at(distance_type_ distance) noexcept {
+        return {(std::numeric_limits<node_id_type_>::max)(), distance};
+    }
+
+    /** Orders scored nodes nearest-first, equal distances by node ID, so ties rank alike whatever
+     *  order their reads land in; the comparator of the sorted results. */
     struct closer_t {
         static bool operator()(scored_node first, scored_node second) noexcept {
-            return first.distance < second.distance;
+            return first.distance < second.distance ||
+                   (first.distance == second.distance && first.node_id < second.node_id);
         }
     };
 
-    /** Orders scored nodes furthest-first; the comparator of the frontier heap. */
+    /** Orders scored nodes furthest-first, the exact reverse of @ref closer_t; the comparator of
+     *  the frontier heap. */
     struct further_t {
-        static bool operator()(scored_node first, scored_node second) noexcept {
-            return first.distance > second.distance;
-        }
+        static bool operator()(scored_node first, scored_node second) noexcept { return closer_t {}(second, first); }
     };
 };
 
@@ -269,9 +276,11 @@ struct predicate_fold {
         quad<scored_node_t> scored;
         std::size_t filled = 0;
         for (std::size_t position = 0; position != node_ids.size(); ++position) {
-            if (admitted.size() == breadth && !(distances[position] < admitted.top().distance)) continue;
+            scored_node_t const candidate {node_ids[position], distances[position]};
+            if (admitted.size() == breadth && !typename ranking_type_::comparator_t {}(candidate, admitted.top()))
+                continue;
             ids[filled] = node_ids[position];
-            scored[filled] = scored_node_t {node_ids[position], distances[position]};
+            scored[filled] = candidate;
             if (++filled != ids.size()) continue;
             ask_contenders_(std::span<node_id_type_ const, quad_lanes_k>(ids),
                             std::span<scored_node_t const, quad_lanes_k>(scored));
@@ -5481,7 +5490,7 @@ struct ram_index {
             return walk_step_t::sated_k;
         if (context.results.size() == expansion_factor &&
             context.frontier.capacity() - context.frontier.size() < staged_count)
-            context.frontier.erase_below(context.results.top());
+            context.frontier.erase_below(scored_node_t::furthest_at(context.results.top().distance));
         for (std::size_t lane = 0; lane != staged_count; ++lane) {
             scored_node_t const scored {context.staged_ids[lane], context.staged_distances[lane]};
             if (!context.results.insert(scored_node_t {scored}, expansion_factor)) continue;

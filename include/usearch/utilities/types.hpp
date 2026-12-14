@@ -2206,6 +2206,12 @@ struct scored_node_t {
 
     /** Distance to the query, in the instantiated kernel's metric. */
     distance_t distance;
+
+    /** The last entry a ranking that breaks ties by node ID can hold at @p distance: a frontier
+     *  shedding below it keeps every tie at that distance. */
+    static constexpr scored_node_t furthest_at(distance_t distance) noexcept {
+        return {(std::numeric_limits<u32_t>::max)(), distance};
+    }
 };
 
 /** One entry as a sharded index names it: the shard holding it, positional in placement order, and

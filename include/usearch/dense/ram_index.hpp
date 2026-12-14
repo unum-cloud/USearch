@@ -139,11 +139,10 @@ struct predicate_fold {
     }
 
   private:
-    /** Whether @p candidate could still enter @c admitted: always until it fills, then unless its
-     *  worst match is closer, so the predicate never sees a lane the candidates would drop; a tie
-     *  still merges in. */
+    /** Whether @p candidate could still enter @c admitted: always until it fills, then only ahead
+     *  of its worst match, so the predicate never sees a lane the candidates would drop. */
     bool contends_(scored_node_t const& candidate) const noexcept {
-        return admitted.size() < breadth || !closer_scored_node_t {}(admitted.top(), candidate);
+        return admitted.size() < breadth || closer_scored_node_t {}(candidate, admitted.top());
     }
 
     /** Asks about the @p count leading contenders and merges what an immediate predicate admits as
@@ -6759,7 +6758,7 @@ struct ram_index {
             // Every other entry past that radius is never popped either: shed them when the coming
             // expansion, at most one node's neighbors, would not fit.
             if (bound_full && frontier.capacity() - frontier.size() < node_connectivity)
-                frontier.erase_below(bound.top());
+                frontier.erase_below(scored_node_t::furthest_at(bound.top().distance));
 
             location_t const candidate_location = chunk_schedule_t::locate(candidate.node_id);
             neighbors_ref<synchronization_> const candidate_neighbors = neighbors_for<synchronization_>( //

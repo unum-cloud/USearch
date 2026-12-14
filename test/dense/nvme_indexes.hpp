@@ -1240,7 +1240,7 @@ struct nvme_index_factory {
  *  like the RAM group, each node ID a distinct entry at its exact distance, the entries named
  *  through the cursor's placement order; the latency forms, each query on a context of its own,
  *  answer what the batch forms do, a filtered search admitting odd node IDs alone, and over a dot
- *  part every row's products match the batch's. */
+ *  part every row scores as many pairs as the batch's, each kept one an exact dot. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_index_search(u64_t seed) {
     using index_t = typename nvme_type_::index_t;
@@ -1345,8 +1345,19 @@ void test_nvme_index_search(u64_t seed) {
     }
 
     // A dot part's products: the batch counts every row's pairs, past the width a truncation, and
-    // each latency row keeps what that row alone in a batch keeps.
+    // each latency row scores as many pairs as that row alone in a batch, each kept one an exact
+    // dot; which prefix a truncated row keeps follows the queue's completions.
     if constexpr (kernel_ == nk_kernel_dot_k) {
+        nk::matrix<f32_t> widened_queries = make_matrix<f32_t>(queries_count, dimensions);
+        nk::matrix<f32_t> widened_rows = make_matrix<f32_t>(rows_count, dimensions);
+        nk::matrix<dense_dot_reference_t> dots = make_matrix<dense_dot_reference_t>(queries_count, rows_count);
+        dense_widened_rows(queries, scalar_t::dtype(), widened_queries.span());
+        dense_widened_rows(reference.vectors.view(), scalar_t::dtype(), widened_rows.span());
+        dense_dots_reference(widened_queries.view(), widened_rows.view(), dots.span());
+        auto expect_exact = [&](std::size_t query, node_id_t node, dot_result_t product) {
+            if (expect_true(node < rows_count))
+                dense_expect_dot(product, dots[query, reference.row_of(placed_keys[node])]);
+        };
         nk::matrix<dot_result_t> products = make_matrix<dot_result_t>(queries_count, wanted);
         auto const [multiplied, multiply_status] = part.multiply(queries, ids.span(), products.span(),
                                                                  std::span {counts}, {}, driver.executor);
@@ -1365,7 +1376,11 @@ void test_nvme_index_search(u64_t seed) {
                                                              std::span {nearest_products}, {}, context);
             expect_equal(pairs_status, status_code_t::success_k);
             expect_true(pairs.count > wanted);
-            expect_alike(pairs.count);
+            expect_equal(pairs.count, std::size_t {row_count[0]});
+            for (std::size_t pair = 0; pair != wanted; ++pair) {
+                expect_exact(query, nearest_ids[pair], nearest_products[pair]);
+                expect_exact(query, row_ids[0, pair], row_products[0, pair]);
+            }
         }
     }
 }

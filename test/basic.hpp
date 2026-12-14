@@ -71,6 +71,10 @@ constexpr std::size_t basic_minimal_recall_percent_k = 90;
  *  navigability, never the diverse selector's cross-cluster recall. */
 constexpr std::size_t basic_relaxed_recall_percent_k = 50;
 
+/** Graphs each recall floor is averaged over: recall varies about twice as much between
+ *  graphs as between query samples, and four graphs halve that spread. */
+constexpr std::size_t basic_recall_graphs_k = 4;
+
 /** Threads in the concurrent scenarios. */
 constexpr std::size_t basic_threads_k = 4;
 
@@ -486,51 +490,58 @@ void test_basic_handmade(u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
-/** Fills the index, then samples queries against the exact brute-force oracle:
+/** Fills several indexes, then samples queries against the exact brute-force oracle:
  *  returned distances must be true, the best must be the true best for at least the
- *  recall bar, and the telemetry must have counted the work. */
+ *  recall bar over all of them, and the telemetry must have counted the work. */
 template <typename fixture_type_>
 void test_basic_growth_and_recall(u64_t seed) {
     using index_t = typename fixture_type_::index_t;
     using context_t = typename index_t::traversal_context_t;
     allocation_ledger_t ledger;
     {
-        std::unique_ptr<index_t> const index_ptr = fixture_type_::make_index(ledger);
-        index_t& index = *index_ptr;
+        std::unique_ptr<index_t> index_ptr;
         auto metric = fixture_type_::make_metric();
         context_t context {stream_key(seed, "growth"), counting_allocator_t {ledger}};
-        auto values = fixture_type_::make_values(basic_fixture_nodes<fixture_type_> + recall_samples_k,
-                                                 stream_key(seed, "growth"), counting_allocator_t {ledger});
         std::vector<typename index_t::value_t> queries;
-        for (std::size_t sample = 0; sample != recall_samples_k; ++sample)
-            queries.push_back(std::move(values[basic_fixture_nodes<fixture_type_> + sample]));
-        values.resize(basic_fixture_nodes<fixture_type_>);
-
-        expect_true(bool(index.reserve(basic_fixture_nodes<fixture_type_>)));
-        std::vector<typename index_t::node_id_t> assigned_ids;
-        basic_build<fixture_type_>(index, metric, values, assigned_ids, context, keep_diverse_t {basic_connectivity_k});
-        expect_equal(index.size(), basic_fixture_nodes<fixture_type_>);
-
-        // A single-threaded build dispenses a contiguous ID window in submission order.
-        for (std::size_t ordinal = 0; ordinal != assigned_ids.size(); ++ordinal)
-            expect_equal(static_cast<std::size_t>(assigned_ids[ordinal]), ordinal);
-        expect_true(context.telemetry.computed_distances > 0);
-        expect_true(context.telemetry.visited_members > 0);
-
         std::size_t found_best_count = 0;
-        for (auto const& query : queries) {
-            auto const [result, status] = index.search(query, {}, metric, context);
-            expect_equal(status, status_code_t::success_k);
-            expect_true(result.count > 0 && result.count <= connectivity_32_k * 2);
-            basic_expect_ascending(context);
-            bool found_best = false;
-            basic_audit_search<fixture_type_>(index, query, context, found_best);
-            found_best_count += found_best;
+        for (std::size_t graph = 0; graph != basic_recall_graphs_k; ++graph) {
+            index_ptr = fixture_type_::make_index(ledger);
+            index_t& index = *index_ptr;
+            auto values = fixture_type_::make_values(basic_fixture_nodes<fixture_type_> + recall_samples_k,
+                                                     stream_key(seed, "growth", graph), counting_allocator_t {ledger});
+            queries.clear();
+            for (std::size_t sample = 0; sample != recall_samples_k; ++sample)
+                queries.push_back(std::move(values[basic_fixture_nodes<fixture_type_> + sample]));
+            values.resize(basic_fixture_nodes<fixture_type_>);
+
+            expect_true(bool(index.reserve(basic_fixture_nodes<fixture_type_>)));
+            std::vector<typename index_t::node_id_t> assigned_ids;
+            basic_build<fixture_type_>(index, metric, values, assigned_ids, context,
+                                       keep_diverse_t {basic_connectivity_k});
+            expect_equal(index.size(), basic_fixture_nodes<fixture_type_>);
+
+            // A single-threaded build dispenses a contiguous ID window in submission order.
+            for (std::size_t ordinal = 0; ordinal != assigned_ids.size(); ++ordinal)
+                expect_equal(static_cast<std::size_t>(assigned_ids[ordinal]), ordinal);
+            expect_true(context.telemetry.computed_distances > 0);
+            expect_true(context.telemetry.visited_members > 0);
+
+            for (auto const& query : queries) {
+                auto const [result, status] = index.search(query, {}, metric, context);
+                expect_equal(status, status_code_t::success_k);
+                expect_true(result.count > 0 && result.count <= connectivity_32_k * 2);
+                basic_expect_ascending(context);
+                bool found_best = false;
+                basic_audit_search<fixture_type_>(index, query, context, found_best);
+                found_best_count += found_best;
+            }
         }
-        if (found_best_count * 100 < basic_minimal_recall_percent_k * recall_samples_k)
+        index_t& index = *index_ptr;
+        std::size_t const sampled_count = basic_recall_graphs_k * recall_samples_k;
+        if (found_best_count * 100 < basic_minimal_recall_percent_k * sampled_count)
             fmt::print(stderr, "  recall diagnostics: {} of {} queries found the true best\n", found_best_count,
-                       recall_samples_k);
-        expect_true(found_best_count * 100 >= basic_minimal_recall_percent_k * recall_samples_k);
+                       sampled_count);
+        expect_true(found_best_count * 100 >= basic_minimal_recall_percent_k * sampled_count);
 
         // An explicit breadth, and candidates covering the whole graph, whose best is the true best
         // by construction.
@@ -579,9 +590,9 @@ void test_basic_growth_and_recall(u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
-/** The same data built through both shipped selectors - the per-call budget makes
- *  this one index instantiation, two graphs. The diverse build must clear the full
- *  recall bar, the closest build its navigability floor, and the wiring must differ
+/** The same data built through both shipped selectors - the per-call budget makes this
+ *  one index instantiation, two selectors. The diverse builds must clear the full recall
+ *  bar, the closest builds their navigability floor, and the wiring must differ
  *  structurally, or the selector argument is being ignored. */
 template <typename fixture_type_>
 void test_basic_selectors(u64_t seed) {
@@ -591,38 +602,44 @@ void test_basic_selectors(u64_t seed) {
                                       typename index_t::graph_health_t& health) {
         allocation_ledger_t ledger;
         {
-            std::unique_ptr<index_t> const index_ptr = fixture_type_::make_index(ledger);
-            index_t& index = *index_ptr;
             auto metric = fixture_type_::make_metric();
             context_t context {stream_key(seed, "selectors"), counting_allocator_t {ledger}};
-            // Queries split off the same draw as the stored values: a separate generator
-            // call would plant different clusters, leaving every query off-distribution.
-            auto values = fixture_type_::make_values(basic_fixture_nodes<fixture_type_> / 2 + recall_samples_k,
-                                                     stream_key(seed, "selectors"), counting_allocator_t {ledger});
-            std::vector<typename index_t::value_t> queries;
-            for (std::size_t sample = 0; sample != recall_samples_k; ++sample)
-                queries.push_back(std::move(values[basic_fixture_nodes<fixture_type_> / 2 + sample]));
-            values.resize(basic_fixture_nodes<fixture_type_> / 2);
-
-            expect_true(bool(index.reserve(values.size())));
-            std::vector<typename index_t::node_id_t> assigned_ids;
-            basic_build<fixture_type_>(index, metric, values, assigned_ids, context, selector);
-            health = index.health(context);
-            expect_equal(health.status, status_code_t::success_k);
-            expect_true(health.degree_min >= 1);
-
             std::size_t found_best_count = 0;
-            for (auto const& query : queries) {
-                auto const [result, status] = index.search(query, {}, metric, context);
-                expect_equal(status, status_code_t::success_k);
-                bool found_best = false;
-                basic_audit_search<fixture_type_>(index, query, context, found_best);
-                found_best_count += found_best;
+            for (std::size_t graph = 0; graph != basic_recall_graphs_k; ++graph) {
+                std::unique_ptr<index_t> const index_ptr = fixture_type_::make_index(ledger);
+                index_t& index = *index_ptr;
+                // Queries split off the same draw as the stored values: a separate generator
+                // call would plant different clusters, leaving every query off-distribution.
+                auto values = fixture_type_::make_values(basic_fixture_nodes<fixture_type_> / 2 + recall_samples_k,
+                                                         stream_key(seed, "selectors", graph),
+                                                         counting_allocator_t {ledger});
+                std::vector<typename index_t::value_t> queries;
+                for (std::size_t sample = 0; sample != recall_samples_k; ++sample)
+                    queries.push_back(std::move(values[basic_fixture_nodes<fixture_type_> / 2 + sample]));
+                values.resize(basic_fixture_nodes<fixture_type_> / 2);
+
+                expect_true(bool(index.reserve(values.size())));
+                std::vector<typename index_t::node_id_t> assigned_ids;
+                basic_build<fixture_type_>(index, metric, values, assigned_ids, context, selector);
+                typename index_t::graph_health_t const graph_health = index.health(context);
+                expect_equal(graph_health.status, status_code_t::success_k);
+                expect_true(graph_health.degree_min >= 1);
+                // The selectors' wiring is compared on the first graph alone.
+                if (graph == 0) health = graph_health;
+
+                for (auto const& query : queries) {
+                    auto const [result, status] = index.search(query, {}, metric, context);
+                    expect_equal(status, status_code_t::success_k);
+                    bool found_best = false;
+                    basic_audit_search<fixture_type_>(index, query, context, found_best);
+                    found_best_count += found_best;
+                }
             }
-            if (found_best_count * 100 < minimal_recall_percent * queries.size())
+            std::size_t const sampled_count = basic_recall_graphs_k * recall_samples_k;
+            if (found_best_count * 100 < minimal_recall_percent * sampled_count)
                 fmt::print(stderr, "  recall diagnostics: {} of {} queries found the true best, mean degree {}\n",
-                           found_best_count, queries.size(), health.mean_degree);
-            expect_true(found_best_count * 100 >= minimal_recall_percent * queries.size());
+                           found_best_count, sampled_count, health.mean_degree);
+            expect_true(found_best_count * 100 >= minimal_recall_percent * sampled_count);
         }
         expect_equal(ledger.live_bytes, 0);
     };

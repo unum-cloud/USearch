@@ -570,7 +570,9 @@ struct nvme_index {
      *      threads at once, one @p context each.
      *
      *  @param[in] left The left-hand row, in the part's stored scalar type.
-     *  @param[out] node_ids The node ID of each kept pair, in walk order.
+     *  @param[out] node_ids The node ID of each kept pair, in walk order: the order the queue
+     *      completes the walk's reads, so an asynchronous queue may keep a different prefix of
+     *      the same pairs from one call to the next.
      *  @param[out] products The dot of each kept pair, parallel to @p node_ids.
      *  @param[in] config The walk breadth; a scan is refused.
      *  @param[in,out] context The calling thread's own queue and arena.
@@ -604,7 +606,8 @@ struct nvme_index {
      *      them; the batch form, fanning the rows over @p executor.
      *
      *  @param[in] left The left-hand rows, in any scalar NumKong casts into the stored one.
-     *  @param[out] node_ids The node IDs of each row's kept pairs, in walk order.
+     *  @param[out] node_ids The node IDs of each row's kept pairs, in walk order; a truncated row
+     *      on an asynchronous queue may keep a different prefix than the latency form.
      *  @param[out] products Their dots, parallel to @p node_ids.
      *  @param[out] counts The pairs each row scored, above the width when its row truncated, or
      *      empty to skip them.
