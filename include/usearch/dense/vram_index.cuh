@@ -736,15 +736,12 @@ struct vram_indexer_rescoring {
 };
 
 /** Scores one gathered batch against the query through @p schedule_ under @p resident_blocks_
- *  blocks per multiprocessor, lets @p rescoring rewrite the scores under the same count, folds it
- *  into the candidates, and hands it to @p fold - whose answer says whether the walk goes on. */
-template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
-          typename fold_, typename rescoring_ = vram_no_rescoring_t>
-__device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
+ *  blocks per multiprocessor, counting it in the walk's telemetry. */
+template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_>
+__device__ __forceinline__ vram_scored_node<node_id_t> vram_score_counted( //
     vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
     typename kit_::norms_t query_state, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t gathered_count,
-    vram_warp_context<frontier_>& context, u32_t lane, fold_&& fold,
-    rescoring_ const& rescoring = rescoring_ {}) noexcept {
+    vram_warp_context<frontier_>& context, u32_t lane) noexcept {
     using warp_t = typename schedule_::warp_t;
     context.telemetry.scored += gathered_count;
     if (storage.resident_end) {
@@ -755,8 +752,22 @@ __device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
         context.telemetry.local_scored += warp_t::count(local_mask);
         context.telemetry.remote_scored += gathered_count - warp_t::count(local_mask);
     }
-    vram_scored_node<node_id_t> staged = schedule_::template score_batch<kit_, resident_blocks_>( //
-        storage, query_span, query_state, gathered, gathered_count, lane);
+    return schedule_::template score_batch<kit_, resident_blocks_>(storage, query_span, query_state, gathered,
+                                                                   gathered_count, lane);
+}
+
+/** Scores one gathered batch as @ref vram_score_counted does, lets @p rescoring rewrite the scores
+ *  under the same count, folds it into the candidates, and hands it to @p fold - whose answer says
+ *  whether the walk goes on. */
+template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, a_vram_frontier frontier_,
+          typename fold_, typename rescoring_ = vram_no_rescoring_t>
+__device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
+    vram_flat_view<kit_> const& storage, typename vram_steps<kit_>::query_step_vec_t const* query_span,
+    typename kit_::norms_t query_state, vram_gathered<kit_, typename schedule_::warp_t>& gathered, u32_t gathered_count,
+    vram_warp_context<frontier_>& context, u32_t lane, fold_&& fold,
+    rescoring_ const& rescoring = rescoring_ {}) noexcept {
+    vram_scored_node<node_id_t> staged = vram_score_counted<kit_, schedule_, resident_blocks_>( //
+        storage, query_span, query_state, gathered, gathered_count, context, lane);
     // Even a call that changes nothing reorders the register-capped wide walk, so the plain walk makes none.
     if constexpr (!std::is_same_v<rescoring_, vram_no_rescoring_t>)
         staged = rescoring.template rescore<resident_blocks_>(storage, gathered, gathered_count, lane, staged);
@@ -1708,7 +1719,9 @@ struct vram_multiply_sink {
 
 /** One query's full walk: stages the query into its shared span, walks the graph under the fold the
  *  sink opens and the query's slice of @p rescorings, and lets the sink close the query. It is safe
- *  against concurrent insertions, since the walk gates on every slot-0 word and writes nothing. */
+ *  against concurrent insertions, since the walk gates on every slot-0 word and writes nothing. A
+ *  @c a_final_ranks_sink walks under no fold, then folds the frontier's nearest ranks, at most the
+ *  expansion, as many as it wants. */
 template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, typename sink_,
           typename rescoring_, a_vram_frontier frontier_>
 __device__ __forceinline__ void vram_walk_one( //
@@ -1741,9 +1754,29 @@ __device__ __forceinline__ void vram_walk_one( //
     typename sink_::fold_t fold = sink.open(query_index, context, lane);
     rescoring_ const rescoring = rescorings.for_query(query_index, context);
     if constexpr (a_vram_watching_frontier<frontier_>) context.frontier.watch(rescoring.dots, rescoring.heads_count);
-    vram_search_around<kit_, schedule_, resident_blocks_>( //
-        view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
-        lane, fold, rescoring);
+    if constexpr (a_final_ranks_sink<sink_>) {
+        vram_search_around<kit_, schedule_, resident_blocks_>( //
+            view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
+            lane, dummy_fold_t {}, rescoring);
+        // Ranks ascend, so a batch's live lanes lead it; each batch scores again for its dots.
+        u32_t const wanted = min_of<u32_t>(sink.wanted(), view.expansion);
+        bool sated = false;
+        context.frontier.for_each_rank(wanted, lane, [&](u32_t rank, vram_scored_node<node_id_t> entry) noexcept {
+            u32_t const count = warp_t::count(
+                warp_t::ballot(rank < wanted && !(entry == vram_scored_node<node_id_t>::sentinel())));
+            if (sated || !count) return;
+            gathered.ids[lane] = entry.id();
+            warp_t::sync();
+            vram_scored_node<node_id_t> const scored = vram_score_counted<kit_, schedule_, resident_blocks_>(
+                view.storage, query_span, query_state, gathered, count, context, lane);
+            rescoring.template rescore<resident_blocks_>(view.storage, gathered, count, lane, scored);
+            sated = fold.absorb(gathered, count, lane) == walk_demand_t::sated_k;
+        });
+    }
+    else
+        vram_search_around<kit_, schedule_, resident_blocks_>( //
+            view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
+            lane, fold, rescoring);
     sink.close(fold, context, query_index, lane);
     context.telemetry.tail_compactions = context.frontier.compactions();
     context.telemetry.tail_dropped = context.frontier.dropped();
@@ -2654,6 +2687,12 @@ struct vram_attend_sink {
 
     /** Heads per token. */
     u32_t heads_count;
+
+    __device__ __forceinline__ u32_t wanted() const noexcept
+        requires a_final_ranks_sink<sink_type_>
+    {
+        return sink.wanted();
+    }
 
     template <a_vram_frontier frontier_>
     __device__ __forceinline__ fold_t open(u32_t query_index, vram_warp_context<frontier_> const& context,

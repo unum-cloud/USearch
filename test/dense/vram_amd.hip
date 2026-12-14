@@ -14,7 +14,7 @@
 #include <usearch_features.h> // `sequence_metrics_compiled_k` & kin - the members a build keeps
 
 #include <dense/verb_shapes.hpp>      // `a_dense_shard_searcher` & kin - the shapes the cells assert
-#include <dense/vram_attend_sink.cuh> // `dense_vram_attend_sink_t` - the sink the attend cells fold into
+#include <dense/vram_attend_sink.cuh> // `dense_vram_attend_sink_t` & kin - the sinks the attend cells fold into
 
 #include "usearch/dense/vram_amd_index.hip"
 
@@ -38,7 +38,7 @@ static_assert(a_writable_sharded_dense_index<typename shapes_cell_t::indexes_t>,
 
 extern "C" byte_t const test_vram_amd_bundle_start[], test_vram_amd_bundle_end[];
 
-/** The suite's code object, bf16's kernels and its attends over @ref dense_vram_attend_sink_t. */
+/** The suite's code object, bf16's kernels and its attends over the test sinks. */
 struct dense_amd_attend_code_object_t {
     inline static constexpr nk_capability_t capability_k = dense_amd_capabilities_k;
     static bytes_view_t bytes() noexcept { return {test_vram_amd_bundle_start, test_vram_amd_bundle_end}; }
@@ -67,7 +67,10 @@ void test_dense_vram_attend(u64_t seed, hip_executor_t& executor) {
     auto copy = [&](void* target, void const* source, std::size_t bytes) noexcept {
         return api.copy(target, source, bytes, hip_copy_default_k) == hip_success_k;
     };
-    dense_expect_vram_attend<index_t>(make_index, context, records, sink_of, copy, seed);
+    auto final_ranks_sink_of = [&](u32_t final_ranks) {
+        return dense_vram_final_ranks_sink_t {sink_of(0), final_ranks};
+    };
+    dense_expect_vram_attend<index_t>(make_index, context, records, sink_of, copy, seed, final_ranks_sink_of);
 }
 
 void run_vram_amd_cases(gpu_device_t const& device) {

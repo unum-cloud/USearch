@@ -461,6 +461,14 @@ concept an_attend_sink = std::is_trivially_copyable_v<sink_type_> &&
                              { sink.scratch_bytes(heads_count) } noexcept -> std::same_as<std::size_t>;
                          };
 
+/** An attend sink folding only the walk's nearest @c wanted keys, each once, after the walk ends,
+ *  instead of every batch the walk scores: read per call, so a caller changes it with no rebuild,
+ *  and answered on the device too by a GPU sink. A tier folds at most the ranks its walk keeps. */
+template <typename sink_type_>
+concept a_final_ranks_sink = requires(sink_type_ const& sink) {
+    { sink.wanted() } noexcept -> std::same_as<u32_t>;
+};
+
 /** What a RAM or NVMe @c attend folds into: a sink whose host @c open answers the token's fold
  *  over its scratch, whose fold absorbs every scored batch with each head's dots,
  *  @b [heads,lanes], and whose @c close ends the token. */

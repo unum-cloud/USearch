@@ -289,6 +289,20 @@ struct dense_attend_sink {
     }
 };
 
+/** The same records, folded from each walk's nearest @c final_ranks keys only, once it ends. */
+template <typename dot_result_type_>
+struct dense_final_ranks_sink {
+    dense_attend_sink<dot_result_type_> recorder;
+    u32_t final_ranks = 0;
+
+    using fold_t = typename dense_attend_sink<dot_result_type_>::fold_t;
+
+    u32_t wanted() const noexcept { return final_ranks; }
+    std::size_t scratch_bytes(std::size_t heads_count) const noexcept { return recorder.scratch_bytes(heads_count); }
+    fold_t open(std::size_t token, bytes_span_t scratch) const noexcept { return recorder.open(token, scratch); }
+    void close(fold_t const& fold, std::size_t token) const noexcept { recorder.close(fold, token); }
+};
+
 /** The records a @ref dense_attend_sink writes for one token over @p nodes_count nodes. */
 struct dense_attend_records_t {
     std::vector<f64_t> dots;
@@ -305,6 +319,48 @@ struct dense_attend_records_t {
         return {dots, distances, orders, static_cast<u32_t>(heads_count), static_cast<u32_t>(sated_after)};
     }
 };
+
+/** What a final-ranks check walked: the distances the walk folding every batch computed, those the
+ *  walk folding every final rank computed, and the final ranks it folded. */
+struct dense_final_ranks_counts_t {
+    std::size_t walked = 0;
+    std::size_t computed = 0;
+    std::size_t members = 0;
+};
+
+/** Final-ranks walks of one token against its walk folding every batch: @p walk attends the token
+ *  into the sink it is handed and answers the distances it computed, @p expect_records checks the
+ *  records and answers the keys folded, and @p orders shows each key's fold order from 1, zero
+ *  for none. Every final rank folds only keys the walk scored, each once, and each of @p wanted
+ *  folds the first of them in the same order. */
+template <typename sink_type_, typename final_ranks_sink_of_type_, typename walk_type_, typename expect_records_type_>
+dense_final_ranks_counts_t dense_expect_final_ranks(std::span<u32_t const> orders, sink_type_ const& every_batch,
+                                                    final_ranks_sink_of_type_ const& final_ranks_sink_of,
+                                                    walk_type_ const& walk, expect_records_type_ const& expect_records,
+                                                    std::initializer_list<u32_t> wanted) {
+    std::size_t const nodes_count = orders.size();
+    dense_final_ranks_counts_t counts;
+    counts.walked = walk(every_batch);
+    std::vector<bool> scored(nodes_count);
+    for (std::size_t node = 0; node != nodes_count; ++node) scored[node] = orders[node] != 0;
+    counts.computed = walk(final_ranks_sink_of(~u32_t {0}));
+    counts.members = expect_records();
+    expect_true(counts.members > 0);
+    std::vector<std::size_t> by_order(counts.members, nodes_count);
+    std::size_t strays = 0;
+    for (std::size_t node = 0; node != nodes_count; ++node)
+        if (orders[node] && orders[node] <= counts.members) by_order[orders[node] - 1] = node, strays += !scored[node];
+    expect_equal(strays, std::size_t {0});
+    for (u32_t const count : wanted) {
+        walk(final_ranks_sink_of(count));
+        std::size_t const folded = expect_records();
+        expect_equal(folded, min_of<std::size_t>(count, counts.members));
+        std::size_t misplaced = 0;
+        for (std::size_t rank = 0; rank != folded; ++rank) misplaced += orders[by_order[rank]] != rank + 1;
+        expect_equal(misplaced, std::size_t {0});
+    }
+    return counts;
+}
 
 /** Violations of the first @p count matches of @p nearest : more than @p bound of them, an ID at
  *  or past @p published, or a distance below its predecessor's. */
@@ -2801,7 +2857,9 @@ void dense_expect_clustered(nk::matrix<f32_t> const& keys, nk::matrix<f32_t> con
 
 /** A token's heads walk as one: every scored node reaches the sink with each head's exact dot,
  *  ranked by its best head, for one head and for four, in both forms, and a fold sated at its first
- *  batch ends the walk there; a scan, or heads that do not divide the rows, refuse. */
+ *  batch ends the walk there, final-ranks sinks fold the query-head groups' keys, as
+ *  @ref dense_expect_final_ranks checks, at 4 heads and at 16 over clusters; a scan, or heads that
+ *  do not divide the rows, refuse. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t& ledger, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -2864,6 +2922,20 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
     expect_true(sated > 0 && sated <= quad_lanes_k);
     expect_equal(stopped.computed_distances, sated);
 
+    auto const [walked, computed, members] = dense_expect_final_ranks(
+        std::span<u32_t const>(records.orders).first(nodes_count), records.sink<dot_result_t>(heads_count),
+        [&](u32_t final_ranks) {
+            return dense_final_ranks_sink<dot_result_t> {records.sink<dot_result_t>(heads_count), final_ranks};
+        },
+        [&](auto const& sink) {
+            auto const [attended, status] = index.attend(all_heads, sink, exhaustive, context);
+            expect_true(succeeded(status));
+            return attended.computed_distances;
+        },
+        [&] { return expect_records(all_heads); }, {0, 6});
+    // RAM scores every folded key again for its dots.
+    expect_equal(computed, walked + members);
+
     typename index_type_::search_config_t scan = exhaustive;
     scan.traversal = traversal_t::scan_k;
     expect_true(index.attend(all_heads, records.sink<dot_result_t>(heads_count), scan, context).status ==
@@ -2898,6 +2970,29 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
                     .status == status_code_t::success_k;
         if (!expect_true(walked)) return;
         dense_expect_clustered(clustered, pointing, clustered_records.orders);
+        // Every group holds two heads here, so the final ranks fold the union of 8 groups.
+        if (clusters != 2 * attend_head_groups_k) continue;
+        dense_expect_final_ranks(
+            std::span<u32_t const>(clustered_records.orders).first(clustered_count),
+            clustered_records.sink<dot_result_t>(clusters),
+            [&](u32_t final_ranks) {
+                return dense_final_ranks_sink<dot_result_t> {clustered_records.sink<dot_result_t>(clusters),
+                                                             final_ranks};
+            },
+            [&](auto const& sink) {
+                auto const [attended, status] = clustered_ptr->attend(rows_view_t {pointing.view()}, clusters, sink,
+                                                                      broad, context);
+                expect_true(succeeded(status));
+                return attended.computed_distances;
+            },
+            [&] {
+                std::size_t const folded = static_cast<std::size_t>(
+                    std::count_if(clustered_records.orders.begin(), clustered_records.orders.begin() + clustered_count,
+                                  [](u32_t order) noexcept { return order != 0; }));
+                expect_equal(folded, std::size_t {clustered_records.orders[clustered_count]});
+                return folded;
+            },
+            {0, 6});
     }
 }
 
@@ -3461,10 +3556,10 @@ void test_dense_indexes_guards(u64_t seed, placement_types_&... placement) {
     ranked_matches_span<key_t, distance_t> const narrow_matches {narrow_keys.span(), narrow_distances.span(),
                                                                  to_writable_span(narrow_counts)};
     for (traversal_t const traversal : {traversal_t::walk_k, traversal_t::scan_k})
-        expect_equal(indexes.search(narrower.view(), narrow_matches, {.traversal = traversal}, executor,
-                                    driver.traversals())
-                         .status,
-                     status_code_t::config_mismatch_k);
+        expect_equal(
+            indexes.search(narrower.view(), narrow_matches, {.traversal = traversal}, executor, driver.traversals())
+                .status,
+            status_code_t::config_mismatch_k);
 }
 
 /** A composition grows past any reservation: entries well beyond it are inserted one at a time and

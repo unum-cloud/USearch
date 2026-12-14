@@ -153,6 +153,13 @@ enum metal_island_role_t : unsigned int {
     metal_linked_from_component_k = 8,
 };
 
+/** What an attend hands its sink's fold: every batch its walk scores, or only its walk's nearest
+ *  @c wanted after it, for a sink with @c wanted() on the host, as MSL has no concepts. */
+enum metal_attend_folding_t : unsigned int {
+    metal_folds_batches_k = 0,
+    metal_folds_final_ranks_k = 1,
+};
+
 /** The threadgroup memory a gather or a restitch stages rows and norms in: the 32 KB every Apple
  *  family grants a threadgroup, less what the kernel keeps beside them. A neighborhood or a run of
  *  hubs that outgrows it reads its rows in place, as the walks always do. */
@@ -166,7 +173,7 @@ enum metal_round_staging_t : unsigned int {
  *  a kit dots, its fragments or a block-scaled row's code fragments, whose scales start
  *  @c scales_offset bytes in, past the whole packed row for a scalar without them. A walk's query
  *  rows sit @c queries_stride fragments apart, a token's heads apart in an attend, which navigates
- *  by each token's first head. */
+ *  by each token's first head, folding as its @c metal_attend_folding_t says. */
 struct metal_arguments_t {
     unsigned int fragments_per_row, code_fragments_per_row, scales_offset, lanes_per_row, code_fragments_per_lane,
         connectivity;
@@ -177,6 +184,7 @@ struct metal_arguments_t {
     unsigned int round, concurrent_walks, filling_nodes, packed_row_bytes;
     unsigned int part_capacity, depth, islands_count, pass;
     unsigned int runs_count, neighborhoods_count, attend_scratch_bytes, queries_stride;
+    unsigned int folding;
 };
 
 } // namespace unum::usearch::dense

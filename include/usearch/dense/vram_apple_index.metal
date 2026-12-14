@@ -176,14 +176,17 @@ struct metal_fold_t {
 };
 
 /** An attend's fold over the caller's @p sink_: the walk navigates by a token's first head, this
- *  fold scores the batch against every further head, ranks each node by one less its best head's
- *  dot, and hands the sink's fold the scored nodes with every head's dots, @b [heads,lanes]. */
+ *  fold scores the batch against every further head, ranks each key by one less its best head's
+ *  dot, and hands the sink's fold the scored keys with every head's dots, @b [heads,lanes], as its
+ *  @c folding says. */
 template <typename sink_>
 struct metal_attend_fold {
     typename sink_::fold_t folded;
     device uint4 const* heads;
     device float* head_dots;
     uint heads_count;
+    metal_attend_folding_t folding;
+    uint wanted;
 
     ulong rescore(thread metal_walk_t& walk, ulong staged, uint count) {
         bool const live = walk.lane < count;
@@ -203,6 +206,7 @@ struct metal_attend_fold {
 
     /** Whether the sink's fold is sated, an answer every lane gives alike. */
     walk_demand_t absorb(thread metal_walk_t& walk, uint count) {
+        if (folding == metal_folds_final_ranks_k) return walk_demand_t::continue_k;
         return folded.absorb(walk.scored, count, head_dots, walk.lane);
     }
 };
@@ -852,8 +856,21 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         frontier.clear(walk);
         walk_frontier_t::watch(frontier, head_dots, arguments.heads_count);
         metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
-                                       arguments.heads_count};
+                                       arguments.heads_count, metal_attend_folding_t(arguments.folding),
+                                       arguments.wanted};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
+        // Ranks ascend, so a batch's live lanes lead it; each batch scores again for its dots.
+        bool sated = false;
+        auto fold_rank = [&](uint rank, ulong entry) {
+            uint const count = popcount(warp_t::ballot(rank < fold.wanted && entry != metal_sentinel_k));
+            if (sated || !count) return;
+            walk.ids[lane] = metal_id_of(entry);
+            warp_t::sync();
+            walk.scored_count += count;
+            fold.rescore(walk, walk.score_batch(walk.query, query_norms, walk.ids, count), count);
+            sated = fold.folded.absorb(walk.scored, count, head_dots, lane) == walk_demand_t::sated_k;
+        };
+        if (fold.folding == metal_folds_final_ranks_k) frontier.for_each_rank(fold.wanted, lane, fold_rank);
         walk.tail_compactions += frontier.compactions();
         walk.tail_dropped += frontier.dropped();
         caller.close(fold.folded, token, lane);

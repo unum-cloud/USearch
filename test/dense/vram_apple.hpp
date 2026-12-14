@@ -107,6 +107,19 @@ struct metal_attend_sink_t {
 )";
 };
 
+/** The same records, folded from only each walk's nearest @c final_ranks keys after the walk ends:
+ *  the kernel reads the count from its arguments, so the MSL is the recorder's own. */
+struct dense_metal_final_ranks_sink_t {
+    dense_metal_attend_sink_t recorder;
+    u32_t final_ranks;
+
+    inline static constexpr auto const& metal_source_k = dense_metal_attend_sink_t::metal_source_k;
+
+    std::size_t scratch_bytes(std::size_t heads_count) const noexcept { return recorder.scratch_bytes(heads_count); }
+    metal_buffer_t const& memory() const noexcept { return recorder.memory(); }
+    u32_t wanted() const noexcept { return final_ranks; }
+};
+
 /** The Apple index of one (dtype, kernel) cell over the ledgered flat matrices and its one-shard
  *  collection, built over the stream of the executor the Metal entry opened. */
 template <nk_dtype_t dtype_, nk_kernel_kind_t kernel_>

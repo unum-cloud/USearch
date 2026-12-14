@@ -333,10 +333,11 @@ struct metal_register_frontier {
     bool exhausted() { return ranks.full(); }
     bool beyond_radius(ulong candidate) { return ranks.full() && metal_distance_bits(candidate) > ranks.radius(); }
 
-    /** Hands @p emit the nearest @p count entries ascending, a warp-width per call, rank
-     *  @b base+lane on each lane. */
+    /** Hands @p emit the nearest @p count entries ascending, at most the candidates', a warp-width
+     *  per call, rank @b base+lane on each lane. */
     template <typename emit_type_>
     void for_each_rank(uint count, uint lane, thread emit_type_& emit) {
+        count = min(count, slots_ * metal_warp_t::width_k);
         for (uint base = 0; base < count; base += metal_warp_t::width_k)
             emit(base + lane, ranks.rank_entry(base + lane));
     }
@@ -548,13 +549,14 @@ struct metal_arena_frontier_t {
         metal_warp_t::sync();
     }
 
-    /** Hands @p emit the nearest @p count entries of the front and the tail ascending, as the CUDA
-     *  arena frontier does: each round folds every entry ranked after the previous round's last
-     *  into fresh two-slot candidates, and past one round the tail first keeps only the entries
-     *  that can rank. */
+    /** Hands @p emit the nearest @p count entries of the front and the tail ascending, at most the
+     *  tail's capacity and the front's, as the CUDA arena frontier does: each round folds every
+     *  entry ranked after the previous round's last into fresh two-slot candidates, and past one
+     *  round the tail first keeps only the entries that can rank. */
     template <typename emit_type_>
     void for_each_rank(uint count, uint lane, thread emit_type_& emit) {
         constexpr uint round_ranks_k = 2 * metal_warp_t::width_k;
+        count = min(count, tail_capacity + round_ranks_k);
         if (count > round_ranks_k) keep_nearest(count, lane);
         ulong last = metal_sentinel_k;
         metal_sorted_candidates<2> previous;
@@ -705,6 +707,57 @@ struct metal_head_groups_frontier {
 
     /** Each group's radius applies in @ref pop_nearest. */
     bool beyond_radius(ulong) { return false; }
+
+    /** Whether a group past zero holds @p entry 's key, on any lane, nearer, or as near in a group
+     *  of a lower index, as the CUDA @c vram_head_groups_frontier asks. */
+    bool copied_nearer(ulong entry) {
+        constexpr uint groups_k = metal_attend_head_groups_k, group_slots_k = slots_ / groups_k;
+        bool nearer = false;
+        for (uint source = 0; source != metal_warp_t::width_k; ++source)
+            for (uint other = 1; other != groups_k; ++other) {
+                bool const earlier = (group_at_zero + other) % groups_k < group_at_zero;
+                for (uint slot = 0; slot != group_slots_k; ++slot) {
+                    ulong const copy = metal_warp_t::shuffle(groups[other].entries[slot], source);
+                    nearer |= metal_id_of(copy) == metal_id_of(entry) && (copy < entry || (earlier && copy == entry));
+                }
+            }
+        return nearer;
+    }
+
+    /** Hands @p emit the first @p count keys of the query-head groups, nearest first, each key once
+     *  at its nearest group's distance, as the CUDA @c vram_head_groups_frontier does: a copy that
+     *  another group holds nearer, or as near in a group of a lower index, drops. */
+    template <typename emit_type_>
+    void for_each_rank(uint count, uint lane, thread emit_type_& emit) {
+        constexpr uint groups_k = metal_attend_head_groups_k, group_slots_k = slots_ / groups_k;
+        constexpr uint round_ranks_k = 2 * metal_warp_t::width_k;
+        count = min(count, slots_ * metal_warp_t::width_k);
+        // Rolled, as in insert_batch: one copy of the group code, every group reached by rotation.
+#pragma unroll 1
+        for (uint step = 0; step != groups_k; ++step) {
+            for (uint slot = 0; slot != group_slots_k; ++slot)
+                if (copied_nearer(groups[0].entries[slot])) groups[0].entries[slot] = metal_sentinel_k;
+            rotate();
+        }
+        ulong last = metal_sentinel_k;
+        for (uint base_rank = 0; base_rank < count; base_rank += round_ranks_k) {
+            if (base_rank != 0 && last == metal_sentinel_k) return;
+            metal_sorted_candidates<2> round;
+            round.clear();
+            // Rolled, as in insert_batch.
+#pragma unroll 1
+            for (uint step = 0; step != groups_k; ++step) {
+                for (uint slot = 0; slot != group_slots_k; ++slot) {
+                    ulong const entry = groups[0].entries[slot];
+                    round.insert_batch(base_rank == 0 || last < entry ? entry : metal_sentinel_k, lane);
+                }
+                rotate();
+            }
+            for (uint half = 0; half != 2; ++half)
+                emit(base_rank + half * metal_warp_t::width_k + lane, round.entries[half]);
+            last = round.rank_entry(round_ranks_k - 1);
+        }
+    }
 };
 
 /** The frontier of a walk on the candidate ladder's rung of @p slots_ slots; slot zero is the arena

@@ -191,7 +191,8 @@ struct cursor_walk {
  *  queues: its nearest keys, at most @ref attend_group_breadth of the walk's breadth, sorted
  *  nearest first, and its unexpanded keys, a heap with the nearest on top. The groups take turns
  *  expanding their nearest unexpanded key inside their own radius, and one expansion marks the
- *  key in @c expanded_keys for every group.
+ *  key in @c expanded_keys for every group. After the walk, @ref for_each_rank hands out the
+ *  groups' nearest keys, each once.
  *
  *  @tparam nearest_keys_type_ A group's nearest keys, sorted nearest first.
  *  @tparam unexpanded_keys_type_ A group's unexpanded keys, a heap with the nearest on top.
@@ -200,6 +201,7 @@ struct cursor_walk {
 template <typename nearest_keys_type_, typename unexpanded_keys_type_, typename expanded_keys_type_>
 struct ram_head_groups_frontier {
     using scored_node_t = typename nearest_keys_type_::value_type;
+    using closer_t = typename nearest_keys_type_::comparator_t;
 
     /** One query-head group's keys. */
     struct head_group_t {
@@ -302,6 +304,26 @@ struct ram_head_groups_frontier {
         return true;
     }
 
+    /** Hands @p emit the groups' nearest keys, nearest first, each key once at its nearest group's
+     *  distance, while @p emit answers true: a copy that another group holds nearer, or as near in
+     *  a group of a lower index, drops, as in @c vram_head_groups_frontier::for_each_rank. */
+    template <typename emit_type_>
+    void for_each_rank(emit_type_&& emit) const noexcept {
+        std::array<std::size_t, attend_head_groups_k> cursors {};
+        while (true) {
+            std::size_t nearest = groups_count;
+            for (std::size_t group_index = 0; group_index != groups_count; ++group_index)
+                if (cursors[group_index] != groups[group_index].nearest_keys.size() &&
+                    (nearest == groups_count || closer_t {}(groups[group_index].nearest_keys[cursors[group_index]],
+                                                            groups[nearest].nearest_keys[cursors[nearest]])))
+                    nearest = group_index;
+            if (nearest == groups_count) return;
+            scored_node_t const key = groups[nearest].nearest_keys[cursors[nearest]++];
+            if (copied_nearer_(key, nearest)) continue;
+            if (!emit(key)) return;
+        }
+    }
+
   private:
     template <typename candidates_allocator_type_, typename visited_allocator_type_, std::size_t... groups_>
     ram_head_groups_frontier(candidates_allocator_type_ candidates, visited_allocator_type_ visited,
@@ -309,6 +331,18 @@ struct ram_head_groups_frontier {
         : groups {head_group_t {nearest_keys_type_((static_cast<void>(groups_), candidates)),
                                 unexpanded_keys_type_(candidates)}...},
           expanded_keys(visited) {}
+
+    /** Whether another group than @p group_index holds @p key nearer, or as near at a lower one. */
+    bool copied_nearer_(scored_node_t key, std::size_t group_index) const noexcept {
+        for (std::size_t other = 0; other != groups_count; ++other) {
+            if (other == group_index) continue;
+            for (scored_node_t const& copy : groups[other].nearest_keys)
+                if (copy.node_id == key.node_id &&
+                    (copy.distance < key.distance || (copy.distance == key.distance && other < group_index)))
+                    return true;
+        }
+        return false;
+    }
 };
 
 } // namespace unum::usearch::utilities

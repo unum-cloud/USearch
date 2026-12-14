@@ -1387,8 +1387,9 @@ void test_nvme_index_search(u64_t seed) {
 
 /** The single-part index walks a token's heads as RAM does: every scored node reaches the sink with
  *  each head's exact dot, ranked by its best head, for one head and for four, in both forms, a fold
- *  sated at its first batch ends the walk there, and a batch of two tokens folds as two calls do; a
- *  walk without any heads, or a scan, refuses. */
+ *  sated at its first batch ends the walk there, a batch of two tokens folds as two calls do, and
+ *  final-ranks sinks fold the walk's nearest, as @ref dense_expect_final_ranks checks; a walk
+ *  without any heads, or a scan, refuses. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_index_attend(u64_t seed) {
     using index_t = typename nvme_type_::index_t;
@@ -1454,6 +1455,18 @@ void test_nvme_index_attend(u64_t seed) {
     std::size_t const sated = expect_records(all_heads);
     expect_true(sated > 0 && sated <= quad_lanes_k);
     expect_equal(stopped.computed_distances, sated);
+    // Reads complete in any order, so the walks' distance counts vary from call to call.
+    dense_expect_final_ranks(
+        std::span<u32_t const>(records.orders).first(rows_count), records.sink<dot_result_t>(heads_count),
+        [&](u32_t final_ranks) {
+            return dense_final_ranks_sink<dot_result_t> {records.sink<dot_result_t>(heads_count), final_ranks};
+        },
+        [&](auto const& sink) {
+            auto const [attended, status] = part.attend(all_heads, sink, exhaustive, context);
+            expect_equal(status, status_code_t::success_k);
+            return attended.computed_distances;
+        },
+        [&] { return expect_records(all_heads); }, {0, 6});
 
     typename index_t::search_config_t scan = exhaustive;
     scan.traversal = traversal_t::scan_k;

@@ -1262,7 +1262,9 @@ struct nvme_index {
     /** The tokens of an @c attend: each slot imports its token's heads, which rescore every
      *  scored quad, a node ranking by its best head, and keeps every head's dots of the latest
      *  quad beside the scratch of the token's fold, which @p sink_type_ opens as the token primes
-     *  and closes once its walk ends. */
+     *  and closes once its walk ends. A @c a_final_ranks_sink folds none of the walk's quads:
+     *  the slot keeps each query-head group's nearest keys it scored, each with every head's
+     *  dots, and folds them nearest first before the close, so no row is read twice. */
     template <typename sink_type_>
     struct node_attend_query {
         using key_t = node_id_t;
@@ -1272,11 +1274,13 @@ struct nvme_index {
         inline static constexpr bool admitting_k = false;
         inline static constexpr bool ranks_heads_k = true;
 
-        /** The tokens every slot of the call reads, and the caller's sink. */
+        /** The tokens every slot of the call reads, the caller's sink, and the keys a final-ranks
+         *  token keeps per query-head group, each group's breadth, zero for any other sink. */
         struct inputs_t {
             rows_view_t queries;
             std::size_t heads_count = 0;
             sink_type_ const& sink;
+            std::size_t group_breadth = 0;
         };
 
         inputs_t const& inputs;
@@ -1288,14 +1292,27 @@ struct nvme_index {
         vector_view_t query;
         vector_norms_t query_norms {};
 
+        /** The keys each query-head group of a final-ranks token ranks, as the walk's groups rank
+         *  them, by slot, @c inputs.group_breadth slots a group; @c final_slots orders each group's
+         *  as a heap, furthest first, and @c final_dots holds every head's dots of each key, one
+         *  row per slot. */
+        std::span<scored_node_t> final_nodes;
+        std::span<u32_t> final_slots;
+        nk::matrix_span<dot_result_t> final_dots;
+        std::array<std::size_t, attend_head_groups_k> final_counts {};
+
         /** Bytes a slot stages: its token's heads imported, every head's dots of a quad, then the
-         *  scratch the sink asks for. */
+         *  scratch the sink asks for, and for a final-ranks token the keys it keeps. */
         static std::size_t staged_bytes(inputs_t const& inputs) noexcept {
             using slice_t = arena_allocator<byte_t>;
-            std::size_t const heads_count = inputs.heads_count;
-            return staged_rows_bytes(vector_dtype_k, heads_count, inputs.queries.columns) +
-                   slice_t::reserved_bytes(rescoring_t::head_dots_bytes(heads_count)) +
-                   inputs.sink.scratch_bytes(heads_count);
+            std::size_t const heads_count = inputs.heads_count,
+                              kept = attend_groups_count(heads_count) * inputs.group_breadth;
+            std::size_t const folding_bytes = staged_rows_bytes(vector_dtype_k, heads_count, inputs.queries.columns) +
+                                              slice_t::reserved_bytes(rescoring_t::head_dots_bytes(heads_count)) +
+                                              inputs.sink.scratch_bytes(heads_count);
+            if constexpr (!a_final_ranks_sink<sink_type_>) return folding_bytes;
+            return slice_t::reserved_bytes(folding_bytes) + slice_t::reserved_bytes(kept * sizeof(scored_node_t)) +
+                   slice_t::reserved_bytes(kept * sizeof(u32_t)) + kept * heads_count * sizeof(dot_result_t);
         }
 
         node_attend_query(inputs_t const& inputs, scratch_allocator_t allocator) noexcept
@@ -1309,6 +1326,18 @@ struct nvme_index {
                                                               inputs.queries.columns);
             rescoring.head_dots = rescoring_t::head_dots_of(
                 staged.subspan(heads_bytes, rescoring_t::head_dots_bytes(inputs.heads_count)));
+            using slice_t = arena_allocator<byte_t>;
+            std::size_t const kept = attend_groups_count(inputs.heads_count) * inputs.group_breadth;
+            byte_t* const kept_begin = staged.data() +
+                                       slice_t::reserved_bytes(
+                                           heads_bytes +
+                                           slice_t::reserved_bytes(rescoring_t::head_dots_bytes(inputs.heads_count)) +
+                                           inputs.sink.scratch_bytes(inputs.heads_count));
+            byte_t* const slots_begin = kept_begin + slice_t::reserved_bytes(kept * sizeof(scored_node_t));
+            byte_t* const dots_begin = slots_begin + slice_t::reserved_bytes(kept * sizeof(u32_t));
+            final_nodes = {reinterpret_cast<scored_node_t*>(kept_begin), kept};
+            final_slots = {reinterpret_cast<u32_t*>(slots_begin), kept};
+            final_dots = {reinterpret_cast<dot_result_t*>(dots_begin), kept, inputs.heads_count};
             return status_code_t::success_k;
         }
         void prime_query(std::size_t new_token) noexcept {
@@ -1323,6 +1352,7 @@ struct nvme_index {
                                                slice_t::reserved_bytes(rescoring_t::head_dots_bytes(heads_count));
             fold.emplace(
                 inputs.sink.open(token, staged.subspan(scratch_offset, inputs.sink.scratch_bytes(heads_count))));
+            final_counts.fill(0);
         }
         void rescore_quad(quad<node_id_t> const& ids, quad<vector_view_t> const& vectors,
                           quad<vector_norms_t> const& norms, scores_result<dot_result_t>& scores, std::size_t count,
@@ -1330,6 +1360,46 @@ struct nvme_index {
             rescoring(ids, vectors, norms, scores, count);
         }
         fold_t& fold_of_walk(walk_t const&) noexcept { return *fold; }
+        node_attend_query& fold_of_walk(walk_t const&) noexcept
+            requires a_final_ranks_sink<sink_type_>
+        {
+            return *this;
+        }
+
+        /** Ranks the keys of a scored quad into every query-head group as the walk's groups rank
+         *  them, at @ref attend_group_distance of @p dots, keeping each with every head's dots. */
+        walk_demand_t absorb(std::span<scored_node_t const> scored, nk::matrix_view<dot_result_t> dots) noexcept
+            requires a_final_ranks_sink<sink_type_>
+        {
+            for (std::size_t group = 0; group != attend_groups_count(inputs.heads_count); ++group)
+                for (std::size_t lane = 0; lane != scored.size(); ++lane)
+                    keep_final_(group, scored_node_t(scored[lane].node_id, attend_group_distance(dots, group, lane)),
+                                dots, lane);
+            return walk_demand_t::continue_k;
+        }
+
+        /** Keeps @p entry in query-head group @p group, with lane @p lane of every head's @p dots,
+         *  unless the group is full of nearer keys; a full group evicts its furthest. */
+        void keep_final_(std::size_t group, scored_node_t entry, nk::matrix_view<dot_result_t> dots,
+                         std::size_t lane) noexcept {
+            std::size_t const breadth = inputs.group_breadth;
+            std::size_t& count = final_counts[group];
+            u32_t* const heap = final_slots.data() + group * breadth;
+            // Nearest first, so the heap's top is the furthest kept, which a nearer key evicts.
+            auto const nearer = [&](u32_t left, u32_t right) noexcept {
+                return closer_scored_node_t {}(final_nodes[left], final_nodes[right]);
+            };
+            u32_t slot = static_cast<u32_t>(group * breadth + count);
+            if (count == breadth) {
+                if (!breadth || !closer_scored_node_t {}(entry, final_nodes[heap[0]])) return;
+                std::pop_heap(heap, heap + count, nearer);
+                slot = heap[--count];
+            }
+            final_nodes[slot] = entry;
+            for (std::size_t head = 0; head != dots.extent(0); ++head) final_dots[slot, head] = dots[head, lane];
+            heap[count++] = slot;
+            std::push_heap(heap, heap + count, nearer);
+        }
         results_array_t const& stopping_candidates(walk_t const& walk) const noexcept { return walk.results; }
         std::size_t heads_count() const noexcept { return inputs.heads_count; }
         void finish_walk(walk_t const&) noexcept {}
@@ -1337,8 +1407,50 @@ struct nvme_index {
         shard_node_t output_locator(std::size_t) const noexcept { return {}; }
         void resolve_output_key(std::size_t, key_t const&) noexcept {}
         status_t finish_query() noexcept {
+            if constexpr (a_final_ranks_sink<sink_type_>) fold_final_ranks_();
             inputs.sink.close(*fold, token);
             return status_code_t::success_k;
+        }
+
+        /** Folds the nearest @c wanted distinct keys the query-head groups kept, by their best dot,
+         *  a quad at a time, their dots staged where a scored quad's would be. */
+        void fold_final_ranks_() noexcept {
+            std::size_t kept = 0;
+            for (std::size_t group = 0; group != attend_groups_count(inputs.heads_count); ++group)
+                for (std::size_t index = 0; index != final_counts[group]; ++index)
+                    final_slots[kept++] = final_slots[group * inputs.group_breadth + index];
+            auto const nearer = [&](u32_t left, u32_t right) noexcept {
+                return closer_scored_node_t {}(final_nodes[left], final_nodes[right]);
+            };
+            // By key, nearest copy first, so each key keeps one slot; then nearest first.
+            std::sort(final_slots.data(), final_slots.data() + kept, [&](u32_t left, u32_t right) noexcept {
+                return final_nodes[left].node_id != final_nodes[right].node_id
+                           ? final_nodes[left].node_id < final_nodes[right].node_id
+                           : nearer(left, right);
+            });
+            std::size_t distinct = 0;
+            for (std::size_t index = 0; index != kept; ++index)
+                if (!distinct ||
+                    final_nodes[final_slots[index]].node_id != final_nodes[final_slots[distinct - 1]].node_id)
+                    final_slots[distinct++] = final_slots[index];
+            std::sort(final_slots.data(), final_slots.data() + distinct, nearer);
+            std::size_t const folded = min_of<std::size_t>(distinct, inputs.sink.wanted());
+            for (std::size_t first = 0; first < folded; first += quad_lanes_k) {
+                std::size_t const count = min_of(folded - first, quad_lanes_k);
+                quad<scored_node_t> scored_batch;
+                for (std::size_t lane = 0; lane != count; ++lane) {
+                    u32_t const slot = final_slots[first + lane];
+                    dot_result_t best = final_dots[slot, 0];
+                    for (std::size_t head = 0; head != inputs.heads_count; ++head) {
+                        rescoring.head_dots[head, lane] = final_dots[slot, head];
+                        best = max_of(best, final_dots[slot, head]);
+                    }
+                    scored_batch[lane] = scored_node_t(final_nodes[slot].node_id, 1 - static_cast<distance_t>(best));
+                }
+                nk::matrix_view<dot_result_t> const dots =
+                    rescoring.head_dots[nk::all, nk::range(std::size_t {0}, count), nk::slice];
+                if (fold->absorb(std::span(scored_batch).first(count), dots) == walk_demand_t::sated_k) return;
+            }
         }
 
         /** Every head's dots of a scored quad, one row per head. */
@@ -1391,10 +1503,13 @@ struct nvme_index {
     expected<search_result_t> attend_rows_(rows_view_t queries, std::size_t heads_count, sink_type_ const& sink,
                                            search_config_t config, executor_type_& executor) noexcept {
         using query_t = node_attend_query<sink_type_>;
-        typename query_t::inputs_t const inputs {queries, heads_count, sink};
+        std::size_t const expansion_factor = non_zero_expansion_factor(config);
+        std::size_t group_breadth = 0;
+        if constexpr (a_final_ranks_sink<sink_type_>) group_breadth = attend_group_breadth(expansion_factor);
+        typename query_t::inputs_t const inputs {queries, heads_count, sink, group_breadth};
         return walk_queries_<query_t>(std::span<medium_t const>(&medium_, 1), media_list_key_t {media_identity_, 0},
                                       std::span<nvme_part_t const>(&part_, 1), kernel_, executor,
-                                      queries.rows / heads_count, non_zero_expansion_factor(config), inputs,
+                                      queries.rows / heads_count, expansion_factor, inputs,
                                       query_t::staged_bytes(inputs), {});
     }
 

@@ -508,18 +508,22 @@ struct vram_register_frontier {
         return ranks_.full() && candidate.distance_bits() > ranks_.radius();
     }
 
-    /** Hands @p emit the nearest @p count entries ascending, a warp-width per call, rank
-     *  @b base+lane on each lane; ranks past the candidates are sentinels. The ranks are the
-     *  container itself, so nothing is folded. */
+    /** Hands @p emit the nearest @p count entries ascending, at most the ranks, a warp-width
+     *  per call, rank @b base+lane on each lane; ranks past the walk's are sentinels. The ranks
+     *  are the container itself, so nothing is folded. */
     template <typename emit_type_>
     __device__ __forceinline__ void for_each_rank(u32_t count, u32_t lane, emit_type_&& emit) const noexcept {
-        // Slot by slot at compile time keeps every rung's candidates in registers, which a rolled
-        // loop over runtime ranks spills to local memory.
+        count = min_of(count, ranks_.capacity());
+        // A rolled loop inlines `emit` once, and picking its slot at compile time keeps every
+        // rung's candidates in registers, which indexing them by a runtime rank spills.
+#pragma unroll 1
+        for (u32_t base = 0; base < count; base += warp_t::width_k) {
+            scored_node_t entry = scored_node_t::sentinel();
 #pragma unroll slots_
-        for (u32_t slot = 0; slot != slots_; ++slot)
-            if (slot * warp_t::width_k < count) emit(slot * warp_t::width_k + lane, ranks_.entries_[slot]);
-        for (u32_t base = slots_ * warp_t::width_k; base < count; base += warp_t::width_k)
-            emit(base + lane, scored_node_t::sentinel());
+            for (u32_t slot = 0; slot != slots_; ++slot)
+                if (slot * warp_t::width_k == base) entry = ranks_.entries_[slot];
+            emit(base + lane, entry);
+        }
     }
 };
 
@@ -654,6 +658,66 @@ struct vram_head_groups_frontier {
 
     /** Each group's radius applies in @ref pop_nearest, as the arena frontier's budget does. */
     __device__ __forceinline__ bool beyond_radius(scored_node_t) const noexcept { return false; }
+
+    /** Whether a group past zero holds @p entry 's key, on any lane, nearer, or as near in a group
+     *  of a lower index; group zero is group @c group_at_zero_. */
+    __device__ __forceinline__ bool copied_nearer_(scored_node_t entry) const noexcept {
+        constexpr u32_t group_slots_k = slots_ / groups_k, other_groups_k = groups_k - 1;
+        bool nearer = false;
+        // Rolled over source lanes: unrolled, every group's probes would inline once per lane.
+#pragma unroll 1
+        for (u32_t source = 0; source != warp_t::width_k; ++source)
+#pragma unroll other_groups_k
+            for (u32_t other = 0; other != other_groups_k; ++other) {
+                bool const earlier = (group_at_zero_ + other + 1) % groups_k < group_at_zero_;
+#pragma unroll group_slots_k
+                for (u32_t slot = 0; slot != group_slots_k; ++slot) {
+                    scored_node_t const copy = shuffle_from<warp_t>(groups_[other + 1].entries_[slot], source);
+                    nearer |= copy.id() == entry.id() && (copy < entry || (earlier && !(entry < copy)));
+                }
+            }
+        return nearer;
+    }
+
+    /** Hands @p emit the first @p count keys of the query-head groups, nearest first, each key once
+     *  at its nearest group's distance: a copy that another group holds nearer, or as near in a
+     *  group of a lower index, drops. */
+    template <typename emit_type_>
+    __device__ __forceinline__ void for_each_rank(u32_t count, u32_t lane, emit_type_&& emit) noexcept {
+        using round_t = vram_sorted_candidates<2, warp_t, node_id_type_>;
+        constexpr u32_t group_slots_k = slots_ / groups_k;
+        count = min_of(count, slots_ * warp_t::width_k);
+        // Rolled, as in insert_batch: one copy of the group code, every group reached by rotation.
+#pragma unroll 1
+        for (u32_t step = 0; step != groups_k; ++step) {
+#pragma unroll group_slots_k
+            for (u32_t slot = 0; slot != group_slots_k; ++slot)
+                if (copied_nearer_(groups_[0].entries_[slot])) groups_[0].entries_[slot] = scored_node_t::sentinel();
+            rotate();
+        }
+        scored_node_t last = scored_node_t::sentinel();
+        for (u32_t base = 0; base < count; base += round_t::capacity_k) {
+            // A short round means the groups hold nothing more.
+            if (base != 0 && last == scored_node_t::sentinel()) return;
+            round_t round;
+            round.clear();
+            // Rolled, as in insert_batch.
+#pragma unroll 1
+            for (u32_t step = 0; step != groups_k; ++step) {
+#pragma unroll group_slots_k
+                for (u32_t slot = 0; slot != group_slots_k; ++slot) {
+                    scored_node_t const entry = groups_[0].entries_[slot];
+                    round.insert_batch(base == 0 || last < entry ? entry : scored_node_t::sentinel(), lane);
+                }
+                rotate();
+            }
+            // One call site keeps `emit` inlined once.
+#pragma unroll 1
+            for (u32_t half = 0; half != 2; ++half)
+                emit(base + half * warp_t::width_k + lane, half ? round.entries_[1] : round.entries_[0]);
+            last = round.rank_entry(round_t::capacity_k - 1);
+        }
+    }
 };
 
 /** The arena frontier: the de-capped twin - a register head (the exact nearest two lane-widths,
@@ -847,15 +911,17 @@ struct vram_arena_frontier {
 
     /** Hands @p emit the nearest @p count entries of everything the walk has seen - the last head
      *  generation plus every tail entry - ascending, a warp-width per call, rank @b base+lane on
-     *  each lane; ranks past what the walk saw are sentinels. Each round folds every entry ranked
-     *  after the previous round's last into a fresh two-slot candidates; past one round the tail
-     *  first keeps only the entries that can rank, so the rounds scale with @p count, not the walk.
+     *  each lane, at most the tail's capacity and the head's; ranks past what the walk saw are
+     *  sentinels. Each round folds every entry ranked after the previous round's last into a fresh
+     *  two-slot candidates; past one round the tail first keeps only the entries that can rank, so
+     *  the rounds scale with @p count, not the walk.
      *  Promotion tombstones its tail slot, but an ID re-scored past a visited-set saturation can
      *  sit in the tail twice, so each round keeps one copy against itself and the round before.
      *  Call once, after the walk. */
     template <typename emit_type_>
     __device__ __forceinline__ void for_each_rank(u32_t count, u32_t lane, emit_type_&& emit) noexcept {
         using round_t = vram_sorted_candidates<2, warp_t, node_id_type_>;
+        count = min_of(count, tail_.capacity_ + round_t::capacity_k);
         if (count > round_t::capacity_k) keep_nearest(count, lane);
         scored_node_t last = scored_node_t::sentinel();
         round_t previous;
@@ -876,8 +942,10 @@ struct vram_arena_frontier {
                     fold(index < tail_.size_ ? tail_.entries_[index] : scored_node_t::sentinel());
                 }
             }
-            emit(base + lane, round.entries_[0]);
-            emit(base + warp_t::width_k + lane, round.entries_[1]);
+            // One call site keeps `emit` inlined once.
+#pragma unroll 1
+            for (u32_t half = 0; half != 2; ++half)
+                emit(base + half * warp_t::width_k + lane, half ? round.entries_[1] : round.entries_[0]);
             last = round.rank_entry(round_t::capacity_k - 1);
             previous = round;
         }

@@ -1158,6 +1158,9 @@ struct vram_apple_index {
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.heads_count = static_cast<u32_t>(heads_count);
+        if constexpr (a_final_ranks_sink<sink_type_>)
+            arguments.folding = metal_folds_final_ranks_k,
+            arguments.wanted = min_of<u32_t>(sink.wanted(), static_cast<u32_t>(expansion));
         shared_lock_t storage {storage_};
         metal_launch_t launch {context.api(), context.commands(), state.pipeline};
         if (!launch) return {{}, status_code_t::device_k};

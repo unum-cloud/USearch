@@ -4532,10 +4532,9 @@ struct ram_index {
                                      rescoring_t::head_dots_of({staged, rescoring_t::head_dots_bytes(heads_count)})};
         context.random_generator = seeded_stream(1);
         typename sink_type_::fold_t fold = sink.open(0, {staged + dots_bytes, scratch_bytes});
-        auto const walked = walk_(heads.row(0).as_vector(), fold, rescoring, context, config,
-                                  static_cast<node_id_t>(size()));
+        auto const [walked, status] = attend_walk_(heads.row(0).as_vector(), sink, fold, rescoring, context, config);
         sink.close(fold, 0);
-        return walked;
+        return {walked, status};
     }
 
     /**
@@ -4595,8 +4594,8 @@ struct ram_index {
                 rescoring_t::head_dots_of({staged + rows_bytes, rescoring_t::head_dots_bytes(heads_count)})};
             context.random_generator = seeded_stream(u64_t(token) + 1);
             typename sink_type_::fold_t fold = sink.open(token, {staged + rows_bytes + dots_bytes, scratch_bytes});
-            auto const [walked, status] = walk_(rescoring.heads.row(0).as_vector(), fold, rescoring, context, config,
-                                                static_cast<node_id_t>(size()));
+            auto const [walked, status] = attend_walk_(rescoring.heads.row(0).as_vector(), sink, fold, rescoring,
+                                                       context, config);
             sink.close(fold, token);
             if (failed(status)) return {result, status};
             result.count += walked.count;
@@ -6215,6 +6214,61 @@ struct ram_index {
                                                                  rescoring, first_invisible_id, hinted);
         return search_below_<synchronization_t::concurrent_k>(query_vector, context, config, fold, context.results,
                                                               rescoring, first_invisible_id, hinted);
+    }
+
+    /** One token's walk behind @c attend, by @p rescoring 's heads: into @p fold batch by batch, or
+     *  for a @c a_final_ranks_sink into nothing, then the nearest @c wanted distinct keys of its
+     *  query-head groups, each at its nearest group's distance, into @p fold a quad at a time, each
+     *  scored again for every head's dots. */
+    template <typename sink_type_, typename fold_type_>
+    expected<search_result_t> attend_walk_(vector_view_t query, sink_type_ const& sink, fold_type_& fold,
+                                           attend_heads_rescoring<quads_kit_t> const& rescoring,
+                                           traversal_context_t& context, search_config_t config) noexcept {
+        node_id_t const first_invisible_id = static_cast<node_id_t>(size());
+        if constexpr (!a_final_ranks_sink<sink_type_>)
+            return walk_(query, fold, rescoring, context, config, first_invisible_id);
+        else {
+            auto [walked, status] = walk_(query, dummy_fold_t {}, rescoring, context, config, first_invisible_id);
+            // An empty snapshot walks nothing, leaving the groups of the context's last walk.
+            if (failed(status) || first_invisible_id == 0) return {walked, status};
+            vector_norms_t const query_norms = norms(query);
+            quad<node_id_t> ids;
+            std::size_t count = 0;
+            auto const fold_quad = [&]() noexcept {
+                quad<vector_view_t> vectors;
+                quad<vector_norms_t> vectors_norms;
+                // Pad the tail lanes with lane zero; the padded outputs are never consumed.
+                for (std::size_t lane = 0; lane != quad_lanes_k; ++lane) {
+                    if (lane >= count) ids[lane] = ids[0];
+                    location_t const location = chunk_schedule_t::locate(ids[lane]);
+                    vectors[lane] = vector_for(location);
+                    vectors_norms[lane] = norm_for(location);
+                }
+                scores_result<dot_result_t> batch_scores = scores(query, query_norms, vectors, vectors_norms);
+                rescoring(ids, vectors, vectors_norms, batch_scores, count);
+                context.computed_distances += count;
+                walked.computed_distances += count;
+                quad<scored_node_t> scored_batch;
+                for (std::size_t lane = 0; lane != count; ++lane)
+                    scored_batch[lane] = scored_node_t(ids[lane], batch_scores.distances[lane]);
+                walk_demand_t const demand = fold.absorb(std::span(scored_batch).first(count),
+                                                         scored_head_dots(rescoring, batch_scores, count));
+                count = 0;
+                return demand;
+            };
+            // The groups' keys fold nearest first, each key once, as a GPU's groups fold them.
+            std::size_t const wanted = sink.wanted();
+            std::size_t folded = 0;
+            walk_demand_t demand = walk_demand_t::continue_k;
+            if (wanted)
+                context.head_groups.for_each_rank([&](scored_node_t key) noexcept {
+                    ids[count++] = key.node_id;
+                    if (count == quad_lanes_k) demand = fold_quad();
+                    return ++folded != wanted && demand != walk_demand_t::sated_k;
+                });
+            if (count && demand != walk_demand_t::sated_k) fold_quad();
+            return {walked, status};
+        }
     }
 
     /** The filtered walk behind @c search_if, below the watermark snapshot @p first_invisible_id,

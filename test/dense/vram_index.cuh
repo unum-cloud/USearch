@@ -479,16 +479,20 @@ struct dense_attend_record_t {
  *
  *  The count the fold keeps in the sink's scratch, past the heads' dots, must match the nodes
  *  scored. Walks four random heads, then one live head at each slot, then a deferred walk, a fold
- *  sated at its first batch, an empty index and one that never grew, whose folds still open and
- *  close; then a scan, no heads, rows the heads do not divide and a non-dot index refuse.
+ *  sated at its first batch, then sinks folding every rank after the walk, then 0, 24 and 40, on
+ *  the register ladder and the arena, an empty index and one that never grew, whose folds still
+ *  open and close; then a scan, no heads, rows the heads do not divide and a non-dot index refuse.
  *  @p make_index answers the vendor's index of a kernel and geometry over a ledger, @p sink_of the
  *  vendor's sink over its @p records, a device block of @ref dense_attend_records_bytes_k, sated
- *  once its fold absorbed a count of nodes or never at zero, and @p copy moves bytes between the
- *  host and those records.
+ *  once its fold absorbed a count of nodes or never at zero, @p copy moves bytes between the host
+ *  and those records, and @p final_ranks_sink_of the vendor's sink over the same records folding a
+ *  count of final ranks.
  */
-template <typename index_type_, typename make_index_type_, typename sink_of_type_, typename copy_type_>
+template <typename index_type_, typename make_index_type_, typename sink_of_type_, typename copy_type_,
+          typename final_ranks_sink_of_type_>
 void dense_expect_vram_attend(make_index_type_ const& make_index, typename index_type_::traversal_context_t& context,
-                              byte_t* records, sink_of_type_ const& sink_of, copy_type_ const& copy, u64_t seed) {
+                              byte_t* records, sink_of_type_ const& sink_of, copy_type_ const& copy, u64_t seed,
+                              final_ranks_sink_of_type_ const& final_ranks_sink_of) {
     using scalar_t = typename index_type_::scalar_t;
     using key_t = typename index_type_::key_t;
     constexpr std::size_t nodes_count = dense_thread_nodes_k, heads_count = dense_attend_heads_k;
@@ -516,11 +520,10 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
     exhaustive.expansion_factor = static_cast<u32_t>(nodes_count);
 
     // A deferred walk reads its telemetry once the context drains.
-    auto walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, u32_t sated_after,
-                    completion_t completion) -> std::size_t {
+    auto walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, auto const& sink, completion_t completion,
+                    typename index_type_::search_config_t config) -> std::size_t {
         if (!expect_true(copy(orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)))) return 0;
-        auto const [attended, status] = index.attend(heads, heads.extent(0), sink_of(sated_after), exhaustive, context,
-                                                     completion);
+        auto const [attended, status] = index.attend(heads, heads.extent(0), sink, config, context, completion);
         if (!expect_true(status == status_code_t::success_k)) return 0;
         if (completion == completion_t::deferred_k && !expect_true(succeeded(context.wait()))) return 0;
         bool const copied = copy(record.dots.data(), records, dots_bytes) &&
@@ -531,9 +534,7 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         return completion == completion_t::deferred_k ? static_cast<std::size_t>(context.spent().scored)
                                                       : attended.computed_distances;
     };
-    auto expect_walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, u32_t sated_after,
-                           completion_t completion) -> std::size_t {
-        std::size_t const computed = walk(index, heads, sated_after, completion);
+    auto expect_records = [&](nk::matrix_view<scalar_t> heads) -> std::size_t {
         std::size_t scored = 0, mismatched = 0;
         for (std::size_t node = 0; node != nodes_count; ++node) {
             if (!record.orders[node]) continue;
@@ -550,6 +551,12 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         }
         expect_equal(mismatched, std::size_t {0});
         expect_equal(std::size_t {record.absorbed}, scored);
+        return scored;
+    };
+    auto expect_walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, u32_t sated_after,
+                           completion_t completion) -> std::size_t {
+        std::size_t const computed = walk(index, heads, sink_of(sated_after), completion, exhaustive);
+        std::size_t const scored = expect_records(heads);
         expect_equal(computed, scored);
         return scored;
     };
@@ -605,6 +612,20 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         expect_true(expect_walk(index, random.view(), 0, completion_t::deferred_k) > 0);
         std::size_t const sated = expect_walk(index, random.view(), 1, completion_t::blocking_k);
         expect_true(sated > 0 && sated < nodes_count);
+
+        // Every final rank folds the distinct keys of the 16 heads' groups on a register rung, and
+        // the nearest the walk saw on the arena, each once and only keys the walk scored, the
+        // re-scoring counted; none, 24 and 40 fold the first of them in the same order, 24 short of
+        // 4 ranks a group.
+        typename index_type_::search_config_t wide = exhaustive;
+        wide.expansion_factor = static_cast<u32_t>(4 * nodes_count);
+        for (typename index_type_::search_config_t const config : {exhaustive, wide}) {
+            auto const [walked, computed, members] = dense_expect_final_ranks(
+                std::span<u32_t const>(record.orders.data(), nodes_count), sink_of(0), final_ranks_sink_of,
+                [&](auto const& sink) { return walk(index, random.view(), sink, completion_t::blocking_k, config); },
+                [&] { return expect_records(random.view()); }, {0, 24, 40});
+            expect_equal(computed, walked + members);
+        }
 
         typename index_type_::search_config_t scan;
         scan.traversal = traversal_t::scan_k;

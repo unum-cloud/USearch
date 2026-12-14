@@ -80,4 +80,34 @@ inline void append_itanium_argument(util::vram_kernel_symbol_t& symbol,
     symbol.append("E");
 }
 
+/** The same records, folded from each walk's nearest @c final_ranks keys only, once it ends. */
+struct dense_vram_final_ranks_sink_t {
+    dense_vram_attend_sink_t recorder;
+    util::u32_t final_ranks;
+
+    using fold_t = dense_vram_attend_sink_t::fold_t;
+
+    std::size_t scratch_bytes(std::size_t heads_count) const noexcept { return recorder.scratch_bytes(heads_count); }
+    __host__ __device__ util::u32_t wanted() const noexcept { return final_ranks; }
+
+    template <typename kit_type_, typename warp_type_, typename storage_type_>
+    __device__ __forceinline__ fold_t open(util::u32_t token, storage_type_ const& storage, util::byte_t* scratch,
+                                           util::u32_t lane) const noexcept {
+        return recorder.template open<kit_type_, warp_type_>(token, storage, scratch, lane);
+    }
+
+    template <typename warp_type_>
+    __device__ __forceinline__ void close(fold_t const& fold, util::u32_t token, util::u32_t lane) const noexcept {
+        recorder.template close<warp_type_>(fold, token, lane);
+    }
+};
+
+/** Spells the final-ranks sink into the attend kernels' names. */
+inline void append_itanium_argument(util::vram_kernel_symbol_t& symbol,
+                                    util::itanium_type<dense_vram_final_ranks_sink_t>) noexcept {
+    symbol.append("NS0_4test5dense");
+    symbol.append_name("dense_vram_final_ranks_sink_t");
+    symbol.append("E");
+}
+
 } // namespace unum::usearch::test::dense

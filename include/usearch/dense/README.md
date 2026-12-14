@@ -78,6 +78,11 @@ On NVIDIA and AMD GPUs the same bodies run on the device and meet `an_attend_sin
 Apple GPUs compile their kernels from MSL at run time, so a sink meeting `a_metal_attend_sink` brings its own source in `metal_source_k`.
 Every GPU honors a deferred completion and leaves the sink's writes indeterminate until the context drains, while RAM and NVMe finish inline.
 An index that holds no rows still opens and closes every token's fold, so a sink's per-token output is always written.
+A sink that also answers `u32_t wanted() const noexcept` meets `a_final_ranks_sink` and takes no batch while the walk runs.
+Once the walk ends, the keys its query-head groups kept reach the fold nearest first, each once at its nearest group's distance, the first `wanted` of them, a batch at a time with every head's dot.
+`wanted` is read on every call, so a caller changes it with no rebuild, and a GPU sink answers it on the device too.
+A walk folds at most its breadth: a GPU stops at the expansion, and RAM and NVMe at their groups' shares, rounded up.
+RAM and GPUs score the folded keys again for their dots, while NVMe keeps each group's nearest with their dots as it walks, so no row is read twice.
 
 ## Sharded Indexes
 
