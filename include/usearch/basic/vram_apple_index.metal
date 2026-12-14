@@ -1984,11 +1984,8 @@ inline void metal_walk_one(thread metal_basic_walk_t& walk, thread schedule_& sc
         query_data = outputs.query_sketches + ulong(query_index) * arguments.sketch_bytes,
         query_bytes = arguments.sketch_bytes;
     metal_query<role_> const query = walk.prepare<role_>(query_data, query_bytes, walk.query_span);
-    // Concurrent walks the batch leaves idle widen this one, never past its filling nodes.
-    uint live = walk.lane == 0 ? atomic_fetch_add_explicit(walk.counters + metal_live_k, 1u, memory_order_relaxed) + 1
-                               : 0;
-    live = metal_warp_t::shuffle(live, 0);
-    walk.walk_width = walk_width(arguments.concurrent_walks, live, arguments.queries_count - query_index,
+    // The walks still to start widen this one, at most to its filling nodes, so batches repeat.
+    walk.walk_width = walk_width(arguments.concurrent_walks, arguments.queries_count - query_index,
                                  arguments.filling_nodes);
     frontier_ frontier;
     frontier.clear(walk);
@@ -2003,7 +2000,6 @@ inline void metal_walk_one(thread metal_basic_walk_t& walk, thread schedule_& sc
         }
     }
     metal_search_ahead(walk, frontier, schedule, query, 0, arguments.sampling_bound, arguments.sampling_bound);
-    if (walk.lane == 0) atomic_fetch_sub_explicit(walk.counters + metal_live_k, 1u, memory_order_relaxed);
     walk.tail_compactions += frontier.compactions();
     walk.tail_dropped += frontier.dropped();
 

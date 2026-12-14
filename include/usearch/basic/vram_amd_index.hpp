@@ -110,7 +110,6 @@ struct vram_search {
     u32_t epoch_base = 0;
     vram_telemetry_block_t* telemetry = nullptr;
     u32_t* assigned_queries = nullptr;
-    u32_t* live_walks = nullptr;
     u32_t concurrent_walks = 0;
     u32_t filling_nodes = 0;
     node_id_type_* result_ids = nullptr;
@@ -1281,7 +1280,7 @@ struct vram_amd_ragged_graph {
             failed(hip_vendor_t::copy(api(), staged_offsets, queries.offsets.data(),
                                       (queries_count + 1) * sizeof(u64_t), stream)) ||
             failed(hip_vendor_t::fill(api(), context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream)) ||
-            failed(hip_vendor_t::fill(api(), context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream)))
+            failed(hip_vendor_t::fill(api(), context.assigned_nodes_.get(), 0, sizeof(u32_t), stream)))
             return {{}, status_code_t::device_k};
 
         vram_arguments<node_id_t> arguments {};
@@ -1298,7 +1297,6 @@ struct vram_amd_ragged_graph {
         search.arena = arena;
         search.telemetry = context.telemetry_.get();
         search.assigned_queries = context.assigned_nodes_.get();
-        search.live_walks = context.assigned_nodes_.get() + 1;
         search.filling_nodes = filling_nodes<u32_t>(search.expansion, static_cast<u32_t>(connectivity()));
         search.result_ids = device_ids;
         search.result_distances = device_distances;
@@ -1332,8 +1330,8 @@ struct vram_amd_ragged_graph {
                 if (status_t const launched = launch_walk(seeding, 0, 0, vram_kernel_t::seed_k, epoch_base);
                     failed(launched))
                     return {{}, launched};
-                // The search's walkers count their queries and their live walks afresh.
-                if (failed(hip_vendor_t::fill(api(), context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream)))
+                // The search's walkers count their queries afresh.
+                if (failed(hip_vendor_t::fill(api(), context.assigned_nodes_.get(), 0, sizeof(u32_t), stream)))
                     return {{}, status_code_t::device_k};
             }
         if (status_t const launched = launch_walk(searching, rung, static_cast<u32_t>(span_bytes), ranking_kernel,

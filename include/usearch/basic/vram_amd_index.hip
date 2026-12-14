@@ -512,7 +512,6 @@ __device__ __forceinline__ vram_search_view<node_id_type_> vram_view(
             search.epoch_base,
             search.telemetry,
             search.assigned_queries,
-            search.live_walks,
             search.concurrent_walks,
             search.filling_nodes,
             search.result_ids,

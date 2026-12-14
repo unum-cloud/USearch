@@ -396,7 +396,7 @@ struct vram_amd_kernels {
                 return {{}, imported};
         if (core.api().fill_async(context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream) !=
                 hip_success_k ||
-            core.api().fill_async(context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream) != hip_success_k)
+            core.api().fill_async(context.assigned_nodes_.get(), 0, sizeof(u32_t), stream) != hip_success_k)
             return {{}, status_code_t::device_k};
 
         vram_rescoring_t rescoring {};
@@ -433,7 +433,6 @@ struct vram_amd_kernels {
                                   epoch_base,
                                   context.telemetry_.get(),
                                   context.assigned_nodes_.get(),
-                                  context.assigned_nodes_.get() + 1,
                                   concurrent_walks,
                                   filling};
         return {{view, candidate_slots, frontier, staging + rows_bytes + import_bytes + weights_bytes, rescoring},

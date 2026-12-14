@@ -529,7 +529,7 @@ static void test_ram_indexes_recut(u64_t seed) {
  *  the entries into two. The long rows' full rows refuse most of the links a heal offers them, so
  *  it reaches one link past them: the recut graph reaches all but a hundredth of the entries, and
  *  its walks rank as many of each query's exact nearest as a fresh build of two shards ranks,
- *  within the margin. */
+ *  within the margin; the fresh build's walks repeat rank for rank. */
 template <typename indexes_type_, nk_kernel_kind_t kernel_>
 static void test_ram_indexes_recut_spread(u64_t seed) {
     using scalar_t = typename indexes_type_::index_t::scalar_t;
@@ -578,6 +578,30 @@ static void test_ram_indexes_recut_spread(u64_t seed) {
     ranked_t exact, fresh_walked, recut_walked;
     search(fresh, exact, search_config_t {.traversal = traversal_t::scan_k});
     search(fresh, fresh_walked, {});
+    // The same batch walked again scores as many nodes and ranks alike, as a walk's seed and width
+    // follow its row alone: on 16 threads at a breadth of 32, the batch's last 8 rows widen to 2
+    // nodes a hop as the rows still to start run out, whichever walks still run.
+    dense_indexes_executor<indexes_type_> sixteen {16};
+    search_config_t narrow;
+    narrow.expansion_factor = 32;
+    std::array<ranked_t, 4> repeated;
+    std::array<std::size_t, 4> scored {};
+    for (std::size_t walk = 0; walk != repeated.size(); ++walk) {
+        ranked_matches_span<key_t, distance_t> const matches {
+            repeated[walk].keys.span(), repeated[walk].distances.span(), to_writable_span(repeated[walk].counts)};
+        auto const [found, status] = fresh.search(queries.view(), matches, narrow, sixteen.executor,
+                                                  sixteen.traversals());
+        expect_true(succeeded(status));
+        scored[walk] = found.computed_distances;
+    }
+    std::size_t differing = 0;
+    for (std::size_t walk = 1; walk != repeated.size(); ++walk) {
+        differing += scored[walk] != scored[0];
+        for (std::size_t query = 0; query != recall_samples_k; ++query)
+            for (std::size_t rank = 0; rank != repeated[0].counts[query]; ++rank)
+                differing += repeated[walk].keys[query, rank] != repeated[0].keys[query, rank];
+    }
+    expect_equal(differing, std::size_t {0});
 
     indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
     expect_true(succeeded(place_shards(indexes)) && succeeded(place_shards(indexes)));

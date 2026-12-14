@@ -996,12 +996,14 @@ constexpr count_type_ filling_nodes(count_type_ expansion, count_type_ connectiv
 }
 
 /** Nodes a walk expands per hop: @p concurrent_walks, the walks the hardware runs at once, divided
- *  among the walks that need them, at least one and at most @p filling_nodes. While a batch has
- *  more walks waiting than the hardware runs, every walk expands one node per hop. */
+ *  among the @p unstarted_walks of its batch not yet started, at least one and at most
+ *  @p filling_nodes. While a batch has more walks waiting than the hardware runs, every walk
+ *  expands one node per hop. The width follows the walk's place in its batch alone, so the same
+ *  batch walks alike every time. */
 template <typename count_type_>
-constexpr count_type_ walk_width(count_type_ concurrent_walks, count_type_ live_walks, count_type_ unstarted_walks,
+constexpr count_type_ walk_width(count_type_ concurrent_walks, count_type_ unstarted_walks,
                                  count_type_ filling_nodes) noexcept {
-    count_type_ const walks = max_of(live_walks, min_of(unstarted_walks, concurrent_walks));
+    count_type_ const walks = max_of<count_type_>(min_of(unstarted_walks, concurrent_walks), 1);
     return min_of(filling_nodes, max_of<count_type_>(concurrent_walks / walks, 1));
 }
 

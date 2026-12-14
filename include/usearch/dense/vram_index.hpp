@@ -95,7 +95,6 @@ struct vram_search_t {
     u32_t epoch_base = 0;
     vram_telemetry_block_t* telemetry = nullptr;
     u32_t* assigned_queries = nullptr;
-    u32_t* live_walks = nullptr;
     u32_t concurrent_walks = 0;
     u32_t filling_nodes = 0;
 };

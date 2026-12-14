@@ -651,10 +651,8 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
         uint query = lane == 0 ? atomic_fetch_add_explicit(counters + metal_assigned_k, 1u, memory_order_relaxed) : 0;
         query = warp_t::shuffle(query, 0);
         if (query >= arguments.queries_count) break;
-        // Simdgroups no other walk holds widen this one, never past the rows that fill its candidates.
-        uint live = lane == 0 ? atomic_fetch_add_explicit(counters + metal_live_k, 1u, memory_order_relaxed) + 1 : 0;
-        live = warp_t::shuffle(live, 0);
-        walk.walk_width = walk_width(arguments.concurrent_walks, live, arguments.queries_count - query,
+        // The walks still to start widen this one, never past the rows that fill its candidates.
+        walk.walk_width = walk_width(arguments.concurrent_walks, arguments.queries_count - query,
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + query + 1;
         walk.random = metal_lane_generator(query, lane);
@@ -674,7 +672,6 @@ inline void metal_search(constant metal_arguments_t& arguments, device uint4* ve
             fold.heads_count = arguments.heads_count;
         }
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
-        if (lane == 0) atomic_fetch_sub_explicit(counters + metal_live_k, 1u, memory_order_relaxed);
         walk.tail_compactions += frontier.compactions();
         walk.tail_dropped += frontier.dropped();
         if (keeps) {
@@ -844,9 +841,7 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         uint token = lane == 0 ? atomic_fetch_add_explicit(counters + metal_assigned_k, 1u, memory_order_relaxed) : 0;
         token = warp_t::shuffle(token, 0);
         if (token >= arguments.queries_count) break;
-        uint live = lane == 0 ? atomic_fetch_add_explicit(counters + metal_live_k, 1u, memory_order_relaxed) + 1 : 0;
-        live = warp_t::shuffle(live, 0);
-        walk.walk_width = walk_width(arguments.concurrent_walks, live, arguments.queries_count - token,
+        walk.walk_width = walk_width(arguments.concurrent_walks, arguments.queries_count - token,
                                      arguments.filling_nodes);
         walk.epoch = arguments.epoch_base + token + 1;
         walk.random = metal_lane_generator(token, lane);
@@ -859,7 +854,6 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
                                        arguments.heads_count};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);
-        if (lane == 0) atomic_fetch_sub_explicit(counters + metal_live_k, 1u, memory_order_relaxed);
         walk.tail_compactions += frontier.compactions();
         walk.tail_dropped += frontier.dropped();
         caller.close(fold.folded, token, lane);

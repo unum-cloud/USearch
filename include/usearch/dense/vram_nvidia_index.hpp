@@ -554,7 +554,7 @@ struct vram_nvidia_kernels {
         // straight into the walk, which may then overlap its drain.
         if (cuda_fill_async(core.api(), context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), stream) !=
                 cuda_success_k ||
-            cuda_fill_async(core.api(), context.assigned_nodes_.get(), 0, 2 * sizeof(u32_t), stream) != cuda_success_k)
+            cuda_fill_async(core.api(), context.assigned_nodes_.get(), 0, sizeof(u32_t), stream) != cuda_success_k)
             return {{}, status_code_t::device_k};
         // Pitched uploads: device rows pad to whole fragments, and the pad bytes must be zero for
         // the zero-tail distance identity to hold.
@@ -943,7 +943,6 @@ struct vram_nvidia_kernels {
                 walk.epoch_base,
                 context.telemetry_.get(),
                 context.assigned_nodes_.get(),
-                context.assigned_nodes_.get() + 1,
                 walk.concurrent_walks,
                 walk.filling_nodes};
     }

@@ -1472,7 +1472,7 @@ struct hip_traversal_context {
               hip_pinned_allocator_t {allocator.api(), allocator.device()}}},
           allocator_ {(hip_set_device(allocator.api(), allocator.device()), allocator)}, //
           telemetry_ {hip_make_unique(telemetry_allocator_t {device_allocator_t {allocator_}}, 1)},
-          assigned_nodes_ {hip_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, 2)},
+          assigned_nodes_ {hip_make_unique(counter_allocator_t {device_allocator_t {allocator_}}, 1)},
           host_counters_ {take_counters_(allocator_.pinned_slots())},
           arena_ {nullptr, hip_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
           staging_ {nullptr, hip_deleter<device_allocator_t> {device_allocator_t {allocator_}, 0}},
@@ -1618,7 +1618,7 @@ struct hip_traversal_context {
     hip_unique_ptr<vram_telemetry_block_t, telemetry_allocator_t> telemetry_;
 
     /** Entries the current launch's batch warps have assigned themselves so far: a builder's nodes,
-     *  or a walk's queries; a walk's second word counts the walks running. */
+     *  or a walk's queries. */
     hip_unique_ptr<u32_t, counter_allocator_t> assigned_nodes_;
 
     /** Taken from the stream's page-locked slots, so the copies @ref record queues into it

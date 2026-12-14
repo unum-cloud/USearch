@@ -41,9 +41,9 @@ static constexpr bool vram_compiled = (vendor_ == gpu_vendor_t::nvidia_k && USEA
 
 /** Builds and refines vectors of 2 KB whatever the dtype, too wide for shared memory to fit a
  *  builder's candidate cache, so every insert, refine and merge keeps its scratch in the warp's
- *  arena slice; the refine must reach every node and the walks must find them, then the ledger must
- *  balance. The vectors are sign sketches, since independent values this wide leave every pair of
- *  vectors near-equidistant. */
+ *  arena slice; the refine must reach every node, the walks must find them and one batch walked
+ *  twice must rank alike, then the ledger must balance. The vectors are sign sketches, since
+ *  independent values this wide leave every pair of vectors near-equidistant. */
 template <typename index_type_, nk_kernel_kind_t kernel_, typename make_index_type_>
 void test_dense_vram_wide_build(make_index_type_ const& make_index, u64_t seed) {
     using scalar_t = typename index_type_::scalar_t;
@@ -73,6 +73,24 @@ void test_dense_vram_wide_build(make_index_type_ const& make_index, u64_t seed) 
             expect_equal(refined.reachability.reachable_nodes, dense_growth_nodes_k);
             dense_expect_self_recall(index, make_index, vectors.view(), dense_growth_nodes_k);
         }
+        // The same batch walked twice ranks alike, as a walk's seed and width follow its place
+        // in the batch alone.
+        nk::matrix<node_id_t> first = make_matrix<node_id_t>(dense_growth_nodes_k, recall_wanted_k);
+        nk::matrix<node_id_t> again = make_matrix<node_id_t>(dense_growth_nodes_k, recall_wanted_k);
+        nk::matrix<distance_t> distances = make_matrix<distance_t>(dense_growth_nodes_k, recall_wanted_k);
+        nk::vector<u32_t> counts = make_vector<u32_t>(dense_growth_nodes_k);
+        expect_true(
+            succeeded(
+                index.search(vectors.view(), first.span(), distances.span(), to_writable_span(counts), {}, context)
+                    .status) &&
+            succeeded(
+                index.search(vectors.view(), again.span(), distances.span(), to_writable_span(counts), {}, context)
+                    .status));
+        std::size_t differing = 0;
+        for (std::size_t row = 0; row != dense_growth_nodes_k; ++row)
+            for (std::size_t rank = 0; rank != recall_wanted_k; ++rank)
+                differing += first[row, rank] != again[row, rank];
+        expect_equal(differing, std::size_t {0});
     }
     expect_equal(ledger.live_bytes, 0);
 }

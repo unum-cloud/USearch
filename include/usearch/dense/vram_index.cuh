@@ -1172,10 +1172,6 @@ struct vram_search_view {
     /** Queries of the batch warps have assigned themselves so far, zeroed per launch. */
     u32_t* assigned_queries;
 
-    /** Walks running now, zeroed with @c assigned_queries, which @ref walk_width divides
-     *  @c concurrent_walks among. */
-    u32_t* live_walks;
-
     /** Walks the device runs at once on the launch's rung: multiprocessors × resident blocks ×
      *  warps per block. */
     u32_t concurrent_walks;
@@ -1740,17 +1736,14 @@ __device__ __forceinline__ void vram_walk_one( //
     context.frontier = frontier;
     context.random_generator = vram_lane_generator<warp_t>(query_index, lane);
     context.scratch = reinterpret_cast<byte_t*>(query_span) + view.query_span_bytes;
-    // Concurrent walks the batch leaves idle widen this one, never past its filling rows.
-    u32_t live = lane == 0 ? warp_t::fetch_add_relaxed(*view.live_walks, 1u) + 1 : 0;
-    live = warp_t::shuffle(live, 0);
-    context.walk_width = walk_width(view.concurrent_walks, live, view.queries_count - query_index, view.filling_nodes);
+    // The walks still to start widen this one, at most to its filling rows, so batches repeat.
+    context.walk_width = walk_width(view.concurrent_walks, view.queries_count - query_index, view.filling_nodes);
     typename sink_::fold_t fold = sink.open(query_index, context, lane);
     rescoring_ const rescoring = rescorings.for_query(query_index, context);
     if constexpr (a_vram_watching_frontier<frontier_>) context.frontier.watch(rescoring.dots, rescoring.heads_count);
     vram_search_around<kit_, schedule_, resident_blocks_>( //
         view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
         lane, fold, rescoring);
-    if (lane == 0) warp_t::fetch_sub_relaxed(*view.live_walks, 1u);
     sink.close(fold, context, query_index, lane);
     context.telemetry.tail_compactions = context.frontier.compactions();
     context.telemetry.tail_dropped = context.frontier.dropped();
@@ -2348,7 +2341,6 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
             search.epoch_base,
             search.telemetry,
             search.assigned_queries,
-            search.live_walks,
             search.concurrent_walks,
             search.filling_nodes};
 }

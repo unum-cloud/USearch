@@ -3139,13 +3139,11 @@ struct ram_indexes {
                 return {{}, status_code_t::out_of_memory_k};
 
         status_t first_refusal = status_code_t::success_k;
-        alignas(default_alignment_k) std::size_t live_rows = 0;
         std::size_t const filling = filling_nodes<std::size_t>(shards_[0].index->non_zero_expansion_factor(config),
                                                                shards_[0].index->connectivity());
         auto each_row = [&](std::size_t row, std::size_t thread, std::size_t) noexcept {
             traversal_context_t& traversal = traversals[thread];
-            std::size_t const live = atomic_ref<std::size_t>(live_rows).fetch_add(1, std::memory_order_relaxed) + 1;
-            traversal.walk_width = walk_width(executor.size(), live, rows_count - row, filling);
+            traversal.walk_width = walk_width(executor.size(), rows_count - row, filling);
             status_t refusal = status_code_t::contended_k;
             for (std::size_t attempt = 0; attempt != 2; ++attempt) {
                 // Landmarks follow the row, never the thread that took it, so walks repeat
@@ -3159,7 +3157,6 @@ struct ram_indexes {
                 refusal = ran;
                 break;
             }
-            atomic_ref<std::size_t>(live_rows).store_sub(1, std::memory_order_relaxed);
             keep_first_failure<atomic_ref>(first_refusal, refusal);
         };
         if (status_t const fanned = executor.for_tasks(rows_count, each_row); failed(fanned)) return {{}, fanned};

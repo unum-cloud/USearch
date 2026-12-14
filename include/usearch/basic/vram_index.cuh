@@ -390,10 +390,6 @@ struct vram_search_view {
     /** Queries of the batch warps have assigned themselves so far, zeroed per launch. */
     u32_t* assigned_queries;
 
-    /** Walks running now, zeroed with @c assigned_queries, which @ref walk_width divides
-     *  @c concurrent_walks among. */
-    u32_t* live_walks;
-
     /** Walks the device runs at once on the launch's rung: multiprocessors × resident blocks ×
      *  warps per block. */
     u32_t concurrent_walks;
@@ -1147,10 +1143,8 @@ __device__ __forceinline__ void vram_walk_one( //
     vram_warp_context<frontier_> context;
     context.frontier = frontier;
     context.random_generator = vram_lane_generator<warp_t>(query_index, lane);
-    // Concurrent walks the batch leaves idle widen this one, never past its filling nodes.
-    u32_t live = lane == 0 ? warp_t::fetch_add_relaxed(*view.live_walks, 1u) + 1 : 0;
-    live = warp_t::shuffle(live, 0);
-    context.walk_width = walk_width(view.concurrent_walks, live, view.queries_count - query_index, view.filling_nodes);
+    // The walks still to start widen this one, at most to its filling nodes, so batches repeat.
+    context.walk_width = walk_width(view.concurrent_walks, view.queries_count - query_index, view.filling_nodes);
     context.frontier.clear(lane);
     if constexpr (role_ == score_role_t::search_k) {
         node_id_type_ const* const seeds = vram_row(view.seed_ids, query_index, view.seeds_count);
@@ -1163,7 +1157,6 @@ __device__ __forceinline__ void vram_walk_one( //
     }
     vram_search_ahead<kit_>(view.storage, schedule, query, node_id_type_ {0}, view.sampling_bound, view.sampling_bound,
                             visited, gathered_ids, context, lane);
-    if (lane == 0) warp_t::fetch_sub_relaxed(*view.live_walks, 1u);
 
     // The rank extraction shuffles, so every lane participates and only in-range ones store.
     if constexpr (role_ == score_role_t::search_k) {
