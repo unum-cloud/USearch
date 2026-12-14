@@ -47,7 +47,7 @@
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator_t`
 #include "usearch/utilities/ram_sorts.hpp"         // `partial_sort` - the order located reads merge in
 #include "usearch/utilities/ram_tables.hpp"        // `chunked_multimap`, `fingerprint_multimap` - listed and held keys
-#include "usearch/utilities/ram_walks.hpp"         // `cursor_walk` - a parts cursor's order
+#include "usearch/utilities/ram_walks.hpp"         // `cursor_walk`, `ram_head_groups_frontier` - walk orders
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_metadata`, `safegraphs_widened_key`
 #include "usearch/utilities/sample.hpp"            // `sample_plan` - what a SAMPLE call over parts draws through
 
@@ -590,6 +590,11 @@ expected<nvme_call<executor_type_>> nvme_begin_call(executor_type_& executor,
     return {std::move(call), executor.register_media(media, media_list_key)};
 }
 
+/** A query that ranks its heads into query-head groups beside the walk's one ranking, head h in
+ *  group h mod @ref attend_head_groups_k. */
+template <typename query_type_>
+concept a_ranking_heads_query = requires { requires query_type_::ranks_heads_k; };
+
 /**
  *  @brief One thread's share of a call: its walks, its queries, its flights and the reads not yet
  *      enqueued, driven until the thread's queries run out.
@@ -621,6 +626,11 @@ class query_walker {
     using results_array_t = typename tier_t::results_array_t;
     using scored_node_t = typename results_array_t::value_type;
     using walk_payload_t = typename tier_t::walk_payload_t;
+    using head_groups_frontier_t =
+        ram_head_groups_frontier<results_array_t, typename tier_t::frontier_queue_t, typename tier_t::visited_set_t>;
+
+    /** Whether a query ranks its heads into query-head groups beside the walk's one ranking. */
+    static constexpr bool ranks_heads_k = a_ranking_heads_query<query_type_>;
 
     /** Whether the tier primes every walk of a query before the walk's first hop. */
     static constexpr bool tier_primes_walks_k = requires(query_type_& query, walk_t& walk) {
@@ -652,6 +662,7 @@ class query_walker {
 
     ~query_walker() noexcept {
         for (walk_t& walk : walks_) walk.~walk_t();
+        for (head_groups_frontier_t& head_groups : head_groups_frontiers_) head_groups.~head_groups_frontier_t();
         for (query_t& query : queries_) query.~query_t();
     }
 
@@ -678,6 +689,10 @@ class query_walker {
         // A seeding walk hands over every candidate it keeps, past one landmark batch.
         std::size_t const seed_slots_count = walks_carry_roles_k ? max_of(landmarks, shape_.expansion_factor)
                                                                  : landmarks;
+        head_groups_frontier_t* head_groups_slots = nullptr;
+        if constexpr (ranks_heads_k)
+            if (!(head_groups_slots = carve_<head_groups_frontier_t>(walks))) return status_code_t::out_of_memory_k;
+        nvme_queue_sizes_t const group_sizes = head_group_queue_sizes_();
         for (std::size_t walk = 0; walk != walks; ++walk) {
             walk_t& constructed = *new (walk_slots + walk) walk_t {allocator};
             walks_ = {walk_slots, walk + 1};
@@ -686,6 +701,13 @@ class query_walker {
                 failed(constructed.visited.reserve(queue_sizes.visited)) ||
                 (query_t::admitting_k && failed(constructed.admitted.reserve(queue_sizes.results))))
                 return status_code_t::out_of_memory_k;
+            if constexpr (ranks_heads_k) {
+                head_groups_frontier_t& head_groups = *new (head_groups_slots + walk) head_groups_frontier_t {
+                    typename tier_t::candidates_allocator_t(allocator), allocator};
+                head_groups_frontiers_ = {head_groups_slots, walk + 1};
+                if (failed(head_groups.reserve(group_sizes, queue_sizes.results)))
+                    return status_code_t::out_of_memory_k;
+            }
             if constexpr (requires { constructed.seed_slots; }) {
                 nvme_seed<node_id_t>* const seed_slots = carve_<nvme_seed<node_id_t>>(seed_slots_count);
                 if (!seed_slots) return status_code_t::out_of_memory_k;
@@ -948,6 +970,8 @@ class query_walker {
                 walk.frontier.clear();
                 walk.visited.clear();
                 walk.staged.clear();
+                if constexpr (ranks_heads_k)
+                    head_groups_frontiers_[walk_index].clear(primed.heads_count(), shape_.expansion_factor);
                 walk.random_generator = seeded_stream(u64_t(query) * parts + shard + 1);
                 walk.shard = shard;
                 walk.query_slot = slot_index;
@@ -1112,6 +1136,8 @@ class query_walker {
      *  when the candidates took it. */
     [[gnu::always_inline]] void rank_(walk_t& walk, std::span<scored_node_t const> scored) noexcept {
         std::size_t const accepted = walk.results.insert(scored, shape_.expansion_factor);
+        // A walk that ranks heads routes by its query-head groups' frontier alone.
+        if constexpr (ranks_heads_k) return;
         std::size_t const queued = walk.stage == nvme_walk_stage_t::seeding_k ? scored.size() : accepted;
         // Seeding queues every score, so a frontier short of room sheds what the full stopping
         // candidates outrank first, as the in-memory walk does.
@@ -1120,6 +1146,19 @@ class query_walker {
             walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
         for (std::size_t lane = 0; lane != queued; ++lane)
             if (failed(walk.frontier.insert(scored_node_t(scored[lane])))) return saturate_(walk);
+    }
+
+    /** The queue sizes of one query-head group in a walk that ranks heads, its breadth's share. */
+    nvme_queue_sizes_t head_group_queue_sizes_() const noexcept {
+        return nvme_queue_sizes(attend_group_breadth(shape_.expansion_factor), nvme_widest_row(parts_));
+    }
+
+    /** Ranks @p scored into the query-head groups of @p walk by its heads' rows of @p dots; a
+     *  refused frontier saturates the walk. */
+    template <typename dots_type_>
+    void rank_head_groups_(walk_t& walk, std::span<scored_node_t const> scored, dots_type_ const& dots) noexcept {
+        head_groups_frontier_t& head_groups = head_groups_frontiers_[static_cast<std::size_t>(&walk - walks_.data())];
+        if (failed(head_groups.rank(scored, dots))) saturate_(walk);
     }
 
     /** Admits the nodes of @p scored, scored from the staged flights of @p walk in lane order, that
@@ -1239,13 +1278,28 @@ class query_walker {
         results_array_t const& stopping = query.stopping_candidates(walk);
         bool const stopping_full = stopping.size() == expansion_factor;
         std::span<u32_t> const hop_flights = hop_flights_of_(walk_index).first(live_hops_());
-        for (u32_t slot = 0; slot != hop_flights.size() && !walk.frontier.empty(); ++slot) {
+        for (u32_t slot = 0; slot != hop_flights.size(); ++slot) {
             if (hop_flights[slot]) continue;
-            scored_node_t const candidate = walk.frontier.top();
-            if (stopping_full && candidate.distance > stopping.top().distance) break;
-            if (stopping_full && walk.frontier.capacity() - walk.frontier.size() < parts_[walk.shard].connectivity)
-                walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
-            walk.frontier.pop();
+            scored_node_t candidate;
+            if constexpr (ranks_heads_k) {
+                head_groups_frontier_t& head_groups = head_groups_frontiers_[walk_index];
+                typename head_groups_frontier_t::head_group_t* const group = head_groups.next_open_group();
+                if (!group) break;
+                candidate = group->unexpanded_keys.top();
+                // Reserved ahead of the pop, so a refusal keeps the candidate and ends the walk.
+                if (failed(head_groups.expand(*group))) {
+                    saturate_(walk);
+                    break;
+                }
+            }
+            else {
+                if (walk.frontier.empty()) break;
+                candidate = walk.frontier.top();
+                if (stopping_full && candidate.distance > stopping.top().distance) break;
+                if (stopping_full && walk.frontier.capacity() - walk.frontier.size() < parts_[walk.shard].connectivity)
+                    walk.frontier.erase_below(scored_node_t::furthest_at(stopping.top().distance));
+                walk.frontier.pop();
+            }
             ++telemetry_.visited_members;
             u32_t const flight = take_flight_();
             flights_[flight] = flight_t {walk_index, candidate.node_id, slot, 1, nvme_purpose_t::expand_k};
@@ -1254,8 +1308,12 @@ class query_walker {
         }
         if (in_flight_(walk_index)) return;
         // A walk only reaches nodes connected to its seeds, so a frontier drained before the
-        // stopping candidates fill re-seeds.
-        if (walk.frontier.empty() && stopping.size() < expansion_factor) {
+        // stopping candidates fill re-seeds, and a heads walk re-seeds while a group is short.
+        bool drained_short = walk.frontier.empty() && stopping.size() < expansion_factor;
+        if constexpr (ranks_heads_k)
+            drained_short = walk.stage != nvme_walk_stage_t::draining_k &&
+                            !head_groups_frontiers_[walk_index].every_group_full();
+        if (drained_short) {
             walk.stage = nvme_walk_stage_t::seeding_k;
             if (seed_landmarks_(walk_index, nvme_landmarks(parts_[walk.shard].connectivity)))
                 return void(++telemetry_.restarts);
@@ -1370,6 +1428,11 @@ class query_walker {
     object_prefetcher<cache_hints_type_> prefetcher_;
 
     std::span<walk_t> walks_;
+
+    /** One query-head groups' frontier per walk, parallel to @c walks_, carved only where a query
+     *  may rank its heads. */
+    std::span<head_groups_frontier_t> head_groups_frontiers_;
+
     std::span<query_t> queries_;
     std::span<nvme_query_slot_t> slots_;
     std::span<flight_t> flights_;

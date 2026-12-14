@@ -474,6 +474,11 @@ concept a_host_attend_sink = an_attend_sink<sink_type_> &&
                                  { sink.close(fold, token) } noexcept;
                              };
 
+/** Whether the @p slots rung of the register ladder splits into @ref attend_head_groups_k equal
+ *  shares of whole slots, so an attend on it ranks every query-head group in a ranking of its own;
+ *  the arena frontier, rung zero, never does. */
+constexpr bool vram_rung_fits_head_groups(u32_t slots) noexcept { return slots && slots % attend_head_groups_k == 0; }
+
 /**
  *  @brief Where a product or MaxSim writes, in host or device memory: each query's keys and
  *      scores back to back from its offset, one more offset than queries, the first offset

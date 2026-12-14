@@ -437,15 +437,16 @@ void test_dense_vram_rounds(make_index_type_ const& make_index, u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
-/** The heads of every token a VRAM attend cell walks. */
-inline constexpr std::size_t dense_attend_heads_k = 4;
+/** The heads of every token a VRAM attend cell walks: twice @ref attend_head_groups_k, so every
+ *  query-head group holds two. */
+inline constexpr std::size_t dense_attend_heads_k = 2 * attend_head_groups_k;
 
 /** Bytes of the records a VRAM attend cell's sink writes for one token, in 32-bit words: node n's
  *  dot against head h at n · H + h, every node's ranking distance, the position from 1 each node
  *  was scored at or 0 for none, the count of nodes the token's fold absorbed, written as the fold
  *  closes, then the folds opened and the folds closed. */
-inline constexpr std::size_t dense_attend_records_bytes_k = (dense_thread_nodes_k * (dense_attend_heads_k + 2) + 3) *
-                                                            sizeof(u32_t);
+inline constexpr std::size_t dense_attend_records_bytes_k =
+    (dense_attend_clustered_nodes_k * (dense_attend_heads_k + 2) + 3) * sizeof(u32_t);
 
 /** What a VRAM sink recorded for one walk, read back from its records. */
 struct dense_attend_record_t {
@@ -479,15 +480,20 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
                                                                 stream_key(seed, "vram_attend"));
     nk::matrix<scalar_t> const random = make_vectors<scalar_t>(heads_count, dimensions,
                                                                stream_key(seed, "vram_attend", 1));
-    std::size_t const dots_bytes = nodes_count * heads_count * sizeof(f32_t),
-                      column_bytes = nodes_count * sizeof(u32_t);
+    constexpr std::size_t records_count = dense_attend_clustered_nodes_k;
+    std::size_t const dots_bytes = records_count * heads_count * sizeof(f32_t),
+                      column_bytes = records_count * sizeof(u32_t);
     byte_t* const distances = records + dots_bytes;
     byte_t* const orders = distances + column_bytes;
+    // A sink of fewer heads keeps fewer dots ahead of its orders.
+    auto const orders_of = [&](std::size_t heads) noexcept {
+        return records + records_count * heads * sizeof(f32_t) + column_bytes;
+    };
     // Every order unscored and the absorbed count unwritten, so a fold never closed shows.
-    nk::vector<u32_t> unscored = make_vector<u32_t>(nodes_count + 3);
-    unscored[nodes_count] = (std::numeric_limits<u32_t>::max)();
-    dense_attend_record_t record {make_vector<f32_t>(nodes_count * heads_count), make_vector<f32_t>(nodes_count),
-                                  make_vector<u32_t>(nodes_count), 0};
+    nk::vector<u32_t> unscored = make_vector<u32_t>(records_count + 3);
+    unscored[records_count] = (std::numeric_limits<u32_t>::max)();
+    dense_attend_record_t record {make_vector<f32_t>(records_count * heads_count), make_vector<f32_t>(records_count),
+                                  make_vector<u32_t>(records_count), 0};
     typename index_type_::search_config_t exhaustive;
     exhaustive.expansion_factor = static_cast<u32_t>(nodes_count);
 
@@ -596,14 +602,39 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         // An index that never grew still opens and closes every token's fold.
         std::unique_ptr<index_type_> const fresh_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
         std::array<u32_t, 2> folds {};
-        expect_true(copy(orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
-                    fresh_ptr->attend(random[nk::range(0, 2), nk::slice], 1, sink_of(0), {}, context).status ==
+        expect_true(copy(orders_of(1), unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
+                    fresh_ptr->attend(random[nk::range(0, 2), nk::slice], 1, sink_of(0, 1), {}, context).status ==
                         status_code_t::success_k &&
-                    copy(folds.data(), orders + column_bytes + sizeof(u32_t), sizeof(folds)));
+                    copy(folds.data(), orders_of(1) + column_bytes + sizeof(u32_t), sizeof(folds)));
         expect_true(folds[0] == 2 && folds[1] == 2);
         std::unique_ptr<index_type_> const angular_ptr = make_index(ledger, nk_kernel_angular_k, geometry);
         expect_true(angular_ptr->attend(random.view(), heads_count, sink_of(0), {}, context).status ==
                     status_code_t::config_mismatch_k);
+
+        // Heads over disjoint clusters, each cluster's keys 4x the next one's: at the clustered
+        // breadth every group's leading head absorbs all of its own top 8 and the leaders three
+        // quarters of their top 32, which one ranking by the best head's dot falls short of.
+        nk::vector<key_t> clustered_keys = make_vector<key_t>(records_count);
+        for (std::size_t row = 0; row != records_count; ++row) clustered_keys[row] = dense_key<key_t>(1 + row);
+        typename index_type_::search_config_t broad;
+        broad.expansion_factor = static_cast<u32_t>(dense_attend_clustered_breadth_k);
+        for (std::size_t const clusters : dense_attend_clusters_k) {
+            nk::matrix<f32_t> clustered = make_matrix<f32_t>(records_count, dimensions);
+            nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
+            dense_fill_clustered(clustered, pointing, stream_key(seed, "vram_attend", 3));
+            std::unique_ptr<index_type_> const clustered_ptr = make_index(ledger, nk_kernel_dot_k, geometry);
+            byte_t* const clustered_orders = orders_of(clusters);
+            bool const walked =
+                clustered_ptr->reserve({records_count}).status == status_code_t::success_k &&
+                clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context)
+                        .status == status_code_t::success_k &&
+                copy(clustered_orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)) &&
+                clustered_ptr->attend(rows_view_t {pointing.view()}, clusters, sink_of(0, clusters), broad, context)
+                        .status == status_code_t::success_k &&
+                copy(record.orders.data(), clustered_orders, column_bytes);
+            if (!expect_true(walked)) continue;
+            dense_expect_clustered(clustered, pointing, record.orders);
+        }
     }
     expect_equal(ledger.live_bytes, 0);
 }

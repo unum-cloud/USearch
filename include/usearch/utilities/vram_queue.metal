@@ -224,6 +224,14 @@ struct metal_sorted_candidates {
         for (uint slot = 0; slot < slots_; ++slot)
             if (entries[slot] == entry) entries[slot] |= metal_expanded_bit_k;
     }
+
+    /** Marks @p node_id expanded wherever these candidates hold it, at whatever distance they rank
+     *  it, as another query-head group's candidates rank the same node at their own. */
+    void mark_expanded_id(uint node_id) {
+        for (uint slot = 0; slot < slots_; ++slot)
+            if (entries[slot] != metal_sentinel_k && metal_id_of(entries[slot]) == node_id)
+                entries[slot] |= metal_expanded_bit_k;
+    }
     uint radius() { return metal_distance_bits(metal_warp_t::shuffle(entries[slots_ - 1], metal_warp_t::width_k - 1)); }
     bool full() { return metal_warp_t::shuffle(entries[slots_ - 1], metal_warp_t::width_k - 1) != metal_sentinel_k; }
 
@@ -235,17 +243,6 @@ struct metal_sorted_candidates {
             if (slot == rank / metal_warp_t::width_k) result = entries[slot];
         return metal_warp_t::shuffle(result, rank % metal_warp_t::width_k);
     }
-
-    /** Empties the candidates for a walk, which they read nothing of, as the CUDA register
-     *  frontier's @c clear does. */
-    template <typename walk_type_>
-    void clear(thread walk_type_&) {
-        clear();
-    }
-
-    /** Nothing to compact or drop: the ranks keep the nearest of every union by construction. */
-    uint compactions() { return 0; }
-    uint dropped() { return 0; }
 
     /** Kills every staged entry whose ID already resides in the candidates, as the CUDA
      *  candidates' @c deduplicate does, so a re-scored ID past a saturation keeps one copy. */
@@ -293,29 +290,55 @@ struct metal_sorted_candidates {
             }
         }
     }
-    void push_batch(ulong staged, uint lane) {
-        // Only entries strictly nearer than the worst kept one enter, as the CUDA frontier's do: a
-        // few take their ranks, a crowd takes the fold.
-        constexpr uint few_k = 3;
-        ulong const worst = metal_warp_t::shuffle(entries[slots_ - 1], metal_warp_t::width_k - 1);
-        bool const nearer = metal_distance_bits(staged) < metal_distance_bits(worst);
-        uint const admitted = metal_warp_t::ballot(nearer);
-        if (popcount(admitted) <= few_k) insert_each(staged, admitted, lane);
-        else insert_batch(nearer ? staged : metal_sentinel_k, lane);
+};
+
+/** Admits the entries of a staged batch strictly nearer than the worst of @p ranks, as the CUDA
+ *  @c vram_admit_nearer does: a few take their ranks, a crowd takes the fold. */
+template <uint slots_>
+inline void metal_admit_nearer(thread metal_sorted_candidates<slots_>& ranks, ulong staged, uint lane) {
+    constexpr uint few_k = 3;
+    ulong const worst = metal_warp_t::shuffle(ranks.entries[slots_ - 1], metal_warp_t::width_k - 1);
+    bool const nearer = metal_distance_bits(staged) < metal_distance_bits(worst);
+    uint const admitted = metal_warp_t::ballot(nearer);
+    if (popcount(admitted) <= few_k) ranks.insert_each(staged, admitted, lane);
+    else ranks.insert_batch(nearer ? staged : metal_sentinel_k, lane);
+}
+
+/** The register frontier, the CUDA and HIP @c vram_register_frontier: the traversal verbs over one
+ *  set of register candidates, whose expanded bit plays frontier deletion and whose last rank plays
+ *  the results radius. */
+template <uint slots_>
+struct metal_register_frontier {
+    metal_sorted_candidates<slots_> ranks;
+
+    /** Empties the ranks for a walk, which they read nothing of. */
+    template <typename walk_type_>
+    void clear(thread walk_type_&) {
+        ranks.clear();
     }
+
+    /** Nothing to compact or drop: the ranks keep the nearest of every union by construction. */
+    uint compactions() { return 0; }
+    uint dropped() { return 0; }
+    bool holds(uint staged_id, uint lane) { return ranks.holds(staged_id, lane); }
+
+    /** The nearest kept rank, expanded or not; the sentinel while the ranks are empty. */
+    ulong nearest() { return ranks.nearest(); }
+    void insert_batch(ulong staged, uint lane) { metal_admit_nearer(ranks, staged, lane); }
     ulong pop_nearest(uint) {
-        ulong const nearest = nearest_unexpanded();
-        if (nearest != metal_sentinel_k) mark_expanded_at(nearest);
+        ulong const nearest = ranks.nearest_unexpanded();
+        if (nearest != metal_sentinel_k) ranks.mark_expanded_at(nearest);
         return nearest;
     }
-    bool exhausted() { return full(); }
-    bool beyond_radius(ulong candidate) { return full() && metal_distance_bits(candidate) > radius(); }
+    bool exhausted() { return ranks.full(); }
+    bool beyond_radius(ulong candidate) { return ranks.full() && metal_distance_bits(candidate) > ranks.radius(); }
 
     /** Hands @p emit the nearest @p count entries ascending, a warp-width per call, rank
      *  @b base+lane on each lane. */
     template <typename emit_type_>
     void for_each_rank(uint count, uint lane, thread emit_type_& emit) {
-        for (uint base = 0; base < count; base += metal_warp_t::width_k) emit(base + lane, rank_entry(base + lane));
+        for (uint base = 0; base < count; base += metal_warp_t::width_k)
+            emit(base + lane, ranks.rank_entry(base + lane));
     }
 };
 
@@ -415,7 +438,7 @@ struct metal_arena_frontier_t {
 
     /** A batch at or past the front's radius goes straight to the tail, which only holds entries
      *  farther than the front's; otherwise the front's spill does. */
-    void push_batch(ulong staged, uint lane) {
+    void insert_batch(ulong staged, uint lane) {
         ulong const spilled = front.full() && !metal_warp_t::ballot(metal_distance_bits(staged) < front.radius())
                                   ? staged
                                   : front.insert_batch_spilling(staged, lane);
@@ -563,11 +586,132 @@ struct metal_arena_frontier_t {
     }
 };
 
+/**
+ *  @brief The register frontier of an attend walk on Metal, the CUDA and HIP
+ *      @c vram_head_groups_frontier: one sorted list of memory keys per query-head group, over the
+ *      walk's one visited set, so no head's region starves the others'.
+ *
+ *  Query head @b h belongs to group @b h mod @ref metal_attend_head_groups_k. Group @b g keeps its
+ *  nearest @c slots_ / @ref metal_attend_head_groups_k lane-widths of keys at one less the best dot
+ *  among heads @b g, @b g+groups, @b g+2*groups and on, read from the attend fold's dots of the
+ *  latest batch, @b [heads,lanes]; groups past the token's heads stay empty. A key's expanded bit
+ *  lives beside it in its group's list, so the unexpanded keys of a group are its frontier. Every
+ *  verb works on the group in slot zero and rotates the groups one step, so one copy of the group
+ *  code serves them all. Groups take turns handing out their nearest unexpanded key inside their
+ *  own radius, a closed group reopens once a batch admits a key past its worst, and one expansion
+ *  marks the key in every group holding it.
+ */
+template <uint slots_>
+struct metal_head_groups_frontier {
+    using head_group_t = metal_sorted_candidates<slots_ / metal_attend_head_groups_k>;
+    static_assert(slots_ % metal_attend_head_groups_k == 0, "Every query-head group takes whole slots of the rung");
+    head_group_t groups[metal_attend_head_groups_k];
+
+    /** The attend fold's dots of the latest batch, @b [heads,lanes], in the walk's scratch. */
+    device float const* head_dots;
+    uint heads_count;
+
+    /** The query-head group now in slot zero, which every rotation moves one step. */
+    uint group_at_zero;
+
+    /** Points the groups at the dots the attend fold leaves for every batch of a walk over
+     *  @p count heads. */
+    void watch(device float const* dots, uint count) { head_dots = dots, heads_count = count; }
+
+    /** Moves every group one step toward slot zero, the group in slot zero to the back. */
+    void rotate() {
+        constexpr uint shifts_k = metal_attend_head_groups_k - 1;
+        head_group_t const first = groups[0];
+#pragma unroll shifts_k
+        for (uint group = 0; group != shifts_k; ++group) groups[group] = groups[group + 1];
+        groups[metal_attend_head_groups_k - 1] = first;
+        group_at_zero = (group_at_zero + 1) % metal_attend_head_groups_k;
+    }
+
+    template <typename walk_type_>
+    void clear(thread walk_type_&) {
+        for (uint group = 0; group != metal_attend_head_groups_k; ++group) groups[group].clear();
+        group_at_zero = 0;
+    }
+    uint compactions() { return 0; }
+    uint dropped() { return 0; }
+
+    /** Whether any group holds the ID @p staged_id names on this lane, every lane taking part, in
+     *  one probe sweep over every slot as one list's. */
+    bool holds(uint staged_id, uint lane) {
+        bool resident = false;
+        for (uint probe = 0; probe < metal_warp_t::width_k; ++probe) {
+            uint const probe_id = metal_warp_t::shuffle(staged_id, probe);
+            bool held = false;
+            for (uint group = 0; group != metal_attend_head_groups_k; ++group)
+                for (uint slot = 0; slot < slots_ / metal_attend_head_groups_k; ++slot)
+                    held |= groups[group].entries[slot] != metal_sentinel_k &&
+                            metal_id_of(groups[group].entries[slot]) == probe_id;
+            if (metal_warp_t::ballot(held) && lane == probe) resident = true;
+        }
+        return resident;
+    }
+
+    /** The best dot of the key in @p lane among the heads of the group in slot zero, the heads
+     *  @c group_at_zero, @c group_at_zero + groups and on. */
+    float best_dot(uint lane) {
+        float best = head_dots[group_at_zero * metal_warp_t::width_k + lane];
+        for (uint member = group_at_zero + metal_attend_head_groups_k; member < heads_count;
+             member += metal_attend_head_groups_k)
+            best = max(best, head_dots[member * metal_warp_t::width_k + lane]);
+        return best;
+    }
+
+    /** Ranks every staged key into each group at one less the best dot among its heads; idle
+     *  lanes stage the sentinel. */
+    void insert_batch(ulong staged, uint lane) {
+        bool const live = staged != metal_sentinel_k;
+        // Rolled: each step works on the group in slot zero and rotates, so one copy of the
+        // group code serves every group.
+#pragma unroll 1
+        for (uint step = 0; step != metal_attend_head_groups_k; ++step) {
+            if (group_at_zero < heads_count)
+                metal_admit_nearer(groups[0], live ? metal_make(1 - best_dot(lane), metal_id_of(staged)) : staged,
+                                   lane);
+            rotate();
+        }
+    }
+
+    /** The next group's nearest unexpanded key inside that group's radius, marked expanded in
+     *  every group - or the sentinel once every group is spent or closed. */
+    ulong pop_nearest(uint) {
+        // Rolled, as in insert_batch: one copy of the group code, every group reached by rotation.
+#pragma unroll 1
+        for (uint step = 0; step != metal_attend_head_groups_k; ++step) {
+            ulong const open = group_at_zero < heads_count ? groups[0].nearest_unexpanded() : metal_sentinel_k;
+            bool const inside = open != metal_sentinel_k &&
+                                !(groups[0].full() && metal_distance_bits(open) > groups[0].radius());
+            rotate();
+            if (!inside) continue;
+            for (uint group = 0; group != metal_attend_head_groups_k; ++group)
+                groups[group].mark_expanded_id(metal_id_of(open));
+            return open;
+        }
+        return metal_sentinel_k;
+    }
+
+    /** After a sentinel pop: every live group full means the walk is done, not just starved. */
+    bool exhausted() {
+        bool full = true;
+        for (uint group = 0; group != metal_attend_head_groups_k; ++group)
+            full &= (group_at_zero + group) % metal_attend_head_groups_k >= heads_count || groups[group].full();
+        return full;
+    }
+
+    /** Each group's radius applies in @ref pop_nearest. */
+    bool beyond_radius(ulong) { return false; }
+};
+
 /** The frontier of a walk on the candidate ladder's rung of @p slots_ slots; slot zero is the arena
  *  frontier. */
 template <uint slots_>
 struct metal_frontier_of {
-    using type = metal_sorted_candidates<slots_>;
+    using type = metal_register_frontier<slots_>;
 };
 template <>
 struct metal_frontier_of<0> {

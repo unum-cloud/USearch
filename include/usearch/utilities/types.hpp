@@ -2200,7 +2200,6 @@ using distance_t = f32_t;
 /** One traversal candidate as the device result buffers hold it: a 32-bit node ID paired with its
  *  distance to the query. */
 struct scored_node_t {
-
     /** Identifier of the scored node within its sub-index. */
     u32_t node_id;
 
@@ -2256,6 +2255,37 @@ constexpr u64_t vram_admission_wave_end(u64_t wave_first, u64_t end_id, u32_t sh
  *  width - this times the warp's lanes, 512 on 32-lane warps - takes the arena frontier instead, so
  *  no expansion or count is capped by it. */
 inline constexpr u32_t vram_widest_candidate_slots_k = 16;
+
+/** Query-head groups an attend walk ranks memory keys for, on every device. An attend walks the
+ *  query heads of one token over a graph of memory keys, and query head @b h belongs to group
+ *  @b h mod this count, so up to this many heads rank alone and past it a group holds several.
+ *  Each group keeps the keys nearest to it, at one less the best dot among its heads, and the
+ *  groups take turns choosing the next key to expand over one visited set, so a region only one
+ *  head points at is explored as surely as the one the largest dots point at. */
+inline constexpr u32_t attend_head_groups_k = 8;
+
+/** Keys each query-head group of an attend keeps when the walk's breadth is @p expansion: an equal
+ *  share of it, rounded up, so the groups together keep at least the breadth. */
+constexpr std::size_t attend_group_breadth(std::size_t expansion) noexcept {
+    return divide_round_up<std::size_t>(expansion, attend_head_groups_k);
+}
+
+/** Query-head groups a token of @p heads_count query heads ranks for: one per head, at most
+ *  @ref attend_head_groups_k. */
+constexpr std::size_t attend_groups_count(std::size_t heads_count) noexcept {
+    return min_of<std::size_t>(heads_count, attend_head_groups_k);
+}
+
+/** The distance at which query-head group @p group ranks the key in lane @p lane of @p dots,
+ *  @b [heads,lanes]: one less the best dot among the group's heads, @p group and every head a
+ *  multiple of @ref attend_head_groups_k past it. */
+template <typename dots_type_>
+distance_t attend_group_distance(dots_type_ const& dots, std::size_t group, std::size_t lane) noexcept {
+    distance_t best = static_cast<distance_t>(dots[group, lane]);
+    for (std::size_t member = group + attend_head_groups_k; member < dots.extent(0); member += attend_head_groups_k)
+        best = max_of(best, static_cast<distance_t>(dots[member, lane]));
+    return 1 - best;
+}
 
 /** Largest physical slab a VRAM column maps, rounded to the driver's granularity at reservation;
  *  smaller ones double up to it, so a sparse shard maps a single granularity where a column would

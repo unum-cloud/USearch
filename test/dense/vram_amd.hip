@@ -60,8 +60,9 @@ void test_dense_vram_attend(u64_t seed, hip_executor_t& executor) {
     hip_device_arena_t arena {stream};
     byte_t* const records = arena.template allocate<byte_t>(dense_attend_records_bytes_k);
     if (!expect_true(records != nullptr)) return;
-    auto sink_of = [&](u32_t sated_after) {
-        return dense_vram_attend_sink_t {records, dense_attend_heads_k, dense_thread_nodes_k, sated_after};
+    auto sink_of = [&](u32_t sated_after, std::size_t heads_count = dense_attend_heads_k) {
+        return dense_vram_attend_sink_t {records, static_cast<u32_t>(heads_count), dense_attend_clustered_nodes_k,
+                                         sated_after};
     };
     auto copy = [&](void* target, void const* source, std::size_t bytes) noexcept {
         return api.copy(target, source, bytes, hip_copy_default_k) == hip_success_k;

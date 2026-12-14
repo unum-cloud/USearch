@@ -990,10 +990,21 @@ struct nvme_index {
         // What `query_walker::reserve` carves, slice by slice, after padding to the first boundary.
         std::size_t const results_bytes = slice_t::reserved_bytes(
             results_array_t::memory_usage(shape.queue_sizes.results));
-        std::size_t const per_walk = results_bytes + (query_type_::admitting_k ? results_bytes : 0) +
-                                     slice_t::reserved_bytes(
-                                         frontier_queue_t::memory_usage(shape.queue_sizes.frontier)) +
-                                     slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.visited));
+        std::size_t per_walk = results_bytes + (query_type_::admitting_k ? results_bytes : 0) +
+                               slice_t::reserved_bytes(frontier_queue_t::memory_usage(shape.queue_sizes.frontier)) +
+                               slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.visited));
+        // A walk that ranks heads also carves its query-head groups' frontier: every group's
+        // queues and the expanded keys.
+        if constexpr (a_ranking_heads_query<query_type_>) {
+            nvme_queue_sizes_t const group_sizes = nvme_queue_sizes(attend_group_breadth(expansion_factor),
+                                                                    connectivity);
+            per_walk += attend_head_groups_k *
+                            (slice_t::reserved_bytes(results_array_t::memory_usage(group_sizes.results)) +
+                             slice_t::reserved_bytes(frontier_queue_t::memory_usage(group_sizes.frontier))) +
+                        slice_t::reserved_bytes(visited_set_t::memory_usage(shape.queue_sizes.results)) +
+                        sizeof(ram_head_groups_frontier<results_array_t, frontier_queue_t, visited_set_t>) +
+                        default_alignment_k;
+        }
         shape.scratch_bytes = walks * per_walk + slice_t::reserved_bytes(walks * sizeof(walk_t)) +
                               walks *
                                   slice_t::reserved_bytes(nvme_landmarks(connectivity) * sizeof(nvme_seed<node_id_t>)) +
@@ -1057,6 +1068,7 @@ struct nvme_index {
             walk.stage = nvme_walk_stage_t::draining_k;
             return;
         }
+        if constexpr (walker_type_::ranks_heads_k) walker.rank_head_groups_(walk, scored, dots);
         network_sort(scored, closer_scored_node_t {});
         walker.rank_(walk, scored);
     }
@@ -1258,6 +1270,7 @@ struct nvme_index {
         using rescoring_t = attend_heads_rescoring<quads_kit_t>;
         inline static constexpr nvme_key_reads_t key_reads_k = nvme_key_reads_t::outputs_k;
         inline static constexpr bool admitting_k = false;
+        inline static constexpr bool ranks_heads_k = true;
 
         /** The tokens every slot of the call reads, and the caller's sink. */
         struct inputs_t {
@@ -1318,6 +1331,7 @@ struct nvme_index {
         }
         fold_t& fold_of_walk(walk_t const&) noexcept { return *fold; }
         results_array_t const& stopping_candidates(walk_t const& walk) const noexcept { return walk.results; }
+        std::size_t heads_count() const noexcept { return inputs.heads_count; }
         void finish_walk(walk_t const&) noexcept {}
         std::size_t output_count() const noexcept { return 0; }
         shard_node_t output_locator(std::size_t) const noexcept { return {}; }

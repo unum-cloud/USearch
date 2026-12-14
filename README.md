@@ -228,7 +228,7 @@ A custom C++ fold can accumulate $\sum_{j\in S(q)} \langle q,b_j\rangle v_j$ dir
 With $v_j = w_j b_j$, a fixed selected set defines a sparse bilinear operator $B_S^{\mathsf{T}} W B_S$; applying a final vector forms $x^{\mathsf{T}} B_S^{\mathsf{T}} W B_S q$.
 When the graph chooses $S(q)$ from the query, the resulting operation is adaptive rather than globally linear.
 
-Flash attention is such a fold over a token's query heads, keeping its softmax online: the C++ templates' [`attend`](https://github.com/unum-cloud/USearch/blob/main/include/usearch/dense/README.md#attending) walks by the best head and hands every scored batch, with each head's dot, to the caller's softmax.
+Flash attention is such a fold over a token's query heads, keeping its softmax online: the C++ templates' [`attend`](https://github.com/unum-cloud/USearch/blob/main/include/usearch/dense/README.md#attending) walks every query-head group's region in a ranking of its own and hands the scored keys, with each head's dot, to the caller's softmax.
 Sparsity along $K$ needs a compatible custom metric and representation through the core C++ components, beyond the current dense public API.
 
 ## Sequence Modality

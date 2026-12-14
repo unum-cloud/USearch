@@ -207,6 +207,30 @@ struct metal_attend_fold {
     }
 };
 
+/** The register frontier a walk folding through @p fold_ ranks into on a rung of @p slots_, the
+ *  CUDA and HIP @c vram_walk_frontier: the query-head groups' frontier for an attend on a rung
+ *  that splits into whole groups, as @c vram_rung_fits_head_groups asks, the rung's own frontier
+ *  otherwise; @c watch hands the groups their dots. */
+template <uint slots_, typename fold_>
+struct metal_walk_frontier {
+    using type = typename metal_frontier_of<slots_>::type;
+    static void watch(thread type&, device float const*, uint) {}
+};
+template <typename sink_>
+struct metal_walk_frontier<8, metal_attend_fold<sink_>> {
+    using type = metal_head_groups_frontier<8>;
+    static void watch(thread type& frontier, device float const* head_dots, uint heads_count) {
+        frontier.watch(head_dots, heads_count);
+    }
+};
+template <typename sink_>
+struct metal_walk_frontier<16, metal_attend_fold<sink_>> {
+    using type = metal_head_groups_frontier<16>;
+    static void watch(thread type& frontier, device float const* head_dots, uint heads_count) {
+        frontier.watch(head_dots, heads_count);
+    }
+};
+
 /** Scores one gathered batch, lets @p fold rescore it, folds it into the candidates, and hands it
  *  to the fold, answering whether the fold is sated. */
 template <typename frontier_, typename fold_>
@@ -214,7 +238,7 @@ inline walk_demand_t metal_score_into_frontier(thread metal_walk_t& walk, thread
                                                norms_t query_norms, uint count, thread fold_& fold) {
     walk.scored_count += count;
     ulong const staged = fold.rescore(walk, walk.score_batch(walk.query, query_norms, walk.ids, count), count);
-    frontier.push_batch(staged, walk.lane);
+    frontier.insert_batch(staged, walk.lane);
     return fold.absorb(walk, count);
 }
 
@@ -828,8 +852,10 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         walk.random = metal_lane_generator(token, lane);
         device uint4 const* const token_heads = metal_row(queries, token, arguments.queries_stride);
         norms_t const query_norms = metal_stage_query(walk, token_heads);
-        typename metal_frontier_of<slots_>::type frontier;
+        using walk_frontier_t = metal_walk_frontier<slots_, metal_attend_fold<sink_>>;
+        typename walk_frontier_t::type frontier;
         frontier.clear(walk);
+        walk_frontier_t::watch(frontier, head_dots, arguments.heads_count);
         metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
                                        arguments.heads_count};
         metal_search_ahead(walk, frontier, query_norms, 0, arguments.sampling_bound, arguments.sampling_bound, fold);

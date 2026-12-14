@@ -3,7 +3,8 @@
  *  @author Ash Vardanian
  *  @date October 30, 2026
  *  @brief The walks every sharded index's cursor shares: the breadth-first one, with the nodes it
- *      visited, one bit each, and the frontier it still has to expand, and the stored order.
+ *      visited, one bit each, and the frontier it still has to expand, and the stored order; and
+ *      the query-head groups' frontier the RAM and NVMe attend walks share.
  *
  *  A cursor owns one walk by value and drives it: @c breadth_first_walk::open sizes the bits to
  *  the shards' watermarks as the cursor snapshotted them, @c breadth_first_walk::visit admits a
@@ -13,11 +14,14 @@
  */
 #pragma once
 
-#include <limits> // `std::numeric_limits` - the lanes one word of visited bits holds
-#include <span>   // `std::span` - the shards' visible counts at open
+#include <array>   // `std::array` - the query-head groups
+#include <limits>  // `std::numeric_limits` - the lanes one word of visited bits holds
+#include <span>    // `std::span` - the shards' visible counts at open, a ranked batch
+#include <utility> // `std::index_sequence` - one group per index at construction
 
-#include "usearch/utilities/types.hpp"       // `shard_node`, `u1x64_t`, `divide_round_up`
+#include "usearch/utilities/types.hpp"       // `shard_node`, `u1x64_t`, `attend_group_distance`
 #include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the bits and the frontier
+#include "usearch/utilities/ram_tables.hpp"  // `membership_t` - an expanded key's insertion
 
 namespace unum::usearch::utilities {
 
@@ -175,6 +179,136 @@ struct cursor_walk {
     /** As stored: the entry the next step takes, and the nodes its shard held when entered. */
     shard_node_t next_stored_ {};
     std::size_t stored_nodes_ = 0;
+};
+
+/**
+ *  @brief The frontier of an attend walk on the CPU, the host twin of
+ *      @c vram_head_groups_frontier, shared by the RAM and NVMe walks.
+ *
+ *  An attend walks the query heads of one token over a graph of memory keys. Query head @b h
+ *  belongs to group @b h mod @ref attend_head_groups_k, and each group ranks a key at
+ *  @ref attend_group_distance, one less the best dot among its heads. Every group keeps two
+ *  queues: its nearest keys, at most @ref attend_group_breadth of the walk's breadth, sorted
+ *  nearest first, and its unexpanded keys, a heap with the nearest on top. The groups take turns
+ *  expanding their nearest unexpanded key inside their own radius, and one expansion marks the
+ *  key in @c expanded_keys for every group.
+ *
+ *  @tparam nearest_keys_type_ A group's nearest keys, sorted nearest first.
+ *  @tparam unexpanded_keys_type_ A group's unexpanded keys, a heap with the nearest on top.
+ *  @tparam expanded_keys_type_ The set of keys some group already expanded.
+ */
+template <typename nearest_keys_type_, typename unexpanded_keys_type_, typename expanded_keys_type_>
+struct ram_head_groups_frontier {
+    using scored_node_t = typename nearest_keys_type_::value_type;
+
+    /** One query-head group's keys. */
+    struct head_group_t {
+        nearest_keys_type_ nearest_keys;
+        unexpanded_keys_type_ unexpanded_keys;
+    };
+
+    std::array<head_group_t, attend_head_groups_k> groups;
+
+    /** Keys some group already expanded, so no other group expands one again. */
+    expanded_keys_type_ expanded_keys;
+
+    /** Groups the current token ranks for, @ref attend_groups_count of its heads. */
+    std::size_t groups_count = 0;
+
+    /** Keys each group keeps for the current walk. */
+    std::size_t group_breadth = 0;
+
+    /** The group whose turn it is to expand. */
+    std::size_t next_group = 0;
+
+    template <typename candidates_allocator_type_, typename visited_allocator_type_>
+    ram_head_groups_frontier(candidates_allocator_type_ candidates, visited_allocator_type_ visited) noexcept
+        : ram_head_groups_frontier(candidates, visited, std::make_index_sequence<attend_head_groups_k> {}) {}
+
+    /** Reserves every group for @p sizes, one group's queue sizes, and the expanded keys for
+     *  @p expanded_count keys. */
+    template <typename sizes_type_>
+    status_t reserve(sizes_type_ const& sizes, std::size_t expanded_count) noexcept {
+        for (head_group_t& group : groups)
+            if (failed(group.nearest_keys.reserve(sizes.results)) ||
+                failed(group.unexpanded_keys.reserve(sizes.frontier)))
+                return status_code_t::out_of_memory_k;
+        if (failed(expanded_keys.reserve(expanded_count))) return status_code_t::out_of_memory_k;
+        return status_code_t::success_k;
+    }
+
+    /** Empties every group and the expanded keys for a token of @p heads_count query heads walking
+     *  at breadth @p expansion. */
+    void clear(std::size_t heads_count, std::size_t expansion) noexcept {
+        for (head_group_t& group : groups) group.nearest_keys.clear(), group.unexpanded_keys.clear();
+        expanded_keys.clear();
+        groups_count = attend_groups_count(heads_count), group_breadth = attend_group_breadth(expansion);
+        next_group = 0;
+    }
+
+    /** Ranks every key of @p scored into each group at @ref attend_group_distance of @p dots,
+     *  @b [heads,lanes], and each key a group keeps into its unexpanded keys; a full group first
+     *  sheds the unexpanded keys past its radius when the batch would not fit. */
+    template <typename dots_type_>
+    status_t rank(std::span<scored_node_t const> scored, dots_type_ const& dots) noexcept {
+        for (std::size_t group_index = 0; group_index != groups_count; ++group_index) {
+            head_group_t& group = groups[group_index];
+            if (group.nearest_keys.size() == group_breadth &&
+                group.unexpanded_keys.capacity() - group.unexpanded_keys.size() < scored.size())
+                group.unexpanded_keys.erase_below(scored_node_t::furthest_at(group.nearest_keys.top().distance));
+            for (std::size_t lane = 0; lane != scored.size(); ++lane) {
+                scored_node_t const key(scored[lane].node_id, attend_group_distance(dots, group_index, lane));
+                if (!group.nearest_keys.insert(scored_node_t(key), group_breadth)) continue;
+                if (status_t const queued = group.unexpanded_keys.insert(scored_node_t(key)); failed(queued))
+                    return queued;
+            }
+        }
+        return status_code_t::success_k;
+    }
+
+    /** The next group in turn whose nearest unexpanded key lies inside its radius, with the turn
+     *  moved past it; null once no group has one. */
+    head_group_t* next_open_group() noexcept {
+        for (std::size_t passed = 0; passed != groups_count; ++passed) {
+            head_group_t& group = groups[next_group];
+            next_group = next_group + 1 == groups_count ? 0 : next_group + 1;
+            while (!group.unexpanded_keys.empty() && expanded_keys.contains(group.unexpanded_keys.top().node_id))
+                group.unexpanded_keys.pop();
+            if (group.unexpanded_keys.empty()) continue;
+            if (group.nearest_keys.size() == group_breadth &&
+                group.nearest_keys.top().distance < group.unexpanded_keys.top().distance)
+                continue;
+            return &group;
+        }
+        return nullptr;
+    }
+
+    /** Pops the nearest unexpanded key of @p group and marks it expanded for every group,
+     *  reserving first, so a refusal keeps the key. */
+    status_t expand(head_group_t& group) noexcept {
+        if (status_t const reserved = expanded_keys.reserve(expanded_keys.size() + 1); failed(reserved))
+            return reserved;
+        scored_node_t const key = group.unexpanded_keys.top();
+        group.unexpanded_keys.pop();
+        [[maybe_unused]] membership_t const membership = expanded_keys.insert(key.node_id);
+        return status_code_t::success_k;
+    }
+
+    /** Whether every group keeps its whole breadth, so a walk no group can go on ends rather than
+     *  re-seeds. */
+    bool every_group_full() const noexcept {
+        for (std::size_t group_index = 0; group_index != groups_count; ++group_index)
+            if (groups[group_index].nearest_keys.size() != group_breadth) return false;
+        return true;
+    }
+
+  private:
+    template <typename candidates_allocator_type_, typename visited_allocator_type_, std::size_t... groups_>
+    ram_head_groups_frontier(candidates_allocator_type_ candidates, visited_allocator_type_ visited,
+                             std::index_sequence<groups_...>) noexcept
+        : groups {head_group_t {nearest_keys_type_((static_cast<void>(groups_), candidates)),
+                                unexpanded_keys_type_(candidates)}...},
+          expanded_keys(visited) {}
 };
 
 } // namespace unum::usearch::utilities

@@ -1746,6 +1746,7 @@ __device__ __forceinline__ void vram_walk_one( //
     context.walk_width = walk_width(view.concurrent_walks, live, view.queries_count - query_index, view.filling_nodes);
     typename sink_::fold_t fold = sink.open(query_index, context, lane);
     rescoring_ const rescoring = rescorings.for_query(query_index, context);
+    if constexpr (a_vram_watching_frontier<frontier_>) context.frontier.watch(rescoring.dots, rescoring.heads_count);
     vram_search_around<kit_, schedule_, resident_blocks_>( //
         view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
         lane, fold, rescoring);
@@ -2677,6 +2678,19 @@ struct vram_attend_sink {
     }
 };
 
+/** The register frontier a walk over @p sink_ ranks into on a rung of @p slots_: the query-head
+ *  groups' frontier for an attend on a rung that splits into whole groups, and the rung's one
+ *  shared ranking on any other. */
+template <u32_t slots_, typename warp_type_, typename sink_>
+struct vram_walk_frontier {
+    using type = vram_register_frontier<slots_, warp_type_, node_id_t>;
+};
+template <u32_t slots_, typename warp_type_, a_vram_quads_kit kit_, typename sink_type_>
+    requires(vram_rung_fits_head_groups(slots_))
+struct vram_walk_frontier<slots_, warp_type_, vram_attend_sink<kit_, warp_type_, sink_type_>> {
+    using type = vram_head_groups_frontier<slots_, warp_type_, node_id_t>;
+};
+
 /** One warp per query over the register frontier - expansions within the ladder - each walk
  *  scored through the schedule under @p rescorings and written out through @p sink; warps take
  *  queries from the batch counter, as builders take rows. */
@@ -2699,7 +2713,7 @@ __device__ __forceinline__ void vram_walk(vram_search_view<kit_> const& view, si
                                                      view.epoch_base + query_index + 1};
         vram_walk_one<kit_, schedule_, resident_blocks_>( //
             view, sink, rescorings, query_index, query_span, visited,
-            vram_register_frontier<candidate_slots_, warp_t, node_id_t> {}, gathered[slice.warp], slice.lane);
+            typename vram_walk_frontier<candidate_slots_, warp_t, sink_>::type {}, gathered[slice.warp], slice.lane);
     }
 }
 

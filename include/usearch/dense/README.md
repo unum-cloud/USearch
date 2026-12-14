@@ -41,9 +41,12 @@ A GPU's latency form is its correctness path, since one query never fills the de
 
 ## Attending
 
-`attend` walks a token by the best of its query heads and hands every scored batch to the caller's sink.
+`attend` walks the query heads of one token over the index's keys and hands the keys it scores to the caller's sink.
 It is the one attention verb, and only these headers carry it: neither the C ABI nor an SDK does.
-A node ranks by its best head as $1 - \max_h \langle q_h, k\rangle$, so every head's own region is explored, and each batch reaches the caller with every head's dot.
+Query head $h$ belongs to query-head group $h \bmod 8$, so up to 8 heads each rank alone, and a group ranks a key by the best of its heads as $1 - \max_h \langle q_h, k\rangle$.
+The groups take turns choosing the next key to expand over one visited set, so a region only one head points at is explored as surely as the one the largest dots point at.
+Each group keeps an eighth of the expansion, one expansion serves every group holding the key, and each batch reaches the caller with every head's dot.
+On a GPU, the register rungs whose slots split into 8 groups rank this way, and the other rungs keep one ranking by the best head.
 The softmax, the values and the outputs are the caller's, so any attention variant folds into the same walk.
 
 A sink is a trivially copyable value of at most 64 bytes.

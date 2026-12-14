@@ -2726,6 +2726,79 @@ void test_dense_multiply(make_index_type_ const& make_index, u64_t seed) {
     }
 }
 
+/** Keys of each query-head group's own exact ranking a clustered attend is judged on. */
+constexpr std::size_t dense_attend_ranked_k = 32;
+
+/** Breadth a clustered attend walks: @ref dense_attend_ranked_k keys for each query-head group. */
+constexpr std::size_t dense_attend_clustered_breadth_k = dense_attend_ranked_k * attend_head_groups_k;
+
+/** Keys of a clustered attend's index: 8 times its breadth, so the walk leaves most unscored. */
+constexpr std::size_t dense_attend_clustered_nodes_k = 8 * dense_attend_clustered_breadth_k;
+
+/** The heads of a clustered attend: fewer than @ref attend_head_groups_k, so some groups stay
+ *  empty, then twice as many, so every group holds two. */
+constexpr std::size_t dense_attend_clusters_k[] = {6, 2 * attend_head_groups_k};
+
+/** Keys leading each cluster of a clustered attend, pointing along its head. */
+constexpr std::size_t dense_attend_leaders_k = 8;
+
+/** Fills @p keys in as many clusters as @p heads has rows: key n joins cluster n mod heads, set
+ *  only over that cluster's slice of the dimensions, each cluster's values 4x the next one's. The
+ *  @ref dense_attend_leaders_k keys leading each cluster point along its head, all ones over its
+ *  slice, by a margin every dtype keeps, so a graph links them as one group; the rest lean the same
+ *  way, so the first clusters outrank all of the last ones by the best head's dot. */
+inline void dense_fill_clustered(nk::matrix<f32_t>& keys, nk::matrix<f32_t>& heads, u64_t seed) {
+    constexpr f32_t leading_k[] = {8, 9, 10}, trailing_k[] = {-1.5f, 1.5f, 3, 6};
+    std::size_t const heads_count = heads.extent(0), block = keys.extent(1) / heads_count;
+    split_mix_generator_t random_generator {seed};
+    uniform_below<u32_t> level_distribution {12};
+    for (std::size_t node = 0; node != keys.extent(0); ++node) {
+        std::size_t const cluster = node % heads_count;
+        f32_t const scale = static_cast<f32_t>(std::size_t {1} << (2 * (heads_count - 1 - cluster)));
+        bool const leading = node / heads_count < dense_attend_leaders_k;
+        for (std::size_t dimension = cluster * block; dimension != (cluster + 1) * block; ++dimension) {
+            u32_t const level = level_distribution(random_generator);
+            keys[node, dimension] = scale * (leading ? leading_k[level % 3] : trailing_k[level % 4]);
+        }
+    }
+    for (std::size_t head = 0; head != heads_count; ++head)
+        for (std::size_t dimension = head * block; dimension != (head + 1) * block; ++dimension)
+            heads[head, dimension] = 1;
+}
+
+/** Keys of each query-head group's leading head's own exact top @p ranked over the @p keys and
+ *  @p heads of @ref dense_fill_clustered that @p orders shows unscored. Head h leads group h, and a
+ *  head past @ref attend_head_groups_k ranks behind its group's leader, whose cluster outweighs the
+ *  head's own cluster. */
+template <typename orders_type_>
+std::size_t dense_clustered_misses(nk::matrix<f32_t> const& keys, nk::matrix<f32_t> const& heads,
+                                   orders_type_ const& orders, std::size_t ranked) {
+    std::size_t missed = 0;
+    std::vector<std::pair<f64_t, std::size_t>> by_dot(keys.extent(0));
+    for (std::size_t head = 0; head != attend_groups_count(heads.extent(0)); ++head) {
+        for (std::size_t node = 0; node != keys.extent(0); ++node) {
+            f64_t dot = 0;
+            for (std::size_t dimension = 0; dimension != keys.extent(1); ++dimension)
+                dot += f64_t {keys[node, dimension]} * f64_t {heads[head, dimension]};
+            by_dot[node] = {-dot, node};
+        }
+        std::partial_sort(by_dot.begin(), by_dot.begin() + ranked, by_dot.end());
+        for (std::size_t rank = 0; rank != ranked; ++rank) missed += !orders[by_dot[rank].second];
+    }
+    return missed;
+}
+
+/** A clustered attend's walk at @ref dense_attend_clustered_breadth_k, by the keys @p orders shows
+ *  scored: each group's leading head misses none of its top @ref dense_attend_leaders_k, and the
+ *  leaders together at most a quarter of their top @ref dense_attend_ranked_k. */
+template <typename orders_type_>
+void dense_expect_clustered(nk::matrix<f32_t> const& keys, nk::matrix<f32_t> const& heads, orders_type_ const& orders) {
+    std::size_t const leaders = attend_groups_count(heads.extent(0));
+    expect_equal(dense_clustered_misses(keys, heads, orders, dense_attend_leaders_k), std::size_t {0});
+    expect_true(4 * dense_clustered_misses(keys, heads, orders, dense_attend_ranked_k) <=
+                leaders * dense_attend_ranked_k);
+}
+
 /** A token's heads walk as one: every scored node reaches the sink with each head's exact dot,
  *  ranked by its best head, for one head and for four, in both forms, and a fold sated at its first
  *  batch ends the walk there; a scan, or heads that do not divide the rows, refuse. */
@@ -2802,6 +2875,30 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
     expect_true(
         index.attend(rows_view_t {all_heads}, heads_count - 1, records.sink<dot_result_t>(heads_count - 1), {}, context)
             .status == status_code_t::shape_mismatch_k);
+
+    // Heads over disjoint clusters, as the VRAM attend's: at the clustered breadth every group's
+    // leading head absorbs all of its own top 8, and the leaders three quarters of their top 32.
+    std::size_t const clustered_count = dense_attend_clustered_nodes_k;
+    std::vector<typename index_type_::key_t> const clustered_keys = dense_keys<index_type_>(clustered_count);
+    typename index_type_::search_config_t const broad {
+        static_cast<typename index_type_::candidates_count_t>(dense_attend_clustered_breadth_k)};
+    for (std::size_t const clusters : dense_attend_clusters_k) {
+        std::unique_ptr<index_type_> const clustered_ptr = make_index(ledger);
+        nk::matrix<f32_t> clustered = make_matrix<f32_t>(clustered_count, dimensions);
+        nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
+        dense_fill_clustered(clustered, pointing, stream_key(seed, "attend", 3));
+        dense_attend_records_t clustered_records {clustered_count, clusters};
+        bool const walked =
+            clustered_ptr->reserve({clustered_count}).status == status_code_t::success_k &&
+            clustered_ptr->insert(to_span(clustered_keys), rows_view_t {clustered.view()}, {}, {}, context).status ==
+                status_code_t::success_k &&
+            clustered_ptr
+                    ->attend(rows_view_t {pointing.view()}, clusters, clustered_records.sink<dot_result_t>(clusters),
+                             broad, context)
+                    .status == status_code_t::success_k;
+        if (!expect_true(walked)) return;
+        dense_expect_clustered(clustered, pointing, clustered_records.orders);
+    }
 }
 
 /** @ref dense_expect_attend for the dot kernel, which alone offers it, as any other refuses; then

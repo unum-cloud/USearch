@@ -1391,7 +1391,6 @@ void test_nvme_index_search(u64_t seed) {
  *  walk without any heads, or a scan, refuses. */
 template <typename nvme_type_, nk_kernel_kind_t kernel_>
 void test_nvme_index_attend(u64_t seed) {
-    if constexpr (kernel_ != nk_kernel_dot_k) return;
     using index_t = typename nvme_type_::index_t;
     using key_t = typename nvme_type_::key_t;
     using scalar_t = typename nvme_type_::scalar_t;
@@ -1468,6 +1467,50 @@ void test_nvme_index_attend(u64_t seed) {
                              driver.executor)
                      .status,
                  status_code_t::shape_mismatch_k);
+
+    // Heads over disjoint clusters, as the RAM and VRAM attends': at the clustered breadth every
+    // group's leading head absorbs its own top 8, and the leaders three quarters of their top 32.
+    constexpr std::size_t clustered_count = dense_attend_clustered_nodes_k;
+    for (std::size_t const clusters : dense_attend_clusters_k) {
+        nk::matrix<f32_t> clustered = make_matrix<f32_t>(clustered_count, dimensions);
+        nk::matrix<f32_t> pointing = make_matrix<f32_t>(clusters, dimensions);
+        dense_fill_clustered(clustered, pointing, stream_key(seed, "nvme_attend", 3));
+        nvme_reference<nvme_type_> clustered_reference {"nvme_attend_clustered", kernel_, clustered_count, dimensions,
+                                                        seed};
+        std::size_t filled = 0;
+        for (auto row : clustered_reference.vectors.rows()) {
+            auto values = row.as_vector();
+            for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
+                values[dimension] = narrowed_value<scalar_t>(clustered[filled, dimension]);
+            ++filled;
+        }
+        nvme_type_ clustered_whole {forkunion_allocator_t {no_memory_domain_k}};
+        clustered_reference.view_monolith(clustered_whole);
+        std::unique_ptr<index_t> const clustered_ptr {new (std::nothrow) index_t(kernel_)};
+        expect_equal(clustered_ptr->view(clustered_reference.checkpoint.monolith.data()), status_code_t::success_k);
+        if (!clustered_reference.held()) continue;
+        // The misses read the rows in placement order, as the records name them.
+        nk::vector<key_t> clustered_keys = make_vector<key_t>(clustered_count);
+        nk::matrix<scalar_t> clustered_placed = make_vectors<scalar_t>(clustered_count, dimensions, 0);
+        expect_equal(
+            clustered_whole.read_entries(0, to_writable_span(clustered_keys), clustered_placed.span(), driver.executor)
+                .status,
+            status_code_t::success_k);
+        for (std::size_t row = 0; row != clustered_count; ++row) {
+            auto const values = clustered_placed.view().row(row).as_vector();
+            for (std::size_t dimension = 0; dimension != dimensions; ++dimension)
+                clustered[row, dimension] = static_cast<f32_t>(widened_value<scalar_t>(values[dimension]));
+        }
+        dense_attend_records_t clustered_records {clustered_count, clusters};
+        typename index_t::search_config_t const broad {
+            static_cast<typename index_t::candidates_count_t>(dense_attend_clustered_breadth_k)};
+        expect_equal(clustered_ptr
+                         ->attend(rows_view_t {pointing.view()}, clusters,
+                                  clustered_records.sink<dot_result_t>(clusters), broad, driver.executor)
+                         .status,
+                     status_code_t::success_k);
+        dense_expect_clustered(clustered, pointing, clustered_records.orders);
+    }
 }
 
 /** Results every rewrite query keeps. */
@@ -2484,7 +2527,7 @@ case_result_t test_nvme_configuration(u64_t seed, char const* refused) {
     test_nvme_indexes_relocated<indexes_t, kernel_>(seed);
     test_nvme_indexes_byte_base<indexes_t, kernel_>(seed);
     test_nvme_index_search<indexes_t, kernel_>(seed);
-    test_nvme_index_attend<indexes_t, kernel_>(seed);
+    if constexpr (kernel_ == nk_kernel_dot_k) test_nvme_index_attend<indexes_t, kernel_>(seed);
     {
         dense_indexes_executor<indexes_t> runner;
         nvme_index_factory<indexes_t> const make_index {kernel_, runner.executor};

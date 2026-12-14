@@ -43,8 +43,9 @@ void test_dense_vram_attend(u64_t seed, metal_executor_t& executor) {
     typename index_t::traversal_context_t context = cell_t {stream}.context();
     metal_buffer_t const records = metal_allocate(*stream.handle.context(), dense_attend_records_bytes_k);
     if (!expect_true(static_cast<bool>(records))) return;
-    auto sink_of = [&](u32_t sated_after) {
-        return dense_metal_attend_sink_t {&records, dense_attend_heads_k, dense_thread_nodes_k, sated_after};
+    auto sink_of = [&](u32_t sated_after, std::size_t heads_count = dense_attend_heads_k) {
+        return dense_metal_attend_sink_t {&records, static_cast<u32_t>(heads_count), dense_attend_clustered_nodes_k,
+                                          sated_after};
     };
     auto copy = [](void* target, void const* source, std::size_t bytes) noexcept {
         std::memcpy(target, source, bytes);

@@ -28,6 +28,9 @@ enum metal_extent_t : unsigned int {
      *  @c vram_max_gathers_in_flight_k. */
     metal_max_gathers_in_flight_k = 8,
 
+    /** Query-head groups an attend walk ranks keys for, the host's @c attend_head_groups_k. */
+    metal_attend_head_groups_k = 8,
+
 };
 
 /** Nodes a walk expands per hop, the twin of the host's @c walk_width: @p concurrent_walks, the

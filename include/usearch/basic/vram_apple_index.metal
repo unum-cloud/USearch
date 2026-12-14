@@ -1419,8 +1419,8 @@ inline float metal_radius_of(ulong node) {
     return node == metal_sentinel_k ? numeric_limits<float>::infinity() : metal_distance_of(node);
 }
 template <uint slots_>
-inline float metal_radius_of(thread metal_sorted_candidates<slots_>& frontier) {
-    return metal_radius_of(metal_warp_t::shuffle(frontier.entries[slots_ - 1], metal_warp_t::width_k - 1));
+inline float metal_radius_of(thread metal_register_frontier<slots_>& frontier) {
+    return metal_radius_of(metal_warp_t::shuffle(frontier.ranks.entries[slots_ - 1], metal_warp_t::width_k - 1));
 }
 inline float metal_radius_of(thread metal_arena_frontier_t&) { return numeric_limits<float>::infinity(); }
 
@@ -1569,7 +1569,7 @@ inline void metal_score_into_frontier(thread metal_basic_walk_t& walk, thread fr
     float const radius = metal_radius_of(frontier);
     uint const node_id = walk.lane < count ? walk.ids[walk.lane] : metal_unknown_k;
     float const distance = schedule.score(query, node_id, radius);
-    frontier.push_batch(walk.lane < count ? metal_make(distance, node_id) : metal_sentinel_k, walk.lane);
+    frontier.insert_batch(walk.lane < count ? metal_make(distance, node_id) : metal_sentinel_k, walk.lane);
 }
 
 /** Scores into the frontier the seeds the simdgroup's lanes name, one each, the sentinel for none:
@@ -2082,8 +2082,8 @@ inline void metal_scan_one(thread metal_basic_walk_t& walk, thread schedule_& sc
     metal_warp_t::fence();
     frontier.clear(walk);
     for (uint base = 0; base < ranges * count; base += metal_warp_t::width_k)
-        frontier.push_batch(base + walk.lane < ranges * count ? query_matches[base + walk.lane] : metal_sentinel_k,
-                            walk.lane);
+        frontier.insert_batch(base + walk.lane < ranges * count ? query_matches[base + walk.lane] : metal_sentinel_k,
+                              walk.lane);
     device uint* const ids_row = metal_row(outputs.result_ids, query_index, count);
     device float* const distances_row = metal_row(outputs.result_distances, query_index, count);
     auto write_rank = [&](uint rank, ulong entry) {

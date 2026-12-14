@@ -58,6 +58,8 @@ namespace unum::usearch::dense {
 
 static_assert(metal_max_gathers_in_flight_k == vram_max_gathers_in_flight_k,
               "MSL cannot see the C++ constant, so its mirror must equal the round window the host sizes");
+static_assert(metal_attend_head_groups_k == attend_head_groups_k,
+              "MSL cannot see the C++ constant, so its mirror must group heads as the CPU and CUDA walks do");
 
 #if defined(__clang__)
 #pragma clang diagnostic push

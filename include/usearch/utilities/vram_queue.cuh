@@ -364,6 +364,14 @@ struct vram_sorted_candidates {
             if (entries_[slot] == entry) entries_[slot].mark_expanded();
     }
 
+    /** Marks @p node_id expanded wherever these candidates hold it, at whatever distance they rank
+     *  it, as another query-head group's candidates rank the same node at their own. */
+    __device__ __forceinline__ void mark_expanded_id(node_id_type_ node_id) noexcept {
+#pragma unroll slots_
+        for (u32_t slot = 0; slot != slots_; ++slot)
+            if (entries_[slot].id() == node_id) entries_[slot].mark_expanded();
+    }
+
     /** The search radius: ordering bits of the furthest kept entry. */
     __device__ __forceinline__ u32_t radius() const noexcept {
         return shuffle_from<warp_t>(entries_[slots_ - 1], width_k - 1).distance_bits();
@@ -428,6 +436,21 @@ struct vram_tail_candidates {
     }
 };
 
+/** Admits the entries of a staged batch strictly nearer than the worst of @p ranks, as on the CPU,
+ *  so a plateau of equal distances never keeps a walk expanding: a few take their ranks, a crowd
+ *  takes the fold-merge. */
+template <u32_t slots_, typename warp_type_, typename node_id_type_>
+__device__ __forceinline__ void vram_admit_nearer(vram_sorted_candidates<slots_, warp_type_, node_id_type_>& ranks,
+                                                  vram_scored_node<node_id_type_> staged, u32_t lane) noexcept {
+    using scored_node_t = vram_scored_node<node_id_type_>;
+    constexpr u32_t few_k = 3;
+    scored_node_t const worst = shuffle_from<warp_type_>(ranks.entries_[slots_ - 1], warp_type_::width_k - 1);
+    bool const nearer = staged.distance_bits() < worst.distance_bits();
+    typename warp_type_::mask_t const admitted = warp_type_::ballot(nearer);
+    if (warp_type_::count(admitted) <= few_k) ranks.insert_each(staged, admitted, lane);
+    else ranks.insert_batch(nearer ? staged : scored_node_t::sentinel(), lane);
+}
+
 /** The register frontier: the fused results-and-frontier of a bounded walk, a thin verb layer over
  *  one set of register candidates. The CPU keeps its results buffer and frontier heap separate;
  *  registers fuse them - the expanded bit plays frontier deletion, the last rank plays the results
@@ -466,15 +489,7 @@ struct vram_register_frontier {
         return shuffle_from<warp_t>(ranks_.entries_[0], 0);
     }
     __device__ __forceinline__ void insert_batch(scored_node_t staged, u32_t lane) noexcept {
-        // Only entries strictly nearer than the worst kept one enter, as on the CPU, so a plateau
-        // of equal distances never keeps a walk expanding: a few take their ranks, a crowd takes
-        // the fold-merge.
-        constexpr u32_t few_k = 3;
-        scored_node_t const worst = shuffle_from<warp_t>(ranks_.entries_[slots_ - 1], warp_t::width_k - 1);
-        bool const nearer = staged.distance_bits() < worst.distance_bits();
-        typename warp_t::mask_t const admitted = warp_t::ballot(nearer);
-        if (warp_t::count(admitted) <= few_k) ranks_.insert_each(staged, admitted, lane);
-        else ranks_.insert_batch(nearer ? staged : scored_node_t::sentinel(), lane);
+        vram_admit_nearer(ranks_, staged, lane);
     }
 
     /** The nearest undiscovered-from candidate, already flagged as expanded - or the
@@ -506,6 +521,139 @@ struct vram_register_frontier {
         for (u32_t base = slots_ * warp_t::width_k; base < count; base += warp_t::width_k)
             emit(base + lane, scored_node_t::sentinel());
     }
+};
+
+/**
+ *  @brief The register frontier of an attend walk on CUDA and HIP: one sorted list of memory keys
+ *      per query-head group, over the walk's one visited set, so no head's region starves the
+ *      others', as one frontier ranked by the best head's dot would.
+ *
+ *  Query head @b h belongs to group @b h mod @ref attend_head_groups_k. Group @b g keeps its
+ *  nearest @c slots_ / @ref attend_head_groups_k lane-widths of keys at one less the best dot
+ *  among heads @b g, @b g+groups, @b g+2*groups and on, read from the rescoring's dots of the
+ *  latest batch, @b [heads,lanes]; groups past the token's heads stay empty. A key's expanded bit
+ *  lives beside it in its group's list, so the unexpanded keys of a group are its frontier. Every
+ *  verb works on the group in slot zero and rotates the groups one step, so one copy of the group
+ *  code serves them all and every slot index stays compile-time. Groups take turns handing out
+ *  their nearest unexpanded key inside their own radius, a closed group reopens once a batch
+ *  admits a key past its worst, and one expansion marks the key in every group holding it.
+ */
+template <u32_t slots_, typename warp_type_, typename node_id_type_>
+struct vram_head_groups_frontier {
+    using warp_t = warp_type_;
+    using scored_node_t = vram_scored_node<node_id_type_>;
+    using head_group_t = vram_sorted_candidates<slots_ / attend_head_groups_k, warp_t, node_id_type_>;
+    inline static constexpr u32_t groups_k = attend_head_groups_k;
+    static_assert(slots_ % groups_k == 0, "Every query-head group takes whole slots of the rung");
+    head_group_t groups_[groups_k];
+
+    /** The rescoring's dots of the latest batch, @b [heads,lanes], in the warp's scratch. */
+    f32_t const* head_dots_ = nullptr; // device-boundary
+    u32_t heads_count_ = 0;
+
+    /** The query-head group now in slot zero, which every rotation moves one step. */
+    u32_t group_at_zero_ = 0;
+
+    /** Points the groups at the dots the rescoring leaves for every batch of a walk over
+     *  @p heads_count heads. */
+    __device__ __forceinline__ void watch(f32_t const* head_dots, u32_t heads_count) noexcept {
+        head_dots_ = head_dots, heads_count_ = heads_count;
+    }
+
+    /** Moves every group one step toward slot zero, the group in slot zero to the back. */
+    __device__ __forceinline__ void rotate() noexcept {
+        constexpr u32_t shifts_k = groups_k - 1;
+        head_group_t const first = groups_[0];
+#pragma unroll shifts_k
+        for (u32_t group = 0; group != shifts_k; ++group) groups_[group] = groups_[group + 1];
+        groups_[groups_k - 1] = first;
+        group_at_zero_ = (group_at_zero_ + 1) % groups_k;
+    }
+
+    __device__ __forceinline__ void clear(u32_t) noexcept {
+#pragma unroll groups_k
+        for (u32_t group = 0; group != groups_k; ++group) groups_[group].clear();
+        group_at_zero_ = 0;
+    }
+
+    /** A walk over full groups ends at their radii, so a further walk needs no budget renewed. */
+    __device__ __forceinline__ void renew() noexcept {}
+    __device__ __forceinline__ u32_t compactions() const noexcept { return 0; }
+    __device__ __forceinline__ u32_t dropped() const noexcept { return 0; }
+
+    /** Whether any group holds the ID @p staged_id names on this lane, every lane taking part, in
+     *  one probe sweep over every slot as one ranking's. */
+    __device__ __forceinline__ bool holds(node_id_type_ staged_id, u32_t lane) const noexcept {
+        bool resident = false;
+#pragma unroll warp_t::width_k
+        for (u32_t probe = 0; probe != warp_t::width_k; ++probe) {
+            node_id_type_ const probe_id = warp_t::shuffle(staged_id, probe);
+            bool held = false;
+#pragma unroll groups_k
+            for (u32_t group = 0; group != groups_k; ++group)
+#pragma unroll slots_ / groups_k
+                for (u32_t slot = 0; slot != slots_ / groups_k; ++slot)
+                    held |= groups_[group].entries_[slot].id() == probe_id;
+            if (warp_t::any(held) && lane == probe) resident = true;
+        }
+        return resident;
+    }
+
+    /** The best dot of the key in @p lane among the heads of the group in slot zero, the heads
+     *  @c group_at_zero_, @c group_at_zero_ + groups and on. */
+    __device__ __forceinline__ f32_t best_dot_(u32_t lane) const noexcept {
+        f32_t best = head_dots_[group_at_zero_ * warp_t::width_k + lane];
+        for (u32_t member = group_at_zero_ + groups_k; member < heads_count_; member += groups_k)
+            best = max_of(best, head_dots_[member * warp_t::width_k + lane]);
+        return best;
+    }
+
+    /** Ranks every staged key into each group at one less the best dot among its heads; idle
+     *  lanes stage the sentinel. */
+    __device__ __forceinline__ void insert_batch(scored_node_t staged, u32_t lane) noexcept {
+        bool const live = !(staged == scored_node_t::sentinel());
+        // Rolled: each step works on the group in slot zero and rotates, so one copy of the
+        // group code serves every group.
+#pragma unroll 1
+        for (u32_t step = 0; step != groups_k; ++step) {
+            if (group_at_zero_ < heads_count_) {
+                f32_t const dot = live ? best_dot_(lane) : 0;
+                vram_admit_nearer(groups_[0], live ? scored_node_t::make(1 - dot, staged.id()) : staged, lane);
+            }
+            rotate();
+        }
+    }
+
+    /** The next group's nearest unexpanded key inside that group's radius, marked expanded in
+     *  every group - or the sentinel once every group is spent or closed. */
+    __device__ __forceinline__ scored_node_t pop_nearest(u32_t) noexcept {
+        // Rolled, as in insert_batch: one copy of the group code, every group reached by rotation.
+#pragma unroll 1
+        for (u32_t step = 0; step != groups_k; ++step) {
+            scored_node_t const open = group_at_zero_ < heads_count_ ? groups_[0].nearest_unexpanded()
+                                                                     : scored_node_t::sentinel();
+            bool const inside = !(open == scored_node_t::sentinel()) &&
+                                !(groups_[0].full() && open.distance_bits() > groups_[0].radius());
+            rotate();
+            if (!inside) continue;
+#pragma unroll groups_k
+            for (u32_t group = 0; group != groups_k; ++group) groups_[group].mark_expanded_id(open.id());
+            return open;
+        }
+        return scored_node_t::sentinel();
+    }
+
+    /** After a sentinel pop: every live group full means the walk is done, not just starved. */
+    __device__ __forceinline__ bool exhausted() const noexcept {
+        bool full = true;
+#pragma unroll groups_k
+        for (u32_t group = 0; group != groups_k; ++group)
+            full &= (group_at_zero_ + group) % groups_k >= heads_count_ || groups_[group].full();
+        return full;
+    }
+
+    /** Each group's radius applies in @ref pop_nearest, as the arena frontier's budget does. */
+    __device__ __forceinline__ bool beyond_radius(scored_node_t) const noexcept { return false; }
 };
 
 /** The arena frontier: the de-capped twin - a register head (the exact nearest two lane-widths,
@@ -946,6 +1094,12 @@ concept a_vram_frontier = requires(frontier_& frontier, frontier_ const& held, t
     { held.compactions() } -> std::same_as<u32_t>;
     { held.dropped() } -> std::same_as<u32_t>;
 };
+
+/** A frontier ranking every scored batch by each query's own dots, which it watches where the
+ *  walk's rescoring leaves them. */
+template <typename frontier_>
+concept a_vram_watching_frontier = a_vram_frontier<frontier_> && requires(frontier_& frontier, f32_t const* dots,
+                                                                          u32_t count) { frontier.watch(dots, count); };
 
 /** One walking warp's state: the candidates, the random stream, the running telemetry, and the
  *  shared scratch past its walk span, where a rescoring hands its fold what the fold keeps. */
