@@ -191,6 +191,7 @@ Every table below holds one row per machine and core class, so a new machine is 
 Every row keeps 64 links per vector and top-10 over the whole file ingested in one run.
 Expansion lists the insertion and search expansions, starting from 128 and 64.
 The search expansion grows until 1-recall@10 reaches 99%.
+Queries are timed over at least 1 second of calls, repeating a short query set, and a row keeps the best of 3 runs.
 An index is built once and searched many times, so a wider insertion expansion or another refine pass pays back in every search.
 A dataset that misses 99% gets more construction, never a lower target.
 Sequence rows link by a sketch and search by a canonical score, so their insertion and query rates are not compared.
@@ -216,7 +217,7 @@ PubChem ECFP4 from USearchMolecules, `u1`, Hamming, the first 10,000,000 molecul
 
 | Device            | Class          | Expansion |   Insertions |      Queries | Recall@10 | Date       |
 | :---------------- | :------------- | --------: | -----------: | -----------: | --------: | :--------- |
-| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 512 | 135.91 k IPS | 140.04 k QPS |   99.400% | 2026-11-18 |
+| 188× NVIDIA SM120 | `blackwellrtx` | 512 / 512 | 134.99 k IPS | 162.79 k QPS |   99.590% | 2026-12-14 |
 
 PubChem conformers from USearchMolecules, `f16` atoms, Chamfer, 10,000,000 clouds of 49.5 atoms on average.
 
