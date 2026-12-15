@@ -365,7 +365,8 @@ struct sequence_ram_variant {
     util::status_t reserve(reserve_capacity_t capacity) noexcept { return index.reserve(capacity.entries).status; }
     util::status_t clear() noexcept { return index.clear(); }
     util::expected<traversal_stats_t> insert(usearch_keys_view_t keys, caller_tape_t sequences, insert_config_t config,
-                                             executor_t& executor, progress_ticks_t& ticks) noexcept;
+                                             basic_key_limits_t& limits, executor_t& executor,
+                                             progress_ticks_t& ticks) noexcept;
     util::expected<traversal_stats_t> search(counted_tape_t queries, usearch_matches_view_t const* hints,
                                              matches_outputs_t& outputs, search_config_t config,
                                              predicate_t const& predicate, executor_t& executor,
@@ -425,11 +426,9 @@ auto sequence_ram_variant<metric_, cpu_class_>::with_codec(callback_type_&& call
 }
 
 template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::insert(usearch_keys_view_t keys,
-                                                                                    caller_tape_t sequences,
-                                                                                    insert_config_t config,
-                                                                                    executor_t& executor,
-                                                                                    progress_ticks_t& ticks) noexcept {
+util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::insert(
+    usearch_keys_view_t keys, caller_tape_t sequences, insert_config_t config, basic_key_limits_t& limits,
+    executor_t& executor, progress_ticks_t& ticks) noexcept {
     std::size_t const connectivity = geometry.connectivity, expansion = config.expansion_factor;
     // The batch's own pages, since the insert rewinds every arena of the executor.
     util::growing_arena<util::forkunion_allocator_t> staging {util::forkunion_allocator_t {util::no_memory_domain_k}};
@@ -462,8 +461,8 @@ util::expected<traversal_stats_t> sequence_ram_variant<metric_, cpu_class_>::ins
                 return bytes;
             }));
         };
-        return insert_entries(index, keys, folded, connectivity, expansion ? expansion : connectivity * 2, make_metric,
-                              build, ticks, executor);
+        return insert_entries(index, keys, folded, connectivity, expansion ? expansion : connectivity * 2, limits,
+                              make_metric, build, ticks, executor);
     };
     return with_sequence_metric<metric_, util::score_role_t::build_k, capability_k, cache_hints_t, value_t>(
         geometry, costs, spectrum, with_metric);

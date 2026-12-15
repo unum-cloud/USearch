@@ -25,6 +25,8 @@
 #include <utility>     // `std::in_range` - an offset this host addresses
 #include <variant>     // `std::monostate` - a verb a modality takes no input for
 
+#include <forkunion/locks.hpp> // `fu::fair_mutex_t` - the bounds on concurrent insertions
+
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_index_metadata` - a checkpoint's fields
 
 #include "lib.hpp"
@@ -32,6 +34,14 @@
 #pragma region Crossings
 
 namespace util = unum::usearch::utilities;
+
+/** The insertions claiming entries under a per-key bound. Only RAM handles can set one.
+ *  The list covers the interval between checking the keys and publishing them to every shard. */
+struct basic_key_limits_t {
+    std::size_t values_per_key = 0;
+    fu::fair_mutex_t mutex;
+    struct basic_key_batch_t* pending = nullptr;
+};
 
 /** Key @p offset of the caller's keys, through their stride; zero repeats the first. */
 inline usearch_key_t key_at(usearch_keys_view_t keys, std::size_t offset) noexcept {
@@ -270,8 +280,8 @@ struct basic_verbs {
     util::status_t (*reserve)(void* variant, reserve_capacity_t capacity) noexcept;
     util::status_t (*clear)(void* variant) noexcept;
     util::expected<util::traversal_stats_t> (*insert)(void* variant, usearch_keys_view_t keys, values_t values,
-                                                      insert_config_t config, executor_t& executor,
-                                                      progress_ticks_t& ticks) noexcept;
+                                                      insert_config_t config, basic_key_limits_t& limits,
+                                                      executor_t& executor, progress_ticks_t& ticks) noexcept;
 
     // Refining
 

@@ -275,6 +275,92 @@ struct seeding_scratch<util::unseeded_t> {
     util::unseeded_t* metric_of(std::size_t) noexcept { return nullptr; }
 };
 
+/** A bounded insertion's claims, grouped in the executor's scratch without reordering the input.
+ *  For each key all its pending batches share one count of published entries. Only the first
+ *  looks it up: another lookup could see some of a batch's shards while it publishes. A batch
+ *  that finishes adds its entries to the others' count, and a refused one just drops its claims.
+ *  Neither the graph walk nor a progress callback holds the list's lock. */
+struct basic_key_batch_t {
+    struct run_t {
+        util::uuid128_t key;
+        std::size_t entries = 1;
+        std::size_t published = 0;
+
+        bool operator<(run_t const& other) const noexcept {
+            return std::memcmp(key.bytes, other.key.bytes, sizeof(key.bytes)) < 0;
+        }
+    };
+
+    util::growing_buffer<run_t, thread_allocator_t> storage;
+    std::span<run_t> runs;
+    basic_key_limits_t* limits = nullptr;
+    basic_key_batch_t* next = nullptr;
+
+    explicit basic_key_batch_t(thread_allocator_t const& allocator) noexcept : storage(allocator) {}
+    basic_key_batch_t(basic_key_batch_t const&) = delete;
+    basic_key_batch_t& operator=(basic_key_batch_t const&) = delete;
+    ~basic_key_batch_t() noexcept {
+        if (!limits) return;
+        std::lock_guard guard {limits->mutex};
+        unlink_();
+    }
+
+    run_t* find(run_t const& run) const noexcept {
+        run_t* const found = util::lower_bound(runs, run);
+        return found != runs.data() + runs.size() && found->key == run.key ? found : nullptr;
+    }
+
+    template <typename indexes_type_>
+    util::status_t claim(basic_key_limits_t& bound, indexes_type_ const& index,
+                         std::span<util::uuid128_t const> keys) noexcept {
+        if (!bound.values_per_key) return util::status_code_t::success_k;
+        if (failed(storage.reserve_exactly(keys.size()))) return util::status_code_t::out_of_memory_k;
+        for (auto const& key : keys) storage.push_back_reserved(run_t {key});
+        util::partial_sort(to_writable_span(storage), storage.size());
+        std::size_t distinct = 0;
+        for (run_t const& run : storage) {
+            if (distinct && storage[distinct - 1].key == run.key) ++storage[distinct - 1].entries;
+            else storage[distinct++] = run;
+        }
+        runs = to_writable_span(storage).first(distinct);
+
+        std::lock_guard guard {bound.mutex};
+        for (run_t& run : runs) {
+            std::size_t room = bound.values_per_key;
+            for (auto* batch = bound.pending; batch; batch = batch->next)
+                if (auto const* other = batch->find(run)) {
+                    room -= other->entries;
+                    run.published = other->published;
+                }
+            if (room == bound.values_per_key) run.published = index.count(run.key);
+            if (run.entries > room || run.published > room - run.entries)
+                return {util::status_code_t::overflow_k, "A key would hold more entries than the index admits"};
+        }
+        limits = &bound;
+        next = bound.pending;
+        bound.pending = this;
+        return util::status_code_t::success_k;
+    }
+
+    void publish() noexcept {
+        if (!limits) return;
+        std::lock_guard guard {limits->mutex};
+        auto& bound = *limits;
+        unlink_();
+        for (auto* batch = bound.pending; batch; batch = batch->next)
+            for (run_t const& run : runs)
+                if (auto* other = batch->find(run)) other->published += run.entries;
+    }
+
+  private:
+    void unlink_() noexcept {
+        auto** link = &limits->pending;
+        while (*link != this) link = &(*link)->next;
+        *link = next;
+        limits = nullptr;
+    }
+};
+
 /**
  *  @brief Inserts the entries of @p tape under their keys as one batch: every thread builds its
  *      share of the values from the index's allocator, then one plan writes them on every thread
@@ -289,8 +375,8 @@ struct seeding_scratch<util::unseeded_t> {
 template <typename indexes_type_, typename make_metric_type_, typename build_type_>
 util::expected<traversal_stats_t> insert_entries(indexes_type_& index, usearch_keys_view_t keys, caller_tape_t tape,
                                                  std::size_t connectivity, std::size_t expansion,
-                                                 make_metric_type_&& make_metric, build_type_&& build,
-                                                 progress_ticks_t& ticks,
+                                                 basic_key_limits_t& limits, make_metric_type_&& make_metric,
+                                                 build_type_&& build, progress_ticks_t& ticks,
                                                  util::ram_executor<fu::pool_t>& executor) noexcept {
     using shard_t = typename indexes_type_::index_t;
     using value_t = typename indexes_type_::value_t;
@@ -325,6 +411,9 @@ util::expected<traversal_stats_t> insert_entries(indexes_type_& index, usearch_k
     if (failed(forked)) return {{}, forked};
     if (failed(built)) return {{}, built};
 
+    basic_key_batch_t batch {caller};
+    if (util::status_t const claimed = batch.claim(limits, index, to_span(identities)); failed(claimed))
+        return {{}, claimed};
     auto [plan, plan_status] = index.plan_insert(count);
     if (failed(plan_status)) return {{}, plan_status};
     basic::keep_diverse_t const selector {connectivity};
@@ -339,6 +428,7 @@ util::expected<traversal_stats_t> insert_entries(indexes_type_& index, usearch_k
         util::failed(inserted))
         return {{}, inserted};
     if (util::status_t const finished = plan.finish(); failed(finished)) return {{}, finished};
+    batch.publish();
     return {scratch.telemetry(), util::status_code_t::success_k};
 }
 
@@ -1703,9 +1793,11 @@ struct specialized_variant {
         return get_entries<traits_t>(of(variant), key, outputs, memory, executor);
     }
     static util::expected<traversal_stats_t> insert(void* variant, usearch_keys_view_t keys, values_t values,
-                                                    insert_config_t config, executor_t& executor,
-                                                    progress_ticks_t& ticks) noexcept {
+                                                    insert_config_t config, basic_key_limits_t& limits,
+                                                    executor_t& executor, progress_ticks_t& ticks) noexcept {
         if constexpr (viewed_k) return {{}, util::status_code_t::read_only_k};
+        else if constexpr (is_ram_index<variant_t>)
+            return of(variant).insert(keys, values, config, limits, executor, ticks);
         else return of(variant).insert(keys, values, config, executor, ticks);
     }
     static util::status_t serves_search(void const* variant, queries_t const& queries) noexcept {

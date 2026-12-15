@@ -50,6 +50,7 @@ struct basic_handle {
      *  to its type. */
     basic_variant_tables<traits_type_> tables;
     void* variant = nullptr;
+    basic_key_limits_t limits;
 
     basic_handle(basic_variant_tables<traits_type_> picked, void* created) noexcept
         : tables(picked), variant(created) {}
@@ -245,6 +246,7 @@ prepared_call_t serve_basic_init_ram(arguments_type_& arguments) noexcept {
         geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity, outcome,
         [](auto const&) noexcept { return true; });
     if (!index) return prepared;
+    index->basic.limits.values_per_key = arguments.values_per_key;
     *arguments.index = index;
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
@@ -391,7 +393,10 @@ prepared_call_t serve_basic_load_ram(arguments_type_& arguments) noexcept {
     auto load = [&](auto const& punned) noexcept { return basic_load_variant(punned, checkpoint, arguments, outcome); };
     handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
         geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity, outcome, load);
-    if (index) *arguments.index = index;
+    if (index) {
+        index->basic.limits.values_per_key = arguments.values_per_key;
+        *arguments.index = index;
+    }
     return prepared;
 }
 
@@ -712,7 +717,7 @@ prepared_call_t serve_basic_insert(arguments_type_& arguments) noexcept {
         progress_ticks_t ticks {arguments.progress, count};
         insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
         if (crossed(punned.verbs.insert(punned.variant, arguments.keys, traits_t::values_of(arguments), config,
-                                        *executor, ticks),
+                                        arguments.index->basic.limits, *executor, ticks),
                     arguments.stats, outcome))
             propagate_error(usearch_status_success_k, outcome, nullptr);
     });
