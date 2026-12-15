@@ -863,12 +863,13 @@ typedef struct usearch_sequence_insert_t {
  *  With a handler, a successful nonempty VRAM insert reports once after publication, with both
  *  counts equal to the batch length regardless of @c steps.
  *
- *  A key already holding @c values_per_key entries rejects the whole call, since a smaller retry
- *  cannot help.
+ *  On RAM the whole batch is refused if any key would exceed the nonzero @c values_per_key
+ *  bound. Repeated keys in the batch and entries claimed by concurrent insertions count too.
  *
  *  @par Statuses:
  *  - @c usearch_status_read_only_k The handle is a view.
- *  - @c usearch_status_overflow_k The @c expansion_factor passes 32 bits.
+ *  - @c usearch_status_overflow_k The @c expansion_factor passes 32 bits or a key would
+ *    exceed its entry bound.
  */
 USEARCH_EXPORT void usearch_sequence_insert(usearch_sequence_insert_t* arguments);
 

@@ -212,7 +212,7 @@ struct geospatial_ram_variant {
     std::size_t widest_list() const noexcept { return geometry.connectivity + long_links(); }
 
     util::expected<traversal_stats_t> insert(usearch_keys_view_t keys, observations_view_t observations,
-                                             insert_config_t config, executor_t& executor,
+                                             insert_config_t config, basic_key_limits_t& limits, executor_t& executor,
                                              progress_ticks_t& ticks) noexcept;
     util::expected<traversal_stats_t> search(geospatial_queries_t query_batch, matches_outputs_t& outputs,
                                              search_config_t search, predicate_t const& predicate, executor_t& executor,
@@ -544,11 +544,9 @@ util::status_t geospatial_ram_variant<cpu_class_>::write_related_matches_(
 }
 
 template <cpu_class_t cpu_class_>
-util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::insert(usearch_keys_view_t keys,
-                                                                             observations_view_t observations,
-                                                                             insert_config_t insert,
-                                                                             executor_t& executor,
-                                                                             progress_ticks_t& ticks) noexcept {
+util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::insert(
+    usearch_keys_view_t keys, observations_view_t observations, insert_config_t insert, basic_key_limits_t& limits,
+    executor_t& executor, progress_ticks_t& ticks) noexcept {
     using key_t = typename index_t::key_t;
     std::size_t const count = observations.size();
     std::size_t const breadth = insert.expansion_factor ? insert.expansion_factor
@@ -583,6 +581,9 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::insert(use
     util::u32_t deviation = 0;
     for (value_t const& value : values) deviation = util::max_of<util::u32_t>(deviation, value.deviation_metres);
 
+    basic_key_batch_t batch {caller};
+    if (util::status_t const claimed = batch.claim(limits, index, to_span(identities)); failed(claimed))
+        return {{}, claimed};
     auto [plan, plan_status] = index.plan_insert(count);
     if (failed(plan_status)) return {{}, plan_status};
     us::geospatial::surface_keep_octants_t const selector {geometry.connectivity};
@@ -604,6 +605,7 @@ util::expected<traversal_stats_t> geospatial_ram_variant<cpu_class_>::insert(use
         keep_first_failure<atomic_ref>(recorded, ranges.push_back({&shard, nodes}));
     });
     if (util::status_t const finished = plan.finish(); failed(finished)) return {{}, finished};
+    batch.publish();
     raise_to<atomic_ref>(largest_deviation_metres, deviation);
     if (failed(recorded)) return {{}, recorded};
 

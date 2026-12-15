@@ -119,7 +119,8 @@ struct shapes_ram_variant {
     }
 
     util::expected<traversal_stats_t> insert(usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config,
-                                             executor_t& executor, progress_ticks_t& ticks) noexcept;
+                                             basic_key_limits_t& limits, executor_t& executor,
+                                             progress_ticks_t& ticks) noexcept;
     util::expected<traversal_stats_t> search(counted_tape_t queries, usearch_matches_view_t const* hints,
                                              matches_outputs_t& outputs, search_config_t config,
                                              predicate_t const& predicate, executor_t& executor,
@@ -221,15 +222,15 @@ util::status_t pack_entry(counted_tape_t const& tape, std::size_t entry, std::si
 
 template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_class_t cpu_class_>
 util::expected<traversal_stats_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::insert(
-    usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config, executor_t& executor,
-    progress_ticks_t& ticks) noexcept {
+    usearch_keys_view_t keys, caller_tape_t shapes, insert_config_t config, basic_key_limits_t& limits,
+    executor_t& executor, progress_ticks_t& ticks) noexcept {
     std::size_t const connectivity = geometry.connectivity;
     auto build = [&](counted_tape_t const& entries, std::size_t offset, value_t& value, std::size_t thread) noexcept {
         return pack_entry<scalar_type_, kit_t>(entries, offset, geometry.points, value, value.get_allocator(),
                                                thread_allocator_t {executor.arena(thread)});
     };
     std::size_t const expansion = config.expansion_factor ? config.expansion_factor : connectivity * 2;
-    auto const [inserted, insert_status] = insert_entries(index, keys, shapes, connectivity, expansion,
+    auto const [inserted, insert_status] = insert_entries(index, keys, shapes, connectivity, expansion, limits,
                                                           shapes_metric_factory<metric_t> {}, build, ticks, executor);
     if (succeeded(insert_status))
         atomic_ref<std::size_t>(total_points).store_add(elements_in(shapes), std::memory_order_relaxed);

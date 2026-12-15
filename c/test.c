@@ -2508,6 +2508,60 @@ void test_cursor_steps(void) {
     usearch_executor_free(executor);
 }
 
+/** An insertion may fill a key exactly. Neither a repeated key within one call nor a later call
+ *  adding to the same key may take it past the bound, even across shard boundaries. */
+void test_sequence_values_per_key(void) {
+    usearch_outcome_t outcome = {0};
+    usearch_sequence_index_t index = NULL;
+    usearch_sequence_init_ram(&(usearch_sequence_init_ram_t) {.index = &index,
+                                                              .outcome = &outcome,
+                                                              .metric = usearch_sequence_metric_utf8_containment_k,
+                                                              .values_per_key = 2,
+                                                              .shard_capacity = 1});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+
+    char const bytes[] = "firstsecondthird";
+    size_t const offsets[] = {0, 5, 11, 16};
+    usearch_key_t const keys[] = {key_of(1), key_of(2), key_of(1)};
+    usearch_sequence_insert_t insert = {.index = index,
+                                        .outcome = &outcome,
+                                        .count = 3,
+                                        .keys = {keys, 0},
+                                        .sequences = tape_of(bytes, offsets, usearch_scalar_u8_k)};
+    usearch_sequence_insert(&insert);
+    expect_at(outcome.status == usearch_status_overflow_k, __FILE__, __LINE__, "A broadcast key exceeds its bound");
+
+    insert.count = 1;
+    usearch_sequence_insert(&insert);
+    expect_at(!outcome.message, __FILE__, __LINE__, outcome.message);
+    insert.count = 3;
+    insert.keys.stride = sizeof(usearch_key_t);
+    usearch_sequence_insert(&insert);
+    expect_at(outcome.status == usearch_status_overflow_k, __FILE__, __LINE__,
+              "Both occurrences count against the one remaining entry");
+
+    usearch_sequence_key_stats_t stats = {0};
+    usearch_sequence_count_t count = {.index = index, .outcome = &outcome, .key = keys[1], .key_stats = &stats};
+    usearch_sequence_count(&count);
+    expect_at(!outcome.message && !stats.entries, __FILE__, __LINE__, "A refused batch publishes no other key");
+    insert.count = 2;
+    usearch_sequence_insert(&insert);
+    expect_at(!outcome.message, __FILE__, __LINE__, outcome.message);
+    insert.count = 1;
+    usearch_sequence_insert(&insert);
+    expect_at(outcome.status == usearch_status_overflow_k, __FILE__, __LINE__, "A full key refuses another entry");
+    count.key = keys[0];
+    usearch_sequence_count(&count);
+    expect_at(!outcome.message && stats.entries == 2, __FILE__, __LINE__, "Both shards count toward the bound");
+
+    usearch_sequence_clear(&(usearch_sequence_clear_t) {.index = index, .outcome = &outcome});
+    expect_at(!outcome.message, __FILE__, __LINE__, outcome.message);
+    insert.count = 3;
+    usearch_sequence_insert(&insert);
+    expect_at(!outcome.message, __FILE__, __LINE__, "A clear leaves room for the whole batch");
+    usearch_sequence_free(index);
+}
+
 /** Sequences round-trip through a checkpoint: a stored query finds itself, then its one-edit
  *  neighbor, and @c get hands the bytes back, before the save and after the load alike. Costs are
  *  refused without similarities. */
@@ -2994,9 +3048,20 @@ void test_sequence_shards(void) {
     }
 
     index = NULL;
-    usearch_sequence_load_ram(
-        &(usearch_sequence_load_ram_t) {.index = &index, .executor = executor, .outcome = &outcome, .path = path_view});
+    usearch_sequence_load_ram(&(usearch_sequence_load_ram_t) {.index = &index,
+                                                              .executor = executor,
+                                                              .outcome = &outcome,
+                                                              .path = path_view,
+                                                              .values_per_key = 1});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_sequence_insert(&(usearch_sequence_insert_t) {.index = index,
+                                                          .executor = executor,
+                                                          .outcome = &outcome,
+                                                          .count = 1,
+                                                          .keys = {keys + reads_count - 1, 0},
+                                                          .sequences = tape_of(bytes, offsets, usearch_scalar_u8_k)});
+    expect_at(outcome.status == usearch_status_overflow_k, __FILE__, __LINE__,
+              "The bound given at load counts entries in the last shard");
     usearch_sequence_index_description_t reloaded = {0};
     usearch_sequence_describe(&(usearch_sequence_describe_t) {.index = index,
                                                               .executor = executor,
@@ -7051,6 +7116,9 @@ int main(int argc, char* argv[]) {
     start_test_case("test_cursor_steps");
     if (!needs_bf16) test_cursor_steps();
     finish_test_case(needs_bf16);
+    start_test_case("test_sequence_values_per_key");
+    if (!needs_texts) test_sequence_values_per_key();
+    finish_test_case(needs_texts);
     start_test_case("test_sequence_saves_and_loads_a_file");
     if (!needs_texts) test_sequence_saves_and_loads_a_file();
     finish_test_case(needs_texts);
