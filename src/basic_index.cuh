@@ -202,7 +202,7 @@ basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<c
 template <typename handle_type_, vendored_residency_t residency_, typename arguments_type_, typename fill_type_>
 handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t& geometry,
                                     arguments_type_ const& arguments, usearch_ram_options_t const& ram,
-                                    usearch_cpu_class_t cpu_class_ceiling, std::size_t shard_capacity,
+                                    usearch_cpu_class_t const& cpu_class_ceiling, std::size_t shard_capacity,
                                     usearch_outcome_t* outcome, fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
     if (!traits_t::admits(geometry, arguments, outcome)) return nullptr;

@@ -441,8 +441,8 @@ usearch_status_t usearch_dense_metric_from_name(usearch_bytes_view_t name, usear
 void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_dense_metric_jaccard_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_dense_metric_jaccard_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     // Init freezes the geometry, so it refuses one the engine cannot store: no width, a packed
@@ -466,8 +466,8 @@ void usearch_dense_init_ram(usearch_dense_init_ram_t* arguments) {
 void usearch_dense_init_vram(usearch_dense_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_dense_metric_jaccard_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_dense_metric_jaccard_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_unstored(arguments->quantization, outcome)) return;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;

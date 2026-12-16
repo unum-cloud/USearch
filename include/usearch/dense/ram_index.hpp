@@ -5916,7 +5916,8 @@ struct ram_index {
         vector_span_t const owned_vector = vector_span_for(new_location);
         nk::vector_span<f32_t> const widened {reinterpret_cast<f32_t*>(context.staged_queries.data()),
                                               geometry_.dimensions};
-        import_row<elementwise_kit_t, rmscast_kit_t>(new_rows, new_row, kernel_, owned_vector, widened);
+        import_row<elementwise_kit_t, rmscast_kit_t>(new_rows, new_row, kernel_,
+                                                     owned_vector[nk::range(0, geometry_.dimensions)], widened);
         vector_norms_t const new_norms = norms(owned_vector);
         if (stores_norms()) norm_ref_for(new_location) = new_norms;
 

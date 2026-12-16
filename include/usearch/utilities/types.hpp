@@ -24,7 +24,7 @@
 #include <optional>    // `std::optional` - the identity a `uuid128_t` may render
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
-#include <type_traits> // `std::type_identity_t`, `std::conditional_t` - the kit cascades
+#include <type_traits> // `std::type_identity_t`, `std::conditional_t` - the kit cascades, `std::underlying_type_t`
 #include <utility>     // `std::make_index_sequence` - a round's static tail, `std::to_underlying`, `std::in_range`
 
 #include "usearch/types.h"                  // `usearch_status_t` and the `USEARCH_OS_*_` identity
@@ -175,6 +175,21 @@ using bytes_span_t = std::span<byte_t>;
 
 /** A read-only run of raw bytes - the currency of readers & mapped payloads. */
 using bytes_view_t = std::span<byte_t const>;
+
+/** @p value as its C caller stored it, which may lie past its enumerators and outside the C++
+ *  enum's range, so reading it this way loads no out-of-range enum. */
+template <typename enum_type_>
+constexpr std::underlying_type_t<enum_type_> stored_enum_value(enum_type_ const& value) noexcept {
+    return std::bit_cast<std::underlying_type_t<enum_type_>>(value);
+}
+
+/** Whether @p value, read as stored, lies outside @b [0,last], which a negative value does even
+ *  where comparing the enums themselves would promote it to a small signed integer. */
+template <typename enum_type_>
+constexpr bool past_last_enumerator(enum_type_ const& value, enum_type_ last) noexcept {
+    std::underlying_type_t<enum_type_> const stored = stored_enum_value(value);
+    return std::cmp_less(stored, 0) || std::cmp_greater(stored, std::to_underlying(last));
+}
 
 /** The bytes behind @p count typed elements at @p data, read-only. */
 template <typename value_type_>

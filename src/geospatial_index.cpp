@@ -2,8 +2,7 @@
  *  @file src/geospatial_index.cpp
  *  @author Ash Vardanian
  *  @date October 14, 2026
- *  @brief The geospatial modality's C surface: every exported entry point as one forward apiece,
- *      and the containment walk only this modality takes.
+ *  @brief The geospatial modality's C surface: every exported entry point as one forward apiece.
  */
 #include "geospatial_index.cuh"
 

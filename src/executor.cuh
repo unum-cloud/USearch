@@ -191,6 +191,10 @@ inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     *arguments.executor = nullptr;
+    // Listing every device reads the ceiling, so a value no class takes is refused before it.
+    if (util::stored_enum_value(arguments.gpu_class_ceiling) != usearch_gpu_class_unknown_k &&
+        !listed(gpu_classes_k, arguments.gpu_class_ceiling))
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "No GPU class has that value"), prepared;
     usearch_vram_options_t vram = arguments.vram;
     std::span<util::gpu_device_t const> const listed = gpu_devices();
     // An index naming no devices stays on device zero, as `named_ordinal` says; an executor drives
@@ -288,9 +292,10 @@ inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_
         return propagate_error(usearch_status_config_mismatch_k, outcome,
                                "Kernel paths and transport identifiers need different engines"),
                prepared;
-    usearch_nvme_class_t const nvme_class = arguments.nvme_class;
-    if (nvme_class != usearch_nvme_class_unknown_k && !listed(nvme_classes_k, nvme_class))
+    if (util::stored_enum_value(arguments.nvme_class) != usearch_nvme_class_unknown_k &&
+        !listed(nvme_classes_k, arguments.nvme_class))
         return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown NVMe class"), prepared;
+    usearch_nvme_class_t const nvme_class = arguments.nvme_class;
     if (nvme_class != usearch_nvme_class_unknown_k &&
         (nvme_class == usearch_nvme_class_linux_spdk_k) != (transport_ids != 0))
         return propagate_error(usearch_status_config_mismatch_k, outcome,
@@ -346,7 +351,8 @@ inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_
 inline static prepared_call_t serve_executor_drain(usearch_executor_drain_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    if (arguments.mood != usearch_mood_parked_k && arguments.mood != usearch_mood_spinning_k)
+    std::underlying_type_t<usearch_mood_t> const mood = util::stored_enum_value(arguments.mood);
+    if (mood != usearch_mood_parked_k && mood != usearch_mood_spinning_k)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown mood"), prepared;
     // A null executor runs every call to completion before returning, so nothing waits behind it.
     if (!arguments.executor) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;

@@ -16,7 +16,6 @@
 #include <cassert> // `assert` - the CPU casts never refuse
 
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
-#include <memory>           // `std::unique_ptr` - the executor's topology
 #include <new>              // `std::nothrow`
 #include <span>             // `std::span` - key batches crossing the ABI
 #include <string_view>      // `std::string_view` - checkpoint paths
@@ -377,7 +376,7 @@ inline static us::dense::rows_view_t rows_of(usearch_rows_view_t const& rows, st
 /** The dtype of rows in @p scalar, @p columns wide, or unknown once @p outcome refuses a
  *  scalar NumKong lacks or sub-byte rows ending inside a byte, which neither its casts nor
  *  indexes hold. */
-inline static nk_dtype_t rows_dtype_of(usearch_scalar_t scalar, std::size_t columns,
+inline static nk_dtype_t rows_dtype_of(usearch_scalar_t const& scalar, std::size_t columns,
                                        usearch_outcome_t* outcome) noexcept {
     nk_dtype_t const dtype = nk_dtype_of(scalar);
     if (dtype == nk_dtype_unknown_k) propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown scalar kind");
@@ -665,9 +664,10 @@ inline static bool accepts_dense_reshard(punned_dense_index<residency_> const& p
 /** The variant a reshard's CPU class @p ceiling resolves to among @p verbs ' residency, as creating
  *  a handle with it would; @p verbs itself when it sets no ceiling. */
 template <vendored_residency_t residency_>
-inline static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant(dense_verbs<residency_> const& verbs,
-                                                                                 usearch_cpu_class_t ceiling) noexcept {
-    if (ceiling == usearch_cpu_class_unknown_k) return {&verbs, util::status_code_t::success_k};
+inline static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant(
+    dense_verbs<residency_> const& verbs, usearch_cpu_class_t const& ceiling) noexcept {
+    if (util::stored_enum_value(ceiling) == usearch_cpu_class_unknown_k)
+        return {&verbs, util::status_code_t::success_k};
     auto const [picked, status] = pick_cpu_ceiling(ceiling);
     if (failed(status)) return {nullptr, status};
     return {pick_cpu_variant<residency_>(cpu_ladder_t {}, verbs.dtype, picked), util::status_code_t::success_k};
@@ -676,11 +676,11 @@ inline static util::expected<dense_verbs<residency_> const*> ceiling_cpu_variant
 /** The variant a reshard's GPU class @p ceiling resolves to on @p ladder over the devices @p vram
  *  names, as creating a handle with it would; @p verbs itself when it sets no ceiling. */
 template <vendored_residency_t residency_, gpu_class_t... classes_>
-inline static util::expected<dense_verbs<residency_> const*> ceiling_gpu_variant(dense_verbs<residency_> const& verbs,
-                                                                                 gpu_ladder<classes_...> ladder,
-                                                                                 usearch_vram_options_t const* vram,
-                                                                                 usearch_gpu_class_t ceiling) noexcept {
-    if (ceiling == usearch_gpu_class_unknown_k) return {&verbs, util::status_code_t::success_k};
+inline static util::expected<dense_verbs<residency_> const*> ceiling_gpu_variant(
+    dense_verbs<residency_> const& verbs, gpu_ladder<classes_...> ladder, usearch_vram_options_t const* vram,
+    usearch_gpu_class_t const& ceiling) noexcept {
+    if (util::stored_enum_value(ceiling) == usearch_gpu_class_unknown_k)
+        return {&verbs, util::status_code_t::success_k};
     auto const [placement, status] = resolve_placement(vram ? *vram : usearch_vram_options_t {}, ceiling);
     if (failed(status)) return {nullptr, status};
     return {pick_gpu_variant<residency_>(ladder, verbs.dtype, placement), util::status_code_t::success_k};
@@ -779,7 +779,7 @@ inline static prepared_call_t serve_dense_init_ram(usearch_dense_init_ram_t& arg
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     *arguments.index = nullptr;
-    if (arguments.metric > usearch_dense_metric_jaccard_k)
+    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
         return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
     usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
                                              arguments.connectivity};
@@ -795,7 +795,7 @@ inline static prepared_call_t serve_dense_init_vram(usearch_dense_init_vram_t& a
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     *arguments.index = nullptr;
-    if (arguments.metric > usearch_dense_metric_jaccard_k)
+    if (util::past_last_enumerator(arguments.metric, usearch_dense_metric_jaccard_k))
         return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric"), prepared;
     usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
                                              arguments.connectivity};
@@ -1123,7 +1123,7 @@ inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) no
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     util::uuid128_t const key = uuid_of(arguments.key);
-    usearch_scalar_t const scalar = arguments.outputs_scalar;
+    usearch_scalar_t const& scalar = arguments.outputs_scalar;
     *arguments.vectors = {};
     if (arguments.written) *arguments.written = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;

@@ -2892,6 +2892,7 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
                 nk::vector_span<f32_t> widened) noexcept {
     byte_t const* const from = source.row(row);
     std::size_t const columns = source.columns;
+    assert(target.size() == columns && "An import targets the row's columns, never a padded chunk row");
     if (source.dtype == scalar_type_::dtype()) {
         std::memcpy(target.byte_data(), from, packed_bytes(source.dtype, columns));
         return;

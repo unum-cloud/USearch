@@ -18,7 +18,7 @@
 #include <span>             // `std::span`
 #include <string_view>      // `std::string_view`
 #include <type_traits>      // `std::is_same_v`
-#include <utility>          // `std::in_range`
+#include <utility>          // `std::in_range`, `std::to_underlying`
 #include <variant>          // `std::monostate`, `std::visit`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the count of live nested structures
@@ -138,9 +138,9 @@ inline constexpr std::array<scalar_layout_t, 13> scalar_layouts_k {{
 }};
 
 /** The layout of @p scalar as an element, or null for one that crosses as none. */
-static scalar_layout_t const* layout_of(usearch_scalar_t scalar) noexcept {
+static scalar_layout_t const* layout_of(usearch_scalar_t const& scalar) noexcept {
     for (scalar_layout_t const& layout : scalar_layouts_k)
-        if (layout.scalar == scalar) return &layout;
+        if (std::to_underlying(layout.scalar) == util::stored_enum_value(scalar)) return &layout;
     return nullptr;
 }
 
@@ -519,7 +519,7 @@ USEARCH_EXPORT usearch_status_t usearch_rows_view_to_arrow(usearch_rows_view_t r
                                                            ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
         if (!arena || !schema || !device_array || (count && !rows.data)) return usearch_status_invalid_argument_k;
-        bool const bits = rows.scalar == usearch_scalar_u1x8_k;
+        bool const bits = util::stored_enum_value(rows.scalar) == usearch_scalar_u1x8_k;
         scalar_layout_t const* const layout = layout_of(rows.scalar);
         if (!rows.columns || (!bits && !layout)) return usearch_status_unsupported_layout_k;
         std::size_t const columns_per_element = bits ? 8 : layout->columns_per_element;
@@ -564,8 +564,9 @@ USEARCH_EXPORT usearch_status_t usearch_tape_view_to_arrow(usearch_tape_view_t t
                                                            ArrowDeviceArray* device_array) {
     return exported_from(arena, [&]() noexcept -> usearch_status_t {
         if (!arena || !schema || !device_array) return usearch_status_invalid_argument_k;
-        bool const wide = tape.layout == usearch_tape_u64_k;
-        if (!wide && tape.layout != usearch_tape_u32_k) return usearch_status_unsupported_layout_k;
+        bool const wide = util::stored_enum_value(tape.layout) == usearch_tape_u64_k;
+        if (!wide && util::stored_enum_value(tape.layout) != usearch_tape_u32_k)
+            return usearch_status_unsupported_layout_k;
         void const* const offsets = wide ? static_cast<void const*>(tape.offsets.u64) : tape.offsets.u32;
         if (count && !offsets) return usearch_status_invalid_argument_k;
         scalar_layout_t const* const layout = layout_of(tape.scalar);

@@ -604,6 +604,9 @@ void test_add_and_search(size_t const collection_size, size_t const dimensions) 
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
 
     float* const data = create_vectors(collection_size, dimensions);
+    if (!data) return;
+    // A cast past the second-to-last row meets this value, so its self-distance cannot stay zero.
+    data[(collection_size - 1) * dimensions] = 128.0f;
     usearch_key_t* const keys = (usearch_key_t*)malloc(collection_size * sizeof(usearch_key_t));
     if (!expect_at(keys, __FILE__, __LINE__, "Failed to allocate keys")) return;
     for (size_t row = 0; row != collection_size; ++row) keys[row] = key_of(row);
@@ -679,9 +682,10 @@ void test_add_and_search(size_t const collection_size, size_t const dimensions) 
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     for (size_t row = 0; row != collection_size; ++row) {
         usearch_key_t const expected = key_of(row);
-        expect_at(
-            matches.counts[row] == 1 && memcmp(matches.keys[row].bytes, expected.bytes, sizeof(expected.bytes)) == 0,
-            __FILE__, __LINE__, "An exact scan must find every self-query itself");
+        expect_at(matches.counts[row] == 1 &&
+                      memcmp(matches.keys[row].bytes, expected.bytes, sizeof(expected.bytes)) == 0 &&
+                      fabs(matches.scores[row]) < 1e-5,
+                  __FILE__, __LINE__, "An exact scan must find every self-query itself, at zero distance");
     }
 
     // A zero `wanted` lands only the counts.
@@ -5273,12 +5277,11 @@ void test_outcome_contract(size_t const dimensions) {
     expect_at(outcome.status == usearch_status_invalid_argument_k && storage == NULL, __FILE__, __LINE__,
               "An NVMe class past its enumerators is an invalid argument");
     usearch_dense_index_t refused = NULL;
-    usearch_dense_init_ram(
-        &(usearch_dense_init_ram_t) {.index = &refused,
-                                     .outcome = &outcome,
-                                     .metric = (usearch_dense_metric_t)(usearch_dense_metric_jaccard_k + 1),
-                                     .quantization = usearch_scalar_bf16_k,
-                                     .dimensions = dimensions});
+    usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &refused,
+                                                        .outcome = &outcome,
+                                                        .metric = (usearch_dense_metric_t)-1,
+                                                        .quantization = usearch_scalar_bf16_k,
+                                                        .dimensions = dimensions});
     expect_at(outcome.status == usearch_status_invalid_argument_k && refused == NULL, __FILE__, __LINE__,
               "A metric past its enumerators is an invalid argument");
 

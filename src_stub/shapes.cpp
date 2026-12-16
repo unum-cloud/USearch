@@ -438,8 +438,8 @@ usearch_status_t usearch_shapes_metric_from_name(usearch_bytes_view_t name, usea
 void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_shapes_metric_rna_superposition_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_shapes_metric_rna_superposition_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
@@ -456,8 +456,8 @@ void usearch_shapes_init_ram(usearch_shapes_init_ram_t* arguments) {
 void usearch_shapes_init_vram(usearch_shapes_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_shapes_metric_rna_superposition_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_shapes_metric_rna_superposition_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_shapes_metric(arguments->metric, outcome) || reject_shapes_dtype(arguments->quantization, outcome))
         return;

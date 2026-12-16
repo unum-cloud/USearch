@@ -255,9 +255,10 @@ struct expensive_predicate_t {
  *  @c usearch_predicate_cost_t names it. */
 using predicate_t = std::variant<no_predicate_t, cheap_predicate_t, expensive_predicate_t>;
 
-inline predicate_t predicate_of(usearch_predicate_t predicate) noexcept {
+inline predicate_t predicate_of(usearch_predicate_t const& predicate) noexcept {
     if (!predicate.callback) return no_predicate_t {};
-    if (predicate.cost == usearch_predicate_cost_expensive_k) return expensive_predicate_t {predicate};
+    if (util::stored_enum_value(predicate.cost) == usearch_predicate_cost_expensive_k)
+        return expensive_predicate_t {predicate};
     return cheap_predicate_t {predicate};
 }
 
@@ -436,8 +437,8 @@ struct variants_view_t {
 /** Whether a C call's walk breadth @p expansion_factor passes the 32 bits a walk counts its
  *  candidates in, once @p outcome records why; an exact scan by @p traversal reads no breadth. */
 inline bool rejects_expansion_factor(std::size_t expansion_factor, usearch_outcome_t* outcome,
-                                     usearch_traversal_t traversal = usearch_traversal_walk_k) noexcept {
-    return traversal != usearch_traversal_scan_k &&
+                                     usearch_traversal_t const& traversal = usearch_traversal_walk_k) noexcept {
+    return util::stored_enum_value(traversal) != usearch_traversal_scan_k &&
            expansion_factor > (std::numeric_limits<candidates_count_t>::max)() &&
            !propagate_error(usearch_status_overflow_k, outcome, "The expansion factor passes 32 bits");
 }
@@ -883,8 +884,8 @@ constexpr fu_capabilities_t forkunion_allowed_of(cpu_ceiling_t ceiling) noexcept
  *  machine lacks narrows the ceiling to the masks both share rather than refusing. Answers
  *  @c invalid_argument_k for a value no class takes, and @c unsupported_k when no compiled class
  *  fits the ceiling, as on a monoversioned build under an older CPU or a lower ceiling. */
-inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(usearch_cpu_class_t ceiling_class) noexcept {
-    if (ceiling_class != usearch_cpu_class_unknown_k && !listed(cpu_classes_k, ceiling_class))
+inline util::expected<cpu_ceiling_t> pick_cpu_ceiling(usearch_cpu_class_t const& ceiling_class) noexcept {
+    if (util::stored_enum_value(ceiling_class) != usearch_cpu_class_unknown_k && !listed(cpu_classes_k, ceiling_class))
         return {{}, {util::status_code_t::invalid_argument_k, "No CPU class has that value"}};
     cpu_ceiling_t ceiling;
     if (nk_capabilities_detected_cpu(&ceiling.compute) != nk_success_k) ceiling.compute = nk_cap_serial_k;
@@ -1188,7 +1189,7 @@ inline gpu_runtime_t::gpu_runtime_t() noexcept {
 /** Resolves the devices @p vram names against this process's listing, under
  *  @p gpu_class_ceiling. */
 inline util::expected<gpu_placement_t> resolve_placement(usearch_vram_options_t const& vram,
-                                                         usearch_gpu_class_t gpu_class_ceiling) noexcept {
+                                                         usearch_gpu_class_t const& gpu_class_ceiling) noexcept {
     return resolve_placement(gpu_devices(), gpu_classes_loaded(), vram, gpu_class_ceiling);
 }
 
@@ -1738,10 +1739,11 @@ inline typename multi_type_::executor_t* executor_of(multi_type_& variant, usear
 /** Whether @p traversal names a walk, a scan, or nothing, which derives the walk, and @p predicate
  *  leaves the walks at @p residency alone, since a host callback cannot narrow a device walk; false
  *  once @p outcome records why not. */
-inline bool accepts_traversal(arena_residency_t residency, usearch_traversal_t traversal, usearch_predicate_t predicate,
-                              usearch_outcome_t* outcome) noexcept {
-    if (traversal != usearch_traversal_unknown_k && traversal != usearch_traversal_walk_k &&
-        traversal != usearch_traversal_scan_k)
+inline bool accepts_traversal(arena_residency_t residency, usearch_traversal_t const& traversal,
+                              usearch_predicate_t predicate, usearch_outcome_t* outcome) noexcept {
+    std::underlying_type_t<usearch_traversal_t> const stored_traversal = util::stored_enum_value(traversal);
+    if (stored_traversal != usearch_traversal_unknown_k && stored_traversal != usearch_traversal_walk_k &&
+        stored_traversal != usearch_traversal_scan_k)
         return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown traversal");
     if (predicate.callback && residency != ram_residency_k)
         return propagate_error(usearch_status_unsupported_k, outcome, "A host predicate cannot narrow a device walk");
@@ -2154,9 +2156,9 @@ inline bool accepts_sample(arguments_type_ const& arguments, usearch_outcome_t* 
     if ((arguments.shown.stride && arguments.shown.stride < sizeof(usearch_key_t)) ||
         (arguments.focus.stride && arguments.focus.stride < sizeof(usearch_key_t)))
         return propagate_error(usearch_status_unsupported_layout_k, outcome, "The key stride is shorter than a key");
-    if (arguments.shown_count &&
-        (!coordinates.data || coordinates.columns != 3 || coordinates.scalar != usearch_scalar_f32_k ||
-         (coordinates.stride && coordinates.stride < 3 * sizeof(util::f32_t))))
+    if (arguments.shown_count && (!coordinates.data || coordinates.columns != 3 ||
+                                  util::stored_enum_value(coordinates.scalar) != usearch_scalar_f32_k ||
+                                  (coordinates.stride && coordinates.stride < 3 * sizeof(util::f32_t))))
         return propagate_error(usearch_status_invalid_argument_k, outcome,
                                "The shown coordinates must be three f32 values per key");
     return true;
@@ -2461,7 +2463,8 @@ void serve_delegated(fu_lambda_context_t context, std::size_t thread, std::size_
 template <auto serve_, typename call_type_>
 void route(call_type_* call) noexcept {
     // The router reads the completion itself, and nothing below it would refuse one it cannot name
-    if (call->completion != usearch_completion_blocking_k && call->completion != usearch_completion_deferred_k)
+    std::underlying_type_t<usearch_completion_t> const completion = util::stored_enum_value(call->completion);
+    if (completion != usearch_completion_blocking_k && completion != usearch_completion_deferred_k)
         return propagate_error(usearch_status_invalid_argument_k, call->outcome, "Unknown completion"), void();
     usearch_executor_t const executor = call->executor;
     if (!executor) return run_alone<serve_>(call);

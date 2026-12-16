@@ -181,7 +181,7 @@ static_assert(usearch_cpu_class_serial_k == 1 && usearch_cpu_class_monoversioned
 
 /** Every CPU class the C enum names, in value order: the one table ceilings are checked against and
  *  names are read back from, so a value naming no class this build has is never one. */
-constexpr usearch_cpu_class_t cpu_classes_k[] {
+inline constexpr usearch_cpu_class_t cpu_classes_k[] {
     usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,  usearch_cpu_class_intel_haswell_k,
     usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,  usearch_cpu_class_intel_icelake_k,
     usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k, usearch_cpu_class_intel_granite_k,
@@ -192,7 +192,7 @@ constexpr usearch_cpu_class_t cpu_classes_k[] {
 };
 
 /** Every GPU class the C enum names, in value order. */
-constexpr usearch_gpu_class_t gpu_classes_k[] {
+inline constexpr usearch_gpu_class_t gpu_classes_k[] {
     usearch_gpu_class_nvidia_ampere_k,    usearch_gpu_class_nvidia_ada_k,          usearch_gpu_class_nvidia_hopper_k,
     usearch_gpu_class_nvidia_blackwell_k, usearch_gpu_class_nvidia_blackwellrtx_k, usearch_gpu_class_nvidia_rubin_k,
     usearch_gpu_class_amd_cdna3_k,        usearch_gpu_class_amd_cdna4_k,           usearch_gpu_class_amd_cdna5_k,
@@ -200,17 +200,17 @@ constexpr usearch_gpu_class_t gpu_classes_k[] {
 };
 
 /** Every NVMe class the C enum names, in value order. */
-constexpr usearch_nvme_class_t nvme_classes_k[] {
+inline constexpr usearch_nvme_class_t nvme_classes_k[] {
     usearch_nvme_class_posix_k,       usearch_nvme_class_linux_aio_k,
     usearch_nvme_class_linux_uring_k, usearch_nvme_class_linux_uring_passthrough_k,
     usearch_nvme_class_linux_spdk_k,  usearch_nvme_class_windows_ioring_k,
 };
 
-/** Whether @p value is one of the entries of @p table. */
+/** Whether @p value, read as its C caller stored it, is one of the entries of @p table. */
 template <typename value_type_, std::size_t count_>
-constexpr bool listed(value_type_ const (&table)[count_], value_type_ value) noexcept {
+constexpr bool listed(value_type_ const (&table)[count_], value_type_ const& value) noexcept {
     for (value_type_ const entry : table)
-        if (entry == value) return true;
+        if (std::to_underlying(entry) == util::stored_enum_value(value)) return true;
     return false;
 }
 
@@ -742,9 +742,10 @@ struct gpu_placement_t {
 inline util::expected<gpu_placement_t> resolve_placement(std::span<util::gpu_device_t const> table,
                                                          std::span<gpu_class_mask_t const> loaded,
                                                          usearch_vram_options_t const& vram,
-                                                         usearch_gpu_class_t gpu_class_ceiling) noexcept {
+                                                         usearch_gpu_class_t const& gpu_class_ceiling) noexcept {
     static constexpr std::int32_t device_zero_k[] {0};
-    if (gpu_class_ceiling != usearch_gpu_class_unknown_k && !listed(gpu_classes_k, gpu_class_ceiling))
+    if (util::stored_enum_value(gpu_class_ceiling) != usearch_gpu_class_unknown_k &&
+        !listed(gpu_classes_k, gpu_class_ceiling))
         return {{}, {util::status_code_t::invalid_argument_k, "No GPU class has that value"}};
     gpu_placement_t placement;
     placement.table = table, placement.loaded = ~gpu_class_mask_t {0};

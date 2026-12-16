@@ -57,8 +57,9 @@ inline bool monotone_offsets(usearch_tape_view_t const& tape, std::size_t count)
 }
 
 /** Whether @p layout names a width of offsets. */
-inline bool known_layout(usearch_tape_layout_t layout) noexcept {
-    return layout == usearch_tape_u32_k || layout == usearch_tape_u64_k;
+inline bool known_layout(usearch_tape_layout_t const& layout) noexcept {
+    std::underlying_type_t<usearch_tape_layout_t> const stored_layout = util::stored_enum_value(layout);
+    return stored_layout == usearch_tape_u32_k || stored_layout == usearch_tape_u64_k;
 }
 
 /** Copies the offsets at @p source into @p widened, refusing one past what @c std::size_t holds. */
@@ -452,7 +453,7 @@ inline bool accepts_sequences(usearch_tape_view_t const& sequences, std::size_t 
     if (!sequences.data || !monotone_offsets(sequences, count))
         return propagate_error(usearch_status_invalid_argument_k, outcome,
                                "The sequences need data and non-decreasing offsets");
-    if (sequences.scalar != usearch_scalar_u8_k)
+    if (util::stored_enum_value(sequences.scalar) != usearch_scalar_u8_k)
         return propagate_error(usearch_status_unsupported_k, outcome, "Sequences arrive as u8 bytes");
     return true;
 }
@@ -505,7 +506,7 @@ struct sequence_traits_t {
      *  enumerator names. */
     template <typename arguments_type_>
     static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t* outcome) noexcept {
-        if (arguments.metric > usearch_sequence_metric_utf8_containment_k)
+        if (util::past_last_enumerator(arguments.metric, usearch_sequence_metric_utf8_containment_k))
             return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric");
         geometry.metric = arguments.metric;
         geometry.connectivity = arguments.connectivity;
@@ -737,7 +738,7 @@ struct shapes_traits_t {
 
     template <typename arguments_type_>
     static bool state(arguments_type_ const& arguments, geometry_t& geometry, usearch_outcome_t* outcome) noexcept {
-        if (arguments.metric > usearch_shapes_metric_rna_superposition_k)
+        if (util::past_last_enumerator(arguments.metric, usearch_shapes_metric_rna_superposition_k))
             return propagate_error(usearch_status_invalid_argument_k, outcome, "Unknown metric");
         geometry = {arguments.metric, arguments.quantization, arguments.points, arguments.connectivity};
         return true;
@@ -879,11 +880,13 @@ struct geospatial_queries_t {
 
 /** Whether @p relation is one the geospatial kind knows and the build keeps; false once @p outcome
  *  records why not. */
-inline bool accepts_relation(usearch_geospatial_relation_t relation, usearch_outcome_t* outcome) noexcept {
+inline bool accepts_relation(usearch_geospatial_relation_t const& relation, usearch_outcome_t* outcome) noexcept {
     // A known relation is tested first, so no other value reaches the shift.
-    if (relation == usearch_geospatial_relation_near_k || relation == usearch_geospatial_relation_visible_k ||
-        relation == usearch_geospatial_relation_sees_k || relation == usearch_geospatial_relation_seen_k)
-        return ((geospatial_relations_compiled_k >> relation) & 1) ||
+    std::underlying_type_t<usearch_geospatial_relation_t> const stored_relation = util::stored_enum_value(relation);
+    if (stored_relation == usearch_geospatial_relation_near_k ||
+        stored_relation == usearch_geospatial_relation_visible_k ||
+        stored_relation == usearch_geospatial_relation_sees_k || stored_relation == usearch_geospatial_relation_seen_k)
+        return ((geospatial_relations_compiled_k >> stored_relation) & 1) ||
                propagate_error(usearch_status_unsupported_k, outcome,
                                "This build's USEARCH_GEOSPATIAL_RELATIONS leaves the relation out");
     return propagate_error(usearch_status_unknown_kind_k, outcome, "Unknown geospatial relation");

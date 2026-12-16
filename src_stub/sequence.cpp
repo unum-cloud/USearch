@@ -706,8 +706,8 @@ usearch_status_t usearch_sequence_metric_from_name(usearch_bytes_view_t name, us
 void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_sequence_metric_utf8_containment_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_sequence_metric_utf8_containment_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     usearch_sequence_metric_t const metric = arguments->metric;
@@ -742,8 +742,8 @@ void usearch_sequence_init_ram(usearch_sequence_init_ram_t* arguments) {
 void usearch_sequence_init_vram(usearch_sequence_init_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
     *arguments->index = nullptr;
-    if (reject_if(arguments->metric > usearch_sequence_metric_utf8_containment_k, usearch_status_invalid_argument_k,
-                  "Unknown metric", outcome))
+    if (reject_if(util::past_last_enumerator(arguments->metric, usearch_sequence_metric_utf8_containment_k),
+                  usearch_status_invalid_argument_k, "Unknown metric", outcome))
         return;
     if (reject_sequence_metric(arguments->metric, outcome)) return;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;

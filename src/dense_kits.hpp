@@ -16,6 +16,7 @@
 #include <array>       // `std::array` - a list's dtypes
 #include <span>        // `std::span` - the bounds of a class's device code
 #include <type_traits> // `std::conditional_t` - a dtype kept or dropped
+#include <utility>     // `std::to_underlying` - a C scalar compared as stored
 
 #include <usearch_features.h> // `dense_dtypes_compiled_k` - generated from `cmake/usearch_features.cmake`
 
@@ -43,9 +44,9 @@ inline constexpr scalar_dtype_pair_t scalar_dtype_pairs_k[] = {
     {usearch_scalar_u4x2_k, nk_u4_k},   {usearch_scalar_u1x8_k, nk_u1_k},   {usearch_scalar_nvfp4_k, nk_nvfp4_k},
 };
 
-constexpr nk_dtype_t nk_dtype_of(usearch_scalar_t scalar) noexcept {
+constexpr nk_dtype_t nk_dtype_of(usearch_scalar_t const& scalar) noexcept {
     for (scalar_dtype_pair_t const& pair : scalar_dtype_pairs_k)
-        if (pair.scalar == scalar) return pair.dtype;
+        if (std::to_underlying(pair.scalar) == util::stored_enum_value(scalar)) return pair.dtype;
     return nk_dtype_unknown_k;
 }
 
