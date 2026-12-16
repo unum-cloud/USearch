@@ -95,7 +95,7 @@ struct vram_nvidia_indexes {
 
   private:
     using fanout_t = util::vram_shard_fanout<shards_t, cuda_vendor_t, shard_score_type_>;
-    using traversals_t = typename fanout_t::traversals_t;
+    using persistent_traversals_t = typename fanout_t::persistent_traversals_t;
     using shard_insert_plan_t = typename index_t::insert_plan_t;
     using graph_t = typename index_t::graph_t;
 
@@ -272,8 +272,11 @@ struct vram_nvidia_indexes {
             shards_t& shards = owner.shards_;
             insert_result_t result;
             if (!entries_) return {result, status_code_t::success_k};
-            traversals_t traversals {shards.allocator()};
-            if (status_t const readied = fanout_t::reserve_traversals(shards, traversals, *executor_, tape, config_);
+            // Each shard grows its own arena and staging as it launches, so the pairing reserves no
+            // run, and the plan's claim keeps the contexts in place.
+            persistent_traversals_t traversals {shards.allocator()};
+            if (status_t const readied = fanout_t::pair_persistent(shards, first_, shard_plans_.size(), traversals,
+                                                                   *executor_);
                 failed(readied))
                 return {result, readied};
             status_t status = status_code_t::success_k;
@@ -285,7 +288,7 @@ struct vram_nvidia_indexes {
                 if (status = fanout_t::enter(shards, placed); failed(status)) break;
                 auto const [inserted, inserted_status] = shards[placed].index->graph_.launch_(
                     shard_plan, keys.subspan(first_offset, entries), tape.subview(first_offset, entries),
-                    traversals[placed], config_);
+                    *traversals[drained], config_);
                 if (status = inserted_status; failed(status)) break;
                 result += inserted;
                 first_offset += entries;
@@ -690,20 +693,26 @@ struct vram_nvidia_indexes {
             if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             auto [claim, claim_status] = executor.claim();
             if (failed(claim_status)) return {{}, claim_status};
+            std::size_t const shards = shards_.size();
             std::size_t widest = 0;
-            for (std::size_t shard = 0; shard != shards_.size(); ++shard)
-                widest = max_of(widest, shards_[shard].index->size());
-            traversals_t traversals {shards_.allocator()};
-            if (status_t const ready = fanout_t::reserve_traversals(shards_, traversals, executor, refine_config_t {},
-                                                                    widest);
+            for (std::size_t shard = 0; shard != shards; ++shard) widest = max_of(widest, shards_[shard].index->size());
+            persistent_traversals_t traversals {shards_.allocator()};
+            if (status_t const ready = fanout_t::pair_persistent(shards_, 0, shards, traversals, executor,
+                                                                 refine_config_t {}, widest);
                 failed(ready))
                 return {{}, ready};
+            // The contexts serve the next call, so a refusal drains whatever this one queued first.
+            auto drained_failure = [&](status_t failure) noexcept -> expected<reachability_t> {
+                for (std::size_t stream = 0; stream != executor.size(); ++stream) [[maybe_unused]]
+                    status_t const drained = executor.stream(stream).wait();
+                return {{}, failure};
+            };
             growing_buffer<health_plan_t, forkunion_allocator_t> checks {shards_.allocator()};
             if (failed(checks.reserve_exactly(traversals.size()))) return {{}, status_code_t::out_of_memory_k};
             for (std::size_t shard = 0; shard != traversals.size(); ++shard) {
                 if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered)) return {{}, entered};
                 graph_t& graph = shards_[shard].index->graph_;
-                traversal_context_t& context = traversals[shard];
+                traversal_context_t& context = *traversals[shard];
                 checks.push_back_reserved(health_plan_t {graph_t::empty_round_scratch_(context)});
                 std::size_t const entries = graph.size();
                 if (!entries) continue;
@@ -718,15 +727,16 @@ struct vram_nvidia_indexes {
             for (bool running = true; running;) {
                 for (std::size_t shard = 0; shard != checks.size(); ++shard) {
                     if (!checks[shard].running()) continue;
-                    if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered)) return {{}, entered};
-                    if (status_t const queued = checks[shard].queue(traversals[shard]); failed(queued))
-                        return {{}, queued};
+                    if (status_t const entered = fanout_t::enter(shards_, shard); failed(entered))
+                        return drained_failure(entered);
+                    if (status_t const queued = checks[shard].queue(*traversals[shard]); failed(queued))
+                        return drained_failure(queued);
                 }
                 running = false;
                 for (std::size_t shard = 0; shard != checks.size(); ++shard) {
                     if (!checks[shard].running()) continue;
-                    if (status_t const drained = checks[shard].wait(traversals[shard]); failed(drained))
-                        return {{}, drained};
+                    if (status_t const waited = checks[shard].wait(*traversals[shard]); failed(waited))
+                        return drained_failure(waited);
                     running |= checks[shard].advance();
                 }
             }

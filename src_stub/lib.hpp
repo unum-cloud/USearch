@@ -983,6 +983,13 @@ bool reject_read_only(handle_ const& index, usearch_outcome_t* outcome) {
                      outcome);
 }
 
+/** Refuses a key lookup on an NVMe view opened without a key table, as the engine's view does. */
+template <typename handle_>
+bool reject_keyless(handle_ const& index, usearch_outcome_t* outcome) {
+    return reject_if(index.keyless, usearch_status_unsupported_k, "An NVMe view without a key table looks up no key",
+                     outcome);
+}
+
 /** Refuses an insertion, a save or another long verb while a plan holds the handle closed; the
  *  caller holds the handle's mutex. */
 template <typename handle_>
@@ -1195,6 +1202,7 @@ template <typename arguments_, typename handle_, typename score_>
 void pull_walk(arguments_ const& arguments, graph_cursor<handle_>& cursor, score_ const& score,
                usearch_arena_handle_t& arena, usearch_outcome_t* outcome) {
     handle_ const& index = *cursor.opened_on;
+    if (!cursor.visited.empty() && reject_keyless(index, outcome)) return;
     std::size_t const wanted = arguments.wanted;
     std::vector<std::size_t> nodes;
     if (cursor.visited.empty()) {
@@ -1815,6 +1823,7 @@ void draw_sample(arguments_ const& arguments, handle_& index, score_ const& scor
     plan.draw_passes();
     plan.assign_coordinates(coordinates_kind);
     std::size_t const written = plan.drawn.size();
+    if ((written || arguments.shown_count || arguments.focus_count) && reject_keyless(index, outcome)) return;
     if (arguments.stats)
         arguments.stats->visited_members += plan.visited_members,
             arguments.stats->computed_distances += plan.computed_distances;

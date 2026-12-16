@@ -2319,8 +2319,8 @@ inline constexpr std::size_t linux_uring_registered_range_bytes_k = std::size_t 
  *  @brief The staging region a ring queue reads into, registered as pieces of whole buffers under
  *      the kernel's 1 GiB cap per registered buffer, and what became of that registration.
  *
- *  Each ring queue owns one and keeps its region through it. The piece table grows only when the
- *  region regrows, at reserve time, so a warm read allocates nothing, and names its piece in the
+ *  Each ring queue owns one and keeps its region through it. The piece table grows only at reserve
+ *  time, when the region registers, so a warm read allocates nothing, and names its piece in the
  *  entry's @c buf_index.
  */
 template <typename allocator_type_>
@@ -2336,7 +2336,8 @@ class linux_uring_registered_buffers {
 
     /**
      *  @brief Cuts the region into @p count buffers of @p bytes each, and under @c fixed_k
-     *      registers it with @p ring in pieces whenever it moves.
+     *      registers it with @p ring in pieces whenever it moves, or a region past one piece is cut
+     *      into buffers of another size.
      *
      *  A pin past @c RLIMIT_MEMLOCK turns the registration to @c plain_k, visible through
      *  @ref registration, and every later read pins its buffer itself.
@@ -2347,19 +2348,26 @@ class linux_uring_registered_buffers {
      *  - @c io_k The kernel refused the registration for another reason than its memlock cap.
      */
     status_t reserve(linux_uring_ring_t& ring, std::size_t count, std::size_t bytes) noexcept {
-        if (buffers_.covers(count, bytes)) return buffers_.reserve(count, bytes);
+        if (buffers_.covers(count, bytes)) {
+            std::size_t const registered_stride = buffers_.stride();
+            status_t const cut = buffers_.reserve(count, bytes);
+            if (registration_ == linux_uring_buffer_registration_t::plain_k || buffers_.stride() == registered_stride)
+                return cut;
+            buffers_per_region_ = max_of<std::size_t>(linux_uring_registered_range_bytes_k / buffers_.stride(), 1);
+            // A lone piece spans the whole region, so it holds every buffer of any cut
+            if (registered_iovecs_.size() <= 1) return cut;
+        }
         ring.unregister_buffers();
         if (status_t const grown = buffers_.reserve(count, bytes); failed(grown)) return grown;
         if (registration_ == linux_uring_buffer_registration_t::plain_k) return status_code_t::success_k;
         buffers_per_region_ = max_of<std::size_t>(linux_uring_registered_range_bytes_k / buffers_.stride(), 1);
-        std::size_t const held = buffers_.capacity() / buffers_.stride();
-        std::size_t const pieces = divide_round_up<std::size_t>(held, buffers_per_region_);
+        std::size_t const piece_bytes = buffers_per_region_ * buffers_.stride();
+        std::size_t const pieces = divide_round_up<std::size_t>(buffers_.capacity(), piece_bytes);
         if (status_t const sized = registered_iovecs_.resize_uninitialized(pieces); failed(sized)) return sized;
         for (std::size_t piece = 0; piece != pieces; ++piece) {
-            std::size_t const first = piece * buffers_per_region_;
-            std::size_t const piece_buffers = min_of(buffers_per_region_, held - first);
-            registered_iovecs_[piece] = iovec {buffers_.buffer(static_cast<io_buffer_id_t>(first)),
-                                               piece_buffers * buffers_.stride()};
+            std::size_t const first_byte = piece * piece_bytes;
+            registered_iovecs_[piece] = iovec {buffers_.base() + first_byte,
+                                               min_of(piece_bytes, buffers_.capacity() - first_byte)};
         }
         long const registered = ring.register_buffers(to_span(registered_iovecs_));
         if (registered == -ENOMEM) registration_ = linux_uring_buffer_registration_t::plain_k;
@@ -2380,7 +2388,7 @@ class linux_uring_registered_buffers {
     /** The staging buffers reads arrive in. */
     io_buffers<allocator_type_> buffers_;
 
-    /** The pieces registered with the ring, whole buffers each, under the kernel's cap. */
+    /** The pieces registered with the ring, under the kernel's cap, together the whole region. */
     growing_buffer<struct iovec, allocator_type_> registered_iovecs_;
 
     /** Buffers one registered piece holds, the last piece holding the rest. */

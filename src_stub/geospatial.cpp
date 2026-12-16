@@ -580,6 +580,7 @@ void usearch_geospatial_view_nvme(usearch_geospatial_view_nvme_t* arguments) {
     if (!index) return;
     index->served = std::move(served);
     index->residency = usearch_residency_nvme_k;
+    index->keyless = !arguments->key_table_limit;
     index->options.terrain = std::move(terrain);
     *arguments->index = index;
 }
@@ -781,8 +782,10 @@ void usearch_geospatial_within(usearch_geospatial_within_t* arguments) {
 void usearch_geospatial_count(usearch_geospatial_count_t* arguments) {
     if (through_executor<usearch_geospatial_count>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
+    *arguments->key_stats = {};
     if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
+    if (reject_keyless(index, outcome)) return;
     std::shared_lock readers(index.mutex);
     *arguments->key_stats = {index.by_key.count(uuid_of(arguments->key))};
 }
@@ -794,6 +797,7 @@ void usearch_geospatial_get(usearch_geospatial_get_t* arguments) {
     if (arguments->written) *arguments->written = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_geospatial_index_handle_t& index = *arguments->index;
+    if (reject_keyless(index, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;
     std::shared_lock readers(index.mutex);

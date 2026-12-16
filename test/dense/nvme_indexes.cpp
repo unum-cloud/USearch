@@ -40,8 +40,8 @@ static_assert(dense::a_sharded_dense_index<nvme_shapes_indexes_t>,
 namespace unum::usearch::test::dense {
 
 /** A staging region past the kernel's 1 GiB cap per registered buffer registers in whole-buffer
- *  pieces, and a fixed read into the second piece lands as a plain read would; skipped where the
- *  memlock limit could not pin the region at all. */
+ *  pieces, and fixed reads into both pieces land as plain reads would, also once the region is cut
+ *  into smaller buffers; skipped where the memlock limit could not pin the region at all. */
 static case_result_t test_uring_registered_pieces() {
     // Two buffers of half a GiB and a page, so the second one opens the second piece.
     constexpr std::size_t buffer_bytes = (std::size_t {1} << 29) + io_alignment_k;
@@ -65,17 +65,24 @@ static case_result_t test_uring_registered_pieces() {
         config.transport = io_transport_t::linux_uring_k, config.queue_depth = 2;
         if (failed(queue.open(config)))
             return case_result_t::skipped("linux_uring_files_queue is refused on this machine");
-        expect_equal(queue.reserve(2, buffer_bytes), status_code_t::success_k);
-        expect_true(queue.buffer_registration() == linux_uring_buffer_registration_t::fixed_k);
         expect_equal(queue.register_media(std::span<file_medium_t const> {&medium, 1}, media_list_key_t {1, 0}),
                      status_code_t::success_k);
-        expect_equal(queue.enqueue_read(io_request_t {0, static_cast<u32_t>(io_alignment_k), 0, 1, 7}),
-                     status_code_t::success_k);
-        expect_equal(queue.submit(io_wait_t::blocking_k), status_code_t::success_k);
-        io_completion_t completion {};
-        expect_equal(queue.poll_completions(std::span<io_completion_t> {&completion, 1}), 1u);
-        expect_equal(completion.result, static_cast<i32_t>(io_alignment_k));
-        expect_true(std::memcmp(queue.buffer(1), written.data(), written.size()) == 0);
+        for (io_buffers_cut_t const cut : {io_buffers_cut_t {2, buffer_bytes},
+                                           io_buffers_cut_t {2 * buffer_bytes / io_alignment_k, io_alignment_k}}) {
+            expect_equal(queue.reserve(cut.buffers, cut.buffer_bytes), status_code_t::success_k);
+            expect_true(queue.buffer_registration() == linux_uring_buffer_registration_t::fixed_k);
+            for (std::size_t const position : {std::size_t {1}, cut.buffers - 1}) {
+                io_buffer_id_t const buffer = static_cast<io_buffer_id_t>(position);
+                std::memset(queue.buffer(buffer), 0, written.size());
+                expect_equal(queue.enqueue_read(io_request_t {0, static_cast<u32_t>(io_alignment_k), 0, buffer, 7}),
+                             status_code_t::success_k);
+                expect_equal(queue.submit(io_wait_t::blocking_k), status_code_t::success_k);
+                io_completion_t completion {};
+                expect_equal(queue.poll_completions(std::span<io_completion_t> {&completion, 1}), 1u);
+                expect_equal(completion.result, static_cast<i32_t>(io_alignment_k));
+                expect_true(std::memcmp(queue.buffer(buffer), written.data(), written.size()) == 0);
+            }
+        }
     }
     return {};
 }

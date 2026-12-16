@@ -131,12 +131,6 @@ static bool reject_vector_scalar(usearch_scalar_t kind, std::size_t dimensions, 
                      "Sub-byte rows come in whole bytes", outcome);
 }
 
-/** Refuses a key lookup on an NVMe view opened without a key table, as the engine's view does. */
-static bool reject_keyless(dense_index_t const& index, usearch_outcome_t* outcome) {
-    return reject_if(index.keyless, usearch_status_unsupported_k, "An NVMe view without a key table looks up no key",
-                     outcome);
-}
-
 /**
  *  @brief Checks a run of input rows against the frozen geometry, answering whether to refuse it.
  *
@@ -813,7 +807,6 @@ void usearch_dense_sample(usearch_dense_sample_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
-    if (reject_keyless(index, outcome)) return;
     auto const score = [&](std::span<double const> first, std::span<double const> second) {
         return distance(index.options.metric, first, second);
     };

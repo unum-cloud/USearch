@@ -541,6 +541,7 @@ void usearch_shapes_view_nvme(usearch_shapes_view_nvme_t* arguments) {
     if (!index) return;
     index->served = std::move(served);
     index->residency = usearch_residency_nvme_k;
+    index->keyless = !arguments->key_table_limit;
     *arguments->index = index;
 }
 
@@ -693,6 +694,7 @@ void usearch_shapes_count(usearch_shapes_count_t* arguments) {
     *arguments->key_stats = {};
     if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
+    if (reject_keyless(index, outcome)) return;
     std::shared_lock readers(index.mutex);
     auto const range = index.by_key.equal_range(uuid_of(arguments->key));
     std::size_t entries = 0, total_points = 0, largest_points = 0;
@@ -711,6 +713,7 @@ void usearch_shapes_get(usearch_shapes_get_t* arguments) {
     if (arguments->written) *arguments->written = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_shapes_index_handle_t& index = *arguments->index;
+    if (reject_keyless(index, outcome)) return;
     if (reject_scalar(arguments->outputs_scalar, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(arguments->arena, arguments->outcome, {}, outcome);
     if (!arena) return;

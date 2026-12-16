@@ -2631,6 +2631,52 @@ void test_sequence_saves_and_loads_a_file(void) {
                                                             .key_stats = &keyless_stats});
         expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
                   "A view from storage without a key table refuses to count");
+        usearch_tape_view_t keyless_got = {0};
+        size_t keyless_written = 0;
+        usearch_sequence_get(&(usearch_sequence_get_t) {.index = keyless,
+                                                        .executor = storage,
+                                                        .outcome = &outcome,
+                                                        .key = key_of(1),
+                                                        .sequences = &keyless_got,
+                                                        .written = &keyless_written,
+                                                        .arena = arena});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to get");
+        usearch_key_t const keyless_start = key_of(0);
+        usearch_sequence_cursor_t keyless_walk = NULL;
+        usearch_sequence_cursor_init(&(usearch_sequence_cursor_init_t) {.index = keyless,
+                                                                        .outcome = &outcome,
+                                                                        .starts_count = 1,
+                                                                        .starts = &keyless_start,
+                                                                        .cursor = &keyless_walk});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_keys_view_t keyless_keys = {0};
+        usearch_sequence_cursor_next(&(usearch_sequence_cursor_next_t) {.index = keyless,
+                                                                        .executor = storage,
+                                                                        .outcome = &outcome,
+                                                                        .cursor = keyless_walk,
+                                                                        .keys = &keyless_keys,
+                                                                        .written = &keyless_written,
+                                                                        .arena = arena,
+                                                                        .wanted = 1});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses a walk from a key");
+        usearch_sequence_cursor_free(keyless_walk);
+        size_t const* keyless_ordinals = NULL;
+        usearch_matches_view_t keyless_parents = {0};
+        usearch_rows_view_t keyless_coordinates = {0};
+        usearch_sequence_sample(&(usearch_sequence_sample_t) {.index = keyless,
+                                                              .executor = storage,
+                                                              .outcome = &outcome,
+                                                              .keys = &keyless_keys,
+                                                              .entry_ordinals = &keyless_ordinals,
+                                                              .parents = &keyless_parents,
+                                                              .coordinates = &keyless_coordinates,
+                                                              .written = &keyless_written,
+                                                              .arena = arena,
+                                                              .wanted = 1});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to sample");
     }
     usearch_sequence_free(keyless);
     usearch_sequence_index_t viewed = NULL;
@@ -3323,6 +3369,31 @@ void test_shapes_saves_and_loads_a_file(void) {
     usearch_executor_t storage = NULL;
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 1});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_shapes_index_t keyless = NULL;
+    usearch_shapes_view_nvme(
+        &(usearch_shapes_view_nvme_t) {.index = &keyless, .executor = storage, .outcome = &outcome, .path = path_view});
+    if (outcome.status != usearch_status_unsupported_k) {
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_shapes_key_stats_t keyless_stats = {0};
+        usearch_shapes_count(&(usearch_shapes_count_t) {.index = keyless,
+                                                        .executor = storage,
+                                                        .outcome = &outcome,
+                                                        .key = key_of(2),
+                                                        .key_stats = &keyless_stats});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to count");
+        usearch_tape_view_t keyless_got = {0};
+        usearch_shapes_get(&(usearch_shapes_get_t) {.index = keyless,
+                                                    .executor = storage,
+                                                    .outcome = &outcome,
+                                                    .key = key_of(2),
+                                                    .shapes = &keyless_got,
+                                                    .arena = arena,
+                                                    .outputs_scalar = usearch_scalar_f32_k});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to get");
+    }
+    usearch_shapes_free(keyless);
     usearch_shapes_index_t viewed = NULL;
     usearch_shapes_view_nvme(&(usearch_shapes_view_nvme_t) {.index = &viewed,
                                                             .executor = storage,
@@ -3657,6 +3728,33 @@ void test_geospatial_saves_and_loads_a_file(void) {
     usearch_executor_t storage = NULL;
     usearch_executor_for_nvme(&(usearch_executor_for_nvme_t) {.executor = &storage, .outcome = &outcome, .threads = 1});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+    usearch_geospatial_index_t keyless = NULL;
+    usearch_geospatial_view_nvme(&(usearch_geospatial_view_nvme_t) {.index = &keyless,
+                                                                    .executor = storage,
+                                                                    .outcome = &outcome,
+                                                                    .path = path_view,
+                                                                    .terrain = terrain});
+    if (outcome.status != usearch_status_unsupported_k) {
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_geospatial_key_stats_t keyless_stats = {0};
+        usearch_geospatial_count(&(usearch_geospatial_count_t) {.index = keyless,
+                                                                .executor = storage,
+                                                                .outcome = &outcome,
+                                                                .key = key_of(2),
+                                                                .key_stats = &keyless_stats});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to count");
+        usearch_geospatial_observation_t const* keyless_got = NULL;
+        usearch_geospatial_get(&(usearch_geospatial_get_t) {.index = keyless,
+                                                            .executor = storage,
+                                                            .outcome = &outcome,
+                                                            .key = key_of(2),
+                                                            .observations = &keyless_got,
+                                                            .arena = arena});
+        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+                  "A view from storage without a key table refuses to get");
+    }
+    usearch_geospatial_free(keyless);
     usearch_geospatial_index_t viewed = NULL;
     usearch_geospatial_view_nvme(&(usearch_geospatial_view_nvme_t) {.index = &viewed,
                                                                     .executor = storage,
