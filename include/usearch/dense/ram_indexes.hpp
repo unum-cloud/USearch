@@ -19,7 +19,6 @@
 
 #include <array>        // `std::array`
 #include <limits>       // `std::numeric_limits` - the open threshold of a short exact ranking
-#include <memory>       // `std::unique_ptr`
 #include <numbers>      // `std::numbers::log2e_v` - a scanned logit in base 2
 #include <mutex>        // `std::lock_guard` - the dispensing mutex, `std::unique_lock` - the windows' hold
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
@@ -127,6 +126,7 @@ struct ram_indexes {
      *  shards snapshots by. */
     using shards_t = shard_set<index_t, atomic_ref_template_, wait_type_, forkunion_allocator_t>;
     using shard_t = typename shards_t::shard_t;
+    using index_ptr_t = typename shards_t::index_ptr_t;
     using shard_generation_t = typename shards_t::shard_generation_t;
     using batch_split_t = typename shards_t::batch_split_t;
 
@@ -224,7 +224,7 @@ struct ram_indexes {
      *    flight.
      */
     status_t emplace(fu_memory_domain_id_t memory_domain) noexcept {
-        std::unique_ptr<index_t> shard = build_(memory_domain);
+        index_ptr_t shard = build_(memory_domain);
         if (!shard) return status_code_t::out_of_memory_k;
         return emplace(std::move(shard));
     }
@@ -239,7 +239,7 @@ struct ram_indexes {
      *  - @c config_mismatch_k The set is reserved, retired shards, or has a shard generation in
      *    flight.
      */
-    status_t emplace(std::unique_ptr<index_t>&& shard) noexcept {
+    status_t emplace(index_ptr_t&& shard) noexcept {
         if (!shard || shard->kernel() != kernel_ || shard->geometry() != geometry_)
             return status_code_t::config_mismatch_k;
         return shards_.emplace(std::move(shard));
@@ -2567,17 +2567,17 @@ struct ram_indexes {
 
     /** One unreserved shard of the index's geometry placed on @p memory_domain; null when the
      *  allocation fails. */
-    std::unique_ptr<index_t> build_(fu_memory_domain_id_t memory_domain) const noexcept {
+    index_ptr_t build_(fu_memory_domain_id_t memory_domain) const noexcept {
         forkunion_allocator_t const allocator {memory_domain};
-        return std::unique_ptr<index_t>(new (std::nothrow)
-                                            index_t(kernel(), geometry_, allocator, allocator, line_bytes_));
+        return allocate_unique<index_t>(forkunion_allocator_t {}, kernel(), geometry_, allocator, allocator,
+                                        line_bytes_);
     }
 
     /** One shard of a new shard generation, on the memory domain @p like sits on, bound under the
      *  shard capacity; a null index when the allocation or the reservation fails. */
     shard_t build_shard_(shard_t const& like) const noexcept {
         fu_memory_domain_id_t const memory_domain = like.index->vectors_allocator_.memory_domain;
-        std::unique_ptr<index_t> index = build_(memory_domain);
+        index_ptr_t index = build_(memory_domain);
         reserve_capacity_t bound {};
         bound.ceiling = shards_.shard_capacity();
         if (index && failed(index->reserve(bound).status)) index.reset();

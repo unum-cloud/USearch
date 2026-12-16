@@ -14,8 +14,6 @@
 #include <cstring> // `std::memcmp` - a source's costs
 
 #include <array>       // `std::array` - the checkpoint's recorded fields
-#include <memory>      // `std::unique_ptr` - a GPU shard built on its device
-#include <new>         // `std::nothrow` - a GPU shard built on its device
 #include <span>        // `std::span` - containment's window widths
 #include <string_view> // `std::string_view` - entries, tokens and paths
 #include <type_traits> // `std::type_identity`, `std::conditional_t` - the kit and the metric a family scores with
@@ -715,9 +713,10 @@ struct sequence_vram_nvidia_build {
     us::sequence::alignment_costs_t const* costs = nullptr;
     sequence_spectrum_t const* spectrum = nullptr;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
-        std::unique_ptr<face_t> face {new (std::nothrow) face_t(util::cuda_virtual_memory_allocator<util::byte_t> {
-            gpu_drivers().cuda, gpu_drivers().extensions.cuda, device})};
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
+        util::allocated_pointer<face_t, util::forkunion_allocator_t> face = util::allocate_unique<face_t>(
+            util::forkunion_allocator_t {}, util::cuda_virtual_memory_allocator<util::byte_t> {
+                                                gpu_drivers().cuda, gpu_drivers().extensions.cuda, device});
         auto const [parameters, parameters_status] = parameters_of(
             std::type_identity<typename face_t::canonical_parameters_t> {}, *geometry, *costs);
         if (face && (failed(parameters_status) || failed(face->canonical_parameters(parameters)) ||
@@ -851,11 +850,12 @@ struct sequence_vram_apple_build {
     us::sequence::alignment_costs_t const* costs = nullptr;
     sequence_spectrum_t const* spectrum = nullptr;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
         util::metal_context_t* const context = gpu_drivers().metal_contexts.context(device);
         if (!context) return {};
-        std::unique_ptr<face_t> face {
-            new (std::nothrow) face_t(util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels})};
+        util::allocated_pointer<face_t, util::forkunion_allocator_t> face = util::allocate_unique<face_t>(
+            util::forkunion_allocator_t {},
+            util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels});
         auto const [parameters, parameters_status] = parameters_of(
             std::type_identity<typename face_t::canonical_parameters_t> {}, *geometry, *costs);
         if (face && (failed(parameters_status) || failed(face->canonical_parameters(parameters)) ||
@@ -989,9 +989,10 @@ struct sequence_vram_amd_build {
     us::sequence::alignment_costs_t const* costs = nullptr;
     sequence_spectrum_t const* spectrum = nullptr;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
-        std::unique_ptr<face_t> face {new (std::nothrow) face_t(util::hip_virtual_memory_allocator<util::byte_t> {
-            gpu_drivers().hip, gpu_drivers().extensions.hip, device})};
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
+        util::allocated_pointer<face_t, util::forkunion_allocator_t> face = util::allocate_unique<face_t>(
+            util::forkunion_allocator_t {},
+            util::hip_virtual_memory_allocator<util::byte_t> {gpu_drivers().hip, gpu_drivers().extensions.hip, device});
         auto const [parameters, parameters_status] = parameters_of(
             std::type_identity<typename face_t::canonical_parameters_t> {}, *geometry, *costs);
         if (face && (failed(parameters_status) || failed(face->canonical_parameters(parameters)) ||

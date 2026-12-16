@@ -14,7 +14,6 @@
 #include <charconv>         // `std::from_chars`, `std::to_chars` - the widths a format spells
 #include <initializer_list> // `std::initializer_list`
 #include <limits>           // `std::numeric_limits`
-#include <new>              // `std::nothrow`
 #include <span>             // `std::span`
 #include <string_view>      // `std::string_view`
 #include <type_traits>      // `std::is_same_v`
@@ -22,6 +21,7 @@
 #include <variant>          // `std::monostate`, `std::visit`
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the count of live nested structures
+#include <smashtable/shared.hpp> // `st::default_allocator_t` - the heap behind every exported block
 
 #include "usearch/arrow.h" // `usearch_keys_view_from_arrow`, `usearch_tape_view_to_arrow`
 
@@ -259,8 +259,8 @@ static void release_exported(node_type_* node) noexcept {
         if (node->children[child]->release) node->children[child]->release(node->children[child]);
     node->release = nullptr;
     if (fu::standard_atomic_ref<std::size_t>(shared->live).fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    util::allocated_pointer<shared_type_, st::default_allocator_t> const shared_ptr {shared};
     if constexpr (std::is_same_v<shared_type_, exported_array_t>) usearch_arena_export_close(shared->arena);
-    delete shared;
 }
 
 /** Exports @p nodes of a column out of @p arena, the first being the column itself, into @p schema
@@ -269,12 +269,14 @@ static void release_exported(node_type_* node) noexcept {
  *  node is released. */
 static usearch_status_t export_column(usearch_arena_t arena, std::span<column_node_t const> nodes, ArrowSchema* schema,
                                       ArrowDeviceArray* device_array) noexcept {
-    exported_schema_t* const schema_block = new (std::nothrow) exported_schema_t {};
-    exported_array_t* const array_block = schema_block ? new (std::nothrow) exported_array_t {} : nullptr;
-    if (!array_block) {
-        delete schema_block;
-        return usearch_status_out_of_memory_k;
-    }
+    util::allocated_pointer<exported_schema_t, st::default_allocator_t> schema_ptr =
+        util::allocate_unique<exported_schema_t>(st::default_allocator_t {});
+    util::allocated_pointer<exported_array_t, st::default_allocator_t> array_ptr =
+        util::allocate_unique<exported_array_t>(st::default_allocator_t {});
+    if (!schema_ptr || !array_ptr) return usearch_status_out_of_memory_k;
+    // The last nested schema and the last nested array released adopt their blocks again
+    exported_schema_t* const schema_block = schema_ptr.release();
+    exported_array_t* const array_block = array_ptr.release();
     array_block->arena = arena;
     schema_block->live = nodes.size();
     array_block->live = nodes.size();

@@ -20,6 +20,9 @@ struct usearch_shapes_index_handle_t {
     /** The calls naming the handle, its plans as children, and its close. */
     fu::lifetime_t lifetime;
 
+    usearch_shapes_index_handle_t(basic_variant_tables<traits_t> picked, void* created) noexcept
+        : basic(picked, created) {}
+
     /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
     void release() noexcept { basic.release(); }
 };

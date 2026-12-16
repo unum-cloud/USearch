@@ -30,7 +30,7 @@ foreach (target_ usearch_shared_stub usearch_static_stub)
         ${target_} PRIVATE ${PROJECT_SOURCE_DIR}/c ${PROJECT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}
                            ${PROJECT_BINARY_DIR}/generated
     )
-    target_link_libraries(${target_} PRIVATE Threads::Threads forkunion::header fmt::fmt-header-only)
+    target_link_libraries(${target_} PRIVATE Threads::Threads forkunion::header smashtable::header fmt::fmt-header-only)
     target_compile_definitions(${target_} PRIVATE USEARCH_EXPORTING=1)
     set_target_properties(
         ${target_}

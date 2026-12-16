@@ -18,7 +18,6 @@
 
 #include <functional>  // `std::hash` - the shard set's key hash
 #include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
-#include <memory>      // `std::unique_ptr` - an index holds atomics and never moves
 #include <span>        // `std::span` - the caller's keys & counts
 #include <string_view> // `std::string_view` - the checkpoint paths
 #include <utility>     // `std::move`, `std::exchange`
@@ -49,7 +48,8 @@ struct vram_nvidia_indexes_cursor;
  *      32-bit node IDs, as the shard table locates every node in 8 bytes.
  *  @tparam key_type_ The caller-visible identity, the shards' own.
  *  @tparam build_type_ Builds one unreserved shard, configured as every other, on a device:
- *      <tt>build(device) → std::unique_ptr<index_type_></tt>, null when the allocation fails.
+ *      <tt>build(device) → allocated_pointer<index_type_, forkunion_allocator_t></tt>, null when the
+ *      allocation of the shard fails.
  *  @tparam shard_score_type_ The scores a shard's search copies to the host before the merge, the
  *      shard's own distance unless a modality's search copies another.
  *  @tparam wait_type_ What a reader spanning the shards waits through while a commit is in flight.
@@ -89,6 +89,7 @@ struct vram_nvidia_indexes {
     /** The shards and the rotation that routes new entries; the keys stay in the shards. */
     using shards_t = shard_set<index_t, fu::standard_atomic_ref, wait_type_, forkunion_allocator_t>;
     using shard_t = typename shards_t::shard_t;
+    using index_ptr_t = typename shards_t::index_ptr_t;
 
     /** The streams and their scratch every batch verb runs on, paired with the shards by device. */
     using executor_t = cuda_executor_t;
@@ -121,7 +122,7 @@ struct vram_nvidia_indexes {
      *    a shard generation in flight.
      */
     status_t emplace(int device) noexcept {
-        std::unique_ptr<index_t> shard = build_(device);
+        index_ptr_t shard = build_(device);
         if (!shard) return status_code_t::out_of_memory_k;
         return shards_.emplace(std::move(shard));
     }
@@ -1290,7 +1291,7 @@ struct vram_nvidia_indexes {
     /** One shard of a new shard generation on the device @p like sits on, reserved under the bound
      *  with its connectivity; a null index when the build or reservation fails. */
     shard_t build_shard_(shard_t const& like) noexcept {
-        std::unique_ptr<index_t> index = build_(like.index->device_specs().ordinal);
+        index_ptr_t index = build_(like.index->device_specs().ordinal);
         reserve_capacity_t reserved {};
         reserved.connectivity = static_cast<connectivity_t>(like.index->connectivity());
         reserved.ceiling = shards_.shard_capacity();

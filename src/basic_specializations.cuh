@@ -1590,16 +1590,19 @@ struct specialized_variant {
      *  of @p residency. */
     static util::expected<void*> create(geometry_t geometry, typename traits_t::geometry_extras_t const& adopted,
                                         arena_residency_t residency, util::forkunion_allocator_t tables) noexcept {
-        variant_t* created = nullptr;
+        util::allocated_pointer<variant_t, st::default_allocator_t> created;
         if constexpr (is_vram_index<variant_t>)
-            created = new (std::nothrow) variant_t(static_cast<int>(residency.device), geometry);
-        else created = new (std::nothrow) variant_t(tables);
+            created = util::allocate_unique<variant_t>(st::default_allocator_t {}, static_cast<int>(residency.device),
+                                                       geometry);
+        else created = util::allocate_unique<variant_t>(st::default_allocator_t {}, tables);
         if (!created) return {nullptr, util::status_code_t::out_of_memory_k};
         if (util::status_t const adopting = bodies_t::adopt(*created, geometry, adopted); failed(adopting))
-            return delete created, util::expected<void*> {nullptr, adopting};
-        return {created, util::status_code_t::success_k};
+            return {nullptr, adopting};
+        return {created.release(), util::status_code_t::success_k};
     }
-    static void destroy(void* variant) noexcept { delete static_cast<variant_t*>(variant); }
+    static void destroy(void* variant) noexcept {
+        util::allocated_pointer<variant_t, st::default_allocator_t> {static_cast<variant_t*>(variant)}.reset();
+    }
     static void bound_shards(void* variant, std::size_t nodes) noexcept {
         if constexpr (requires(variant_t& typed) { typed.index.bound_shards(nodes); })
             of(variant).index.bound_shards(nodes);
@@ -1769,9 +1772,10 @@ struct specialized_variant {
             }
         }();
         if (failed(status)) return {nullptr, status};
-        held_t* const opened = new (std::nothrow) held_t {&driven, std::move(plan)};
+        util::allocated_pointer<held_t, st::default_allocator_t> opened = util::allocate_unique<held_t>(
+            st::default_allocator_t {}, &driven, std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
-        return {opened, util::status_code_t::success_k};
+        return {opened.release(), util::status_code_t::success_k};
     }
 
     /** Opens the engine reshard of @p shape over @p driven, moving the variants of @p moved in or
@@ -1809,9 +1813,10 @@ struct specialized_variant {
             }
         }();
         if (failed(status)) return {nullptr, status};
-        held_t* const opened = new (std::nothrow) held_t {&driven, std::move(moved_variants), shape, std::move(plan)};
+        util::allocated_pointer<held_t, st::default_allocator_t> opened = util::allocate_unique<held_t>(
+            st::default_allocator_t {}, &driven, std::move(moved_variants), shape, std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
-        return {opened, util::status_code_t::success_k};
+        return {opened.release(), util::status_code_t::success_k};
     }
 
     /** Opens one round over every shard of the variant. */
@@ -1936,7 +1941,7 @@ struct specialized_variant {
     }
     template <typename held_type_>
     static void free_plan(void* opened) noexcept {
-        delete static_cast<held_type_*>(opened);
+        util::allocated_pointer<held_type_, st::default_allocator_t> {static_cast<held_type_*>(opened)}.reset();
     }
 
     /** The entries every plan of @p operation_ runs through; none on a view, whose openings refuse
@@ -1974,12 +1979,13 @@ struct specialized_variant {
                                              util::forkunion_allocator_t allocator) noexcept {
         using cursor_t = typename variant_t::index_t::cursor_t;
         using key_t = typename variant_t::index_t::key_t;
-        cursor_t* const opened = new (std::nothrow) cursor_t(allocator);
+        util::allocated_pointer<cursor_t, st::default_allocator_t> opened = util::allocate_unique<cursor_t>(
+            st::default_allocator_t {}, allocator);
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
         std::span<key_t const> const keys {reinterpret_cast<key_t const*>(starts.data()), starts.size()};
         if (util::status_t const walking = opened->open(of(variant).index, keys); failed(walking))
-            return delete opened, util::expected<void*> {nullptr, walking};
-        return {opened, util::status_code_t::success_k};
+            return {nullptr, walking};
+        return {opened.release(), util::status_code_t::success_k};
     }
     static util::expected<std::span<usearch_key_t const>> cursor_next(
         void* variant, void* cursor, links_outputs_t* links, std::size_t wanted,
@@ -1990,7 +1996,8 @@ struct specialized_variant {
         else return pull_entries(of(variant), *static_cast<cursor_t*>(cursor), links, wanted, memory);
     }
     static void cursor_free(void* cursor) noexcept {
-        delete static_cast<typename variant_t::index_t::cursor_t*>(cursor);
+        using cursor_t = typename variant_t::index_t::cursor_t;
+        util::allocated_pointer<cursor_t, st::default_allocator_t> {static_cast<cursor_t*>(cursor)}.reset();
     }
 
     /** The verb table of the variant, every entry one of the bodies above. */

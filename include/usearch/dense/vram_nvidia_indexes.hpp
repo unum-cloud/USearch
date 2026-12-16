@@ -28,7 +28,6 @@
  */
 #pragma once
 
-#include <memory>       // `std::unique_ptr` - an index holds atomics and never moves
 #include <mutex>        // `std::unique_lock` - the windows' hold on the gate
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
 #include <span>         // `std::span` - the caller's keys & the merged ranking
@@ -170,6 +169,7 @@ struct vram_nvidia_indexes {
     /** One batched read's fan-out over every shard's device. */
     using fanout_t = util::vram_shard_fanout<shards_t, cuda_vendor_t, typename index_t::distance_t>;
     using shard_t = typename shards_t::shard_t;
+    using index_ptr_t = typename shards_t::index_ptr_t;
     using shard_generation_t = typename shards_t::shard_generation_t;
 
     /** The streams and their scratch every bulk verb runs on, paired positionally with the
@@ -261,7 +261,7 @@ struct vram_nvidia_indexes {
      *    flight.
      */
     status_t emplace(typename executor_t::stream_t const& stream, cuda_extensions_t const& extensions) noexcept {
-        std::unique_ptr<index_t> shard = build_(stream.handle.api(), extensions, static_cast<int>(stream.ordinal));
+        index_ptr_t shard = build_(stream.handle.api(), extensions, static_cast<int>(stream.ordinal));
         if (!shard) return status_code_t::out_of_memory_k;
         return emplace(std::move(shard));
     }
@@ -275,7 +275,7 @@ struct vram_nvidia_indexes {
      *    geometry, or is already reserved; or the set is reserved, retired shards, or has a shard
      *    generation in flight.
      */
-    status_t emplace(std::unique_ptr<index_t>&& shard) noexcept {
+    status_t emplace(index_ptr_t&& shard) noexcept {
         if (!shard || shard->kernel() != kernel_ || !(shard->geometry() == geometry_))
             return status_code_t::config_mismatch_k;
         int const device = shard->device_specs().ordinal;
@@ -2499,11 +2499,10 @@ struct vram_nvidia_indexes {
     }
 
     /** One unreserved shard placed on @p device; null when the allocation fails. */
-    std::unique_ptr<index_t> build_(cuda_api_t const& api, cuda_extensions_t const& extensions,
-                                    int device) const noexcept {
+    index_ptr_t build_(cuda_api_t const& api, cuda_extensions_t const& extensions, int device) const noexcept {
         typename index_t::vectors_allocator_t const allocator {api, extensions, device};
-        return std::unique_ptr<index_t>(new (std::nothrow)
-                                            index_t(kernel(), geometry_, allocator, allocator, shards_.allocator()));
+        return allocate_unique<index_t>(forkunion_allocator_t {}, kernel(), geometry_, allocator, allocator,
+                                        shards_.allocator());
     }
 
     /** Forgets every published shard's rows and keys in place, each keeping its storage, keeping
@@ -2528,9 +2527,9 @@ struct vram_nvidia_indexes {
     shard_t build_shard_(shard_t const& like) noexcept {
         int const device = like.index->device_specs().ordinal;
         cuda_api_t const& api = like.index->api();
-        std::unique_ptr<index_t> index = cuda_set_device(api, device) == cuda_success_k
-                                             ? build_(api, like.index->extensions(), device)
-                                             : nullptr;
+        index_ptr_t index = cuda_set_device(api, device) == cuda_success_k
+                                ? build_(api, like.index->extensions(), device)
+                                : nullptr;
         if (index) index->share_with_(devices_());
         reserve_capacity_t bounded {};
         bounded.ceiling = shards_.shard_capacity();

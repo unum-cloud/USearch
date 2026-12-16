@@ -13,7 +13,6 @@
 #pragma once
 
 #include <array>   // `std::array` - a class unit's variants
-#include <new>     // `std::nothrow`
 #include <utility> // `std::move` - an opened engine plan onto the heap
 
 #include "usearch/dense/nvme_reshard.hpp" // `plan_reshard` - a loaded NVMe index's plans
@@ -271,14 +270,15 @@ struct specialized_index {
 
     static void* create(nk_kernel_kind_t kernel, dense::geometry_t geometry,
                         util::forkunion_allocator_t tables) noexcept {
-        if constexpr (viewed_k) return new (std::nothrow) index_t(tables);
+        st::default_allocator_t const heap;
+        if constexpr (viewed_k) return util::allocate_unique<index_t>(heap, tables).release();
         else if constexpr (is_ram_index<index_type_>)
-            return new (std::nothrow) index_t(kernel, geometry, tables, machine_cache_line_bytes());
-        else return new (std::nothrow) index_t(kernel, geometry, tables);
+            return util::allocate_unique<index_t>(heap, kernel, geometry, tables, machine_cache_line_bytes()).release();
+        else return util::allocate_unique<index_t>(heap, kernel, geometry, tables).release();
     }
     static void destroy(void* index) noexcept {
         if constexpr (viewed_k) of(index).release();
-        delete static_cast<index_t*>(index);
+        util::allocated_pointer<index_t, st::default_allocator_t> {static_cast<index_t*>(index)}.reset();
     }
     static void bound_shards(void* index, std::size_t nodes) noexcept {
         if constexpr (!viewed_k) of(index).bound_shards(nodes);
@@ -407,9 +407,10 @@ struct specialized_index {
                                                   executor_t& executor) noexcept {
         auto [plan, status] = of(index).plan_refine(refine_config_of(config), executor);
         if (failed(status)) return {nullptr, status};
-        refine_plan_t* const opened = new (std::nothrow) refine_plan_t(std::move(plan));
+        util::allocated_pointer<refine_plan_t, st::default_allocator_t> opened = util::allocate_unique<refine_plan_t>(
+            st::default_allocator_t {}, std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
-        return {opened, util::status_code_t::success_k};
+        return {opened.release(), util::status_code_t::success_k};
     }
 
     /** What a reshard refuses of @p options: another residency's placement, which names nothing the
@@ -461,9 +462,10 @@ struct specialized_index {
         auto [plan, status] = dense::plan_reshard(to_span(typed_sources), to_span(typed_targets), executor,
                                                   reshard_config_of(options));
         if (failed(status)) return {nullptr, status};
-        reshard_plan_t* const opened = new (std::nothrow) reshard_plan_t(std::move(plan));
+        util::allocated_pointer<reshard_plan_t, st::default_allocator_t> opened = util::allocate_unique<reshard_plan_t>(
+            st::default_allocator_t {}, std::move(plan));
         if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
-        return {opened, util::status_code_t::success_k};
+        return {opened.release(), util::status_code_t::success_k};
     }
 
     /** Runs @p plan 's pending phases until its round ends or @p ticks cancels, over the call's
@@ -508,7 +510,7 @@ struct specialized_index {
     }
     template <typename plan_type_>
     static void free_plan(void* plan) noexcept {
-        delete static_cast<plan_type_*>(plan);
+        util::allocated_pointer<plan_type_, st::default_allocator_t> {static_cast<plan_type_*>(plan)}.reset();
     }
 
     /** The entries every plan of @p plan_type_ runs through. */
@@ -636,11 +638,13 @@ struct specialized_index {
     static util::expected<void*> cursor_init(void* index, std::span<key_t const> starts,
                                              util::forkunion_allocator_t allocator) noexcept {
         if constexpr (a_cursor_walking_index<index_t>) {
-            typename index_t::cursor_t* const opened = new (std::nothrow) typename index_t::cursor_t(allocator);
+            using cursor_t = typename index_t::cursor_t;
+            util::allocated_pointer<cursor_t, st::default_allocator_t> opened = util::allocate_unique<cursor_t>(
+                st::default_allocator_t {}, allocator);
             if (!opened) return {nullptr, util::status_code_t::out_of_memory_k};
             if (util::status_t const walking = opened->open(of(index), starts); failed(walking))
-                return delete opened, util::expected<void*> {nullptr, walking};
-            return {opened, util::status_code_t::success_k};
+                return {nullptr, walking};
+            return {opened.release(), util::status_code_t::success_k};
         }
         else return {nullptr, util::status_code_t::unsupported_k};
     }
@@ -658,7 +662,10 @@ struct specialized_index {
         }
     }
     static void cursor_free(void* cursor) noexcept {
-        if constexpr (a_cursor_walking_index<index_t>) delete static_cast<typename index_t::cursor_t*>(cursor);
+        if constexpr (a_cursor_walking_index<index_t>) {
+            using cursor_t = typename index_t::cursor_t;
+            util::allocated_pointer<cursor_t, st::default_allocator_t> {static_cast<cursor_t*>(cursor)}.reset();
+        }
     }
 
     /** Samples a RAM index or an NVMe view; a GPU index does not sample yet. */

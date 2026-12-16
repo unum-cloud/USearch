@@ -24,9 +24,7 @@
 
 #include <array>        // `std::array` - a sample distance round
 #include <functional>   // `std::hash` - the shard set's key hash
-#include <memory>       // `std::unique_ptr` - an index holds atomics and never moves
 #include <mutex>        // `std::unique_lock` - the windows' hold on the gate
-#include <new>          // `std::nothrow` - a shard built on its allocator
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
 #include <span>         // `std::span` - the caller's watermarks, keys & distances
 #include <type_traits>  // `std::is_same_v` - the unpredicated walk
@@ -99,6 +97,7 @@ struct ram_indexes {
     /** The shards and the rotation that routes new entries; the keys stay in their records. */
     using shards_t = shard_set<index_t, index_t::template atomic_ref, wait_t, allocator_t>;
     using shard_t = typename shards_t::shard_t;
+    using index_ptr_t = typename shards_t::index_ptr_t;
     using batch_split_t = typename shards_t::batch_split_t;
 
   private:
@@ -246,7 +245,7 @@ struct ram_indexes {
      *    flight.
      */
     status_t emplace(allocator_t const& allocator) noexcept {
-        std::unique_ptr<index_t> shard = build_(allocator);
+        index_ptr_t shard = build_(allocator);
         if (!shard) return status_code_t::out_of_memory_k;
         return shards_.emplace(std::move(shard));
     }
@@ -1610,14 +1609,14 @@ struct ram_indexes {
     }
 
     /** One empty shard on @p allocator; null when the allocation fails. */
-    std::unique_ptr<index_t> build_(allocator_t const& allocator) const noexcept {
-        return std::unique_ptr<index_t>(new (std::nothrow) index_t(allocator, line_bytes_));
+    index_ptr_t build_(allocator_t const& allocator) const noexcept {
+        return allocate_unique<index_t>(allocator_t {}, allocator, line_bytes_);
     }
 
     /** One shard of a new shard generation on the placement @p like sits on, reserved under the
      *  bound; a null index when the allocation fails. */
     shard_t build_shard_(shard_t const& like) const noexcept {
-        std::unique_ptr<index_t> index = build_(like.index->get_allocator());
+        index_ptr_t index = build_(like.index->get_allocator());
         if (index && failed(index->reserve({0, shards_.shard_capacity()}).status)) index.reset();
         return shard_t {std::move(index)};
     }

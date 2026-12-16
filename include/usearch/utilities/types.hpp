@@ -21,6 +21,7 @@
 #include <concepts>    // `std::convertible_to` - the string-view conversion's constraint, `std::unsigned_integral`
 #include <functional>  // `std::hash` - specialized for `uuid128_t` below, `std::less`
 #include <limits>      // `std::numeric_limits` - the claim word's closed sentinel
+#include <memory>      // `std::unique_ptr`, `std::allocator_traits`, `std::construct_at` - `allocate_unique`
 #include <optional>    // `std::optional` - the identity a `uuid128_t` may render
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
@@ -247,6 +248,34 @@ struct tape_view {
  *  away instead of hiding in an omitted argument. */
 struct global_allocator_t {};
 inline constexpr global_allocator_t global_allocator {};
+
+template <typename value_type_, typename allocator_type_>
+struct allocator_delete {
+    using allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<value_type_>;
+    [[no_unique_address]] allocator_t allocator {};
+
+    void operator()(value_type_* pointer) const noexcept {
+        if (!pointer) return;
+        auto owner = allocator;
+        std::destroy_at(pointer);
+        owner.deallocate(pointer, 1);
+    }
+};
+
+template <typename value_type_, typename allocator_type_>
+using allocated_pointer = std::unique_ptr<value_type_, allocator_delete<value_type_, allocator_type_>>;
+
+template <typename value_type_, typename allocator_type_, typename... arguments_types_>
+allocated_pointer<value_type_, allocator_type_> allocate_unique(allocator_type_ const& allocator,
+                                                                arguments_types_&&... arguments) noexcept {
+    static_assert(std::is_nothrow_constructible_v<value_type_, arguments_types_...>,
+                  "construction follows the allocation in noexcept code, so a throw would leak the block");
+    using deleter_t = allocator_delete<value_type_, allocator_type_>;
+    typename deleter_t::allocator_t owner {allocator};
+    auto* pointer = owner.allocate(1);
+    if (pointer) std::construct_at(pointer, std::forward<arguments_types_>(arguments)...);
+    return {pointer, deleter_t {owner}};
+}
 
 /** The padding that keeps two threads' words off one line; see @c USEARCH_DEFAULT_ALIGNMENT. */
 inline constexpr std::size_t default_alignment_k = USEARCH_DEFAULT_ALIGNMENT;

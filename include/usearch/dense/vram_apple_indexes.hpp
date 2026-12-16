@@ -26,7 +26,6 @@
  */
 #pragma once
 
-#include <memory>       // `std::unique_ptr` - an index holds atomics and never moves
 #include <mutex>        // `std::unique_lock` - the windows' hold on the gate
 #include <shared_mutex> // `std::shared_lock` - the mutators' hold on the gate
 #include <span>         // `std::span` - the caller's keys & the merged ranking
@@ -151,6 +150,7 @@ struct vram_apple_indexes {
      *  shards snapshots by. */
     using shards_t = shard_set<index_t, fu::standard_atomic_ref, wait_type_, forkunion_allocator_t>;
     using shard_t = typename shards_t::shard_t;
+    using index_ptr_t = typename shards_t::index_ptr_t;
 
     /** The streams and their scratch every bulk verb runs on, paired positionally with the
      *  shards; a one-row verb runs on it too, since a context never reaches past its device. */
@@ -236,7 +236,7 @@ struct vram_apple_indexes {
      *    flight.
      */
     status_t emplace(typename executor_t::stream_t const& stream) noexcept {
-        std::unique_ptr<index_t> shard = build_(stream);
+        index_ptr_t shard = build_(stream);
         if (!shard) return status_code_t::out_of_memory_k;
         return emplace(std::move(shard));
     }
@@ -250,7 +250,7 @@ struct vram_apple_indexes {
      *    geometry, or is already reserved; or the set is reserved, retired shards, or has a shard
      *    generation in flight.
      */
-    status_t emplace(std::unique_ptr<index_t>&& shard) noexcept {
+    status_t emplace(index_ptr_t&& shard) noexcept {
         if (!shard || shard->kernel() != kernel_ || !(shard->geometry() == geometry_))
             return status_code_t::config_mismatch_k;
         return shards_.emplace(std::move(shard));
@@ -2401,12 +2401,12 @@ struct vram_apple_indexes {
     };
 
     /** One unreserved shard placed on the device of @p stream; null when the allocation fails. */
-    std::unique_ptr<index_t> build_(typename executor_t::stream_t const& stream) const noexcept {
+    index_ptr_t build_(typename executor_t::stream_t const& stream) const noexcept {
         // Storage commits to no queue of its own, so it outlives the executor that placed it.
         metal_shared_allocator_t const allocator {*stream.handle.context(), static_cast<int>(stream.ordinal),
                                                   *stream.kernels};
-        return std::unique_ptr<index_t>(new (std::nothrow)
-                                            index_t(kernel(), geometry_, allocator, allocator, shards_.allocator()));
+        return allocate_unique<index_t>(forkunion_allocator_t {}, kernel(), geometry_, allocator, allocator,
+                                        shards_.allocator());
     }
 
     /** The rows under @p key across every shard into @p vectors in their scalar, as RAM's twin

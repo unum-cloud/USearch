@@ -19,7 +19,7 @@
 #include <atomic>      // `std::atomic_thread_fence` - the epoch's reader bracket
 #include <bit>         // `std::bit_width` - a shard's chunk
 #include <limits>      // `std::numeric_limits` - the chunk count & the opening bit
-#include <memory>      // `std::unique_ptr` - an index holds atomics and never moves, `std::allocator_traits`
+#include <memory>      // `std::allocator_traits`
 #include <new>         // placement `new` - a shard is built in its chunk
 #include <span>        // `std::span` - the watermarks a snapshot fills
 #include <type_traits> // `std::invoke_result_t`, `std::is_same_v` - the bracketed readers' answers
@@ -110,11 +110,14 @@ struct shard_set {
 
     using reserve_capacity_t = typename index_t::reserve_capacity_t;
 
+    /** Owns one shard's index, which holds atomics and never moves. */
+    using index_ptr_t = allocated_pointer<index_t, allocator_t>;
+
     /** One shard: the graph, which owns its keys and holds its own placement. */
     struct shard_t {
 
-        /** The graph, growing on demand; an index holds atomics and never moves. */
-        std::unique_ptr<index_t> index;
+        /** The graph, growing on demand. */
+        index_ptr_t index;
     };
 
     /** One shard generation: one new shard per placement, opened when the current shards reach
@@ -318,7 +321,7 @@ struct shard_set {
      *  - @c config_mismatch_k The set is reserved, retired shards, or has a shard generation in
      *    flight.
      */
-    status_t emplace(std::unique_ptr<index_t>&& shard) noexcept {
+    status_t emplace(index_ptr_t&& shard) noexcept {
         if (!shard || shard->capacity()) return status_code_t::config_mismatch_k;
         if (capacity() || retired_shards() || built_shards_ != size()) return status_code_t::config_mismatch_k;
         std::size_t const shards = size();

@@ -9,9 +9,9 @@
 
 #include <cstring> // `std::memcpy` - device names
 
-#include <limits>  // `std::numeric_limits` - the cap on an arena's exports
-#include <new>     // `std::nothrow`
-#include <utility> // `std::move` - a spawned executor into its handle
+#include <limits>      // `std::numeric_limits` - the cap on an arena's exports
+#include <type_traits> // `std::underlying_type_t` - a mood as its C caller stored it
+#include <utility>     // `std::move` - a spawned executor into its handle
 
 #include "lib.hpp" // the executor and arena handles, the holding call and the outcome helpers
 
@@ -87,7 +87,7 @@ inline static void free_arena(usearch_arena_t arena) noexcept {
     if (!arena) return;
     close_arena(arena);
     usearch_executor_t const executor = arena->executor;
-    delete arena;
+    util::allocated_pointer<usearch_arena_handle_t, st::default_allocator_t> {arena}.reset();
     if (executor && host_outcome_verbs().leave_child(&executor->lifetime)) release_executor(*executor);
 }
 
@@ -126,14 +126,15 @@ inline static void close_executor(usearch_executor_t executor) noexcept {
 inline static void free_executor(usearch_executor_t executor) noexcept {
     if (!executor) return;
     close_executor(executor);
-    delete executor;
+    util::allocated_pointer<usearch_executor_handle_t, st::default_allocator_t> {executor}.reset();
 }
 
 inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     *arguments.arena = nullptr;
-    usearch_arena_t const arena = new (std::nothrow) usearch_arena_handle_t {};
+    util::allocated_pointer<usearch_arena_handle_t, st::default_allocator_t> arena =
+        util::allocate_unique<usearch_arena_handle_t>(st::default_allocator_t {});
     if (!arena)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the arena"), prepared;
     // A VRAM executor writes its outputs on its vendor's first stream; every other executor
@@ -141,8 +142,7 @@ inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) 
     usearch_executor_t const executor = arguments.executor;
     // A child of its executor, which keeps its streams until the arena is freed
     if (executor && !host_outcome_verbs().enter_child(&executor->lifetime))
-        return delete arena, propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"),
-               prepared;
+        return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
     arena->executor = executor;
     if (executor)
         if (util::gpu_executor_t* const devices = std::get_if<util::gpu_executor_t>(&executor->residency)) {
@@ -150,10 +150,10 @@ inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) 
             // Never taken: every VRAM executor is spawned over devices `gpu_devices` lists, and the
             // runtime lists them once per process, so the arena's device always has a position.
             if (arena_description(*arena).device < 0)
-                return free_arena(arena),
+                return free_arena(arena.release()),
                        propagate_error(usearch_status_device_k, outcome, "The arena's device is not listed"), prepared;
         }
-    *arguments.arena = arena;
+    *arguments.arena = arena.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -177,12 +177,13 @@ inline static prepared_call_t serve_executor_for_ram(usearch_executor_for_ram_t&
     *arguments.executor = nullptr;
     auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), prepared;
-    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    util::allocated_pointer<usearch_executor_handle_t, st::default_allocator_t> executor =
+        util::allocate_unique<usearch_executor_handle_t>(st::default_allocator_t {});
     if (!executor)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
     if (!spawn_ram_executor(*executor, arguments.threads, ceiling, arguments.ram, arguments.scratch_limit, outcome))
-        return delete executor, prepared;
-    *arguments.executor = executor;
+        return prepared;
+    *arguments.executor = executor.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -234,14 +235,15 @@ inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_
                                                ? std::span<void* const> {arguments.streams, devices.size()}
                                                : std::span<void* const> {};
     // The handle comes first, so nothing fallible follows the spawn adopting the caller's streams.
-    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    util::allocated_pointer<usearch_executor_handle_t, st::default_allocator_t> executor =
+        util::allocate_unique<usearch_executor_handle_t>(st::default_allocator_t {});
     if (!executor)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
     std::size_t scratch_limit = arguments.scratch_limit;
     auto [spawned, status] = spawn_gpu_executor(gpu_drivers(), devices, streams, gpu_runtime(), scratch_limit);
-    if (failed(status)) return delete executor, propagate_error(status, outcome), prepared;
+    if (failed(status)) return propagate_error(status, outcome), prepared;
     executor->residency.emplace<util::gpu_executor_t>(std::move(spawned));
-    *arguments.executor = executor;
+    *arguments.executor = executor.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -337,13 +339,14 @@ inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_
                prepared;
 #endif
     }
-    usearch_executor_t const executor = new (std::nothrow) usearch_executor_handle_t {};
+    util::allocated_pointer<usearch_executor_handle_t, st::default_allocator_t> executor =
+        util::allocate_unique<usearch_executor_handle_t>(st::default_allocator_t {});
     if (!executor)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the executor"), prepared;
     if (!spawn_nvme_executor(*executor, arguments.threads, {nvme.paths, nvme.paths_count}, arguments.ram, config,
                              ceiling, arguments.scratch_limit, outcome))
-        return delete executor, prepared;
-    *arguments.executor = executor;
+        return prepared;
+    *arguments.executor = executor.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }

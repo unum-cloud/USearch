@@ -1690,7 +1690,8 @@ struct kernel_tables<cuda_module_t> {
         if (cuda_kernel_table_t const* const listed = find_(device, fatbin)) return {listed, status_code_t::success_k};
         std::size_t const count = counts_[device];
         if (count == device_capacity_k) return {nullptr, status_code_t::out_of_memory_k};
-        std::unique_ptr<cuda_kernel_table_t> table {new (std::nothrow) cuda_kernel_table_t};
+        allocated_pointer<cuda_kernel_table_t, forkunion_allocator_t> table = allocate_unique<cuda_kernel_table_t>(
+            forkunion_allocator_t {});
         if (!table) return {nullptr, status_code_t::out_of_memory_k};
         if (status_t const loaded = table->load(api, device, fatbin, speller); failed(loaded)) return {nullptr, loaded};
         tables_[device][count] = std::move(table);
@@ -1699,7 +1700,7 @@ struct kernel_tables<cuda_module_t> {
     }
 
     /** Every device's tables, by its vendor ordinal, in load order. */
-    std::unique_ptr<cuda_kernel_table_t> tables_[gpu_devices_capacity_k][device_capacity_k];
+    allocated_pointer<cuda_kernel_table_t, forkunion_allocator_t> tables_[gpu_devices_capacity_k][device_capacity_k];
 
     /** How many of each device's tables are whole, grown under @c guard_ and read through the
      *  atomic reference without it. */
@@ -2073,7 +2074,7 @@ struct cuda_scratch_t {
 
     /** The pinned slots every traversal context on this stream copies its counters into, held
      *  apart so its allocators keep their address. */
-    std::unique_ptr<cuda_pinned_slots_t> pinned_slots;
+    allocated_pointer<cuda_pinned_slots_t, forkunion_allocator_t> pinned_slots;
 
     /** The ceiling on the run's bytes, zero for none. */
     std::size_t limit = 0;
@@ -2096,8 +2097,8 @@ struct cuda_scratch_t {
     status_t open(stream_type_& stream, runtime_type_& runtime, std::size_t& scratch_limit) noexcept {
         limit = scratch_limit;
         stream.kernels = &runtime.cuda_kernels;
-        pinned_slots.reset(new (std::nothrow)
-                               cuda_pinned_slots_t {stream.handle.api(), static_cast<int>(stream.ordinal)});
+        pinned_slots = allocate_unique<cuda_pinned_slots_t>(forkunion_allocator_t {}, stream.handle.api(),
+                                                            static_cast<int>(stream.ordinal));
         if (!pinned_slots) return status_code_t::out_of_memory_k;
         arena = arena_t {cuda_device_allocator_t {stream}};
         return status_code_t::success_k;
@@ -2417,8 +2418,9 @@ struct cuda_executor_t {
                 return {{}, {status_code_t::device_k, "Device selection failed"}};
             auto [opened, open_status] = open(api);
             if (open_status.failed()) return {{}, open_status};
-            std::unique_ptr<stream_t>& record = executor.streams_[executor.streams_count_];
-            record.reset(new (std::nothrow) stream_t {static_cast<std::size_t>(device), std::move(opened)});
+            allocated_pointer<stream_t, forkunion_allocator_t>& record = executor.streams_[executor.streams_count_];
+            record = allocate_unique<stream_t>(forkunion_allocator_t {}, static_cast<std::size_t>(device),
+                                               std::move(opened));
             if (!record) return {{}, {status_code_t::out_of_memory_k, "No room for a stream record"}};
             ++executor.streams_count_;
             if (!record->event) return {{}, {status_code_t::device_k, "Driver refused a stream event"}};
@@ -2455,7 +2457,7 @@ struct cuda_executor_t {
 
   private:
     /** One record per named entry, in the caller's order, each on the heap so it never moves. */
-    std::unique_ptr<stream_t> streams_[gpu_devices_capacity_k];
+    allocated_pointer<stream_t, forkunion_allocator_t> streams_[gpu_devices_capacity_k];
     std::size_t streams_count_ = 0;
 
     /** One while a caller drives the streams, set and cleared through the class's atomic

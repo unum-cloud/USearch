@@ -13,7 +13,6 @@
  */
 #pragma once
 
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span` - the listed devices, a view's paths and entries
 #include <string_view> // `std::string_view` - checkpoint paths
 #include <type_traits> // `std::remove_pointer_t`
@@ -200,10 +199,10 @@ basic_verbs<traits_type_, residency_> const* pick_basic_gpu_variant(gpu_ladder<c
  *  geometry. A RAM variant places its shards as @p ram names, each bounded at @p shard_capacity.
  */
 template <typename handle_type_, vendored_residency_t residency_, typename arguments_type_, typename fill_type_>
-handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t& geometry,
-                                    arguments_type_ const& arguments, usearch_ram_options_t const& ram,
-                                    usearch_cpu_class_t const& cpu_class_ceiling, std::size_t shard_capacity,
-                                    usearch_outcome_t* outcome, fill_type_&& fill) noexcept {
+util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_cpu_handle(
+    typename handle_type_::traits_t::geometry_t& geometry, arguments_type_ const& arguments,
+    usearch_ram_options_t const& ram, usearch_cpu_class_t const& cpu_class_ceiling, std::size_t shard_capacity,
+    usearch_outcome_t* outcome, fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
     if (!traits_t::admits(geometry, arguments, outcome)) return nullptr;
     auto const [ceiling, pick_status] = pick_cpu_ceiling(cpu_class_ceiling);
@@ -216,7 +215,8 @@ handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t&
     auto const [created, create_status] = verbs->create(std::move(geometry), traits_t::geometry_extras_of(arguments),
                                                         ram_residency_k, host_allocator_of(ram));
     if (failed(create_status)) return propagate_error(create_status, outcome), nullptr;
-    handle_type_* const handle = new (std::nothrow) handle_type_ {{verbs, created}};
+    util::allocated_pointer<handle_type_, st::default_allocator_t> handle = util::allocate_unique<handle_type_>(
+        st::default_allocator_t {}, verbs, created);
     if (!handle)
         return verbs->destroy(created),
                propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
@@ -224,8 +224,8 @@ handle_type_* make_basic_cpu_handle(typename handle_type_::traits_t::geometry_t&
     // A view reads its shards from its files, so only a RAM variant places any.
     if constexpr (residency_ == vendored_residency_t::ram_k)
         if (util::status_t const placed = place_shards(punned, ram, shard_capacity); failed(placed))
-            return propagate_error(placed, outcome), delete handle, nullptr;
-    if (!fill(punned)) return delete handle, nullptr;
+            return propagate_error(placed, outcome), nullptr;
+    if (!fill(punned)) return nullptr;
     return handle;
 }
 
@@ -241,11 +241,12 @@ prepared_call_t serve_basic_init_ram(arguments_type_& arguments) noexcept {
     *arguments.index = nullptr;
     typename handle_t::traits_t::geometry_t geometry;
     if (!handle_t::traits_t::state(arguments, geometry, outcome)) return prepared;
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
-        geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity, outcome,
-        [](auto const&) noexcept { return true; });
+    util::allocated_pointer<handle_t, st::default_allocator_t> index =
+        make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
+            geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity, outcome,
+            [](auto const&) noexcept { return true; });
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -304,9 +305,9 @@ util::status_t place_shards(punned_basic_index<traits_type_, residency_> const& 
  *  variant goes to <tt>fill(punned_basic_index) → bool</tt>.
  */
 template <typename handle_type_, typename arguments_type_, typename fill_type_>
-handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t& geometry,
-                                     arguments_type_ const& arguments, usearch_outcome_t* outcome,
-                                     fill_type_&& fill) noexcept {
+util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_vram_handle(
+    typename handle_type_::traits_t::geometry_t& geometry, arguments_type_ const& arguments, usearch_outcome_t* outcome,
+    fill_type_&& fill) noexcept {
     using traits_t = typename handle_type_::traits_t;
     if (arguments.values_per_key)
         return propagate_error(usearch_status_unsupported_k, outcome, "A GPU index bounds no key's entries"), nullptr;
@@ -314,7 +315,7 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
     auto const [placement, placed_status] = resolve_placement(vram, arguments.gpu_class_ceiling);
     if (failed(placed_status)) return propagate_error(placed_status, outcome), nullptr;
     // Each vendor's ladder serves only its own devices, so at most one of them picks a variant.
-    handle_type_* index = nullptr;
+    util::allocated_pointer<handle_type_, st::default_allocator_t> index;
     bool picked = false;
     auto on_vendor = [&]<vendored_residency_t residency_>(auto ladder) noexcept {
         basic_verbs<traits_t, residency_> const* const verbs =
@@ -325,14 +326,14 @@ handle_type_* make_basic_vram_handle(typename handle_type_::traits_t::geometry_t
             std::move(geometry), traits_t::geometry_extras_of(arguments),
             vram_residency(placement.first().vendor_ordinal), host_allocator_of(vram));
         if (failed(create_status)) return propagate_error(create_status, outcome), void();
-        index = new (std::nothrow) handle_type_ {{verbs, created}};
+        index = util::allocate_unique<handle_type_>(st::default_allocator_t {}, verbs, created);
         if (!index)
             return verbs->destroy(created),
                    propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), void();
         punned_basic_index<traits_t, residency_> const punned {*verbs, created};
         if (util::status_t const placed = place_shards(punned, vram, arguments.shard_capacity); failed(placed))
-            return propagate_error(placed, outcome), delete std::exchange(index, nullptr), void();
-        if (!fill(punned)) delete std::exchange(index, nullptr);
+            return propagate_error(placed, outcome), index.reset();
+        if (!fill(punned)) index.reset();
     };
     on_vendor.template operator()<vendored_residency_t::vram_nvidia_k>(typename traits_t::nvidia_gpu_ladder_t {});
     on_vendor.template operator()<vendored_residency_t::vram_amd_k>(typename traits_t::amd_gpu_ladder_t {});
@@ -357,10 +358,10 @@ prepared_call_t serve_basic_init_vram(arguments_type_& arguments) noexcept {
     if (!handle_t::traits_t::state(arguments, geometry, outcome)) return prepared;
     if (!handle_t::traits_t::admits(geometry, arguments, outcome)) return prepared;
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
-    handle_t* const index = make_basic_vram_handle<handle_t>(geometry, arguments, outcome,
-                                                             [](auto const&) noexcept { return true; });
+    util::allocated_pointer<handle_t, st::default_allocator_t> index = make_basic_vram_handle<handle_t>(
+        geometry, arguments, outcome, [](auto const&) noexcept { return true; });
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
 #else
     propagate_error(usearch_status_unsupported_k, outcome, "This build compiled no GPU kernels for basic indexes");
@@ -389,9 +390,10 @@ prepared_call_t serve_basic_load_ram(arguments_type_& arguments) noexcept {
     if constexpr (a_sketch_sizing_argument_set<arguments_type_>)
         if (arguments.sketch_bytes) geometry.sketch_bytes = arguments.sketch_bytes;
     auto load = [&](auto const& punned) noexcept { return basic_load_variant(punned, checkpoint, arguments, outcome); };
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
-        geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity, outcome, load);
-    if (index) *arguments.index = index;
+    *arguments.index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
+                           geometry, arguments, arguments.ram, arguments.cpu_class_ceiling, arguments.shard_capacity,
+                           outcome, load)
+                           .release();
     return prepared;
 }
 
@@ -431,8 +433,7 @@ prepared_call_t serve_basic_load_vram(arguments_type_& arguments) noexcept {
     if (!handle_t::traits_t::admits(geometry, arguments, outcome)) return prepared;
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
     auto load = [&](auto const& punned) noexcept { return basic_load_variant(punned, checkpoint, arguments, outcome); };
-    handle_t* const index = make_basic_vram_handle<handle_t>(geometry, arguments, outcome, load);
-    if (index) *arguments.index = index;
+    *arguments.index = make_basic_vram_handle<handle_t>(geometry, arguments, outcome, load).release();
 #else
     propagate_error(usearch_status_unsupported_k, outcome, "This build compiled no GPU kernels for basic indexes");
 #endif
@@ -453,9 +454,9 @@ prepared_call_t serve_basic_view_ram(arguments_type_& arguments) noexcept {
     auto view = [&](auto const& punned) noexcept {
         return propagate_error(punned.verbs.view(punned.variant, path, {}, 0, nullptr), outcome);
     };
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
-        geometry, arguments, usearch_ram_options_t {}, arguments.cpu_class_ceiling, 0, outcome, view);
-    if (index) *arguments.index = index;
+    *arguments.index = make_basic_cpu_handle<handle_t, vendored_residency_t::ram_k>(
+                           geometry, arguments, usearch_ram_options_t {}, arguments.cpu_class_ceiling, 0, outcome, view)
+                           .release();
     return prepared;
 }
 
@@ -491,9 +492,9 @@ prepared_call_t serve_basic_view_nvme(arguments_type_& arguments) noexcept {
                                                              arguments.key_table_limit, executor),
                                            outcome);
     };
-    handle_t* const index = make_basic_cpu_handle<handle_t, vendored_residency_t::nvme_k>(
-        geometry, arguments, usearch_ram_options_t {}, arguments.cpu_class_ceiling, 0, outcome, view);
-    if (index) *arguments.index = index;
+    *arguments.index = make_basic_cpu_handle<handle_t, vendored_residency_t::nvme_k>(
+                           geometry, arguments, usearch_ram_options_t {}, arguments.cpu_class_ceiling, 0, outcome, view)
+                           .release();
     return prepared;
 }
 
@@ -857,7 +858,8 @@ prepared_call_t serve_basic_cursor_init(arguments_type_& arguments) noexcept {
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (arguments.starts_count && !arguments.starts)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The starts must name keys"), prepared;
-    cursor_handle_t* const cursor = new (std::nothrow) cursor_handle_t {};
+    util::allocated_pointer<cursor_handle_t, st::default_allocator_t> cursor = util::allocate_unique<cursor_handle_t>(
+        st::default_allocator_t {});
     if (!cursor)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the cursor"), prepared;
     cursor->basic.index = arguments.index;
@@ -870,8 +872,8 @@ prepared_call_t serve_basic_cursor_init(arguments_type_& arguments) noexcept {
         cursor->basic.cursor = walk;
         opened = status;
     });
-    if (failed(opened)) return delete cursor, propagate_error(opened, outcome), prepared;
-    *arguments.cursor = cursor;
+    if (failed(opened)) return propagate_error(opened, outcome), prepared;
+    *arguments.cursor = cursor.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }

@@ -65,6 +65,7 @@ namespace util = unum::usearch::utilities;
 
 namespace us = unum::usearch;
 namespace fu = ashvardanian::forkunion;
+namespace st = ashvardanian::smashtable;
 
 /** What @c usearch_arena_t owns: host memory that one call at a time rewinds and refills. */
 struct usearch_arena_handle_t {

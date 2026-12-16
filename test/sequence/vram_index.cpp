@@ -663,8 +663,9 @@ template <typename cells_type_>
 struct sequence_vram_shards {
     using index_t = typename cells_type_::template index_t<usearch_sequence_metric_protein_alignment_k, u32_t>;
 
-    static std::unique_ptr<index_t> operator()(int device) noexcept {
-        std::unique_ptr<index_t> shard(new (std::nothrow) index_t {cells_type_::storage(device)});
+    static allocated_pointer<index_t, forkunion_allocator_t> operator()(int device) noexcept {
+        allocated_pointer<index_t, forkunion_allocator_t> shard = allocate_unique<index_t>(
+            forkunion_allocator_t {}, cells_type_::storage(device));
         if (shard) configure_cell<usearch_sequence_metric_protein_alignment_k>(*shard);
         return shard;
     }

@@ -18,9 +18,7 @@
 #include <bit>              // `std::bit_cast` - the C key struct & `us::util::uuid128_t` share sixteen bytes
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
 #include <limits>           // `std::numeric_limits` - the breadth a C walk may name
-#include <memory>           // `std::unique_ptr` - the executor's topology
 #include <mutex>            // `std::lock_guard` over the ticks' lock
-#include <new>              // `std::nothrow` - the plan handle a long verb opens
 #include <span>             // `std::span` - key batches crossing the ABI
 #include <string_view>      // `std::string_view` - checkpoint paths
 #include <thread>           // `std::this_thread::get_id` - the thread running the holding call's body
@@ -32,6 +30,7 @@
 #include <forkunion/capabilities.hpp> // `fu::x86_pause_t`, `fu::arm64_wfe_t` & waiter kin
 #include <forkunion/locks.hpp>        // `fu::spin_mutex_t` - the ticks' lock, `fu::lifetime_t` - every handle's
 #include <numkong/capabilities.h>     // `nk_capability_t`, `nk_configure_thread_cpu` - compute masks, AMX grant
+#include <smashtable/shared.hpp>      // `st::default_allocator_t` - the heap behind every handle
 #include <stringzilla/capabilities.h> // `sz_capability_t` - the basic modalities' kit masks
 
 #include "usearch/usearch.h"                       // every modality's argument structures
@@ -2295,8 +2294,8 @@ inline void close_index(index_handle_type_* index) noexcept {
 template <typename index_handle_type_>
 inline void free_index(index_handle_type_* index) noexcept {
     if (!index) return;
+    util::allocated_pointer<index_handle_type_, st::default_allocator_t> const index_ptr {index};
     if (host_outcome_verbs().close(&index->lifetime)) release_index(*index);
-    delete index;
 }
 
 /** Frees @p handle, one no close reaches - a cursor, an arena or a plan - once the calls naming it
@@ -2304,8 +2303,8 @@ inline void free_index(index_handle_type_* index) noexcept {
 template <typename handle_type_>
 inline void free_after_calls(handle_type_* handle) noexcept {
     if (!handle) return;
+    util::allocated_pointer<handle_type_, st::default_allocator_t> const handle_ptr {handle};
     if (host_outcome_verbs().close(&handle->lifetime)) host_outcome_verbs().settle(&handle->lifetime);
-    delete handle;
 }
 
 /** Finishes the call holding @p executor: lets go of its arena and the lifetimes it entered, frees
@@ -2709,7 +2708,11 @@ bool closed(held_plan<operation_, index_handle_type_, tables_type_> const& held)
 /** @p plan as one its call lets go of, freed once the call left the handles it is a child of. */
 template <typename plan_handle_type_>
 inline orphaned_plan_t orphan_of(plan_handle_type_* plan) noexcept {
-    return {plan, [](void* orphan) noexcept { delete static_cast<plan_handle_type_*>(orphan); }};
+    return {plan, [](void* orphan) noexcept {
+                util::allocated_pointer<plan_handle_type_, st::default_allocator_t> {
+                    static_cast<plan_handle_type_*>(orphan)}
+                    .reset();
+            }};
 }
 
 /** Records in @p held every handle @p arguments made it from: a refine's index, also as the one it
@@ -2771,7 +2774,8 @@ util::expected<util::refine_report_t> drive_planned(arguments_type_ const& argum
     auto const [opened, open_status] = open_plan();
     if (util::failed(open_status)) return {{}, open_status};
     if (!planned) return drive_plan_once(verbs, opened, executor, ticks, phase);
-    handle_type_* const adopted = new (std::nothrow) handle_type_ {};
+    util::allocated_pointer<handle_type_, st::default_allocator_t> adopted = util::allocate_unique<handle_type_>(
+        st::default_allocator_t {});
     if (!adopted)
         return verbs.free(opened), util::expected<util::refine_report_t> {{}, util::status_code_t::out_of_memory_k};
     adopted->held.tables = tables;
@@ -2779,9 +2783,9 @@ util::expected<util::refine_report_t> drive_planned(arguments_type_ const& argum
     adopted->held.opened_with = arguments.executor;
     if (util::status_t const adopted_parents = adopt_parents(adopted->held, arguments); util::failed(adopted_parents))
         // A plan runs on an executor, whose holding call frees the half-made one past its parents
-        return arguments.executor->holding_call.orphan = orphan_of(adopted),
+        return arguments.executor->holding_call.orphan = orphan_of(adopted.release()),
                util::expected<util::refine_report_t> {{}, adopted_parents};
-    *planned = adopted;
+    *planned = adopted.release();
     return drive_plan(verbs, opened, executor, ticks, phase);
 }
 

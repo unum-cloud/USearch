@@ -16,7 +16,6 @@
 #include <cassert> // `assert` - the CPU casts never refuse
 
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
-#include <new>              // `std::nothrow`
 #include <span>             // `std::span` - key batches crossing the ABI
 #include <string_view>      // `std::string_view` - checkpoint paths
 #include <type_traits>      // `std::is_same_v` - the residency options' host allocator
@@ -75,6 +74,9 @@ struct usearch_dense_index_handle_t {
             std::visit([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(index, nullptr)); }, tables);
     }
 };
+
+/** Owns a handle until the call making it hands it out, for the free to adopt again. */
+using dense_index_ptr_t = util::allocated_pointer<usearch_dense_index_handle_t, st::default_allocator_t>;
 
 /** Applies @p visitor to the variant @p handle picked, as
  *  <tt>visitor(punned_dense_index<residency>)</tt>. */
@@ -188,24 +190,25 @@ inline static util::status_t place_shards(punned_dense_index<residency_> const& 
  *  @p options name. The constructors below finish @p outcome only on failure, since a load still
  *  has work to do on success. */
 template <vendored_residency_t residency_, typename residency_options_type_>
-inline static usearch_dense_index_t make_dense_handle(usearch_dense_metadata_t const& geometry,
-                                                      residency_options_type_ const& options,
-                                                      dense_verbs<residency_> const& verbs, nk_kernel_kind_t kernel,
-                                                      usearch_outcome_t* outcome) noexcept {
+inline static dense_index_ptr_t make_dense_handle(usearch_dense_metadata_t const& geometry,
+                                                  residency_options_type_ const& options,
+                                                  dense_verbs<residency_> const& verbs, nk_kernel_kind_t kernel,
+                                                  usearch_outcome_t* outcome) noexcept {
     util::connectivity_t const connectivity = geometry.connectivity
                                                   ? static_cast<util::connectivity_t>(geometry.connectivity)
                                                   : util::connectivity_32_k;
     void* const created = verbs.create(kernel, {geometry.dimensions, connectivity}, host_allocator_of(options));
     if (!created)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
-    usearch_dense_index_t const handle = new (std::nothrow) usearch_dense_index_handle_t(&verbs, created);
+    dense_index_ptr_t handle = util::allocate_unique<usearch_dense_index_handle_t>(st::default_allocator_t {}, &verbs,
+                                                                                   created);
     if (!handle)
         return verbs.destroy(created),
                propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
     // Placement is init's job, so a bad domain fails here rather than at the first reservation.
     punned_dense_index<residency_> const punned {verbs, created};
     if (util::status_t const placed = place_shards(punned, options); failed(placed))
-        return delete handle, propagate_error(placed, outcome), nullptr;
+        return propagate_error(placed, outcome), nullptr;
     return handle;
 }
 
@@ -250,9 +253,9 @@ inline static dense_verbs<residency_> const* pick_gpu_variant(gpu_ladder<classes
  *  a refused rung falls to the next in the list, so lineages that share a floor interleave. */
 template <typename arguments_type_>
     requires requires(arguments_type_ const& arguments) { arguments.ram; }
-inline static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry,
-                                               arguments_type_ const& arguments, nk_dtype_t dtype,
-                                               nk_kernel_kind_t kernel, usearch_outcome_t* outcome) noexcept {
+inline static dense_index_ptr_t make_index(usearch_dense_metadata_t const& geometry, arguments_type_ const& arguments,
+                                           nk_dtype_t dtype, nk_kernel_kind_t kernel,
+                                           usearch_outcome_t* outcome) noexcept {
     auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), nullptr;
     dense_verbs<vendored_residency_t::ram_k> const* const verbs = pick_cpu_variant<vendored_residency_t::ram_k>(
@@ -269,9 +272,9 @@ inline static usearch_dense_index_t make_index(usearch_dense_metadata_t const& g
 template <typename nvme_placement_type_>
     requires std::is_same_v<nvme_placement_type_, nvme_placement_t> ||
              std::is_same_v<nvme_placement_type_, nvme_load_placement_t>
-inline static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry,
-                                               nvme_placement_type_ const& nvme, nk_dtype_t dtype,
-                                               nk_kernel_kind_t kernel, usearch_outcome_t* outcome) noexcept {
+inline static dense_index_ptr_t make_index(usearch_dense_metadata_t const& geometry, nvme_placement_type_ const& nvme,
+                                           nk_dtype_t dtype, nk_kernel_kind_t kernel,
+                                           usearch_outcome_t* outcome) noexcept {
     auto const [ceiling, pick_status] = pick_cpu_ceiling(nvme.cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), nullptr;
     dense_verbs<vendored_residency_t::nvme_k> const* const verbs = pick_cpu_variant<vendored_residency_t::nvme_k>(
@@ -288,9 +291,9 @@ inline static usearch_dense_index_t make_index(usearch_dense_metadata_t const& g
  *  @ref with_variant admits only the metrics its family scores by. */
 template <typename arguments_type_>
     requires requires(arguments_type_ const& arguments) { arguments.vram; }
-inline static usearch_dense_index_t make_index(usearch_dense_metadata_t const& geometry,
-                                               arguments_type_ const& arguments, nk_dtype_t dtype,
-                                               nk_kernel_kind_t kernel, usearch_outcome_t* outcome) noexcept {
+inline static dense_index_ptr_t make_index(usearch_dense_metadata_t const& geometry, arguments_type_ const& arguments,
+                                           nk_dtype_t dtype, nk_kernel_kind_t kernel,
+                                           usearch_outcome_t* outcome) noexcept {
     auto const [placement, status] = resolve_placement(arguments.vram, arguments.gpu_class_ceiling);
     if (failed(status)) return propagate_error(status, outcome), nullptr;
     // Each ladder's rungs serve only their own vendor's devices, so at most one ladder answers.
@@ -327,9 +330,9 @@ inline static bool refuses_geometry(usearch_dense_metadata_t const& geometry, us
  *  inner, angular & euclidean; the bit dtype speaks inner, hamming & jaccard. A storage dtype the
  *  build's @c USEARCH_DENSE_DTYPES left out is unsupported rather than unknown. */
 template <typename residency_options_type_>
-inline static usearch_dense_index_t with_variant(usearch_dense_metadata_t const& geometry,
-                                                 residency_options_type_ const& options,
-                                                 usearch_outcome_t* outcome) noexcept {
+inline static dense_index_ptr_t with_variant(usearch_dense_metadata_t const& geometry,
+                                             residency_options_type_ const& options,
+                                             usearch_outcome_t* outcome) noexcept {
     nk_dtype_t const dtype = nk_dtype_of(geometry.quantization);
     if (dense_dtypes_t::index_of(dtype) == dense_dtypes_t::size_k) {
         // Only f32, f64 & the geospatial i32 cross the boundary without ever being stored as rows,
@@ -597,7 +600,7 @@ inline static void load_dense_index(source_type_ source, residency_options_type_
             placed.vram.devices = part_devices.data();
             placed.vram.devices_count = checkpoint.parts;
         }
-    usearch_dense_index_t const loaded = with_variant(geometry, placed, outcome);
+    dense_index_ptr_t loaded = with_variant(geometry, placed, outcome);
     if (!loaded) return;
     bool filled = false;
     visit_punned(*loaded, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
@@ -613,8 +616,8 @@ inline static void load_dense_index(source_type_ source, residency_options_type_
         }();
         filled = succeeded(status) || propagate_error(status, outcome);
     });
-    if (!filled) return delete loaded, void();
-    *index = loaded;
+    if (!filled) return;
+    *index = loaded.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
 }
 
@@ -784,9 +787,9 @@ inline static prepared_call_t serve_dense_init_ram(usearch_dense_init_ram_t& arg
     usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
                                              arguments.connectivity};
     if (refuses_geometry(geometry, outcome)) return prepared;
-    usearch_dense_index_t const index = with_variant(geometry, arguments, outcome);
+    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -800,9 +803,9 @@ inline static prepared_call_t serve_dense_init_vram(usearch_dense_init_vram_t& a
     usearch_dense_metadata_t const geometry {arguments.metric, arguments.quantization, arguments.dimensions,
                                              arguments.connectivity};
     if (refuses_geometry(geometry, outcome)) return prepared;
-    usearch_dense_index_t const index = with_variant(geometry, arguments, outcome);
+    dense_index_ptr_t index = with_variant(geometry, arguments, outcome);
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -841,9 +844,9 @@ inline static prepared_call_t serve_dense_view_nvme(usearch_dense_view_nvme_t& a
     adopt_metadata(checkpoint, &geometry);
     nvme_placement_t const placement {as_text(arguments.path), to_span(paths), arguments.cpu_class_ceiling,
                                       arguments.key_table_limit, arguments.executor};
-    usearch_dense_index_t const index = with_variant(geometry, placement, outcome);
+    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -869,9 +872,9 @@ inline static prepared_call_t serve_dense_load_nvme(usearch_dense_load_nvme_t& a
     adopt_metadata(checkpoint, &geometry);
     nvme_load_placement_t const placement {path, arguments.cpu_class_ceiling, arguments.key_table_limit,
                                            arguments.executor};
-    usearch_dense_index_t const index = with_variant(geometry, placement, outcome);
+    dense_index_ptr_t index = with_variant(geometry, placement, outcome);
     if (!index) return prepared;
-    *arguments.index = index;
+    *arguments.index = index.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -1197,7 +1200,8 @@ inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_
     if (arguments.starts_count && !arguments.starts)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The starts must name keys"), prepared;
     usearch_dense_index_handle_t& handle = *arguments.index;
-    usearch_dense_cursor_t const opened = new (std::nothrow) usearch_dense_cursor_handle_t(handle.tables, &handle);
+    util::allocated_pointer<usearch_dense_cursor_handle_t, st::default_allocator_t> opened =
+        util::allocate_unique<usearch_dense_cursor_handle_t>(st::default_allocator_t {}, handle.tables, &handle);
     if (!opened)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the cursor"), prepared;
     util::status_t const placed = std::visit(
@@ -1212,8 +1216,8 @@ inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_
             return status;
         },
         handle.tables);
-    if (failed(placed)) return delete opened, propagate_error(placed, outcome), prepared;
-    *arguments.cursor = opened;
+    if (failed(placed)) return propagate_error(placed, outcome), prepared;
+    *arguments.cursor = opened.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }

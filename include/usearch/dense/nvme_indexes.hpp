@@ -25,7 +25,7 @@
 #include <bit>         // `std::bit_ceil`
 #include <chrono>      // `std::chrono::steady_clock`, for a scan's latency
 #include <limits>      // `std::numeric_limits`
-#include <memory>      // `std::uninitialized_value_construct_n`, `std::unique_ptr` - the writer a load owns
+#include <memory>      // `std::uninitialized_value_construct_n`
 #include <mutex>       // `std::unique_lock`
 #include <new>         // placement `new`
 #include <span>        // `std::span`
@@ -2839,7 +2839,8 @@ struct nvme_indexes {
             return status_code_t::unsupported_k;
         if (status_t const viewed = view_(manifest, {}); failed(viewed)) return viewed;
 
-        std::unique_ptr<writer_t> writer {new (std::nothrow) writer_t {allocator_}};
+        allocated_pointer<writer_t, forkunion_allocator_t> writer = allocate_unique<writer_t>(forkunion_allocator_t {},
+                                                                                              allocator_);
         if (!writer || failed(writer->manifest.resize_uninitialized(manifest.size())))
             return {status_code_t::out_of_memory_k, "No room for the writer"};
         std::memcpy(writer->manifest.data(), manifest.data(), manifest.size());
@@ -2949,7 +2950,7 @@ struct nvme_indexes {
     nk_kernel_kind_t kernel_ = nk_kernel_unknown_k;
 
     /** What @ref load opened the manifest with; a view holds none, which alone makes it a view. */
-    std::unique_ptr<writer_t> writer_;
+    allocated_pointer<writer_t, forkunion_allocator_t> writer_;
 };
 
 } // namespace unum::usearch::dense

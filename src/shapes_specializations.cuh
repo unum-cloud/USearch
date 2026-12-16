@@ -14,8 +14,7 @@
 #include <cstring> // `std::memcpy` - a view's points exported as saved
 
 #include <array>       // `std::array` - the one cloud a query packs, the checkpoint's recorded fields
-#include <memory>      // `std::allocator_traits` - a query's packs on a thread's arena, a GPU shard's face
-#include <new>         // `std::nothrow` - a GPU shard built on its device
+#include <memory>      // `std::allocator_traits` - a query's packs on a thread's arena
 #include <span>        // `std::span` - a cloud's coordinates
 #include <string_view> // `std::string_view` - tokens and paths
 #include <variant>     // `std::monostate` - nothing a variant adopts past its geometry
@@ -474,10 +473,10 @@ struct shapes_vram_nvidia_build {
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
-        return std::unique_ptr<face_t> {
-            new (std::nothrow) face_t(kernel, util::cuda_virtual_memory_allocator<util::byte_t> {
-                                                  gpu_drivers().cuda, gpu_drivers().extensions.cuda, device})};
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
+        return util::allocate_unique<face_t>(util::forkunion_allocator_t {}, kernel,
+                                             util::cuda_virtual_memory_allocator<util::byte_t> {
+                                                 gpu_drivers().cuda, gpu_drivers().extensions.cuda, device});
     }
 };
 
@@ -685,11 +684,12 @@ struct shapes_vram_apple_build {
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
         util::metal_context_t* const context = gpu_drivers().metal_contexts.context(device);
         if (!context) return {};
-        return std::unique_ptr<face_t> {new (std::nothrow) face_t(
-            kernel, util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels})};
+        return util::allocate_unique<face_t>(
+            util::forkunion_allocator_t {}, kernel,
+            util::metal_shared_allocator_t {*context, device, gpu_runtime().metal_kernels});
     }
 };
 
@@ -876,10 +876,10 @@ struct shapes_vram_amd_build {
     /** The kernel every shard scores under. */
     nk_kernel_kind_t kernel = nk_kernel_unknown_k;
 
-    std::unique_ptr<face_t> operator()(int device) const noexcept {
-        return std::unique_ptr<face_t> {
-            new (std::nothrow) face_t(kernel, util::hip_virtual_memory_allocator<util::byte_t> {
-                                                  gpu_drivers().hip, gpu_drivers().extensions.hip, device})};
+    util::allocated_pointer<face_t, util::forkunion_allocator_t> operator()(int device) const noexcept {
+        return util::allocate_unique<face_t>(
+            util::forkunion_allocator_t {}, kernel,
+            util::hip_virtual_memory_allocator<util::byte_t> {gpu_drivers().hip, gpu_drivers().extensions.hip, device});
     }
 };
 

@@ -98,7 +98,6 @@
 #include <concepts>    // `std::same_as`
 #include <limits>      // `std::numeric_limits`, for the longest read a result counts
 #include <mutex>       // `std::unique_lock`
-#include <new>         // `std::nothrow`
 #include <span>        // `std::span`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::conditional_t`, `std::is_same_v`, `std::is_trivially_copyable_v`
@@ -968,7 +967,7 @@ class linux_spdk_process_t {
                     break;
                 }
             spdk_nvme_detach(connected.controller);
-            delete &connected;
+            allocated_pointer<connected_t, forkunion_allocator_t> {&connected}.reset();
         }
         unclaim_();
     }
@@ -1033,11 +1032,11 @@ class linux_spdk_process_t {
         options.keep_alive_timeout_ms = 0;
         spdk_nvme_ctrlr* const controller = spdk_nvme_connect(&transport, &options, sizeof(options));
         if (!controller) return {nullptr, status_code_t::io_k};
-        connected_t* const connected = new (std::nothrow) connected_t {transport, controller, 1};
-        if (!connected || failed(connections_.push_back(connected)))
-            return delete connected, spdk_nvme_detach(controller),
-                   expected<connected_t*> {nullptr, status_code_t::out_of_memory_k};
-        return {connected, status_code_t::success_k};
+        allocated_pointer<connected_t, forkunion_allocator_t> connected = allocate_unique<connected_t>(
+            forkunion_allocator_t {}, transport, controller, 1u);
+        if (!connected || failed(connections_.push_back(connected.get())))
+            return spdk_nvme_detach(controller), expected<connected_t*> {nullptr, status_code_t::out_of_memory_k};
+        return {connected.release(), status_code_t::success_k};
     }
 
     /** Held while the environment starts or a controller's holders change. */
