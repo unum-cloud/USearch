@@ -3983,6 +3983,30 @@ struct f16_powermma_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_f16_powermma;
 };
 
+/** e4m3 tiles kit - IBM POWER MMA. */
+struct e4m3_powermma_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
+    using scalar_t = nk::e4m3_t;
+    static constexpr std::size_t tile_columns_k = 8;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_e4m3_powermma;
+    static constexpr auto pack = nk_dots_pack_e4m3_powermma;
+    static constexpr auto dots_packed = nk_dots_packed_e4m3_powermma;
+};
+
+/** e5m2 tiles kit - IBM POWER MMA. */
+struct e5m2_powermma_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
+    using scalar_t = nk::e5m2_t;
+    static constexpr std::size_t tile_columns_k = 8;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_e5m2_powermma;
+    static constexpr auto pack = nk_dots_pack_e5m2_powermma;
+    static constexpr auto dots_packed = nk_dots_packed_e5m2_powermma;
+};
+
 /** i8 tiles kit - IBM POWER MMA. */
 struct i8_powermma_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powermma_k;
@@ -4010,6 +4034,8 @@ struct u8_powermma_tiles_kit_t {
 #else
 using bf16_powermma_tiles_kit_t = uncompiled_kit_t;
 using f16_powermma_tiles_kit_t = uncompiled_kit_t;
+using e4m3_powermma_tiles_kit_t = uncompiled_kit_t;
+using e5m2_powermma_tiles_kit_t = uncompiled_kit_t;
 using i8_powermma_tiles_kit_t = uncompiled_kit_t;
 using u8_powermma_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERMMA
@@ -4067,7 +4093,8 @@ struct tiles_ladder<nk::e4m3_t, caps_> {
         caps_,                          //
         no_tiles_kit_t,                 //
         e4m3_sme_tiles_kit_t,           //
-        e4m3_sapphireamx_tiles_kit_t    //
+        e4m3_sapphireamx_tiles_kit_t,   //
+        e4m3_powermma_tiles_kit_t       //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };
@@ -4106,7 +4133,8 @@ struct tiles_ladder<nk::e5m2_t, caps_> {
         no_tiles_kit_t,                 //
         e5m2_sme_tiles_kit_t,           //
         e5m2_graniteamx_tiles_kit_t,    //
-        e5m2_sapphireamx_tiles_kit_t    //
+        e5m2_sapphireamx_tiles_kit_t,   //
+        e5m2_powermma_tiles_kit_t       //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };

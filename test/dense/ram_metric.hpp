@@ -294,6 +294,7 @@ static void check_kernel() noexcept {
     check_tiles<kernel_, scalar_, nk_cap_sapphireamx_k>();
     check_tiles<kernel_, scalar_, nk_cap_smebi32_k>();
     check_tiles<kernel_, scalar_, nk_cap_sme_k>();
+    check_tiles<kernel_, scalar_, nk_cap_powermma_k>();
 }
 
 /** Every kernel of the stored @p scalar_ at every rung, against @c distance_reference. */
