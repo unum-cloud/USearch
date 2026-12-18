@@ -2663,13 +2663,13 @@ using f16_neon_rmscast_kit_t = uncompiled_kit_t;
 using e4m3_neon_rmscast_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
-/** Casts the row of @p from_dtype at @p from into the stored @p target through
+/** Casts @p dimensions values of @p from_dtype at @p from into the stored @p target through
  *  @p elementwise_kit_type_: a block-scaled target as its planar reference, any other as its
  *  values. Refuses a width that ends mid storage value, and a block-scaled source, which only ever
  *  arrives as the stored scalar itself and is copied. */
 template <typename elementwise_kit_type_, nk::a_numeric_dtype scalar_type_>
-nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<scalar_type_> target) noexcept {
-    std::size_t const dimensions = target.size();
+nk_status_t cast_into(void const* from, nk_dtype_t from_dtype, nk::vector_span<scalar_type_> target,
+                      std::size_t dimensions) noexcept {
     if (dimensions % nk_dimensions_per_value(from_dtype)) return nk_unexpected_dimensions_k;
     if (nk_dtype_is_block_scaled(from_dtype)) return nk_missing_kernel_k;
     if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
@@ -2908,7 +2908,7 @@ void import_row(rows_view_t source, std::size_t row, nk_kernel_kind_t kernel, nk
             assert(status == nk_success_k && "Every kit RMS-casts from f32");
             return;
         }
-    status = cast_into<elementwise_kit_type_>(from, source.dtype, target);
+    status = cast_into<elementwise_kit_type_>(from, source.dtype, target, columns);
     assert(status == nk_success_k && "Every kit casts every dtype pair");
 }
 

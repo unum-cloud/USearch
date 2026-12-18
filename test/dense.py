@@ -910,6 +910,20 @@ def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed
     np.testing.assert_allclose(reported, expected, atol=atol, rtol=rtol)
 
 
+@pytest.mark.parametrize("ndim", [2, 3, 4, 7, 8])
+@pytest.mark.parametrize("metric", [DenseMetric.ANGULAR, DenseMetric.EUCLIDEAN])
+def test_distances_ignore_padding_when_inserting_bf16_rows(ndim: int, metric: DenseMetric):
+    """Each short f32 row keeps its distance when stored in a padded bf16 slot."""
+    ascending = np.arange(1, ndim + 1, dtype=np.float32) / 16
+    vectors = np.stack((ascending, ascending[::-1]))
+    index = init_ram_or_skip(dimensions=ndim, metric=metric, quantization=Scalar.BF16)
+    index.insert([42, 43], vectors)
+    matches = index.search(vectors, 2, Arena(), traversal=Traversal.SCAN)
+    keys = keys_to_integers(np.asarray(matches.keys))
+    np.testing.assert_array_equal(keys[:, 0], [42, 43])
+    np.testing.assert_allclose(np.asarray(matches.distances)[:, 0], 0, atol=1e-4)
+
+
 @pytest.mark.parametrize(
     ("quantization", "top"), [(Scalar.I8, 127), (Scalar.U8, 255), (Scalar.I4X2, 7), (Scalar.U4X2, 15)]
 )
