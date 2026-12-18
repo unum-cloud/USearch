@@ -359,12 +359,13 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 ```mojo
 index.on(executor).save("index.safegraphs")
 var restored = DenseIndex.load_ram(executor, "index.safegraphs")
-var viewed = DenseIndex.view_ram(library, "index.safegraphs")     # read-only, served from the mapping
 var metadata = dense_metadata_read(executor, "index.safegraphs")  # geometry without loading a shard
 
 var monolith = index.save_buffer(arena)
 var copied = DenseIndex.load_ram_buffer(executor, monolith.bytes())
 ```
+
+`DenseIndex.view_ram` reports `Status.UNSUPPORTED`. Use `load_ram` to load the checkpoint into RAM.
 
 The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to pass to the load.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).

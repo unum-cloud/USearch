@@ -132,7 +132,7 @@ A host predicate cannot narrow a device walk, so a VRAM handle refuses one with 
 
 ### Retrieval and Streaming
 
-Read back the vectors stored under a key, walk every entry in batches with a cursor, or pull matches nearest-first from a stream for as long as you need them:
+Read back the vectors stored under a key or walk every entry in batches with a cursor:
 
 ```csharp
 DenseVectors vectors = index.On(pool).Get<F32>(key, arena);         // Every entry under the key, zero-copy
@@ -143,15 +143,13 @@ for (DenseBatch batch = cursor.On(pool).Next(128, arena); batch.Count != 0; batc
 {
     ReadOnlySpan<Key> page = batch.Keys;               // Pass `links: true` for `batch.Links(entry)`; vectors come from `Get`
 }
-
-using DenseSearchStream stream = index.On(pool).SearchStream(RowsView.RowsOf<float>(vector, dimensions: 3));
-QueryMatches nearer = stream.Next(8, arena);             // Resumable nearest-neighbor stream
 ```
 
-A cursor or stream keeps walk state rather than a thread and keeps its index alive until disposed.
+A cursor keeps walk state and keeps its index alive until disposed.
 Disposing an index releases its memory and files at once and makes every later call on it and on its cursors fail with `Status.Uninitialized`, while the finalizer frees the small handle left once nothing references the index or its cursors.
-A cursor keeps no executor: a pull on it runs on the caller's thread, and one through `cursor.On(executor)` blocks on that executor; a stream pulls on the executor of the receiver that opened it.
+A pull runs on the caller's thread unless it goes through `cursor.On(executor)`, which blocks on that executor.
 Every pull takes its arena, so one arena serves a scan and any other verb between pulls, and a drained pull answers an empty view.
+`SearchStream` raises `Status.Unsupported`. Use `Search` for nearest-neighbor queries.
 
 ### Sampling
 
@@ -366,13 +364,13 @@ await index.Deferred(pool).Save("index.safegraphs");                        // O
 DenseMetadata metadata = DenseIndex.MetadataRead("index.safegraphs", pool);  // Geometry without loading
 
 using DenseIndex restored = DenseIndex.LoadRam("index.safegraphs", executor: pool); // Checkpoint freezes the geometry
-using DenseIndex served = DenseIndex.ViewRam("index.safegraphs");                   // Mapped in place, read-only
 
 Monolith buffer = index.On(pool).SaveBuffer(arena);                         // Or one monolith in memory
 using DenseIndex copied = DenseIndex.LoadRamBuffer(buffer.Bytes, executor: pool);
 ```
 
 `DenseMetadata` holds the four fields a checkpoint froze, so the placement and `ValuesPerKey` stay the constructor's to set.
+`DenseIndex.ViewRam` raises `Status.Unsupported`. Use `LoadRam` to load the checkpoint into RAM.
 A monolith reports its `Length` as a `long`, and one past 2 GiB refuses to expose its `Bytes` as one run of memory with `Status.Overflow`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
