@@ -1598,26 +1598,7 @@ class On[TargetT]:
     def search_stream(
         self: On[DenseIndex], query: _Tensor, /, *, expansion_factor: int = 0, dtype: Scalar | None = None
     ) -> DenseSearchStream:
-        """Opens a resumable nearest-neighbor stream for one query, which `next` pulls for as
-        long as the caller wants more, each pull into the arena it names. Every pull blocks,
-        on the receiver's executor, which the stream keeps alive, or on the calling thread.
-
-        Args:
-          query (buffer): One vector of `dimensions` scalars.
-          expansion_factor (int, optional): Breadth of the candidates; 0 derives it.
-          dtype (Scalar, optional): Names the query scalar type when the buffer cannot.
-
-        Example:
-          >>> from array import array
-          >>> index = usearch.DenseIndex.init_ram(dimensions=2)
-          >>> index.reserve(1)
-          >>> index.insert([5], array('d', [0.1, 0.2]))
-          >>> stream, arena = index.search_stream(array('d', [0.1, 0.2])), usearch.Arena()
-          >>> [int(match.key) for match in stream.next(4, arena)[0]]
-          [5]
-          >>> len(stream.next(4, arena)[0])
-          0
-        """
+        """Raises `UnsupportedError`. Use `search` for nearest-neighbor queries."""
         ...
 
     def __repr__(self) -> str: ...
@@ -2886,7 +2867,7 @@ class DenseIndex:
 
     @classmethod
     def view_ram(cls, path: _PathLike, /, *, cpu_class_ceiling: CPUClass | None = None) -> DenseIndex:
-        """Serves a checkpoint in place through a memory mapping, read-only."""
+        """Raises `UnsupportedError`. Use `load_ram` to load the checkpoint into RAM."""
         ...
 
     @classmethod
@@ -3121,7 +3102,7 @@ class DenseIndex:
     def search_stream(
         self, query: _Tensor, /, *, expansion_factor: int = 0, dtype: Scalar | None = None
     ) -> DenseSearchStream:
-        """A resumable stream of matches for one query."""
+        """Raises `UnsupportedError`. Use `search` for nearest-neighbor queries."""
         ...
 
     @property

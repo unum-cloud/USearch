@@ -170,21 +170,7 @@ while (true) {
 }
 ```
 
-A search stream is a resumable best-first traversal, so callers that post-filter aggressively pull until satisfied instead of guessing the "k" upfront.
-It keeps walk state rather than a thread, so any number may stay open on one executor, and every pull is an ordinary verb naming the index again, so it runs on whichever receiver pulls.
-
-```zig
-var stream = try usearch.DenseSearchStream.init(index, try .ofRow(f32, &query), .{});
-defer stream.deinit();
-
-while (true) {
-    const found = (try index.on(executor).searchStreamNext(stream, 16, &arena)).query(0);
-    if (found.keys.len == 0) break; // drained
-    for (found.keys, found.scores) |key, distance| std.debug.print("{f} at {d}\n", .{ key, distance });
-}
-```
-
-A drained walk answers an empty query, as the C interface does, so a loop ends on the first pull that lands nothing.
+`DenseSearchStream.init` returns `Error.Unsupported`. Use `search` for nearest-neighbor queries.
 
 ### Sampling
 
@@ -421,13 +407,13 @@ The path extension picks the layout: a `.safegraphs` path is one monolith, and a
 try index.on(executor).save("index.safegraphs", .{});
 var copy = try usearch.DenseIndex.loadRam("index.safegraphs", .{ .executor = executor, .values_per_key = 1 });
 var uploaded = try usearch.DenseIndex.loadVram("index.safegraphs", .{ .executor = gpu, .devices = &.{0} });
-var mapped = try usearch.DenseIndex.viewRam("index.safegraphs");               // read-only, served in place
 const metadata = try usearch.DenseIndex.metadataRead("index.safegraphs", .{}); // without loading a shard
 const monolith = try index.saveBuffer(&arena, .{});                            // one monolith, in memory
 var restored = try usearch.DenseIndex.loadRamBuffer(monolith.bytes(), .{});
 ```
 
 The metadata holds only the four fields a checkpoint froze, so `values_per_key` and the placement stay yours to set in the load config.
+`DenseIndex.viewRam` returns `Error.Unsupported`. Use `loadRam` to load the checkpoint into RAM.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls

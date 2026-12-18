@@ -370,13 +370,14 @@ The path extension picks the layout: a `.safegraphs` monolith, or a `.safegraphs
 ```swift
 try index.on(executor).save(path: "index.safegraphs")
 let copied = try DenseIndex.loadRam("index.safegraphs", config: DenseLoadRamConfig(executor: executor))
-let mapped = try DenseIndex.viewRam("index.safegraphs")
 let described = try DenseIndex.metadataRead("index.safegraphs")
 let monolith = try index.on(executor).saveBuffer(arena: arena)
 let restored = try monolith.withUnsafeBytes { bytes in
     try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
 }
 ```
+
+`DenseIndex.viewRam` reports `unsupported`. Use `loadRam` to load the checkpoint into RAM.
 
 `metadataRead` answers a `DenseMetadata` naming dimensions, metric, quantization and connectivity alone, so `valuesPerKey` and the placement stay yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).

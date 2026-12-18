@@ -402,11 +402,11 @@ DenseIndex inRam = DenseIndex.initRam(options, new int[] {0, 1});             //
 DenseIndex inVram = DenseIndex.initVram(options, new int[] {0, 1, 2, 3});     // sharded, never replicated
 DenseIndex copied = DenseIndex.loadRam("index.safegraphs", pool, new int[0], null, 0, 0, 0, null);
 DenseIndex uploaded = DenseIndex.loadVram("index.safegraphs", gpu, new int[] {0}, null, 0, 0, 0, null);
-DenseIndex mapped = DenseIndex.viewRam("index.safegraphs");
 DenseIndex served = DenseIndex.viewNvme("index.safegraphs.json", disks, new String[] {"/mnt/nvme0"}, null, 1L << 30);
 ```
 
 The `load` family takes the executor its read fans out over, or `null` for the calling thread.
+`DenseIndex.viewRam` raises `Status.UNSUPPORTED`. Use `loadRam` to load the checkpoint into RAM.
 `viewNvme` holds a key table of up to as many bytes as its last argument names, and with zero, counts, reads, samples, MaxSim and hinted searches answer `Status.UNSUPPORTED`.
 `loadNvme` takes the same arguments and opens a manifest writable for `refine`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).

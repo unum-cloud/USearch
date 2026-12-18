@@ -577,12 +577,13 @@ placed, err := usearch.DenseLoadVram("index.safegraphs", &usearch.DenseLoadVramC
 	Executor: gpu,
 	Devices:  []int32{0},
 })
-viewed, err := usearch.DenseViewRam("index.safegraphs")             // read-only, served from the mapping
 metadata, err := usearch.DenseMetadataRead("index.safegraphs", nil) // geometry without loading a shard
 monolith, err := index.On(executor).SaveBuffer(arena, nil)          // one monolith, in memory
 serialized, err := monolith.Bytes()
 restored, err := usearch.DenseLoadRamBuffer(serialized, nil)
 ```
+
+`DenseViewRam` returns `StatusUnsupported`. Use `DenseLoadRam` to load the checkpoint into RAM.
 
 The metadata carries only the four fields a checkpoint froze, so `ValuesPerKey` and the placement stay yours to set in the load config.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).

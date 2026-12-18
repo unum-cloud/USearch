@@ -149,21 +149,18 @@ Use `accumulate` to fold readings together: `expansionFactor` buys recall in dis
 
 ### Filtered Search
 
-A search stream pulls the next-nearest matches on the caller's own thread, which is how a JavaScript predicate filters without reserving a run wide enough to survive it:
+`searchStream` raises `Status.Unsupported` in the current engine. To filter in JavaScript, request a larger candidate set with `search` and filter the returned keys:
 
 ```js
-using stream = index.on(executor).searchStream(query);
+const { keys, count } = index.on(executor).search(query, 64, arena).get(0);
 const admitted = [];
-for (let pulled = stream.next(16, arena); pulled.counts[0] && admitted.length < 10; pulled = stream.next(16, arena)) {
-  const { keys, count } = pulled.get(0);
-  for (let position = 0; position < count; position++) {
-    const key = usearch.keyAt(keys, position).slice(); // A copy outlives the next pull, a view does not
-    if (isVisibleToTenant(key)) admitted.push(key);
-}
+for (let position = 0; position < count && admitted.length < 10; position++) {
+  const key = usearch.keyAt(keys, position);
+  if (isVisibleToTenant(key)) admitted.push(key.slice()); // Keep the key after the arena is reused
 }
 ```
 
-The engine-side predicate and the progress handlers are not exposed, for the reason under [Left Unbound](#left-unbound).
+The filter can return fewer than 10 matches because it only checks the candidates returned by `search`.
 
 ### Retrieval and Streaming
 
@@ -415,13 +412,13 @@ Loading creates a new index, its geometry read from the checkpoint, so the verb 
 index.on(executor).save('index.safegraphs');
 const loaded = usearch.DenseIndex.loadRam('index.safegraphs', { executor, memoryDomains: [0, 1] });
 const onDevice = usearch.DenseIndex.loadVram('index.safegraphs', { executor: devicePool, devices: [0] });
-const viewed = usearch.DenseIndex.viewRam('index.safegraphs'); // Read-only, served from a memory mapping
 const metadata = usearch.DenseIndex.metadataRead('index.safegraphs', { executor });
 const monolith = index.on(executor).saveBuffer(arena); // A Monolith using the arena
 const restored = usearch.DenseIndex.loadRamBuffer(monolith, { executor });
 ```
 
 `valuesPerKey` bounds a live handle rather than the file, so a load takes it among its config.
+`DenseIndex.viewRam` raises `Status.Unsupported`. Use `loadRam` to load the checkpoint into RAM.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).
 
 ## Receivers & Deferred Calls
@@ -504,7 +501,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 A JavaScript callback runs only on the thread owning the JavaScript context, and an executor's threads never are.
 A thread-safe function would queue onto a loop that sits blocked inside the verb, so the callback could never run.
-That is why a search `predicate`, a per-candidate callback the engine calls from the threads it fanned out over, is not exposed at all; pull through `searchStream` instead and filter in JavaScript.
+To filter search results in JavaScript, filter the candidates returned by `search` as shown in [Filtered Search](#filtered-search).
 The same reasoning excludes the progress handlers every long verb takes, and the terrain callback a geospatial index fills its heights through.
 The Arrow converters of `c/usearch/arrow.h` are not bound either; `Tape` reads the offsets and elements of an Arrow column in place, but no column converts to or from a call's input or output.
 

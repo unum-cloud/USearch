@@ -270,11 +270,11 @@ DenseInitRam["inner", "bf16", 768, "MemoryDomains"->{0, 1}, "Connectivity"->0, "
 DenseInitVram["inner", "bf16", 768, "Devices"->{0, 1, 2, 3}]
 DenseLoadRam["index.safegraphs", "Executor"->executor, "MemoryDomains"->{}, "ValuesPerKey"->0]
 DenseLoadVram["index.safegraphs", "Executor"->gpu, "Devices"->{0}]
-DenseViewRam["index.safegraphs"]                                   (* read-only, served from the mapping *)
 DenseViewNvme["index.safegraphs", "Executor"->drives, "Paths"->{"/dev/nvme0n1"}, "KeyTableLimit"->2^30]
 ```
 
 `DenseInitRam[dimensions]` makes an angular index of bf16 vectors.
+`DenseViewRam` reports `unsupported`. Use `DenseLoadRam` to load the checkpoint into RAM.
 A nonzero `"KeyTableLimit"` holds a key table of up to that many bytes beside an NVMe view; without one, `DenseCount`, `DenseGet`, `DenseMaxsim` and hinted searches fail as `unsupported`.
 `DenseLoadNvme[path]` takes the options of `DenseViewNvme` and opens a manifest writable for `DenseRefine` and `DenseReshard`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).

@@ -115,7 +115,7 @@ A `progress` handler is called with `(completed, total)` units, and `False` stop
 
 ### Retrieval and Streaming
 
-Read back what a key stores, walk every entry in batches with a cursor, or pull matches nearest-first from a stream until they grow too far:
+Read back what a key stores or walk the entries in batches with a cursor:
 
 ```python
 index.get(42)  # a (count, dimensions) `DenseVectors` of what is stored under it
@@ -123,17 +123,14 @@ cursor = index.cursor()  # entry scan, pulled in batches; `cursor([42])` walks o
 arena = usearch.Arena(pool)  # One arena every pull rewinds, so each batch is consumed before the next
 while batch := cursor.on(pool).next(1024, arena, links=True):  # each pull names its executor
     ...  # batch.keys, and batch.links as (offsets, keys) when asked; vectors come from `get`
-with index.on(pool).search_stream(query) as stream:  # resumable best-first stream
-    while pulled := stream.next(16, arena)[0]:  # one query of `Matches`, empty once drained
-        if pulled[-1].distance > 0.3:
-            break
 ```
 
 A cursor keeps no executor: `cursor.next` runs on the calling thread, and `cursor.on(executor).next` blocks on that executor.
 `index.on(executor).cursor()` answers that receiver at once, its walk's state on the executor's memory domain.
 Every modality walks the same way, its `SequenceCursor`, `ShapesCursor` or `GeospatialCursor` pulling `DenseBatch` keys, and `sample` draws from each as it does here.
-An absent key, a drained cursor and a drained stream all answer empty, falsy results.
-A cursor or a stream releases its walk on `close()` or at the end of a `with` block.
+An absent key and a drained cursor return empty, falsy results.
+A cursor releases its walk on `close()` or at the end of a `with` block.
+`search_stream` raises `UnsupportedError`. Use `search` for nearest-neighbor queries.
 
 ### Sampling
 
@@ -333,15 +330,15 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 
 ## Serialization
 
-Save an index to one `.safegraphs` file, then load it back as a new mutable index, or serve it in place without copying:
+Save an index to one `.safegraphs` file, then load it back as a new mutable index:
 
 ```python
 index.on(pool).save("index.safegraphs")
 copy = DenseIndex.load_ram("index.safegraphs", executor=pool)  # A new, mutable index in host memory
-view = DenseIndex.view_ram("index.safegraphs")                 # Served in place, read-only
 ```
 
 Loading fans out over its `executor=` or reads on the calling thread.
+`DenseIndex.view_ram` raises `UnsupportedError`. Use `load_ram` to load the checkpoint into RAM.
 `metadata_read` answers a `DenseMetadata` whose fields are the geometry every empty constructor takes, never the residency.
 `save_buffer` writes one monolith of every shard into its arena, and `load_ram_buffer` and `metadata_read_buffer` read one back from any buffer.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#serialization).

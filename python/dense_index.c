@@ -2437,26 +2437,13 @@ PyTypeObject DenseSearchStreamType = {
 static char const doc_DenseIndex_search_stream[] =                                           //
     "``search_stream(query, /, *, expansion_factor=0, dtype=None) -> DenseSearchStream``\n"  //
     "\n"                                                                                     //
-    "Opens a resumable nearest-neighbor stream for one query, which `next` pulls for as\n"   //
-    "long as the caller wants more, each pull into the arena it names. Every pull blocks,\n" //
-    "on the receiver's executor, which the stream keeps alive, or on the calling thread.\n"  //
+    "Raises `UnsupportedError`. Use `search` for nearest-neighbor queries.\n"              //
     "Calls `usearch_dense_search_stream_init`.\n"                                            //
     "\n"                                                                                     //
     "Args:\n"                                                                                //
     "  query (buffer): One vector of `dimensions` scalars.\n"                                //
     "  expansion_factor (int, optional): Breadth of the candidates; 0 derives it.\n"         //
-    "  dtype (Scalar, optional): Names the query scalar type when the buffer cannot.\n"      //
-    "\n"                                                                                     //
-    "Example:\n"                                                                             //
-    "  >>> from array import array\n"                                                        //
-    "  >>> index = usearch.DenseIndex.init_ram(dimensions=2)\n"                              //
-    "  >>> index.reserve(1)\n"                                                               //
-    "  >>> index.insert([5], array('d', [0.1, 0.2]))\n"                                      //
-    "  >>> stream, arena = index.search_stream(array('d', [0.1, 0.2])), usearch.Arena()\n"   //
-    "  >>> [int(match.key) for match in stream.next(4, arena)[0]]\n"                         //
-    "  [5]\n"                                                                                //
-    "  >>> len(stream.next(4, arena)[0])\n"                                                  //
-    "  0";
+    "  dtype (Scalar, optional): Names the query scalar type when the buffer cannot.";
 
 static PyObject* DenseIndex_search_stream(PyObject* self, PyObject* const* args, Py_ssize_t positional_args_count,
                                           PyObject* args_names_tuple) {
@@ -2955,10 +2942,7 @@ release:
 static char const doc_DenseIndex_view_ram[] =                                                     //
     "``view_ram(path, /, *, cpu_class_ceiling=None) -> DenseIndex``\n"                            //
     "\n"                                                                                          //
-    "Serves a checkpoint in place through a memory mapping, as a read-only index: opening\n"      //
-    "costs the headers alone, and a traversal pays only for the pages it touches. Every\n"        //
-    "mutating verb raises `ReadOnlyError`, and the files must stay unmodified until the\n"        //
-    "index is gone.\n"                                                                            //
+    "Raises `UnsupportedError`. Use `load_ram` to load the checkpoint into RAM.\n"               //
     "Calls `usearch_dense_view_ram`.\n"                                                           //
     "\n"                                                                                          //
     "Args:\n"                                                                                     //
