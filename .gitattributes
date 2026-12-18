@@ -21,4 +21,7 @@
 *.c linguist-language=C
 *.hpp linguist-language=C++
 *.cpp linguist-language=C++
+*.cu linguist-language=CUDA
 *.cuh linguist-language=CUDA
+*.hip linguist-language=CUDA
+*.metal linguist-language=Metal

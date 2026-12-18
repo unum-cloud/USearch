@@ -103,6 +103,12 @@ if (PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
         RESULT_VARIABLE usearch_hooks_status_
         OUTPUT_QUIET ERROR_QUIET
     )
+    # `git clang-format` skips `.hip` and `.metal` unless told, while `pre-commit` judges them.
+    execute_process(
+        COMMAND git config clangFormat.extensions c,h,cc,cpp,hpp,cu,cuh,hip,metal
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_QUIET ERROR_QUIET
+    )
     if (usearch_hooks_status_ EQUAL 0)
         message(STATUS "usearch: Git hooks enabled (core.hooksPath -> .githooks)")
     endif ()
