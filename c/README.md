@@ -417,6 +417,7 @@ usearch_sequence_search(&(usearch_sequence_search_t) {
 
 > ¹ Aligning one sequence sliding over the other, at the shift most windows vote for.
 > ² The share of the query's distinct windows of 5 and 8 bytes the stored side lacks.
+> A query shorter than 5 bytes after UTF-8 case folding returns `usearch_status_invalid_argument_k`.
 
 The metric names everything about the sequences, so there is no alphabet to pass; `costs`, 256×256 similarities between raw bytes and a gap, replaces a metric's own where it has them, and `utf8_containment` refuses any with `usearch_status_config_mismatch_k`.
 Inputs are raw bytes, which the library folds itself, and a stored sequence reads back folded: packed class codes for proteins, one class code a byte for DNA, and case-folded UTF-8 for text.
