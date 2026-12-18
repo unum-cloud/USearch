@@ -16,6 +16,8 @@ from std.time import perf_counter_ns
 
 from usearch import (
     Admission,
+    BytesView,
+    VramOptions,
     CPUClass,
     GPUClass,
     GPUVendor,
@@ -68,6 +70,7 @@ from usearch import (
     Traversal,
     dense_metadata_read_buffer,
     dense_reshard,
+    dense_reshard_deferred,
     dense_reshard_plan_finish_deferred,
     GeospatialIndex,
     GeospatialObservation,
@@ -110,6 +113,8 @@ def _stream_key(seed: UInt64, name: String, index: UInt64 = 0) -> UInt64:
     for byte in name.as_bytes():
         hashed = (hashed ^ UInt64(byte)) * 0x100000001B3
     return _split_mix_bits(_split_mix_bits(seed ^ hashed) + index)
+
+
 # endregion Shared Testing
 
 
@@ -142,6 +147,8 @@ def test_scalar_widths_round_sub_byte_rows_up() raises:
         1,
         "a single bit still costs a byte",
     )
+    assert_equal(ScalarKind.NVFP4.bits_per_scalar(), 0, "a shared scale has no fixed per-scalar width")
+    assert_equal(ScalarKind.NVFP4.bytes_for_columns(16), 9, "each block adds a scale byte")
     assert_equal(ScalarKind.U4X2.bytes_for_columns(3), 2, "an odd nibble count rounds up")
 
 
@@ -154,6 +161,7 @@ def test_scalar_kinds_follow_their_element_types() raises:
     assert_true(ScalarKind.of[DType.int64]() == ScalarKind.UNKNOWN, "int64 stores no kind")
     assert_true(ScalarKind.F16.stores[DType.float16](), "f16 rows read as float16")
     assert_true(ScalarKind.U1X8.stores[DType.uint8](), "packed bits read as bytes")
+    assert_true(ScalarKind.NVFP4.stores[DType.uint8](), "scaled nibbles read as bytes")
     assert_false(ScalarKind.U8.stores[DType.float32](), "bytes never read as floats")
 
 
@@ -190,6 +198,26 @@ def test_keys_render_as_dashed_uuids() raises:
     assert_equal(String(Key(1, 0)), "01000000-0000-0000-0000-000000000000", "a leading byte")
 
 
+def test_text_tape_counts_bytes_across_empty_entries() raises:
+    """Empty entries repeat their offset and a null byte belongs to the text."""
+    var tape = Tape[DType.uint8]()
+    tape.append("café")
+    tape.append("")
+    tape.append("a\0b")
+    assert_equal(tape.offsets, [UInt64(0), 5, 5, 8])
+    assert_equal(String(unsafe_from_utf8=Span(tape.elements)), "caféa\0b")
+
+
+def test_empty_placements_derive_defaults() raises:
+    """Cleared lists still have storage, but name no domains, devices or paths."""
+    var ids: List[Int32] = [1]
+    ids.clear()
+    assert_true(not RamOptions.on(ids).memory_domains)
+    assert_true(not VramOptions.on(ids).devices)
+    var paths = List[BytesView[ImmUntrackedOrigin]](capacity=1)
+    assert_true(not NvmeOptions.on(paths).paths)
+
+
 def test_rows_derive_contiguous_strides() raises:
     """A flat list read as rows reports the row count its width implies."""
     var rows = [Float32(1), 2, 3, 4, 5, 6]
@@ -216,6 +244,15 @@ def test_shapes_the_lengths_cannot_support_are_refused() raises:
     except error:
         status = error.status
     assert_true(status == Status.SHAPE_MISMATCH, "a zero width would be a division")
+
+    var packed = List[UInt8](length=9, fill=0)
+    for width in [8, 20]:
+        status = Status.SUCCESS
+        try:
+            _ = RowsView.of[kind=ScalarKind.NVFP4](Span(packed), width)
+        except error:
+            status = error.status
+        assert_true(status == Status.SHAPE_MISMATCH, "NVFP4 needs whole 16-scalar blocks")
 
 
 def test_telemetry_starts_at_an_untaken_walk() raises:
@@ -328,6 +365,12 @@ def test_names_round_trip_through_the_library_and_refuse_strangers() raises:
     assert_equal(library.status_name(Status.DEFERRED), "deferred", "the one non-final status")
     assert_equal(library.status_name(Status(99)), "unrecognized", "a code no status holds")
     assert_true(library.status_from_name("config-mismatch") == Status.CONFIG_MISMATCH, "and back")
+    var refusal = Status.SUCCESS
+    try:
+        _ = library.status_from_name(StringSpan[ImmUntrackedOrigin]())
+    except error:
+        refusal = error.status
+    assert_true(refusal == Status.INVALID_ARGUMENT, "an empty status name is refused")
     assert_equal(library.scalar_name(ScalarKind.BF16), "bf16", "a scalar")
     assert_true(library.scalar_from_name("u1x8") == ScalarKind.U1X8, "and back")
     assert_true(library.scalar_from_name("i32") == ScalarKind.I32, "the geospatial coordinates")
@@ -345,6 +388,27 @@ def test_names_round_trip_through_the_library_and_refuse_strangers() raises:
     assert_true(library.phase_from_name("gather") == Phase.GATHER, "and back")
     assert_equal(library.refine_verdict_name(RefineVerdict.STALLED), "stalled", "a verdict")
     assert_true(library.refine_verdict_from_name("converged") == RefineVerdict.CONVERGED, "and back")
+
+
+def test_get_exports_nvfp4_blocks() raises:
+    """Sixteen four-bit scalars and their scale occupy nine bytes."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    if not _compiled(library.dense_dtypes_compiled(), ScalarKind.NVFP4.code):
+        _skipped("built without nvfp4 in USEARCH_DENSE_DTYPES")
+        return
+    var index = DenseIndex.init_ram(library, DenseOptions(16, quantization=ScalarKind.NVFP4))
+    index.reserve(1)
+    var key = Key(integer=1)
+    var values = List[Float32](length=16, fill=1)
+    index.insert([key], RowsView.of(values, 16))
+    var arena = Arena(library)
+    var packed = index.get[DType.uint8, kind=ScalarKind.NVFP4](key, arena)
+    assert_equal(len(packed), 1)
+    assert_equal(packed.columns(), 16)
+    assert_equal(len(packed[0]), 9)
 
 
 def test_get_exports_every_entry_under_a_key() raises:
@@ -679,7 +743,7 @@ def test_nvme_views_resolve_keys_through_their_key_table() raises:
     var path = directory + "/nvme.safegraphs"
     index.save(path)
     var drives = Executor.for_nvme(library, threads=1)
-    var keyed = DenseIndex.view_nvme(drives, path, key_table_limit=Int.MAX)
+    var keyed = DenseIndex.view_nvme(drives, path, key_table_limit=Int.max)
     assert_equal(keyed.on(drives).count(Key(integer=1)), 1, "a keyed view counts a saved key")
     var keyless = DenseIndex.view_nvme(drives, path)
     var status = Status.SUCCESS
@@ -715,7 +779,9 @@ def test_reshards_in_place_and_loads_only_manifests() raises:
     var library = Library()
     var parts = List[DenseIndex]()
     parts.append(_basis(library))
-    _ = dense_reshard(Executor(library), parts, parts, DenseReshardConfig(ram=RamOptions(), shard_capacity=8))
+    var executor = Executor.for_ram(library, threads=2)
+    var recut = dense_reshard_deferred(executor, parts, parts, DenseReshardConfig(ram=RamOptions(), shard_capacity=8))
+    _ = recut.wait()
     assert_equal(Int(parts[0].describe().size), 2, "every entry stays")
     var directory = mkdtemp(prefix="usearch-mojo-")
     var path = directory + "/monolith.safegraphs"
@@ -981,14 +1047,19 @@ def test_deferred_results_view_the_callers_arena() raises:
 async def _search_both[
     queries_origin: ImmOrigin, //
 ](
-    east: DenseIndex, west: DenseIndex, east_executor: Executor, west_executor: Executor, queries: RowsView[queries_origin]
+    east: DenseIndex,
+    west: DenseIndex,
+    east_executor: Executor,
+    west_executor: Executor,
+    queries: RowsView[queries_origin],
 ) raises -> UInt64:
     """Searches two shards at once, each on its own executor and arena, and adds their nearest keys."""
     var east_arena = Arena(east_executor)
     var west_arena = Arena(west_executor)
     var east_call = east.deferred(east_executor).search(queries, 1, east_arena)
     var west_call = west.deferred(west_executor).search(queries, 1, west_arena)
-    ref east_matches = await east_call
+    _ = await east_call
+    ref east_matches = east_call.wait()
     ref west_matches = await west_call
     return east_matches.query_keys(0)[0].as_integer().value() + west_matches.query_keys(0)[0].as_integer().value()
 
@@ -1020,12 +1091,16 @@ async def _search_once[
         ref matches = await call
         _ = len(matches)
     except error:
-        return Int(error.status.code)
+        try:
+            _ = call.wait()
+        except repeated:
+            assert_true(repeated.status == error.status)
+            return Int(error.status.code)
     return 0
 
 
 def test_awaited_failures_raise() raises:
-    """A deferred call the engine refuses raises its failure through `await` and the task's wait."""
+    """A failed search raises the same status on `await` and the following `wait()`."""
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -1306,7 +1381,7 @@ def test_sequence_search_get_and_count() raises:
     assert_equal(Int(stats.total_bytes), 7, "seven bytes long")
     var exported = index.get(Key(integer=2), arena)
     assert_equal(len(exported), 1, "one sequence exported")
-    assert_equal(String(StringSlice(unsafe_from_utf8=exported[0])), "sitting", "byte for byte")
+    assert_equal(String(StringSpan(unsafe_from_utf8=exported[0])), "sitting", "byte for byte")
     assert_equal(len(index.get(Key(integer=9), arena)), 0, "an absent key exports nothing")
 
 
@@ -1554,7 +1629,9 @@ def test_shapes_search_get_and_count() raises:
     assert_equal(len(index.get[DType.float32](Key(integer=9), arena)), 0, "an absent key exports nothing")
 
     var cursor = index.cursor(_keys(2, 1))
-    assert_true(cursor.on(executor).next_links(8, arena).keys()[0] == Key(integer=2), "a walk from a start key yields it first")
+    assert_true(
+        cursor.on(executor).next_links(8, arena).keys()[0] == Key(integer=2), "a walk from a start key yields it first"
+    )
     var sampled = index.deferred(executor).sample(2, arena)
     assert_true(len(sampled.wait()) <= 2, "a deferred sample draws at most what it wants")
 
@@ -1846,6 +1923,8 @@ def main() raises:
     suite.test[test_scalar_kinds_follow_their_element_types]()
     suite.test[test_keys_hold_integer_identities]()
     suite.test[test_keys_render_as_dashed_uuids]()
+    suite.test[test_text_tape_counts_bytes_across_empty_entries]()
+    suite.test[test_empty_placements_derive_defaults]()
     suite.test[test_rows_derive_contiguous_strides]()
     suite.test[test_shapes_the_lengths_cannot_support_are_refused]()
     suite.test[test_telemetry_starts_at_an_untaken_walk]()
@@ -1853,6 +1932,7 @@ def main() raises:
     suite.test[test_width_mismatch_is_refused_by_the_engine]()
     suite.test[test_names_round_trip_through_the_library_and_refuse_strangers]()
     suite.test[test_get_exports_every_entry_under_a_key]()
+    suite.test[test_get_exports_nvfp4_blocks]()
     suite.test[test_arena_is_reused_and_results_outlive_the_call]()
     suite.test[test_host_reads_follow_host_access]()
     suite.test[test_arena_survives_a_failed_call]()

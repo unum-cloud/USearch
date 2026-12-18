@@ -707,7 +707,7 @@ def _slot[
     T: AnyType, origin: MutOrigin
 ](passed: Optional[Pointer[T, origin]]) -> Optional[Pointer[T, MutUntrackedOrigin]]:
     """A slot a config passes with its origin erased, or `None` for one it passes none."""
-    if case .Some(slot) = passed:
+    if case .some(slot) = passed:
         return slot.unsafe_origin_cast[MutUntrackedOrigin]()
     return None
 
@@ -716,8 +716,8 @@ def _plan_slot[
     Passed: AnyType, origin: MutOrigin, //, Plan: AnyType
 ](passed: Optional[Pointer[Passed, origin]]) -> Optional[Pointer[Plan, MutUntrackedOrigin]]:
     """A plan a config passes as the untracked plan its crossing names, or `None` for one it passes none."""
-    if case .Some(slot) = passed:
-        return Pointer[Plan, MutUntrackedOrigin](unsafe_from_address=Int(slot))
+    if case .some(slot) = passed:
+        return slot.unsafe_bitcast[Plan]().unsafe_origin_cast[MutUntrackedOrigin]()
     return None
 
 
@@ -1699,11 +1699,11 @@ struct DenseSaveBufferOutputs(Defaultable, ImplicitlyCopyable):
         self.length = c_size_t(0)
 
 
-def _passed[T: Copyable](list: List[T]) -> Optional[Pointer[T, ImmUntrackedOrigin]]:
-    """The first element a list keeps on the heap for a deferred call, or `None` for an empty one."""
-    if len(list) == 0:
+def _passed[T: Copyable](imm option: Optional[T]) -> Optional[Pointer[T, ImmUntrackedOrigin]]:
+    """The call stays in place until the engine finishes reading its placement options."""
+    guard case .some(ref value) = option else:
         return None
-    return Pointer[T, ImmUntrackedOrigin](unsafe_from_address=Int(list.unsafe_ptr()))
+    return Pointer(to=value).unsafe_origin_cast[ImmUntrackedOrigin]()
 
 
 @fieldwise_init
@@ -1949,8 +1949,7 @@ struct _DenseHealthCall(Call):
 
 
 struct _DenseReshardCall(Call):
-    """The crossing of `usearch_dense_reshard`, which keeps the handle lists and each placement it passes
-    on the heap until the call is final; an empty placement list passes none."""
+    """The crossing of `usearch_dense_reshard`, with its placement options stored inline."""
 
     comptime Arguments = DenseReshardArguments
     comptime Outputs = DenseRefineReport
@@ -1958,9 +1957,9 @@ struct _DenseReshardCall(Call):
     comptime symbol: StaticString = "usearch_dense_reshard"
     var sources: List[Address]
     var targets: List[Address]
-    var ram: List[RamOptions[ImmUntrackedOrigin]]
-    var vram: List[VramOptions[ImmUntrackedOrigin]]
-    var nvme: List[NvmeOptions[ImmUntrackedOrigin]]
+    var ram: Optional[RamOptions[ImmUntrackedOrigin]]
+    var vram: Optional[VramOptions[ImmUntrackedOrigin]]
+    var nvme: Optional[NvmeOptions[ImmUntrackedOrigin]]
     var cpu_class_ceiling: CPUClass
     var gpu_class_ceiling: GPUClass
     var shard_capacity: c_size_t
@@ -1992,15 +1991,9 @@ struct _DenseReshardCall(Call):
     ):
         self.sources = [sources[position].address for position in range(len(sources))]
         self.targets = [targets[position].address for position in range(len(targets))]
-        self.ram = List[RamOptions[ImmUntrackedOrigin]]()
-        self.vram = List[VramOptions[ImmUntrackedOrigin]]()
-        self.nvme = List[NvmeOptions[ImmUntrackedOrigin]]()
-        if config.ram:
-            self.ram.append(config.ram.value().arguments())
-        if config.vram:
-            self.vram.append(config.vram.value().arguments())
-        if config.nvme:
-            self.nvme.append(config.nvme.value().arguments())
+        self.ram = config.ram.value().arguments() if config.ram else None
+        self.vram = config.vram.value().arguments() if config.vram else None
+        self.nvme = config.nvme.value().arguments() if config.nvme else None
         self.cpu_class_ceiling = config.cpu_class_ceiling
         self.gpu_class_ceiling = config.gpu_class_ceiling
         self.shard_capacity = c_size_t(config.shard_capacity)
@@ -2018,9 +2011,9 @@ struct _DenseReshardCall(Call):
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
             c_size_t(len(self.sources)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.sources.unsafe_ptr())),
+            self.sources.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             c_size_t(len(self.targets)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.targets.unsafe_ptr())),
+            self.targets.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             head.executor,
             head.outcome,
             head.completion,
@@ -2530,7 +2523,7 @@ struct DenseIndex(DenseVerbs, Movable):
         path_origin: ImmOrigin, ram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -2663,7 +2656,7 @@ struct DenseIndex(DenseVerbs, Movable):
         path_origin: ImmOrigin, vram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -2790,7 +2783,7 @@ struct DenseIndex(DenseVerbs, Movable):
     def view_ram[
         path_origin: ImmOrigin, //
     ](
-        library: Library, path: StringSlice[path_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+        library: Library, path: StringSpan[path_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
     ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
         Calls `usearch_dense_view_ram`.
@@ -2833,7 +2826,7 @@ struct DenseIndex(DenseVerbs, Movable):
         path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         key_table_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -2884,7 +2877,7 @@ struct DenseIndex(DenseVerbs, Movable):
         path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         key_table_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -2953,8 +2946,9 @@ struct DenseIndex(DenseVerbs, Movable):
         Returns:
             A receiver viewing both, which neither may outlive.
         """
-        return DenseIndexOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[DenseIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return DenseIndexOn[combined](
+            Pointer[DenseIndex, combined](to=self),
             executor.address,
         )
 
@@ -2967,8 +2961,9 @@ struct DenseIndex(DenseVerbs, Movable):
         Returns:
             A receiver viewing both, which neither it nor any `Deferred` it answers may outlive.
         """
-        return DenseIndexDeferredOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[DenseIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return DenseIndexDeferredOn[combined](
+            Pointer[DenseIndex, combined](to=self),
             executor.address,
         )
 
@@ -3281,7 +3276,7 @@ trait DenseVerbs:
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
         return self._route(_DenseGetCall[dtype, kind, origin_of(arena)](key, arena._address))
 
-    def save[path_origin: ImmOrigin, //](self, path: StringSlice[path_origin]) raises Error:
+    def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_dense_save`.
 
         A `.safegraphs` path is one monolith; a `.safegraphs.json` path is a manifest naming one
@@ -3698,7 +3693,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     def save[
         path_origin: ImmOrigin, //
-    ](self, path: StringSlice[path_origin]) -> Deferred[
+    ](self, path: StringSpan[path_origin]) -> Deferred[
         _DenseSaveCall, ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[path_origin]()))
     ]:
         """Submits `DenseVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_dense_save`.
@@ -3873,10 +3868,9 @@ struct DenseCursor[origin: ImmOrigin]:
         Returns:
             A receiver viewing the cursor and the executor, which neither may outlive.
         """
-        return DenseCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))](
-            Pointer[DenseCursor[Self.origin], ImmOrigin(origin_of(self, executor))](
-                unsafe_from_address=Int(Pointer(to=self))
-            ),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return DenseCursorOn[Self.origin, combined](
+            Pointer[DenseCursor[Self.origin], combined](to=self),
             executor.address,
         )
 
@@ -4124,6 +4118,7 @@ def dense_reshard_deferred[
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),
+            _anchor[indexes_origin](),
         )
     ),
 ]:
@@ -4149,9 +4144,11 @@ def dense_reshard_plan_finish(executor: Executor, var plan: DenseReshardPlan[_])
     return _block(executor.library, _DenseReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
 
 
-def dense_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: DenseReshardPlan[_]
-) -> Deferred[_DenseReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
+def dense_reshard_plan_finish_deferred[
+    indexes_origin: ImmOrigin, //
+](ref executor: Executor, var plan: DenseReshardPlan[indexes_origin]) -> Deferred[
+    _DenseReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
+]:
     """Submits `dense_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_dense_reshard_plan_finish`."""
     return {executor.library, _DenseReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
@@ -4186,7 +4183,7 @@ def _read_metadata(
 
 def dense_metadata_read[
     path_origin: ImmOrigin, //
-](executor: Executor, path: StringSlice[path_origin]) raises Error -> DenseMetadata:
+](executor: Executor, path: StringSpan[path_origin]) raises Error -> DenseMetadata:
     """Reads a checkpoint's geometry and metric without loading it. Calls `usearch_dense_metadata_read`.
 
     A manifest answers from its summary and its first part's header, so the cost does not grow with

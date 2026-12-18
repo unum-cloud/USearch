@@ -981,9 +981,9 @@ struct _ShapesReshardCall(Call):
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
             c_size_t(len(self.sources)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.sources.unsafe_ptr())),
+            self.sources.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             c_size_t(len(self.targets)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.targets.unsafe_ptr())),
+            self.targets.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             head.executor,
             head.outcome,
             head.completion,
@@ -1346,7 +1346,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
         path_origin: ImmOrigin, ram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -1474,7 +1474,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
         path_origin: ImmOrigin, vram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -1600,7 +1600,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
     def view_ram[
         path_origin: ImmOrigin, //
     ](
-        library: Library, path: StringSlice[path_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
+        library: Library, path: StringSpan[path_origin], cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN
     ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
         Calls `usearch_shapes_view_ram`.
@@ -1640,7 +1640,7 @@ struct ShapesIndex(Movable, ShapesVerbs):
         path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         key_table_limit: Int = 0,
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
@@ -1708,8 +1708,9 @@ struct ShapesIndex(Movable, ShapesVerbs):
         Returns:
             A receiver viewing both, which neither may outlive.
         """
-        return ShapesIndexOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[ShapesIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return ShapesIndexOn[combined](
+            Pointer[ShapesIndex, combined](to=self),
             executor.address,
         )
 
@@ -1722,8 +1723,9 @@ struct ShapesIndex(Movable, ShapesVerbs):
         Returns:
             A receiver viewing both, which neither it nor any `Deferred` it answers may outlive.
         """
-        return ShapesIndexDeferredOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[ShapesIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return ShapesIndexDeferredOn[combined](
+            Pointer[ShapesIndex, combined](to=self),
             executor.address,
         )
 
@@ -1983,7 +1985,7 @@ trait ShapesVerbs:
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
         return self._route(_ShapesGetCall[dtype, kind, origin_of(arena)](key, arena._address))
 
-    def save[path_origin: ImmOrigin, //](self, path: StringSlice[path_origin]) raises Error:
+    def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_shapes_save`.
 
         Parameters:
@@ -2266,7 +2268,7 @@ struct ShapesIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     def save[
         path_origin: ImmOrigin, //
-    ](self, path: StringSlice[path_origin]) -> Deferred[
+    ](self, path: StringSpan[path_origin]) -> Deferred[
         _ShapesSaveCall, ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[path_origin]()))
     ]:
         """Submits `ShapesVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_shapes_save`.
@@ -2395,10 +2397,9 @@ struct ShapesCursor[origin: ImmOrigin]:
         Returns:
             A receiver viewing the cursor and the executor, which neither may outlive.
         """
-        return ShapesCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))](
-            Pointer[ShapesCursor[Self.origin], ImmOrigin(origin_of(self, executor))](
-                unsafe_from_address=Int(Pointer(to=self))
-            ),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return ShapesCursorOn[Self.origin, combined](
+            Pointer[ShapesCursor[Self.origin], combined](to=self),
             executor.address,
         )
 
@@ -2541,6 +2542,7 @@ def shapes_reshard_deferred[
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),
+            _anchor[indexes_origin](),
         )
     ),
 ]:
@@ -2566,9 +2568,11 @@ def shapes_reshard_plan_finish(executor: Executor, var plan: ShapesReshardPlan[_
     return _block(executor.library, _ShapesReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
 
 
-def shapes_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: ShapesReshardPlan[_]
-) -> Deferred[_ShapesReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
+def shapes_reshard_plan_finish_deferred[
+    indexes_origin: ImmOrigin, //
+](ref executor: Executor, var plan: ShapesReshardPlan[indexes_origin]) -> Deferred[
+    _ShapesReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
+]:
     """Submits `shapes_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_shapes_reshard_plan_finish`."""
     return {executor.library, _ShapesReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
@@ -2603,7 +2607,7 @@ def _read_metadata(
 
 def shapes_metadata_read[
     path_origin: ImmOrigin, //
-](executor: Executor, path: StringSlice[path_origin]) raises Error -> ShapesMetadata:
+](executor: Executor, path: StringSpan[path_origin]) raises Error -> ShapesMetadata:
     """Reads a checkpoint's kind, storage and point count without loading it.
     Calls `usearch_shapes_metadata_read`.
 

@@ -142,7 +142,7 @@ struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
         self.elements.extend(entry)
         self.offsets.append(UInt64(len(self.elements) // Self.width))
 
-    def append(mut self, text: StringSlice) raises Error:
+    def append(mut self, text: StringSpan) raises Error:
         """Appends one sequence, the bytes of `text` as they are encoded.
 
         Args:
@@ -152,9 +152,8 @@ struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
             Never: the signature raises only to match the other `append`.
         """
         comptime assert Self.dtype == DType.uint8 and Self.width == 1, "text appends to a tape of bytes"
-        for byte in text.as_bytes():
-            self.elements.append(rebind[Scalar[Self.dtype]](byte))
-        self.offsets.append(UInt64(len(self.elements)))
+        var bytes = text.as_bytes()
+        self.append(rebind[Span[Scalar[Self.dtype], origin_of(bytes)]](bytes))
 
     def view(ref self) -> TapeView[ImmOrigin(origin_of(self))]:
         """The tape as a call's input, viewing this one.

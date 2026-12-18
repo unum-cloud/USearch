@@ -1450,9 +1450,9 @@ struct _GeospatialReshardCall(Call):
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
             c_size_t(len(self.sources)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.sources.unsafe_ptr())),
+            self.sources.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             c_size_t(len(self.targets)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.targets.unsafe_ptr())),
+            self.targets.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             head.executor,
             head.outcome,
             head.completion,
@@ -1878,7 +1878,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path_origin: ImmOrigin, ram_origin: ImmOrigin, terrain_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -2016,7 +2016,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path_origin: ImmOrigin, vram_origin: ImmOrigin, terrain_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -2153,7 +2153,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path_origin: ImmOrigin, terrain_origin: ImmOrigin, //
     ](
         library: Library,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
@@ -2198,7 +2198,7 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         path_origin: ImmOrigin, nvme_origin: ImmOrigin, terrain_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         terrain: GeospatialTerrain[terrain_origin] = GeospatialTerrain(),
         key_table_limit: Int = 0,
@@ -2272,8 +2272,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         Returns:
             A receiver viewing both, which neither may outlive.
         """
-        return GeospatialIndexOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[GeospatialIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return GeospatialIndexOn[combined](
+            Pointer[GeospatialIndex, combined](to=self),
             executor.address,
         )
 
@@ -2286,8 +2287,9 @@ struct GeospatialIndex(GeospatialVerbs, Movable):
         Returns:
             A receiver viewing both, which neither it nor any `Deferred` it answers may outlive.
         """
-        return GeospatialIndexDeferredOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[GeospatialIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return GeospatialIndexDeferredOn[combined](
+            Pointer[GeospatialIndex, combined](to=self),
             executor.address,
         )
 
@@ -2574,7 +2576,7 @@ trait GeospatialVerbs:
         """
         return self._route(_GeospatialGetCall[origin_of(arena)](key, arena._address))
 
-    def save[path_origin: ImmOrigin, //](self, path: StringSlice[path_origin]) raises Error:
+    def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_geospatial_save`.
 
         Parameters:
@@ -2908,7 +2910,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     def save[
         path_origin: ImmOrigin, //
-    ](self, path: StringSlice[path_origin]) -> Deferred[
+    ](self, path: StringSpan[path_origin]) -> Deferred[
         _GeospatialSaveCall, ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[path_origin]()))
     ]:
         """Submits `GeospatialVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_geospatial_save`.
@@ -3037,10 +3039,9 @@ struct GeospatialCursor[origin: ImmOrigin]:
         Returns:
             A receiver viewing the cursor and the executor, which neither may outlive.
         """
-        return GeospatialCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))](
-            Pointer[GeospatialCursor[Self.origin], ImmOrigin(origin_of(self, executor))](
-                unsafe_from_address=Int(Pointer(to=self))
-            ),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return GeospatialCursorOn[Self.origin, combined](
+            Pointer[GeospatialCursor[Self.origin], combined](to=self),
             executor.address,
         )
 
@@ -3189,6 +3190,7 @@ def geospatial_reshard_deferred[
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),
+            _anchor[indexes_origin](),
         )
     ),
 ]:
@@ -3216,9 +3218,11 @@ def geospatial_reshard_plan_finish(
     return _block(executor.library, _GeospatialReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
 
 
-def geospatial_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: GeospatialReshardPlan[_]
-) -> Deferred[_GeospatialReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
+def geospatial_reshard_plan_finish_deferred[
+    indexes_origin: ImmOrigin, //
+](ref executor: Executor, var plan: GeospatialReshardPlan[indexes_origin]) -> Deferred[
+    _GeospatialReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
+]:
     """Submits `geospatial_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_geospatial_reshard_plan_finish`."""
     return {executor.library, _GeospatialReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
@@ -3253,7 +3257,7 @@ def _read_metadata(
 
 def geospatial_metadata_read[
     path_origin: ImmOrigin, //
-](executor: Executor, path: StringSlice[path_origin]) raises Error -> GeospatialMetadata:
+](executor: Executor, path: StringSpan[path_origin]) raises Error -> GeospatialMetadata:
     """Reads a checkpoint's connectivity without loading it. Calls `usearch_geospatial_metadata_read`.
 
     Parameters:

@@ -202,9 +202,9 @@ def _resolve[
     stale library name the symbol it is missing instead of dying without a message.
     """
     comptime assert __fn_type_is_cabi[Signature](), 'the signature must hold abi("C")'
-    if case .Some(address) = handle.get_symbol[NoneType](name):
-        return Pointer(to=address).unsafe_bitcast[Signature]()[]
-    raise Error(Status.SYMBOL_MISSING, name)
+    guard case .some(address) = handle.get_symbol[NoneType](name) else:
+        raise Error(Status.SYMBOL_MISSING, name)
+    return Pointer(to=address).unsafe_bitcast[Signature]()[]
 
 
 struct Symbols:
@@ -888,25 +888,25 @@ struct Library(ImplicitlyCopyable):
         """
         return text_at(self.symbols().status_name(c_int(status.code)))
 
-    def status_from_name(self, name: StringSlice) raises Error -> Status:
+    def status_from_name(self, name: StringSpan) raises Error -> Status:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_status_from_name`."""
-        return Status.of(self._read_named(self.symbols().status_from_name, name, "usearch_status_from_name"))
+        return Status.of(self._from_name(self.symbols().status_from_name, name, "usearch_status_from_name"))
 
     def scalar_name(self, scalar: ScalarKind) -> String:
         """The engine's spelling of a scalar kind, as `F32` spells "f32". Calls `usearch_scalar_name`."""
         return text_at(self.symbols().scalar_name(scalar.code))
 
-    def scalar_from_name(self, name: StringSlice) raises Error -> ScalarKind:
+    def scalar_from_name(self, name: StringSpan) raises Error -> ScalarKind:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_scalar_from_name`."""
-        return ScalarKind(self._read_named(self.symbols().scalar_from_name, name, "usearch_scalar_from_name"))
+        return ScalarKind(self._from_name(self.symbols().scalar_from_name, name, "usearch_scalar_from_name"))
 
     def residency_name(self, residency: Residency) -> String:
         """The engine's spelling of a residency, as `RAM` spells "ram". Calls `usearch_residency_name`."""
         return text_at(self.symbols().residency_name(residency.code))
 
-    def residency_from_name(self, name: StringSlice) raises Error -> Residency:
+    def residency_from_name(self, name: StringSpan) raises Error -> Residency:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_residency_from_name`."""
-        return Residency(self._read_named(self.symbols().residency_from_name, name, "usearch_residency_from_name"))
+        return Residency(self._from_name(self.symbols().residency_from_name, name, "usearch_residency_from_name"))
 
     def host_access_name(self, host_access: HostAccess) -> String:
         """The engine's spelling of a host access, as `READABLE` spells "readable". Calls `usearch_host_access_name`."""
@@ -916,9 +916,9 @@ struct Library(ImplicitlyCopyable):
         """The engine's spelling of a traversal, as `SCAN` spells "scan". Calls `usearch_traversal_name`."""
         return text_at(self.symbols().traversal_name(traversal.code))
 
-    def traversal_from_name(self, name: StringSlice) raises Error -> Traversal:
+    def traversal_from_name(self, name: StringSpan) raises Error -> Traversal:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_traversal_from_name`."""
-        return Traversal(self._read_named(self.symbols().traversal_from_name, name, "usearch_traversal_from_name"))
+        return Traversal(self._from_name(self.symbols().traversal_from_name, name, "usearch_traversal_from_name"))
 
     def cpu_class_name(self, cpu_class: CPUClass) -> String:
         """The engine's spelling of a CPU class, as dispatch reports it. Calls `usearch_cpu_class_name`."""
@@ -932,47 +932,39 @@ struct Library(ImplicitlyCopyable):
         """The engine's spelling of a mood, as `PARKED` spells "parked". Calls `usearch_mood_name`."""
         return text_at(self.symbols().mood_name(mood.code))
 
-    def mood_from_name(self, name: StringSlice) raises Error -> Mood:
+    def mood_from_name(self, name: StringSpan) raises Error -> Mood:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_mood_from_name`."""
-        return Mood(self._read_named(self.symbols().mood_from_name, name, "usearch_mood_from_name"))
+        return Mood(self._from_name(self.symbols().mood_from_name, name, "usearch_mood_from_name"))
 
     def phase_name(self, phase: Phase) -> String:
         """The engine's spelling of a plan's phase, as `RESTITCH` spells "restitch". Calls `usearch_phase_name`."""
         return text_at(self.symbols().phase_name(phase.code))
 
-    def phase_from_name(self, name: StringSlice) raises Error -> Phase:
+    def phase_from_name(self, name: StringSpan) raises Error -> Phase:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_phase_from_name`."""
-        return Phase(self._read_named(self.symbols().phase_from_name, name, "usearch_phase_from_name"))
+        return Phase(self._from_name(self.symbols().phase_from_name, name, "usearch_phase_from_name"))
 
     def refine_verdict_name(self, verdict: RefineVerdict) -> String:
         """The engine's spelling of a refine verdict, as `STALLED` spells "stalled". Calls
         `usearch_refine_verdict_name`."""
         return text_at(self.symbols().refine_verdict_name(verdict.code))
 
-    def refine_verdict_from_name(self, name: StringSlice) raises Error -> RefineVerdict:
+    def refine_verdict_from_name(self, name: StringSpan) raises Error -> RefineVerdict:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls
         `usearch_refine_verdict_from_name`."""
         return RefineVerdict(
-            self._read_named(self.symbols().refine_verdict_from_name, name, "usearch_refine_verdict_from_name")
+            self._from_name(self.symbols().refine_verdict_from_name, name, "usearch_refine_verdict_from_name")
         )
-
-    def _read_named(self, parse: FromName, name: StringSlice, symbol: StaticString) raises Error -> c_int:
-        """The enumerator a status-answering reader writes for `name`, or `INVALID_ARGUMENT` when it refuses."""
-        var code = stack_allocation[1, c_int]().unsafe_origin_cast[MutAnyOrigin]()
-        code[unsafe_offset=0] = c_int(0)
-        if parse(BytesView.of(name).arguments(), code) != c_int(0):
-            raise Error(Status.INVALID_ARGUMENT, symbol)
-        return code[unsafe_offset=0]
 
     def dense_metric_name(self, metric: DenseMetric) -> String:
         """The engine's spelling of a metric kind, as `INNER` spells "inner". Calls `usearch_dense_metric_name`."""
         return text_at(self.symbols().dense_metric_name(metric.code))
 
-    def dense_metric_from_name(self, name: StringSlice) raises Error -> DenseMetric:
+    def dense_metric_from_name(self, name: StringSpan) raises Error -> DenseMetric:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls
         `usearch_dense_metric_from_name`."""
         return DenseMetric(
-            self._read_named(self.symbols().dense_metric_from_name, name, "usearch_dense_metric_from_name")
+            self._from_name(self.symbols().dense_metric_from_name, name, "usearch_dense_metric_from_name")
         )
 
     def sequence_metric_name(self, metric: SequenceMetric) -> String:
@@ -980,11 +972,11 @@ struct Library(ImplicitlyCopyable):
         `usearch_sequence_metric_name`."""
         return text_at(self.symbols().sequence_metric_name(metric.code))
 
-    def sequence_metric_from_name(self, name: StringSlice) raises Error -> SequenceMetric:
+    def sequence_metric_from_name(self, name: StringSpan) raises Error -> SequenceMetric:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls
         `usearch_sequence_metric_from_name`."""
         return SequenceMetric(
-            self._read_named(self.symbols().sequence_metric_from_name, name, "usearch_sequence_metric_from_name")
+            self._from_name(self.symbols().sequence_metric_from_name, name, "usearch_sequence_metric_from_name")
         )
 
     def shapes_metric_name(self, metric: ShapesMetric) -> String:
@@ -992,12 +984,19 @@ struct Library(ImplicitlyCopyable):
         `usearch_shapes_metric_name`."""
         return text_at(self.symbols().shapes_metric_name(metric.code))
 
-    def shapes_metric_from_name(self, name: StringSlice) raises Error -> ShapesMetric:
+    def shapes_metric_from_name(self, name: StringSpan) raises Error -> ShapesMetric:
         """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls
         `usearch_shapes_metric_from_name`."""
         return ShapesMetric(
-            self._read_named(self.symbols().shapes_metric_from_name, name, "usearch_shapes_metric_from_name")
+            self._from_name(self.symbols().shapes_metric_from_name, name, "usearch_shapes_metric_from_name")
         )
+
+    def _from_name(self, verb: FromName, name: StringSpan, symbol: StaticString) raises Error -> c_int:
+        """Reads an enumerator through its native name table."""
+        var value = c_int(0)
+        var status = verb(BytesView.of(name).arguments(), Pointer(to=value).unsafe_origin_cast[MutAnyOrigin]())
+        self._check(Outcome(status, None), symbol)
+        return value
 
     def _error(self, outcome: Outcome, symbol: StaticString) -> Error:
         """The failure a final outcome reports, its status spelled by the engine's own table."""

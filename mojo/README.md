@@ -5,7 +5,7 @@ It exposes dense, sequence, shape and geospatial indexes.
 
 ## Installation
 
-The package needs the Mojo nightly the workspace pins, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
+The package needs Mojo 1.3, through pixi, on Linux x86-64, Linux AArch64 or macOS on Apple silicon.
 On Linux it needs glibc 2.39 or newer, the first conda-forge sysroot whose kernel headers hold the `io_uring` flags the NVMe engine sets.
 Let Pixi build the package from source, with no channel to add and no linker flag to pass; the engine arrives as its run dependency, in the environment prefix `mojo build` bakes as runpath.
 

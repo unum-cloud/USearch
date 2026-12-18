@@ -3,7 +3,7 @@
 
 [workspace]
 authors = ["Ash Vardanian <info@unum.cloud>"]
-channels = ["conda-forge", "https://conda.modular.com/max-nightly"]
+channels = ["conda-forge", "https://conda.modular.com/max"]
 description = "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe"
 documentation = "https://www.unum.cloud/docs/usearch"
 homepage = "https://www.unum.cloud/docs/usearch"
@@ -32,7 +32,7 @@ c_stdlib_version = ["26.0"]
 
 # A dependency of the environment too, so `pixi run` puts the library in the prefix `mojo build` bakes as runpath.
 [dependencies]
-mojo = "==1.3.0.dev2026111805" # ? Mojo minors and nightlies still change the language, so each, like this nightly, is adopted by hand
+mojo = ">=1.3.0,<1.4"    # Adopt each minor by hand because it can change the language.
 usearch = { path = "." }
 
 # `mojo build` links against a MAX runtime that needs a newer glibc than conda-forge's default
@@ -57,6 +57,7 @@ compilers = ["c", "cxx"]
 extra-args = [
   "-DBUILD_SHARED_LIBS=OFF",
   "-DUSEARCH_BUILD_LIBRARIES=1",
+  "-DUSEARCH_DENSE_DTYPES=bf16;u1x8;i8;e4m3;nvfp4",
 ]
 
 [tasks]

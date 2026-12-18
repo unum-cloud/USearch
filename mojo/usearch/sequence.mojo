@@ -215,10 +215,11 @@ def _pass_costs[
     costs: Optional[SequenceCosts[similarities_origin]], slot: Pointer[SequenceCostsArguments, MutAnyOrigin]
 ) raises Error -> Optional[Pointer[SequenceCostsArguments, ImmUntrackedOrigin]]:
     """Writes optional costs into `slot`, which outlives the call, and answers the pointer the engine reads."""
-    if case .Some(named) = costs:
-        slot[] = named.arguments()
-        return Pointer[SequenceCostsArguments, ImmUntrackedOrigin](unsafe_from_address=Int(slot))
-    return None
+    guard case .some(named) = costs else:
+        return None
+    slot[] = named.arguments()
+    var viewed = Pointer[SequenceCostsArguments, ImmOrigin(origin_of(slot[]))](to=slot[])
+    return viewed.unsafe_origin_cast[ImmUntrackedOrigin]()
 
 
 @fieldwise_init
@@ -1047,9 +1048,9 @@ struct _SequenceReshardCall(Call):
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
         return {
             c_size_t(len(self.sources)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.sources.unsafe_ptr())),
+            self.sources.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             c_size_t(len(self.targets)),
-            Pointer[Address, ImmUntrackedOrigin](unsafe_from_address=Int(self.targets.unsafe_ptr())),
+            self.targets.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             head.executor,
             head.outcome,
             head.completion,
@@ -1415,7 +1416,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path_origin: ImmOrigin, ram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         ram: RamOptions[ram_origin] = RamOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -1553,7 +1554,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path_origin: ImmOrigin, vram_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         vram: VramOptions[vram_origin] = VramOptions(),
         values_per_key: Int = 0,
         connectivity: Int = 0,
@@ -1690,7 +1691,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path_origin: ImmOrigin, //
     ](
         library: Library,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         cpu_class_ceiling: CPUClass = CPUClass.UNKNOWN,
     ) raises Error -> Self:
         """Serves a checkpoint in place through a memory mapping, as a read-only index.
@@ -1731,7 +1732,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
         path_origin: ImmOrigin, nvme_origin: ImmOrigin, //
     ](
         executor: Executor,
-        path: StringSlice[path_origin],
+        path: StringSpan[path_origin],
         nvme: NvmeOptions[nvme_origin] = NvmeOptions(),
         sketch_bytes: Int = 0,
         key_table_limit: Int = 0,
@@ -1805,8 +1806,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
         Returns:
             A receiver viewing both, which neither may outlive.
         """
-        return SequenceIndexOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[SequenceIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return SequenceIndexOn[combined](
+            Pointer[SequenceIndex, combined](to=self),
             executor.address,
         )
 
@@ -1819,8 +1821,9 @@ struct SequenceIndex(Movable, SequenceVerbs):
         Returns:
             A receiver viewing both, which neither it nor any `Deferred` it answers may outlive.
         """
-        return SequenceIndexDeferredOn[ImmOrigin(origin_of(self, executor))](
-            Pointer[SequenceIndex, ImmOrigin(origin_of(self, executor))](unsafe_from_address=Int(Pointer(to=self))),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return SequenceIndexDeferredOn[combined](
+            Pointer[SequenceIndex, combined](to=self),
             executor.address,
         )
 
@@ -2073,7 +2076,7 @@ trait SequenceVerbs:
         """
         return self._route(_SequenceGetCall[origin_of(arena)](key, arena._address))
 
-    def save[path_origin: ImmOrigin, //](self, path: StringSlice[path_origin]) raises Error:
+    def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_sequence_save`.
 
         Parameters:
@@ -2358,7 +2361,7 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
 
     def save[
         path_origin: ImmOrigin, //
-    ](self, path: StringSlice[path_origin]) -> Deferred[
+    ](self, path: StringSpan[path_origin]) -> Deferred[
         _SequenceSaveCall, ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[path_origin]()))
     ]:
         """Submits `SequenceVerbs.save`; the path must stay allocated and unchanged until final. Calls `usearch_sequence_save`.
@@ -2487,10 +2490,9 @@ struct SequenceCursor[origin: ImmOrigin]:
         Returns:
             A receiver viewing the cursor and the executor, which neither may outlive.
         """
-        return SequenceCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))](
-            Pointer[SequenceCursor[Self.origin], ImmOrigin(origin_of(self, executor))](
-                unsafe_from_address=Int(Pointer(to=self))
-            ),
+        comptime combined = ImmOrigin(origin_of(self, executor))
+        return SequenceCursorOn[Self.origin, combined](
+            Pointer[SequenceCursor[Self.origin], combined](to=self),
             executor.address,
         )
 
@@ -2635,6 +2637,7 @@ def sequence_reshard_deferred[
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),
+            _anchor[indexes_origin](),
         )
     ),
 ]:
@@ -2662,9 +2665,11 @@ def sequence_reshard_plan_finish(
     return _block(executor.library, _SequenceReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address)
 
 
-def sequence_reshard_plan_finish_deferred(
-    ref executor: Executor, var plan: SequenceReshardPlan[_]
-) -> Deferred[_SequenceReshardPlanFinishCall, ImmOrigin(origin_of(executor))]:
+def sequence_reshard_plan_finish_deferred[
+    indexes_origin: ImmOrigin, //
+](ref executor: Executor, var plan: SequenceReshardPlan[indexes_origin]) -> Deferred[
+    _SequenceReshardPlanFinishCall, ImmOrigin(origin_of(executor, _anchor[indexes_origin]()))
+]:
     """Submits `sequence_reshard_plan_finish` to `executor`, answering a `Deferred` at once.
     Calls `usearch_sequence_reshard_plan_finish`."""
     return {executor.library, _SequenceReshardPlanFinishCall(plan.address), NULL_ADDRESS, executor.address}
@@ -2699,7 +2704,7 @@ def _read_metadata(
 
 def sequence_metadata_read[
     path_origin: ImmOrigin, //
-](executor: Executor, path: StringSlice[path_origin]) raises Error -> SequenceMetadata:
+](executor: Executor, path: StringSpan[path_origin]) raises Error -> SequenceMetadata:
     """Reads a checkpoint's kind and connectivity without loading it. Calls `usearch_sequence_metadata_read`.
 
     Parameters:
