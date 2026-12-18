@@ -59,6 +59,12 @@ Inputs arrive through DLPack first, then PEP 3118 and `__array_interface__`, so 
 Only the row stride may vary, and a `dtype=` names the scalar type a buffer cannot spell, such as `Scalar.BF16` over raw bytes.
 In `get`, an `outputs_dtype=` names the scalar type the verb exports as, converted from storage.
 
+With `Scalar.I8`, angular distance scales floating-point rows on insertion.
+Inner product and Euclidean distance use ordinary integer rounding and clamping, so values below half a unit in magnitude become zero.
+Use `Scalar.BF16` to retain fractional embeddings for those metrics.
+Floating-point input to `Scalar.U1X8` sets a bit for each nonzero value, including negative values.
+For sign bits, pack the comparison yourself with `np.packbits(rows > 0, axis=1, bitorder="little")` and pass the packed rows with `dtype=Scalar.U1X8` to both `insert` and `search`.
+
 ### Apache Arrow
 
 Every arena output speaks the Arrow PyCapsule protocol, exporting its rows or pairs in place, and every verb that takes rows or keys reads any object that speaks it back in place:

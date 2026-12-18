@@ -74,6 +74,8 @@ Every metric derives from a single inner-product kernel with pre-computed magnit
 
 `rows` views a packed slab; a dataset whose rows are padded to a wider pitch passes `MatrixView::from_raw_parts` instead, which takes the byte stride directly.
 The scalar type of the input is independent of the stored quantization, so the `f32` slab of the Quickstart lands in an `i8` index with nothing converted beforehand.
+The Quickstart uses angular distance, which scales a floating-point row before storing it as `i8`.
+Inner product and Euclidean distance round and clamp without scaling, so use `bf16` for those metrics when the embeddings contain fractions.
 The scalar types are NumKong's, so nothing needs re-wrapping to move between the two crates, `f16` and `bf16` included, emulated where the CPU has no native support.
 
 | Rust type                      | `Scalar`                       |
@@ -84,7 +86,8 @@ The scalar types are NumKong's, so nothing needs re-wrapping to move between the
 | `i8`, `i4x2`                   | `I8`, `I4x2`                   |
 | `u8`, `u4x2`, `u1x8`           | `U8`, `U4x2`, `U1x8`           |
 
-Initializing an index with a packed quantization and inserting floating-point vectors quantizes on ingest; the `u1x8` type also lets you pass packed bit-vectors directly.
+Converting floating-point values to `u1x8` sets a bit for every nonzero component, including negative values.
+To encode a sign or another threshold, apply it before packing your bit-vectors and pass them directly as NumKong `u1x8` values.
 
 ```rust
 use numkong::u1x8;

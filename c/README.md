@@ -112,6 +112,12 @@ Vectors are quantized on insertion into the index's `quantization`, from `f64` d
 The library compiles the storage types `USEARCH_DENSE_DTYPES` lists of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, and refuses the rest with `usearch_status_unsupported_k`.
 The precompiled binaries and a default CMake build hold `bf16`, `u1x8`, `i8` and `e4m3`, and `usearch_dense_dtypes_compiled` reports the set as a mask.
 
+For angular distance, insertion into `i8` scales each floating-point row to use the integer range.
+For inner product and Euclidean distance, insertion into `i8` rounds and clamps values without scaling the row, so fractional embeddings can collapse to zero.
+Use a floating-point storage type such as `bf16` when those distances need to preserve fractions.
+Floating-point input to `u1x8` sets a bit for every nonzero component, including negative values.
+Apply the intended threshold before packing the bits and pass them as `usearch_scalar_u1x8_k` if the bits should represent a sign or another rule.
+
 USearch comes pre-packaged with NumKong, bringing SIMD-accelerated distance kernels for x86, Arm, RISC-V and GPUs.
 The dense metric kinds are:
 
