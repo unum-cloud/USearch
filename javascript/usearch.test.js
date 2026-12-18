@@ -875,9 +875,11 @@ test("Every enumerator crosses the C name tables", async (t) => {
   });
 
   await t.test("scalar kinds", () => {
-    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions: 8 });
+    // NVFP4 stores 16 elements per block.
+    const dimensions = 16;
+    const index = DenseIndex.initRam({ metric: DenseMetric.Euclidean, dimensions });
     index.reserve(1);
-    index.insert(1n, new Float32Array(8).fill(1));
+    index.insert(1n, new Float32Array(dimensions).fill(1));
     for (const scalar of Object.values(Scalar)) assert.equal(index.get(1n, new Arena(), { scalar }).scalar, scalar);
   });
 
