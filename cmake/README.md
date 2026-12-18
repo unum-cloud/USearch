@@ -30,7 +30,7 @@ An empty list leaves the whole modality out.
 | `USEARCH_SEQUENCE_METRICS`     | empty               | `protein-alignment`, `dna-overlap`, `utf8-containment` |
 | `USEARCH_GEOSPATIAL_RELATIONS` | empty               | `near`, `visible`, `sees`, `seen` ³                    |
 
-> ¹ `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`.
+> ¹ `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2`, `e2m3` and `nvfp4`.
 > ² `gromov-wasserstein`, `wasserstein-procrustes`, `warping-procrustes`, `protein-superposition` and `rna-superposition`.
 > ³ One kit serves all four, so any kept relation compiles the whole modality.
 

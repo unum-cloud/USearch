@@ -101,11 +101,9 @@ void run_vram_nvidia_cases(gpu_device_t const& device) {
     else
         run_test_case("run_vram_indexes_cases(gpu_vendor_t::nvidia_k)",
                       [] { return case_result_t::skipped(needs_dense_nvidia_class_k); });
-    // Cells link against kept members' GPU kits; among shapes, only Chamfer and Hausdorff have any.
+    // Cells link against kept members' GPU kits.
     if constexpr (sequence_metrics_compiled_k != 0) test::sequence::run_sequence_vram_cases<cuda_executor_t>(device);
-    if constexpr (shapes_metric_compiled(usearch_shapes_metric_chamfer_k) ||
-                  shapes_metric_compiled(usearch_shapes_metric_hausdorff_k))
-        test::shapes::run_shapes_vram_cases<cuda_executor_t>(device);
+    if constexpr (shapes_metrics_compiled_k != 0) test::shapes::run_shapes_vram_cases<cuda_executor_t>(device);
     if constexpr (geospatial_relations_compiled_k != 0)
         test::geospatial::run_geospatial_vram_cases<cuda_executor_t>(device);
 }

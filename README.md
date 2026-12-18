@@ -191,7 +191,7 @@ Public keys remain 128-bit UUIDs, and adjacency lists store those compact node I
 Several shards extend the collection beyond one shard's address space: `shard_capacity` bounds each, and a full generation of shards opens a new one on the same memory domains or devices.
 
 `USEARCH_DENSE_DTYPES` lists the storage types a build compiles, and the rest answer `usearch_status_unsupported_k`.
-The default 4 are `bf16`, `u1x8`, `i8` and `e4m3`, and the full 11 add `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`.
+The default 4 are `bf16`, `u1x8`, `i8` and `e4m3`, and the full 12 add `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2`, `e2m3` and `nvfp4`.
 Inputs can arrive as `f32` or `f64` and convert on ingestion.
 Bit sets suit fingerprints, byte integers suit quantized embeddings, and `e4m3` and `bf16` offer floating-point range at different memory costs.
 

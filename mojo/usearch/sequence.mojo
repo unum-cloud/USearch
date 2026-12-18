@@ -1836,7 +1836,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
             The cursor, which uses the index and cannot outlive it.
 
         Raises:
-            `Error` if the residency has no cursor, as VRAM does not.
+            `Error` if the index is closed or the cursor finds no memory.
         """
         return SequenceCursor[ImmOrigin(origin_of(self))](self.library, self.address, 0, None)
 
@@ -1855,7 +1855,7 @@ struct SequenceIndex(Movable, SequenceVerbs):
             The cursor, which uses the index and cannot outlive it.
 
         Raises:
-            `Error` if the residency has no cursor, as VRAM does not.
+            `Error` if the index is closed or the cursor finds no memory.
         """
         return SequenceCursor[ImmOrigin(origin_of(self))](
             self.library,
@@ -2415,7 +2415,7 @@ struct SequenceCursor[origin: ImmOrigin]:
             starts: The first start key, or `None` for none.
 
         Raises:
-            `Error` if the residency has no cursor, as VRAM does not.
+            `Error` if the index is closed or the cursor finds no memory.
         """
         var created = stack_allocation[1, Address]()
         created[unsafe_offset=0] = NULL_ADDRESS

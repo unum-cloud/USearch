@@ -87,7 +87,7 @@ endfunction ()
 # None defines a NumKong or StringZilla kernel, as the library's class units define none.
 set(usearch_test_vram_shards_)
 # A modality's cells call the library's variants of its kept members, so a selection that compiles none leaves its cells
-# out; shapes compiles device kits only for its `nearest` family, and NVIDIA's own kernels serve the sequence cells.
+# out, and NVIDIA's own kernels serve the sequence cells.
 set(usearch_test_vram_sources_)
 set(usearch_test_nvidia_device_)
 if (usearch_SEQUENCE_METRICS_kept_)

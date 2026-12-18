@@ -127,8 +127,8 @@
  *  A VRAM handle refuses a search with a @c predicate, since a host predicate cannot narrow a
  *  device walk, and an AMD or Apple one refuses a @c usearch_traversal_scan_k scan, both with
  *  @c usearch_status_unsupported_k; RAM and NVMe answer both. @c usearch_dense_cursor_init answers
- *  on RAM, while VRAM vectors are read back by key or by search. @c usearch_dense_sample answers on
- *  RAM and NVMe, and @c usearch_dense_search_stream_init on none.
+ *  on every residency, @c usearch_dense_sample on RAM and NVMe, and
+ *  @c usearch_dense_search_stream_init on none.
  *
  *  An NVMe handle answers every read verb as a RAM handle does, the cursor with its @c starts and
  *  @c links, @c usearch_dense_health and @c usearch_dense_sample included, its entries read
@@ -1626,7 +1626,6 @@ typedef struct usearch_dense_cursor_init_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  */
 USEARCH_EXPORT void usearch_dense_cursor_init(usearch_dense_cursor_init_t* arguments);
 
@@ -1677,6 +1676,9 @@ typedef struct usearch_dense_cursor_next_t {
  *  @par Statuses:
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  *  - @c usearch_status_invalid_argument_k An @c index not the handle the cursor was opened on.
+ *  - @c usearch_status_uninitialized_k A @c NULL @c cursor.
+ *  - @c usearch_status_contended_k Another pull still runs on the cursor, or a call like
+ *    @c usearch_dense_clear moved the entries it walks.
  */
 USEARCH_EXPORT void usearch_dense_cursor_next(usearch_dense_cursor_next_t* arguments);
 

@@ -85,11 +85,9 @@ void run_vram_amd_cases(gpu_device_t const& device) {
     run_vram_indexes_cases(executor);
     u64_t const seed = test_run.settings.seed;
     run_test_case("test_dense_vram_attend(rocm)", test_dense_vram_attend, seed, executor);
-    // Cells link against kept members' GPU kits; among shapes, only Chamfer and Hausdorff have any.
+    // Cells link against kept members' GPU kits.
     if constexpr (sequence_metrics_compiled_k != 0) test::sequence::run_sequence_vram_cases<hip_executor_t>(device);
-    if constexpr (shapes_metric_compiled(usearch_shapes_metric_chamfer_k) ||
-                  shapes_metric_compiled(usearch_shapes_metric_hausdorff_k))
-        test::shapes::run_shapes_vram_cases<hip_executor_t>(device);
+    if constexpr (shapes_metrics_compiled_k != 0) test::shapes::run_shapes_vram_cases<hip_executor_t>(device);
     if constexpr (geospatial_relations_compiled_k != 0)
         test::geospatial::run_geospatial_vram_cases<hip_executor_t>(device);
 }

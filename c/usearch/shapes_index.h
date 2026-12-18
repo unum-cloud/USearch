@@ -1406,7 +1406,6 @@ typedef struct usearch_shapes_cursor_init_t {
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k @c NULL @c starts for a nonzero @c starts_count.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU.
  */
 USEARCH_EXPORT void usearch_shapes_cursor_init(usearch_shapes_cursor_init_t* arguments);
 
@@ -1458,6 +1457,9 @@ typedef struct usearch_shapes_cursor_next_t {
  *  @par Statuses:
  *  - @c usearch_status_io_k A read from an NVMe view's drives failed.
  *  - @c usearch_status_invalid_argument_k An @c index not the handle the cursor was opened on.
+ *  - @c usearch_status_uninitialized_k A @c NULL @c cursor.
+ *  - @c usearch_status_contended_k Another pull still runs on the cursor, or a call like
+ *    @c usearch_shapes_clear moved the entries it walks.
  */
 USEARCH_EXPORT void usearch_shapes_cursor_next(usearch_shapes_cursor_next_t* arguments);
 

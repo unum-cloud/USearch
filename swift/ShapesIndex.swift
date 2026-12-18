@@ -3,8 +3,8 @@
  *  @author Ash Vardanian
  *  @date November 16, 2026
  *  @brief Similarity search over 3D point clouds of any size - molecules, conformers and protein
- *      backbones - under Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes and
- *      Warping-Procrustes.
+ *      backbones - under Chamfer, Hausdorff, Gromov-Wasserstein, Wasserstein-Procrustes,
+ *      Warping-Procrustes, and protein and RNA superposition.
  *
  *  Every batch crosses as one tape of points, so a shape is its coordinates, `x`, `y` and `z` of
  *  each point in turn, and a batch an array of them; the scalar is each call's own type parameter.

@@ -22,6 +22,7 @@
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
+#include <cmath>   // `std::fabs` - a row's distance to itself
 #include <cstring> // `std::memcmp`, `std::strcmp` - the keys' order, the outcome's note
 
 #include <algorithm>   // `std::binary_search`, `std::sort` - the admitted keys
@@ -35,28 +36,36 @@
 
 namespace unum::usearch::test::abi {
 
-/** Rows each cell builds, rows a second source adds, and the columns of each. */
-static constexpr std::size_t dense_rows_k = 1024, dense_packed_rows_k = 256, dense_dimensions_k = 64;
+/** Rows each cell builds, and rows a second source adds. */
+static constexpr std::size_t dense_rows_k = 1024, dense_packed_rows_k = 256;
+
+/** Columns of every row: 83 fill no kit's last step, so each chunk row keeps a padded tail, and 80
+ *  do where a scalar packs several dimensions a value. */
+static constexpr std::size_t dense_dimensions_of(usearch_scalar_t scalar) noexcept {
+    bool const packed = scalar == usearch_scalar_u1x8_k || scalar == usearch_scalar_i4x2_k ||
+                        scalar == usearch_scalar_u4x2_k || scalar == usearch_scalar_nvfp4_k;
+    return packed ? 80 : 83;
+}
 
 /** The breadth every walk takes. */
 static constexpr std::size_t dense_expansion_k = 128;
 
 /** Every row of @p vectors as the C interface takes them, @c f32 converted on the way in. */
 static usearch_rows_view_t rows_of(nk::matrix<nk::f32_t> const& vectors) noexcept {
-    return {vectors.data(), static_cast<std::size_t>(vectors.stride_bytes(0)), dense_dimensions_k,
-            usearch_scalar_f32_k};
+    return {vectors.data(), static_cast<std::size_t>(vectors.stride_bytes(0)), vectors.extent(1), usearch_scalar_f32_k};
 }
 
 /** @p count rows from @p seed: sign sketches for bits, any of the 64 codes for the fp6 floats, so
  *  their signs and subnormals reach every decode, and small integers for every other scalar. */
 static nk::matrix<nk::f32_t> dense_rows(usearch_scalar_t scalar, std::size_t count, u64_t seed) {
-    if (scalar == usearch_scalar_u1x8_k) return make_sketched_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
-    nk::matrix<nk::f32_t> vectors = make_vectors<nk::f32_t>(count, dense_dimensions_k, seed);
+    std::size_t const dimensions = dense_dimensions_of(scalar);
+    if (scalar == usearch_scalar_u1x8_k) return make_sketched_vectors<nk::f32_t>(count, dimensions, seed);
+    nk::matrix<nk::f32_t> vectors = make_vectors<nk::f32_t>(count, dimensions, seed);
     if (scalar != usearch_scalar_e3m2_k && scalar != usearch_scalar_e2m3_k) return vectors;
     split_mix_generator_t random_generator {seed};
     for (auto row : vectors.rows()) {
         auto values = row.as_vector();
-        for (std::size_t dimension = 0; dimension != dense_dimensions_k; ++dimension) {
+        for (std::size_t dimension = 0; dimension != dimensions; ++dimension) {
             auto const code = static_cast<std::uint8_t>(random_generator() & 0x3F);
             values[dimension] = scalar == usearch_scalar_e3m2_k ? narrow_to_f32(nk::e3m2_t::from_bits(code))
                                                                 : narrow_to_f32(nk::e2m3_t::from_bits(code));
@@ -65,8 +74,8 @@ static nk::matrix<nk::f32_t> dense_rows(usearch_scalar_t scalar, std::size_t cou
     return vectors;
 }
 
-/** Every row searches for itself: nine in ten must land first, every written key was minted, and
- *  every query's matches ascend. */
+/** Every row searches for itself: nine in ten must land first, each at no distance, as no import
+ *  touches a row's padded tail, every written key was minted, and every query's matches ascend. */
 static void expect_self_recall(handle<dense_verbs_t>& index, usearch_rows_view_t rows, std::size_t count) {
     copied_matches_t found;
     usearch_traversal_stats_t stats {};
@@ -74,18 +83,20 @@ static void expect_self_recall(handle<dense_verbs_t>& index, usearch_rows_view_t
                                        usearch_traversal_walk_k, stats, found)))
         return;
     st::vector<std::size_t> const offsets = match_offsets(found);
-    std::size_t found_first = 0, unminted = 0, descending = 0;
+    std::size_t found_first = 0, apart = 0, unminted = 0, descending = 0;
     for (std::size_t query = 0; query != count; ++query) {
         std::size_t const first = offsets[query], last = offsets[query + 1];
         for (std::size_t match = first; match != last; ++match) {
             std::optional<u64_t> const minted = offset_of_key(index.session->seed,
                                                               std::bit_cast<usearch_key_t>(found.keys[match]));
             unminted += !minted;
-            found_first += match == first && minted == query;
+            bool const found_itself = match == first && minted == query;
+            found_first += found_itself, apart += found_itself && !(std::fabs(found.scores[match]) < 1e-5);
             if (match != first) descending += found.scores[match] < found.scores[match - 1];
         }
     }
     expect_true(found_first * 10 >= count * 9);
+    expect_true(apart == 0, "{} of {} rows lie apart from themselves", apart, found_first);
     expect_true(unminted == 0);
     expect_true(descending == 0);
 }
@@ -218,7 +229,7 @@ static void test_scratch_limit(usearch_scalar_t scalar, u64_t seed) {
     usearch_dense_init_ram_t init {};
     init.index = &index, init.outcome = &outcome;
     init.metric = scalar == usearch_scalar_u1x8_k ? usearch_dense_metric_hamming_k : usearch_dense_metric_angular_k;
-    init.quantization = scalar, init.dimensions = dense_dimensions_k;
+    init.quantization = scalar, init.dimensions = dense_dimensions_of(scalar);
     usearch_dense_init_ram(&init);
     nk::matrix<nk::f32_t> const vectors = dense_rows(scalar, recall_samples_k, seed);
     std::vector<usearch_key_t> keys(recall_samples_k);
@@ -268,7 +279,7 @@ static void test_dense_behaviors(sweep_cell_t const& cell, u64_t seed) {
     if (!expect_true(bool(session))) return;
     bool const binary = cell.scalar == usearch_scalar_u1x8_k;
     usearch_dense_metadata_t const geometry {binary ? usearch_dense_metric_hamming_k : usearch_dense_metric_angular_k,
-                                             cell.scalar, dense_dimensions_k, 0};
+                                             cell.scalar, dense_dimensions_of(cell.scalar), 0};
     handle<dense_verbs_t> index = open_index<dense_verbs_t>(session, geometry, cell.shards);
     if (!expect_true(bool(index))) return;
     nk::matrix<nk::f32_t> const vectors = dense_rows(cell.scalar, dense_rows_k, seed);
