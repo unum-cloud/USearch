@@ -166,20 +166,28 @@ util::expected<std::string_view> stored_query_in(util::growing_arena<util::forku
                                                  std::string_view text, usearch_sequence_metric_t metric,
                                                  us::sequence::alignment_alphabet_t const& alphabet) noexcept {
     if constexpr (a_kit_folding_texts<kit_type_>) {
-        if (text.empty()) return {text, util::status_code_t::success_k};
+        if (text.empty()) return {{}, util::status_code_t::invalid_argument_k};
         char* const folded = carve<char>(memory, text.size() * 3);
         if (!folded) return {{}, util::status_code_t::out_of_memory_k};
-        return {{folded, fold_text_into<kit_type_>(text, folded)}, util::status_code_t::success_k};
+        std::size_t const bytes = fold_text_into<kit_type_>(text, folded);
+        if (bytes < us::sequence::containment_window_widths_k[0])
+            return {{}, util::status_code_t::invalid_argument_k};
+        return {{folded, bytes}, util::status_code_t::success_k};
     }
     else return stored_form_in(memory, text, metric, alphabet);
 }
 
 /** Every query of @p tape in the form @p stored_form_in gives one, offsets and bytes carved from
- *  @p memory; the tape itself for a containment. */
+ *  @p memory; the tape itself for a containment after checking that each query has a window. */
 inline util::expected<counted_tape_t> stored_form_tape_in(util::growing_arena<util::forkunion_allocator_t>& memory,
                                                           counted_tape_t const& tape, usearch_sequence_metric_t metric,
                                                           us::sequence::alignment_alphabet_t const& alphabet) noexcept {
-    if (metric == usearch_sequence_metric_utf8_containment_k) return {tape, util::status_code_t::success_k};
+    if (metric == usearch_sequence_metric_utf8_containment_k) {
+        for (std::size_t entry = 0; entry != tape.count(); ++entry)
+            if (tape.offsets[entry + 1] - tape.offsets[entry] < us::sequence::containment_window_widths_k[0])
+                return {{}, util::status_code_t::invalid_argument_k};
+        return {tape, util::status_code_t::success_k};
+    }
     std::size_t const count = tape.count();
     std::size_t* const offsets = carve<std::size_t>(memory, count + 1);
     if (!offsets) return {{}, util::status_code_t::out_of_memory_k};
