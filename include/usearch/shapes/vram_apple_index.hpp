@@ -98,6 +98,8 @@ struct vram_apple_kits {
                                                                  scale_ == &rna_superposition_scale<f32_t>),
                   "the Metal superposition kits score at TM-score's or US-align's scale alone");
 
+    using distance_t = f32_t;
+
     /** Rungs of the kit's canonical kernels: one, walking by its family's kernel kind and serving
      *  every cloud, which its builders compile on too. */
     inline static constexpr std::size_t canonical_rungs_count_k = 1;

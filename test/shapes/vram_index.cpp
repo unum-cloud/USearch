@@ -2,13 +2,13 @@
  *  @file test/shapes/vram_index.cpp
  *  @author Ash Vardanian
  *  @date October 15, 2026
- *  @brief The shapes VRAM cell: Chamfer and Hausdorff on an NVIDIA, AMD or Apple GPU, and both
- *      transports on an NVIDIA, AMD or Apple one, beside the RAM index on the same clouds.
+ *  @brief The shapes VRAM cell on an NVIDIA, AMD or Apple GPU: Chamfer, Hausdorff and both
+ *      transports beside the RAM index on the same clouds, and every kind at its range's edges.
  *
  *  Each cell is judged by recall against the serial ranking, and every distance it reports by the
  *  serial kernels' error bound, but a transport's on collinear layouts, which may settle elsewhere
- *  and need only be finite. The transports also score NaN and infinite queries as NaN, and on f32
- *  keep a distance past the largest finite f32 finite.
+ *  and need only be finite. Every kind also scores NaN and infinite queries as NaN, and on f32
+ *  keeps a distance past the largest finite f32 finite.
  *
  *  Collections hold 10 to 60 points a cloud: random points; coincident points, which pack to one
  *  point and tie every pair at zero; collinear points, whose packs degenerate on two axes; and
@@ -198,6 +198,44 @@ using cell_vendor_t = apple_cells_t;
 
 #endif
 
+/** Scores the packs @p first and @p second under @p kernel by the serial kit into @p distance ,
+ *  sizing @p workspace for it; superposition, which no kit function scores, answers unsupported. */
+template <typename scalar_type_>
+static nk_status_t score_serially(nk_kernel_kind_t kernel, void const* first, void const* second,
+                                  std::vector<byte_t, nk::aligned_allocator<byte_t>>& workspace,
+                                  typename shapes_ladder<scalar_type_, nk_cap_serial_k>::kit_t::distance_t& distance) {
+    using kit_t = typename shapes_ladder<scalar_type_, nk_cap_serial_k>::kit_t;
+    constexpr std::size_t points_k = shapes_max_points_k, stride_k = sizeof(distance);
+    auto const infinity = std::numeric_limits<typename kit_t::distance_t>::infinity();
+    if (kernel == nk_kernel_hausdorffs_packed_k)
+        return kit_t::hausdorffs(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr, &infinity,
+                                 nullptr);
+    auto const sized_by = [&](auto workspace_of) {
+        nk_workspace_t needs {};
+        nk_status_t const sized = workspace_of(points_k, points_k, &needs, nullptr);
+        if (sized == nk_success_k) workspace.resize(needs.fastest_bytes);
+        return sized;
+    };
+    auto const scored_by = [&](auto score, nk_status_t sized) {
+        return sized != nk_success_k ? sized
+                                     : score(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr,
+                                             workspace.data(), workspace.size(), nullptr);
+    };
+    switch (kernel) {
+    case nk_kernel_chamfers_packed_k:
+        if (nk_status_t const sized = sized_by(kit_t::chamfers_workspace); sized != nk_success_k) return sized;
+        return kit_t::chamfers(&first, 1, &second, 1, points_k, points_k, &distance, stride_k, nullptr, &infinity,
+                               workspace.data(), workspace.size(), nullptr);
+    case nk_kernel_wassersteinprocrustes_packed_k:
+        return scored_by(kit_t::wassersteinprocrustes, sized_by(kit_t::wassersteinprocrustes_workspace));
+    case nk_kernel_gromovwassersteins_packed_k:
+        return scored_by(kit_t::gromovwassersteins, sized_by(kit_t::gromovwassersteins_workspace));
+    case nk_kernel_warpingprocrustes_packed_k:
+        return scored_by(kit_t::warpingprocrustes, sized_by(kit_t::warpingprocrustes_workspace));
+    default: return nk_unsupported_k;
+    }
+}
+
 /**
  *  @brief One collection of @p count clouds of @p kind and as many held-out queries of
  *      @p scalar_type_ as it holds, @c recall_samples_k at most, built on the GPU in the face
@@ -256,18 +294,7 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
         radii[entry] = radius;
     }
 
-    nk_workspace_t needs {};
-    nk_status_t const sized =
-        kernel == nk_kernel_chamfers_packed_k
-            ? serial_kit_t::chamfers_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
-        : kernel == nk_kernel_wassersteinprocrustes_packed_k
-            ? serial_kit_t::wassersteinprocrustes_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
-        : kernel == nk_kernel_gromovwassersteins_packed_k
-            ? serial_kit_t::gromovwassersteins_workspace(shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
-            : nk_success_k;
-    if (!expect_true(sized == nk_success_k)) return;
-    nk_size_t const workspace_bytes = needs.fastest_bytes;
-    std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace(workspace_bytes);
+    std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace;
 
     // The serial distances of every query to every stored cloud, over the packs the GPU stores, and
     // the `wanted_k`-th of each query's, which bounds a match.
@@ -276,25 +303,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     nk::vector<distance_t> reaches = make_vector<distance_t>(queries_count);
     for (std::size_t query = 0; query != queries_count; ++query) {
         for (std::size_t entry = 0; entry != count; ++entry) {
-            void const* const query_pack = tape.data() + offsets[count + query];
-            void const* const entry_pack = tape.data() + offsets[entry];
-            distance_t const infinity = std::numeric_limits<distance_t>::infinity();
-            distance_t* const result = &exact[query, entry];
-            nk_status_t const status =
-                kernel == nk_kernel_hausdorffs_packed_k
-                    ? serial_kit_t::hausdorffs(&query_pack, 1, &entry_pack, 1, shapes_max_points_k, shapes_max_points_k,
-                                               result, sizeof(distance_t), nullptr, &infinity, nullptr)
-                : kernel == nk_kernel_wassersteinprocrustes_packed_k
-                    ? serial_kit_t::wassersteinprocrustes(&query_pack, 1, &entry_pack, 1, shapes_max_points_k,
-                                                          shapes_max_points_k, result, sizeof(distance_t), nullptr,
-                                                          workspace.data(), workspace_bytes, nullptr)
-                : kernel == nk_kernel_gromovwassersteins_packed_k
-                    ? serial_kit_t::gromovwassersteins(&query_pack, 1, &entry_pack, 1, shapes_max_points_k,
-                                                       shapes_max_points_k, result, sizeof(distance_t), nullptr,
-                                                       workspace.data(), workspace_bytes, nullptr)
-                    : serial_kit_t::chamfers(&query_pack, 1, &entry_pack, 1, shapes_max_points_k, shapes_max_points_k,
-                                             result, sizeof(distance_t), nullptr, &infinity, workspace.data(),
-                                             workspace_bytes, nullptr);
+            nk_status_t const status = score_serially<scalar_type_>(kernel, tape.data() + offsets[count + query],
+                                                                    tape.data() + offsets[entry], workspace,
+                                                                    exact[query, entry]);
             if (!expect_true(status == nk_success_k && std::isfinite(exact[query, entry]))) return;
         }
         std::span<distance_t> const nearest = to_writable_span(ranked);
@@ -367,8 +378,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     }
     expect_equal(vram_index.size(), count);
 
+    using vram_distance_t = typename vram_index_t::distance_t;
     nk::matrix<u32_t> ids = make_matrix<u32_t>(queries_count, wanted_k);
-    nk::matrix<f32_t> distances = make_matrix<f32_t>(queries_count, wanted_k);
+    nk::matrix<vram_distance_t> distances = make_matrix<vram_distance_t>(queries_count, wanted_k);
     std::span<std::size_t const> const query_offsets {offsets.data() + count, queries_count + 1};
     typename vram_index_t::search_config_t const search_config {expansion_k, wanted_k};
     expect_equal(
@@ -390,11 +402,11 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     f64_t worst_overshoot = 0, worst_reported = 0, worst_serial = 0;
     for (std::size_t query = 0; query != queries_count && held(); ++query) {
         std::size_t found_count = 0;
-        f32_t previous = 0;
+        vram_distance_t previous = 0;
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
             u32_t const id = ids[query, rank];
             if (id == (std::numeric_limits<u32_t>::max)()) break;
-            f32_t const distance = distances[query, rank];
+            vram_distance_t const distance = distances[query, rank];
             expect_true(found_count == 0 || previous <= distance);
             previous = distance, ++found_count;
             if (!expect_true(id < count)) continue;
@@ -402,11 +414,11 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
             vram_matched += serial <= reaches[query];
             expect_true(std::isfinite(distance));
             if (!judges_distances) continue;
-            // A walk keeps each distance in f32 without its last bit beside a 32-bit ID, as
-            // `vram_scored_node` packs it: a rounding and an ulp past the serial kernels' own.
+            // A walk keeps each distance in its kit's type without its last bit beside a 32-bit
+            // ID, as `vram_scored_node` packs it: a rounding and an ulp past the serial kernels'.
             f64_t const bound = 2 * shapes_error_bound<scalar_type_>(kernel, points[count + query] + points[id],
                                                                      radii[count + query] + radii[id], serial) +
-                                1.5 * std::numeric_limits<f32_t>::epsilon() * serial;
+                                1.5 * std::numeric_limits<vram_distance_t>::epsilon() * serial;
             f64_t const error = std::fabs(distance - serial);
             f64_t const overshoot = error == 0 ? 0 : error / bound;
             ++judged, beyond_bound += !(overshoot <= 1);
@@ -427,15 +439,15 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
 }
 
 /**
- *  @brief The transport @p kernel over packs of @p scalar_type_ at the edges of their range, on the
+ *  @brief The @p kernel over packs of @p scalar_type_ at the edges of their range, on the
  *      face @p vram_index_type_ over a few molecule-like clouds.
  *
  *  A query with a NaN or an infinite coordinate must report NaN for every match. On f32, the index
  *  also holds a box whose corners lie near the largest finite f32, which a singleton at its center
- *  lies a finite distance from past that f32 in f64: the walk must keep it finite, at the largest
- *  finite f32, never an infinity. Gathered into an empty index, every stored cloud must find a
- *  finite match there. A cloud whose Gromov-Wasserstein scratch passes what a warp's 32 bits
- *  address must be refused.
+ *  lies a finite distance from past that f32 in f64: the walk must report it in f64, finite and
+ *  past that f32, as the serial kernels score it. Gathered into an empty index, every stored cloud
+ *  must find a finite match there. A cloud whose Gromov-Wasserstein scratch passes what a warp's 32
+ *  bits address must be refused.
  */
 template <typename scalar_type_, typename vram_index_type_>
 static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& executor, nk_kernel_kind_t kernel) {
@@ -511,8 +523,9 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
     }
     if (!held()) return;
 
+    using vram_distance_t = typename vram_index_t::distance_t;
     nk::matrix<u32_t> ids = make_matrix<u32_t>(queries_count, count);
-    nk::matrix<f32_t> distances = make_matrix<f32_t>(queries_count, count);
+    nk::matrix<vram_distance_t> distances = make_matrix<vram_distance_t>(queries_count, count);
     std::span<std::size_t const> const query_offsets {offsets.data() + count, queries_count + 1};
     typename vram_index_t::search_config_t const search_config {expansion_k, count};
     expect_equal(
@@ -526,11 +539,11 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
     for (std::size_t query = 0; query != queries_count && held(); ++query) {
         bool const poisoned = query < poisoned_k;
         std::size_t found_count = 0, unexpected = 0;
-        f32_t box_distance = 0, first_unexpected = 0;
+        vram_distance_t box_distance = 0, first_unexpected = 0;
         for (std::size_t rank = 0; rank != count; ++rank) {
             u32_t const id = ids[query, rank];
             if (id == (std::numeric_limits<u32_t>::max)()) break;
-            f32_t const distance = distances[query, rank];
+            vram_distance_t const distance = distances[query, rank];
             bool const expected = poisoned ? std::isnan(distance) : std::isfinite(distance);
             if (!expected && !unexpected++) first_unexpected = distance;
             ++found_count;
@@ -540,31 +553,19 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
         expect_true(unexpected == 0, "{} of {} distances from the query #{} are {}, the first {}", unexpected,
                     found_count, query, poisoned ? "not NaN" : "not finite", first_unexpected);
         if (poisoned) continue;
-        // The box's f64 distance passes the largest finite f32 and stays finite.
-        nk_workspace_t needs {};
-        nk_status_t const sized = kernel == nk_kernel_wassersteinprocrustes_packed_k
-                                      ? serial_kit_t::wassersteinprocrustes_workspace(
-                                            shapes_max_points_k, shapes_max_points_k, &needs, nullptr)
-                                      : serial_kit_t::gromovwassersteins_workspace(
-                                            shapes_max_points_k, shapes_max_points_k, &needs, nullptr);
-        if (!expect_true(sized == nk_success_k)) return;
-        nk_size_t const workspace_bytes = needs.fastest_bytes;
-        std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace(workspace_bytes);
-        void const* const box_pack = tape.data() + offsets[drawn_k];
-        void const* const center_pack = tape.data() + offsets[clouds_count - 1];
-        distance_t serial = 0;
-        nk_status_t const scored = kernel == nk_kernel_wassersteinprocrustes_packed_k
-                                       ? serial_kit_t::wassersteinprocrustes(&center_pack, 1, &box_pack, 1,
-                                                                             shapes_max_points_k, shapes_max_points_k,
-                                                                             &serial, sizeof(distance_t), nullptr,
-                                                                             workspace.data(), workspace_bytes, nullptr)
-                                       : serial_kit_t::gromovwassersteins(&center_pack, 1, &box_pack, 1,
-                                                                          shapes_max_points_k, shapes_max_points_k,
-                                                                          &serial, sizeof(distance_t), nullptr,
-                                                                          workspace.data(), workspace_bytes, nullptr);
-        expect_true(scored == nk_success_k && std::isfinite(serial) && serial > largest_k,
-                    "the box lies {} from its center serially", serial);
+        // The box's f64 distance passes the largest finite f32 and stays finite, where a
+        // superposition's never passes one.
+        if (kernel != nk_kernel_superposition_k) {
+            std::vector<byte_t, nk::aligned_allocator<byte_t>> workspace;
+            distance_t serial = 0;
+            nk_status_t const scored = score_serially<scalar_type_>(kernel, tape.data() + offsets[clouds_count - 1],
+                                                                    tape.data() + offsets[drawn_k], workspace, serial);
+            expect_true(scored == nk_success_k && std::isfinite(serial) && serial > largest_k,
+                        "the box lies {} from its center serially", serial);
+        }
         expect_true(box_distance != 0, "the walk reports no distance to the box");
+        expect_true(kernel == nk_kernel_superposition_k || box_distance > largest_k,
+                    "the walk reports the box {} away, short of the largest finite f32", box_distance);
     }
 
     // A gather into an empty index raises its longest stored cloud past the one it held, which its
@@ -581,7 +582,7 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
     expect_equal(gathered.reshard(sources, targets, {}, context).status, status_code_t::success_k);
     expect_equal(gathered.size(), count);
     nk::matrix<u32_t> nearest_ids = make_matrix<u32_t>(count, 1);
-    nk::matrix<f32_t> nearest_distances = make_matrix<f32_t>(count, 1);
+    nk::matrix<vram_distance_t> nearest_distances = make_matrix<vram_distance_t>(count, 1);
     expect_equal(gathered
                      .search({tape.data(), stored_offsets}, nearest_ids.span(), nearest_distances.span(),
                              {expansion_k, 1}, context)
@@ -615,22 +616,35 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
                  status_code_t::overflow_k);
 }
 
+/** Every kind's kernel, by the constant naming it, at the edges of the range. */
+struct shapes_kernel_label_t {
+    nk_kernel_kind_t kernel;
+    char const* label;
+};
+static constexpr shapes_kernel_label_t extreme_kernels_k[] = {
+    {nk_kernel_chamfers_packed_k, "nk_kernel_chamfers_packed_k"},
+    {nk_kernel_hausdorffs_packed_k, "nk_kernel_hausdorffs_packed_k"},
+    {nk_kernel_wassersteinprocrustes_packed_k, "nk_kernel_wassersteinprocrustes_packed_k"},
+    {nk_kernel_gromovwassersteins_packed_k, "nk_kernel_gromovwassersteins_packed_k"},
+    {nk_kernel_warpingprocrustes_packed_k, "nk_kernel_warpingprocrustes_packed_k"},
+    {nk_kernel_superposition_k, "nk_kernel_superposition_k"}};
+
 #endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_METAL_
 #if USEARCH_ARCH_CUDA_
 
-/** The NVIDIA face over packs of @p scalar_type_ under the kits of @p gpu_class_, on the fatbin of
- *  the walk family walking by @p family_ . */
-template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
-using shapes_face_t = vram_nvidia_index<shapes_vram_kit<scalar_type_, gpu_class_>, u32_t,
-                                        shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype(), family_>>;
+/** The NVIDIA face over packs of @p scalar_type_ under the @p kit_type_ of @p gpu_class_, on
+ *  the fatbin of the walk family walking by @p family_ . */
+template <typename kit_type_, typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
+using shapes_face_t =
+    vram_nvidia_index<kit_type_, u32_t, shapes_nvidia_fatbin<gpu_class_, scalar_type_::dtype(), family_>>;
 
 #elif USEARCH_ARCH_ROCM_
 
-/** The AMD face over packs of @p scalar_type_ under the kits of @p gpu_class_, on the code object
- *  of the walk family walking by @p family_ . */
-template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
-using shapes_face_t = vram_amd_index<shapes_vram_kit<scalar_type_, gpu_class_>, u32_t,
-                                     shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), family_>>;
+/** The AMD face over packs of @p scalar_type_ under the @p kit_type_ of @p gpu_class_, on the code
+ *  object of the walk family walking by @p family_ . */
+template <typename kit_type_, typename scalar_type_, gpu_class_t gpu_class_, u32_t family_>
+using shapes_face_t =
+    vram_amd_index<kit_type_, u32_t, shapes_amd_code_object<gpu_class_, scalar_type_::dtype(), family_>>;
 
 #endif
 #if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
@@ -646,15 +660,27 @@ constexpr gpu_class_t hip_f32_class_k = gpu_class_compiled(gpu_class_t::amd_cdna
                                                                                      : hip_class_k;
 
 /** Hands @p check the face over packs of @p scalar_type_ under the kits of @p gpu_class_ walking by
- *  @p family_ , or skips where the build compiles none: a kept family's on NVIDIA's and AMD's F32
- *  classes, and the nearest family's on any class. */
+ *  @p family_ , superposition's once per kept distance scale, or skips where the build compiles
+ *  none: a kept family's on NVIDIA's and AMD's F32 classes, and the nearest family's on any. */
 template <typename scalar_type_, gpu_class_t gpu_class_, u32_t family_, typename check_type_>
 static case_result_t on_shapes_face(check_type_& check) {
     if constexpr (!shapes_family_kept(family_) || (family_ != nk_kernel_chamfers_packed_k &&
                                                    gpu_class_ != cuda_f32_class_k && gpu_class_ != hip_f32_class_k))
         return case_result_t::skipped("built without the metric in USEARCH_SHAPES_METRICS");
     else {
-        check(std::type_identity<shapes_face_t<scalar_type_, gpu_class_, family_>> {});
+        auto const visit = [&]<typename kit_type_>(std::type_identity<kit_type_>) {
+            check(std::type_identity<shapes_face_t<kit_type_, scalar_type_, gpu_class_, family_>> {});
+        };
+        if constexpr (family_ != nk_kernel_superposition_k)
+            visit(std::type_identity<shapes_vram_kit<scalar_type_, gpu_class_>> {});
+        else {
+            if constexpr (shapes_metric_compiled(usearch_shapes_metric_protein_superposition_k))
+                visit(std::type_identity<
+                      superposition_vram_kit<scalar_type_, gpu_class_, protein_superposition_scale_t>> {});
+            if constexpr (shapes_metric_compiled(usearch_shapes_metric_rna_superposition_k))
+                visit(
+                    std::type_identity<superposition_vram_kit<scalar_type_, gpu_class_, rna_superposition_scale_t>> {});
+        }
         return {};
     }
 }
@@ -667,6 +693,10 @@ static case_result_t on_shapes_family(nk_kernel_kind_t kernel, check_type_&& che
         return on_shapes_face<scalar_type_, gpu_class_, nk_kernel_gromovwassersteins_packed_k>(check);
     if (family == nk_kernel_wassersteinprocrustes_packed_k)
         return on_shapes_face<scalar_type_, gpu_class_, nk_kernel_wassersteinprocrustes_packed_k>(check);
+    if (family == nk_kernel_warpingprocrustes_packed_k)
+        return on_shapes_face<scalar_type_, gpu_class_, nk_kernel_warpingprocrustes_packed_k>(check);
+    if (family == nk_kernel_superposition_k)
+        return on_shapes_face<scalar_type_, gpu_class_, nk_kernel_superposition_k>(check);
     return on_shapes_face<scalar_type_, gpu_class_, nk_kernel_chamfers_packed_k>(check);
 }
 
@@ -680,7 +710,7 @@ static case_result_t test_shapes_vram_family(u64_t seed, cell_vendor_t::executor
     });
 }
 
-/** The transport @p kernel at the edges of the range on the face of its walk family, as
+/** The @p kernel at the edges of the range on the face of its walk family, as
  *  @ref test_shapes_vram_extremes checks it. */
 template <typename scalar_type_, gpu_class_t gpu_class_>
 static case_result_t test_shapes_vram_family_extremes(u64_t seed, cell_vendor_t::executor_t& executor,
@@ -691,8 +721,9 @@ static case_result_t test_shapes_vram_family_extremes(u64_t seed, cell_vendor_t:
 }
 
 /** Every collection under the kits of @p gpu_class_: the F16 ones and, where the class builds F32
- *  packs, the F32 ones. Only NVIDIA's and AMD's F32 classes walk the transports, over fewer clouds,
- *  as their serial references are slow, and at the edges of the range. */
+ *  packs, the F32 ones, then every kind at the edges of the range. Only NVIDIA's and AMD's F32
+ *  classes walk kinds but Chamfer and Hausdorff, the transports over fewer clouds, as their serial
+ *  references are slow. */
 template <gpu_class_t gpu_class_>
 static void run_shapes_vram_class_cases(cell_vendor_t::executor_t& executor, char const* gpu_class) {
     constexpr nk_kernel_kind_t chamfer_k = nk_kernel_chamfers_packed_k, hausdorff_k = nk_kernel_hausdorffs_packed_k;
@@ -749,19 +780,17 @@ static void run_shapes_vram_class_cases(cell_vendor_t::executor_t& executor, cha
                     fmt::format("test_shapes_vram_collection<nk::f32_t>({}, {})", gpu_class, cell.label).c_str(),
                     test_shapes_vram_family<nk::f32_t, gpu_class_>, stream_key(seed, cell.name), executor, cell.kernel,
                     cell.kind, cell.count);
-    if constexpr (transports_k)
-        for (nk_kernel_kind_t const kernel : {procrustes_k, gromov_k}) {
-            char const* const label = kernel == procrustes_k ? "nk_kernel_wassersteinprocrustes_packed_k"
-                                                             : "nk_kernel_gromovwassersteins_packed_k";
-            if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k))
-                run_test_case(fmt::format("test_shapes_vram_extremes<nk::f16_t>({}, {})", gpu_class, label).c_str(),
-                              test_shapes_vram_family_extremes<nk::f16_t, gpu_class_>, stream_key(seed, "extremes"),
-                              executor, kernel);
-            if constexpr (shapes_dtype_compiled(usearch_scalar_f32_k))
-                run_test_case(fmt::format("test_shapes_vram_extremes<nk::f32_t>({}, {})", gpu_class, label).c_str(),
-                              test_shapes_vram_family_extremes<nk::f32_t, gpu_class_>, stream_key(seed, "extremes"),
-                              executor, kernel);
-        }
+    for (auto const& [kernel, label] : extreme_kernels_k) {
+        if (!transports_k && shapes_family_of(kernel) != chamfer_k) continue;
+        if constexpr (shapes_dtype_compiled(usearch_scalar_f16_k))
+            run_test_case(fmt::format("test_shapes_vram_extremes<nk::f16_t>({}, {})", gpu_class, label).c_str(),
+                          test_shapes_vram_family_extremes<nk::f16_t, gpu_class_>, stream_key(seed, "extremes"),
+                          executor, kernel);
+        if constexpr (transports_k && shapes_dtype_compiled(usearch_scalar_f32_k))
+            run_test_case(fmt::format("test_shapes_vram_extremes<nk::f32_t>({}, {})", gpu_class, label).c_str(),
+                          test_shapes_vram_family_extremes<nk::f32_t, gpu_class_>, stream_key(seed, "extremes"),
+                          executor, kernel);
+    }
 }
 
 /** Every class the device runs, as the dispatch ladder would admit it: the floor on any NVIDIA
@@ -810,13 +839,23 @@ static case_result_t on_shapes_family(nk_kernel_kind_t kernel, check_type_&& che
         check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_gromovwassersteins_packed_k>> {});
     else if (family == nk_kernel_wassersteinprocrustes_packed_k)
         check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_wassersteinprocrustes_packed_k>> {});
+    else if (family == nk_kernel_warpingprocrustes_packed_k)
+        check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_warpingprocrustes_packed_k>> {});
+    else if (family == nk_kernel_superposition_k) {
+        if constexpr (shapes_metric_compiled(usearch_shapes_metric_protein_superposition_k))
+            check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_superposition_k,
+                                                      protein_superposition_scale<f32_t>>> {});
+        if constexpr (shapes_metric_compiled(usearch_shapes_metric_rna_superposition_k))
+            check(std::type_identity<
+                  vram_apple_index<nk::f16_t, u32_t, nk_kernel_superposition_k, rna_superposition_scale<f32_t>>> {});
+    }
     else check(std::type_identity<vram_apple_index<nk::f16_t, u32_t, nk_kernel_chamfers_packed_k>> {});
     return {};
 }
 
-/** The Apple cells: the F16 collections and the F16 transports at the edges of the range the
- *  NVIDIA floor checks, on the same clouds, judged the same, and the refusal of F32 clouds, which
- *  no Metal kernel scores to the F32 contract. */
+/** The Apple cells: the F16 collections and every kind at the edges of the F16 range the NVIDIA
+ *  floor checks, on the same clouds, judged the same, and the refusal of F32 clouds, which no
+ *  Metal kernel scores to the F32 contract. */
 template <>
 void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
     if (device.vendor != gpu_vendor_t::apple_k) return;
@@ -864,9 +903,7 @@ void run_shapes_vram_cases<metal_executor_t>(gpu_device_t const& device) {
                                                                            cell.kernel, cell.kind, cell.count);
                     });
                 });
-        for (nk_kernel_kind_t const kernel : {procrustes_k, gromov_k}) {
-            char const* const label = kernel == procrustes_k ? "nk_kernel_wassersteinprocrustes_packed_k"
-                                                             : "nk_kernel_gromovwassersteins_packed_k";
+        for (auto const& [kernel, label] : extreme_kernels_k) {
             run_test_case(fmt::format("test_shapes_vram_extremes<nk::f16_t>(gpu_vendor_t::apple_k, {})", label).c_str(),
                           [&] {
                               return on_shapes_family(kernel, [&]<typename face_type_>(std::type_identity<face_type_>) {

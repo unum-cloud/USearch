@@ -114,7 +114,7 @@ template <typename key_type_ = uuid128_t, typename node_id_type_ = u32_t, typena
           typename allocator_type_ = std::allocator<byte_t>, typename cache_hints_type_ = dummy_cache_hints_t>
 using ram_index =
     basic::ram_index<sz::string<typename std::allocator_traits<allocator_type_>::template rebind_alloc<char>>,
-                     key_type_, node_id_type_, sz_size_t, wait_type_, atomic_ref_template_, allocator_type_,
+                     key_type_, node_id_type_, u32_t, wait_type_, atomic_ref_template_, allocator_type_,
                      cache_hints_type_>;
 
 using ram_index_t = ram_index<>;
@@ -218,7 +218,7 @@ template <a_sketching_kit kit_type_, typename value_type_, typename allocator_ty
 class stored_sketch_metric {
   public:
     using kit_t = kit_type_;
-    using distance_t = sz_size_t;
+    using distance_t = u32_t;
     using allocator_t = allocator_type_;
     using sketch_tables_t = typename kit_type_::sketch_tables_t;
     using query_view_t = typename kit_type_::sketch_scalar_t const*;
@@ -290,7 +290,7 @@ class stored_sketch_metric {
     }
 
     /** Writes @b [queries,staged] distances, every one exact whatever the radius. */
-    void drain(std::span<sz_size_t> distances, sz_size_t) noexcept {
+    void drain(std::span<u32_t> distances, u32_t) noexcept {
         std::size_t const staged = staged_.size();
         for (std::size_t query = 0; query != queries_.size(); ++query)
             for (std::size_t candidate = 0; candidate != staged; ++candidate) {
@@ -327,7 +327,7 @@ template <a_sketching_kit kit_type_, typename allocator_type_ = std::allocator<b
 class fetched_sketch_metric {
   public:
     using kit_t = kit_type_;
-    using distance_t = sz_size_t;
+    using distance_t = u32_t;
     using allocator_t = allocator_type_;
     using sketch_tables_t = typename kit_type_::sketch_tables_t;
     using query_view_t = typename kit_type_::sketch_scalar_t const*;
@@ -373,7 +373,7 @@ class fetched_sketch_metric {
     }
 
     /** Writes one distance per staged slot, every one exact whatever the radius. */
-    void drain(std::span<sz_size_t> distances, sz_size_t) noexcept {
+    void drain(std::span<u32_t> distances, u32_t) noexcept {
         for (std::size_t slot = 0; slot != staged_; ++slot) {
             nk_u32_t distance = 0;
             [[maybe_unused]] nk_status_t const scored = kit_t::sketch_distance(

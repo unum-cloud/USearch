@@ -260,7 +260,7 @@ inline void metal_sketch_packed(metal_spectrum_view_t tables, device uchar const
 /** The squared Euclidean distance between the @p bytes -byte smooth sketches at @p first and
  *  @p second, both four-byte aligned: the calling lane alone reads each a word at a time and sums
  *  in 32 bits. */
-inline float metal_smooth_distance(device uchar const* first, device uchar const* second, uint bytes) {
+inline uint metal_smooth_distance(device uchar const* first, device uchar const* second, uint bytes) {
     device uint const* const first_words = (device uint const*)first;
     device uint const* const second_words = (device uint const*)second;
     uint sum = 0;
@@ -271,18 +271,18 @@ inline float metal_smooth_distance(device uchar const* first, device uchar const
             sum += uint(difference * difference);
         }
     }
-    return float(sum);
+    return sum;
 }
 
 /** The slots differing between the @p bytes -byte hash sketches at @p first and @p second, both
  *  four-byte aligned: the calling lane alone reads each a word at a time. */
-inline float metal_hash_distance(device uchar const* first, device uchar const* second, uint bytes) {
+inline uint metal_hash_distance(device uchar const* first, device uchar const* second, uint bytes) {
     device uint const* const first_words = (device uint const*)first;
     device uint const* const second_words = (device uint const*)second;
     uint unequal = 0;
     for (uint word = 0; word != bytes / 4; ++word)
         unequal += sz_ngrams_sketch_word_distance_metal(first_words[word], second_words[word]);
-    return float(unequal);
+    return unequal;
 }
 
 /** Writes at @p image the complement image of the @p bytes at @p data, stored a class byte a
@@ -371,16 +371,16 @@ struct metal_containment_kit_t {
     }
 
     /** No candidate holds more of the query's distinct windows than it has windows. */
-    static float canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const*, uint bytes) {
+    static uint canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const*, uint bytes) {
         ulong const windows = sz_ngrams_count_metal(bytes, query.table.widths, query.table.widths_count);
-        return float(metal_containment_distance(query.table.distinct, min(query.table.distinct, windows), windows));
+        return uint(metal_containment_distance(query.table.distinct, min(query.table.distinct, windows), windows));
     }
 
     /** Exact at every radius. A threadgroup shares simdgroup zero's span, so groups count across
      *  its simdgroups. */
     template <uint lanes_>
-    static float canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
-                                    float, uint lane, uint simdgroup) {
+    static uint canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
+                                   uint, uint lane, uint simdgroup) {
         ulong const windows = sz_ngrams_count_metal(bytes, query.table.widths, query.table.widths_count);
         uint const group = (simdgroup * (metal_simdgroup_width_k / lanes_) + lane / lanes_) % metal_simdgroup_width_k;
         device atomic_uint* const hit_words = query.hit_words + group * ((query.table.ngrams + 31) / 32);
@@ -391,7 +391,7 @@ struct metal_containment_kit_t {
         sz_ngrams_candidate_clear_metal(query.table, hit_words, lane % lanes_, lanes_);
         // No group starts its next candidate before every lane's words are zero.
         simdgroup_barrier(mem_flags::mem_device);
-        return float(metal_containment_distance(query.table.distinct, held, windows));
+        return uint(metal_containment_distance(query.table.distinct, held, windows));
     }
 
     /** A hash sketch reads no tables, and takes a byte per slot in front of every stored
@@ -413,7 +413,7 @@ struct metal_containment_kit_t {
 
     /** Slots differing between the @p bytes -byte sketches at @p first and @p second, both
      *  four-byte aligned, counted by the calling lane alone; symmetric. */
-    static float sketch_distance(device uchar const* first, device uchar const* second, uint bytes, uint) {
+    static uint sketch_distance(device uchar const* first, device uchar const* second, uint bytes, uint) {
         return metal_hash_distance(first, second, bytes);
     }
 };
@@ -624,15 +624,15 @@ struct metal_banded_overlap_kit_t {
     }
 
     /** No overlap costs less than nothing, nor spans more than the shorter side. */
-    static float canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const*, uint bytes) {
+    static uint canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const*, uint bytes) {
         ulong const query_bytes = query.table.length;
-        return float(metal_banded_overlap_lower_bound(min(query_bytes, ulong(bytes)), max(query_bytes, ulong(bytes))));
+        return uint(metal_banded_overlap_lower_bound(min(query_bytes, ulong(bytes)), max(query_bytes, ulong(bytes))));
     }
 
     /** The lower of the images' distances, scored by the calling lane alone. */
     template <uint lanes_>
-    static float canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
-                                    float, uint lane, uint) {
+    static uint canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
+                                   uint, uint lane, uint) {
         uint const query_bytes = uint(query.table.length);
         device uint* const votes = query.votes + ulong(lane) * query_bytes;
         device uint* const cells = query.cells + lane * (2 * metal_banded_overlap_band(query_bytes) + 1);
@@ -641,7 +641,7 @@ struct metal_banded_overlap_kit_t {
         if (query.images != 1)
             distance = min(distance, metal_banded_overlap_image(*query.costs, query.complement,
                                                                 query.complement_symbols, data, bytes, votes, cells));
-        return float(distance);
+        return uint(distance);
     }
 
     /** No sketch: builders score canonically, and a stored value is its class bytes closed to a
@@ -736,12 +736,12 @@ inline uint metal_alignment_loaded(device uchar const* data, device uint const* 
  *  together, so no column is written before it is read.
  */
 template <uint rows_>
-inline float metal_alignment_score(thread metal_alignment_query_t const& query, device uchar const* data, uint bytes,
-                                   float radius, uint lane, uint simdgroup) {
+inline uint metal_alignment_score(thread metal_alignment_query_t const& query, device uchar const* data, uint bytes,
+                                  uint radius, uint lane, uint simdgroup) {
     constexpr uint lanes_k = metal_simdgroup_width_k, classes_k = metal_alignment_classes_k;
     uint const gap = query.gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
     uint const columns = metal_packed_codes_count(data, bytes);
-    if (!rows || !columns) return float((rows + columns) * gap);
+    if (!rows || !columns) return (rows + columns) * gap;
     uint const stripe_rows = lanes_k * rows_per_lane, stripes = metal_alignment_stripes(rows);
     device ulong const* const profile = (device ulong const*)query.span;
     device uint* const boundary = (device uint*)query.boundaries + simdgroup * (metal_alignment_widest_codes_k + 1);
@@ -791,12 +791,12 @@ inline float metal_alignment_score(thread metal_alignment_query_t const& query, 
             handed = above << 5 | next_code, costs_word = next_costs_word;
         }
         simdgroup_barrier(mem_flags::mem_device);
-        if (closing) return float(simd_shuffle(result, ushort(last_lane)));
+        if (closing) return simd_shuffle(result, ushort(last_lane));
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         uint const crossing = simd_shuffle(bottom_minimum, ushort(lanes_k - 1));
-        if (float(crossing) > radius) return float(crossing);
+        if (crossing > radius) return crossing;
     }
-    return float(result);
+    return result;
 }
 
 /**
@@ -812,9 +812,9 @@ inline float metal_alignment_score(thread metal_alignment_query_t const& query, 
  *  finishes, keeps its distance while the other runs on, its half frozen from then on.
  */
 template <uint rows_>
-inline float2 metal_alignment_score_pair(thread metal_alignment_query_t const& query, device uchar const* first,
-                                         uint first_bytes, device uchar const* second, uint second_bytes,
-                                         float first_radius, float second_radius, uint lane, uint simdgroup) {
+inline uint2 metal_alignment_score_pair(thread metal_alignment_query_t const& query, device uchar const* first,
+                                        uint first_bytes, device uchar const* second, uint second_bytes,
+                                        uint first_radius, uint second_radius, uint lane, uint simdgroup) {
     constexpr uint lanes_k = metal_simdgroup_width_k, classes_k = metal_alignment_classes_k;
     constexpr uint code_bits_k = metal_packed_code_bits_k, codes_bits_k = 2 * code_bits_k;
     constexpr uint code_k = (1u << code_bits_k) - 1;
@@ -822,7 +822,7 @@ inline float2 metal_alignment_score_pair(thread metal_alignment_query_t const& q
     ushort2 const gaps = ushort2(ushort(gap));
     uint const first_columns = metal_packed_codes_count(first, first_bytes);
     uint const second_columns = metal_packed_codes_count(second, second_bytes);
-    float2 distances = float2(float((rows + first_columns) * gap), float((rows + second_columns) * gap));
+    uint2 distances = uint2((rows + first_columns) * gap, (rows + second_columns) * gap);
     // A candidate's last column while it scores, zero once it holds its distance.
     uint first_limit = rows ? first_columns : 0u, second_limit = rows ? second_columns : 0u;
     if (!first_limit && !second_limit) return distances;
@@ -903,14 +903,14 @@ inline float2 metal_alignment_score_pair(thread metal_alignment_query_t const& q
         for (uint cell = 0; cell != rows_; ++cell) last_row = cell == last_cell ? cells[cell] : last_row;
         if (closing) {
             ushort2 const results = simd_shuffle(last_row, ushort(last_lane));
-            if (first_limit) distances.x = float(results.x);
-            if (second_limit) distances.y = float(results.y);
+            if (first_limit) distances.x = results.x;
+            if (second_limit) distances.y = results.y;
             return distances;
         }
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         ushort2 const crossing = simd_shuffle(bottom_minimum, ushort(lanes_k - 1));
-        if (first_limit && float(crossing.x) > first_radius) distances.x = float(crossing.x), first_limit = 0;
-        if (second_limit && float(crossing.y) > second_radius) distances.y = float(crossing.y), second_limit = 0;
+        if (first_limit && crossing.x > first_radius) distances.x = crossing.x, first_limit = 0;
+        if (second_limit && crossing.y > second_radius) distances.y = crossing.y, second_limit = 0;
         if (!first_limit && !second_limit) return distances;
     }
     return distances;
@@ -936,21 +936,21 @@ struct metal_alignment_kit_t {
     }
 
     /** Every code one side holds past the other's length faces a gap. */
-    static float canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const* data,
-                                       uint bytes) {
+    static uint canonical_lower_bound(uint, thread canonical_query_t const& query, device uchar const* data,
+                                      uint bytes) {
         uint const columns = metal_packed_codes_count(data, bytes);
         uint const difference = columns > query.codes ? columns - query.codes : query.codes - columns;
-        return float(difference * query.gap);
+        return difference * query.gap;
     }
     template <uint rows_>
-    static float canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
-                                    float radius, uint lane, uint simdgroup) {
+    static uint canonical_distance(uint, thread canonical_query_t const& query, device uchar const* data, uint bytes,
+                                   uint radius, uint lane, uint simdgroup) {
         return metal_alignment_score<rows_>(query, data, bytes, radius, lane, simdgroup);
     }
     template <uint rows_>
-    static float2 canonical_distance_pair(uint, thread canonical_query_t const& query, device uchar const* first,
-                                          uint first_bytes, device uchar const* second, uint second_bytes,
-                                          float first_radius, float second_radius, uint lane, uint simdgroup) {
+    static uint2 canonical_distance_pair(uint, thread canonical_query_t const& query, device uchar const* first,
+                                         uint first_bytes, device uchar const* second, uint second_bytes,
+                                         uint first_radius, uint second_radius, uint lane, uint simdgroup) {
         return metal_alignment_score_pair<rows_>(query, first, first_bytes, second, second_bytes, first_radius,
                                                  second_radius, lane, simdgroup);
     }
@@ -972,7 +972,7 @@ struct metal_alignment_kit_t {
 
     /** Squared Euclidean distance between the @p bytes -byte sketches at @p first and @p second,
      *  both four-byte aligned, accumulated in 32 bits by the calling lane alone; symmetric. */
-    static float sketch_distance(device uchar const* first, device uchar const* second, uint bytes, uint) {
+    static uint sketch_distance(device uchar const* first, device uchar const* second, uint bytes, uint) {
         return metal_smooth_distance(first, second, bytes);
     }
 };

@@ -527,7 +527,7 @@ template <typename kit_type_ = typename containment_ladder<sz_cap_any_k>::kit_t,
 class containment_metric {
   public:
     using kit_t = kit_type_;
-    using distance_t = sz_size_t;
+    using distance_t = u32_t;
     using allocator_t = allocator_type_;
     using is_transparent = void;
 
@@ -654,7 +654,7 @@ class containment_metric {
      *      query, laid out query-major.
      *  @param[in] radius The furthest distance the caller still tells apart.
      */
-    void drain(std::span<sz_size_t> distances, sz_size_t radius) noexcept {
+    void drain(std::span<u32_t> distances, u32_t radius) noexcept {
         std::size_t const count = staged_.size(), widths = std::size(containment_window_widths_k);
         sz_f32_t const share = share_of_(radius);
         sz_strings_view_t candidates;
@@ -667,7 +667,7 @@ class containment_metric {
         for (std::size_t slot = 0; slot != distances.size(); ++slot)
             distances[slot] = scored ? distance_(slot / count, matches_.data() + slot * widths,
                                                  staged_[slot % count].length)
-                                     : (std::numeric_limits<sz_size_t>::max)();
+                                     : (std::numeric_limits<u32_t>::max)();
         staged_.clear();
     }
 
@@ -694,7 +694,7 @@ class containment_metric {
     /** The share of its query's distinct windows a pair within @p radius may miss: every pair in
      *  the radius must count exactly, so the share rounds up past the radius's level plus one, over
      *  the primary levels. */
-    static sz_f32_t share_of_(sz_size_t radius) noexcept {
+    static sz_f32_t share_of_(u32_t radius) noexcept {
         u64_t const level = radius >> share_secondary_bits_k;
         if (level >= share_primary_levels_k) return 1.0f;
         f64_t const share = static_cast<f64_t>(level + 1) / static_cast<f64_t>(share_primary_levels_k);
@@ -703,12 +703,12 @@ class containment_metric {
 
     /** The distance of the pair of the engine's table @p filed off its @p held counts per width
      *  and the @p length bytes of its candidate. */
-    sz_size_t distance_(std::size_t filed, sz_u32_t const* held, std::size_t length) const noexcept {
+    u32_t distance_(std::size_t filed, sz_u32_t const* held, std::size_t length) const noexcept {
         sz_ngrams_query_t const query = sz_ngrams_engine_query(&engine_, filed);
         u64_t matched = 0;
         for (std::size_t index = 0; index != query.widths_count; ++index) matched += held[index];
         u64_t const windows = sz_ngrams_count(length, query.widths, query.widths_count);
-        return static_cast<sz_size_t>(containment_distance(query.distinct, matched, windows));
+        return static_cast<u32_t>(containment_distance(query.distinct, matched, windows));
     }
 };
 
@@ -1413,8 +1413,8 @@ void sketch_packed_codes(spectrum_view_t const& tables, bytes_view_t sequence, b
 
 /** One candidate's cost from @p query down its columns, @p column holding a cell per query code and
  *  one more: exact up to @p radius, and past it the first column minimum above it. */
-inline sz_size_t alignment_serial(alignment_costs_t const& costs, std::span<u8_t const> query, bytes_view_t candidate,
-                                  sz_size_t radius, u32_t* column) noexcept {
+inline u32_t alignment_serial(alignment_costs_t const& costs, std::span<u8_t const> query, bytes_view_t candidate,
+                              u32_t radius, u32_t* column) noexcept {
     std::size_t const rows = query.size();
     std::size_t const columns = packed_codes_count(candidate.data(), candidate.size());
     u32_t const gap = costs.gap;
@@ -1468,7 +1468,7 @@ struct packed_serial_alignment_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, std::span<u8_t const> query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         u32_t* const column = elements_of<u32_t>(scratch).data();
         for (u32_t const slot : order)
             distances[slot] = alignment_serial(costs, query, candidates[slot], radius, column);
@@ -1574,7 +1574,7 @@ struct packed_skylake_alignment_kit_t {
      *  groups of @ref canonical_lanes_k. */
     static void canonical_distances(alignment_costs_t const& costs, std::span<u8_t const> query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         constexpr u32_t saturated_k = (std::numeric_limits<u16_t>::max)();
         constexpr __mmask32 every_lane_k = ~__mmask32 {0};
         std::size_t const rows = query.size();
@@ -1592,7 +1592,7 @@ struct packed_skylake_alignment_kit_t {
             views_u16x32[code] = _mm512_cvtepu8_epi16(
                 _mm256_loadu_si256(reinterpret_cast<__m256i const*>(costs.substitutions[code])));
         __m512i const gap_u16x32 = _mm512_set1_epi16(static_cast<short>(gap));
-        __m512i const radius_u16x32 = _mm512_set1_epi16(static_cast<short>(min_of<sz_size_t>(radius, saturated_k)));
+        __m512i const radius_u16x32 = _mm512_set1_epi16(static_cast<short>(min_of<u32_t>(radius, saturated_k)));
 
         for (std::size_t first = 0; first < order.size(); first += canonical_lanes_k) {
             std::size_t const lanes = min_of(canonical_lanes_k, order.size() - first);
@@ -1810,7 +1810,7 @@ struct packed_haswell_alignment_kit_t {
      *  groups of @ref canonical_lanes_k. */
     static void canonical_distances(alignment_costs_t const& costs, std::span<u8_t const> query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         constexpr u32_t saturated_k = (std::numeric_limits<u16_t>::max)();
         constexpr u32_t every_lane_k = ~u32_t {0};
         std::size_t const rows = query.size();
@@ -1831,7 +1831,7 @@ struct packed_haswell_alignment_kit_t {
         }
         __m128i const last_low_code_u8x16 = _mm_set1_epi8(15);
         __m256i const gap_u16x16 = _mm256_set1_epi16(static_cast<short>(gap));
-        __m256i const radius_u16x16 = _mm256_set1_epi16(static_cast<short>(min_of<sz_size_t>(radius, saturated_k)));
+        __m256i const radius_u16x16 = _mm256_set1_epi16(static_cast<short>(min_of<u32_t>(radius, saturated_k)));
 
         for (std::size_t first = 0; first < order.size(); first += canonical_lanes_k) {
             std::size_t const lanes = min_of(canonical_lanes_k, order.size() - first);
@@ -2020,7 +2020,7 @@ struct packed_neon_alignment_kit_t {
      *  groups of @ref canonical_lanes_k. */
     static void canonical_distances(alignment_costs_t const& costs, std::span<u8_t const> query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         constexpr u32_t saturated_k = (std::numeric_limits<u16_t>::max)();
         std::size_t const rows = query.size();
         u32_t const gap = costs.gap;
@@ -2038,7 +2038,7 @@ struct packed_neon_alignment_kit_t {
         for (u32_t code = 0; code != query_classes; ++code)
             views_u8x16x2[code] = vld1q_u8_x2(costs.substitutions[code]);
         uint16x8_t const gap_u16x8 = vdupq_n_u16(static_cast<u16_t>(gap));
-        uint16x8_t const radius_u16x8 = vdupq_n_u16(static_cast<u16_t>(min_of<sz_size_t>(radius, saturated_k)));
+        uint16x8_t const radius_u16x8 = vdupq_n_u16(static_cast<u16_t>(min_of<u32_t>(radius, saturated_k)));
 
         for (std::size_t first = 0; first < order.size(); first += canonical_lanes_k) {
             std::size_t const lanes = min_of(canonical_lanes_k, order.size() - first);
@@ -2215,7 +2215,7 @@ struct packed_powervsx_alignment_kit_t {
      *  groups of @ref canonical_lanes_k. */
     static void canonical_distances(alignment_costs_t const& costs, std::span<u8_t const> query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         constexpr u32_t saturated_k = (std::numeric_limits<u16_t>::max)();
         std::size_t const rows = query.size();
         u32_t const gap = costs.gap;
@@ -2239,7 +2239,7 @@ struct packed_powervsx_alignment_kit_t {
         __vector unsigned short const saturated_u16x8 = vec_splats(static_cast<unsigned short>(saturated_k));
         __vector unsigned short const gap_u16x8 = vec_splats(static_cast<unsigned short>(gap));
         __vector unsigned short const radius_u16x8 = vec_splats(
-            static_cast<unsigned short>(min_of<sz_size_t>(radius, saturated_k)));
+            static_cast<unsigned short>(min_of<u32_t>(radius, saturated_k)));
 
         for (std::size_t first = 0; first < order.size(); first += canonical_lanes_k) {
             std::size_t const lanes = min_of(canonical_lanes_k, order.size() - first);
@@ -2372,7 +2372,7 @@ template <typename kit_type_ = typename alignment_ladder<sz_cap_any_k>::kit_t,
 class alignment_metric {
   public:
     using kit_t = kit_type_;
-    using distance_t = sz_size_t;
+    using distance_t = u32_t;
     using allocator_t = allocator_type_;
     using is_transparent = void;
 
@@ -2480,7 +2480,7 @@ class alignment_metric {
      *  @param[out] distances @b [queries,candidates] slots, a staged candidate's in push order.
      *  @param[in] radius The furthest distance the caller still tells apart.
      */
-    void drain(std::span<sz_size_t> distances, sz_size_t radius) noexcept {
+    void drain(std::span<u32_t> distances, u32_t radius) noexcept {
         std::size_t const count = staged_.size(), queries = query_ends_.size();
         std::size_t longest = 0, longest_query = 0;
         order_.clear();
@@ -2500,10 +2500,10 @@ class alignment_metric {
         }
         bool const scored = succeeded(last_status_) && distances.size() == queries * count;
         if (!scored)
-            for (sz_size_t& distance : distances) distance = (std::numeric_limits<sz_size_t>::max)();
+            for (u32_t& distance : distances) distance = (std::numeric_limits<u32_t>::max)();
         bytes_span_t const scratch = bytes_of(scratch_.data(), scratch_.size());
         for (std::size_t query = 0; scored && query != queries; ++query) {
-            std::span<sz_size_t> const own = distances.subspan(query * count, count);
+            std::span<u32_t> const own = distances.subspan(query * count, count);
             kit_t::canonical_distances(*costs_, codes_(query), to_span(staged_), to_span(order_), radius, own, scratch);
         }
         staged_.clear();
@@ -2689,11 +2689,11 @@ constexpr std::size_t banded_overlap_scratch_bytes(std::size_t query_symbols, st
  *  @param[out] votes Working space of one counter per shift, the two lengths' sum less one.
  *  @param[out] cells Working cells of the widest band.
  */
-inline sz_size_t banded_overlap_image_distance(alignment_costs_t const& costs, sz_ngrams_query_t const& table,
-                                               bytes_view_t symbols, bytes_view_t candidate, sz_u32_t const* residues,
-                                               u32_t* votes, u32_t* cells) noexcept {
+inline u32_t banded_overlap_image_distance(alignment_costs_t const& costs, sz_ngrams_query_t const& table,
+                                           bytes_view_t symbols, bytes_view_t candidate, sz_u32_t const* residues,
+                                           u32_t* votes, u32_t* cells) noexcept {
     std::size_t const own = symbols.size(), other = candidate.size();
-    if (!own || !other) return static_cast<sz_size_t>(banded_overlap_ceiling_k);
+    if (!own || !other) return static_cast<u32_t>(banded_overlap_ceiling_k);
     // A vote's shift is the candidate's place less the image's, counted from the lowest one.
     std::size_t const shifts = own + other - 1;
     std::memset(votes, 0, shifts * sizeof(u32_t));
@@ -2712,7 +2712,7 @@ inline sz_size_t banded_overlap_image_distance(alignment_costs_t const& costs, s
     std::size_t voted = 0;
     for (std::size_t shift = 1; shift != shifts; ++shift)
         if (votes[shift] > votes[voted]) voted = shift;
-    if (votes[voted] < banded_overlap_votes_k) return static_cast<sz_size_t>(banded_overlap_ceiling_k);
+    if (votes[voted] < banded_overlap_votes_k) return static_cast<u32_t>(banded_overlap_ceiling_k);
 
     // The image's symbols from `low` to `high` face the candidate's the shift further on.
     std::size_t const low = voted < own - 1 ? own - 1 - voted : 0;
@@ -2723,7 +2723,7 @@ inline sz_size_t banded_overlap_image_distance(alignment_costs_t const& costs, s
     u64_t const cost = u64_t {alignment_band(costs, symbols.data() + low, candidate.data() + facing,
                                              static_cast<u32_t>(span), banded_overlap_band(span), cells)} +
                        u64_t {gap} * (shorter - span);
-    return static_cast<sz_size_t>(banded_overlap_distance(cost, gap, span, shorter, longer));
+    return static_cast<u32_t>(banded_overlap_distance(cost, gap, span, shorter, longer));
 }
 
 /**
@@ -2735,8 +2735,8 @@ inline sz_size_t banded_overlap_image_distance(alignment_costs_t const& costs, s
  */
 template <typename kit_>
 void banded_overlap_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
-                              std::span<bytes_view_t const> candidates, std::span<u32_t const> order, sz_size_t radius,
-                              std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                              std::span<bytes_view_t const> candidates, std::span<u32_t const> order, u32_t radius,
+                              std::span<u32_t> distances, bytes_span_t scratch) noexcept {
     std::size_t const own = query.images[0].size();
     std::size_t const widths_count = std::size(banded_overlap_window_widths_k);
     void* aligned = scratch.data();
@@ -2745,8 +2745,7 @@ void banded_overlap_distances(alignment_costs_t const& costs, banded_overlap_que
     for (u32_t const slot : order) {
         bytes_view_t const candidate = candidates[slot];
         std::size_t const other = candidate.size();
-        sz_size_t const bound = static_cast<sz_size_t>(
-            banded_overlap_lower_bound(min_of(own, other), max_of(own, other)));
+        u32_t const bound = static_cast<u32_t>(banded_overlap_lower_bound(min_of(own, other), max_of(own, other)));
         if (bound > radius) {
             distances[slot] = bound;
             continue;
@@ -2756,7 +2755,7 @@ void banded_overlap_distances(alignment_costs_t const& costs, banded_overlap_que
                                  prefixes, residues);
         u32_t* const votes = residues + sz_ngrams_count(other, banded_overlap_window_widths_k, widths_count);
         u32_t* const cells = votes + own + other;
-        sz_size_t distance = static_cast<sz_size_t>(banded_overlap_ceiling_k);
+        u32_t distance = static_cast<u32_t>(banded_overlap_ceiling_k);
         for (std::size_t image = 0; image != query.count; ++image)
             distance = min_of(distance, banded_overlap_image_distance(costs, query.tables[image], query.images[image],
                                                                       candidate, residues, votes, cells));
@@ -2785,7 +2784,7 @@ struct u8_serial_banded_overlap_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         banded_overlap_distances<u8_serial_banded_overlap_kit_t>(costs, query, candidates, order, radius, distances,
                                                                  scratch);
     }
@@ -2820,7 +2819,7 @@ struct u8_haswell_banded_overlap_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         banded_overlap_distances<u8_haswell_banded_overlap_kit_t>(costs, query, candidates, order, radius, distances,
                                                                   scratch);
     }
@@ -2865,7 +2864,7 @@ struct u8_skylake_banded_overlap_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         banded_overlap_distances<u8_skylake_banded_overlap_kit_t>(costs, query, candidates, order, radius, distances,
                                                                   scratch);
     }
@@ -2929,7 +2928,7 @@ struct u8_neon_banded_overlap_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         banded_overlap_distances<u8_neon_banded_overlap_kit_t>(costs, query, candidates, order, radius, distances,
                                                                scratch);
     }
@@ -2973,7 +2972,7 @@ struct u8_powervsx_banded_overlap_kit_t {
     /** Scores every candidate of @p candidates into its slot of @p distances, in @p order. */
     static void canonical_distances(alignment_costs_t const& costs, banded_overlap_query_t const& query,
                                     std::span<bytes_view_t const> candidates, std::span<u32_t const> order,
-                                    sz_size_t radius, std::span<sz_size_t> distances, bytes_span_t scratch) noexcept {
+                                    u32_t radius, std::span<u32_t> distances, bytes_span_t scratch) noexcept {
         banded_overlap_distances<u8_powervsx_banded_overlap_kit_t>(costs, query, candidates, order, radius, distances,
                                                                    scratch);
     }
@@ -3034,7 +3033,7 @@ template <typename kit_type_ = typename banded_overlap_ladder<sz_cap_any_k>::kit
 class banded_overlap_metric {
   public:
     using kit_t = kit_type_;
-    using distance_t = sz_size_t;
+    using distance_t = u32_t;
     using allocator_t = allocator_type_;
     using is_transparent = void;
 
@@ -3155,7 +3154,7 @@ class banded_overlap_metric {
      *  @param[out] distances @b [queries,candidates] slots, a staged candidate's in push order.
      *  @param[in] radius The furthest distance the caller still tells apart.
      */
-    void drain(std::span<sz_size_t> distances, sz_size_t radius) noexcept {
+    void drain(std::span<u32_t> distances, u32_t radius) noexcept {
         std::size_t const count = staged_.size(), images = images_per_query_();
         std::size_t const queries = engine_.count / images;
         std::size_t longest = 0, longest_query = 0;
@@ -3177,7 +3176,7 @@ class banded_overlap_metric {
         }
         bool const scored = succeeded(last_status_) && distances.size() == queries * count;
         if (!scored)
-            for (sz_size_t& distance : distances) distance = (std::numeric_limits<sz_size_t>::max)();
+            for (u32_t& distance : distances) distance = (std::numeric_limits<u32_t>::max)();
         for (std::size_t query = 0; scored && query != queries; ++query) {
             banded_overlap_query_t prepared;
             prepared.count = images;

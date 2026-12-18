@@ -32,6 +32,9 @@ using namespace unum::usearch::utilities;
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 struct vram_amd_kits {
 
+    /** What the kit's kernels answer in, which the graph's walks keep. */
+    using distance_t = typename kit_type_::distance_t;
+
     /** The ceiling the kit compiles under, which names the class's shared graph kernels too. */
     inline static constexpr nk_capability_t capability_k = kernels_type_::capability_k;
 

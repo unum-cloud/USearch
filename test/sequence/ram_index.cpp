@@ -120,7 +120,7 @@ static std::vector<sequence_value_t> generate_values(std::size_t count, u64_t se
 /** The containment distance by brute force: each distinct window of @p query at one width is a hit
  *  when @p stored holds its bytes, and the hits and @p stored 's own windows lay out as
  *  @c containment_distance lays them. */
-static sz_size_t containment_reference(std::string_view query, std::string_view stored) noexcept {
+static u32_t containment_reference(std::string_view query, std::string_view stored) noexcept {
     u64_t distinct = 0, held = 0, windows = 0;
     for (std::size_t const width : containment_window_widths_k) {
         windows += stored.size() >= width ? stored.size() - width + 1 : 0;
@@ -131,7 +131,7 @@ static sz_size_t containment_reference(std::string_view query, std::string_view 
             held += stored.find(window) != std::string_view::npos;
         }
     }
-    return static_cast<sz_size_t>(containment_distance(distinct, held, windows));
+    return static_cast<u32_t>(containment_distance(distinct, held, windows));
 }
 
 /** The alignment fixture's costs over the nucleotides: transitions cost one, transversions and gaps
@@ -180,9 +180,9 @@ static std::string packed_sequence(std::span<u32_t const> codes) {
 
 /** The alignment cost between two packed sequences under @p costs through the two-row
  *  recurrence: the oracle, sharing no code with the metric's kernels or unpacking. */
-static sz_size_t alignment_reference(std::string_view first, std::string_view second, alignment_costs_t const& costs) {
+static u32_t alignment_reference(std::string_view first, std::string_view second, alignment_costs_t const& costs) {
     std::vector<u32_t> const rows = unpacked_codes(first), columns = unpacked_codes(second);
-    std::vector<sz_size_t> previous_row(columns.size() + 1), current_row(columns.size() + 1);
+    std::vector<u32_t> previous_row(columns.size() + 1), current_row(columns.size() + 1);
     for (std::size_t column = 0; column <= columns.size(); ++column) previous_row[column] = column * costs.gap;
     for (std::size_t row = 1; row <= rows.size(); ++row) {
         current_row[0] = row * costs.gap;
@@ -205,7 +205,7 @@ static std::string packed_nucleotides(std::string_view text) {
 /** Three stored strings and their pairwise distances, stated by hand. */
 struct sequence_handmade_t {
     std::array<sequence_value_t, 3> values;
-    std::array<std::array<sz_size_t, 3>, 3> distances;
+    std::array<std::array<u32_t, 3>, 3> distances;
 };
 
 struct containment_fixture_t {
@@ -224,7 +224,7 @@ struct containment_fixture_t {
     }
     static codec_t make_codec() noexcept { return {}; }
     static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0E7E1A90ull + ordinal); }
-    static sz_size_t oracle(std::string_view query, std::string_view stored) noexcept {
+    static u32_t oracle(std::string_view query, std::string_view stored) noexcept {
         return containment_reference(query, stored);
     }
     static bool value_equals(std::string_view first, std::string_view second) noexcept { return first == second; }
@@ -233,10 +233,9 @@ struct containment_fixture_t {
      *  so it sits past "abcdefgh" itself only by the tie break; "abcdefgh" holds five of the seven
      *  of "abcdefghi", and "zyxwvuts" none of either's. */
     static sequence_handmade_t make_handmade(allocator_t const& allocator) {
-        constexpr sz_size_t superset_k = containment_distance(5, 5, 7);
-        constexpr sz_size_t partial_k = containment_distance(7, 5, 5);
-        constexpr sz_size_t disjoint_k = containment_distance(5, 0, 5),
-                            disjoint_longer_k = containment_distance(5, 0, 7);
+        constexpr u32_t superset_k = containment_distance(5, 5, 7);
+        constexpr u32_t partial_k = containment_distance(7, 5, 5);
+        constexpr u32_t disjoint_k = containment_distance(5, 0, 5), disjoint_longer_k = containment_distance(5, 0, 7);
         return {
             {make_value("abcdefgh", allocator), make_value("abcdefghi", allocator), make_value("zyxwvuts", allocator)},
             {{{0, superset_k, disjoint_k},
@@ -264,7 +263,7 @@ struct alignment_fixture_t {
     }
     static codec_t make_codec() noexcept { return {}; }
     static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0A11C0DEull + ordinal); }
-    static sz_size_t oracle(std::string_view query, std::string_view stored) {
+    static u32_t oracle(std::string_view query, std::string_view stored) {
         return alignment_reference(query, stored, nucleotide_costs_k);
     }
     static bool value_equals(std::string_view first, std::string_view second) noexcept { return first == second; }
@@ -318,7 +317,7 @@ struct unit_alignment_fixture_t {
     }
     static codec_t make_codec() noexcept { return {}; }
     static uuid128_t make_key(std::size_t ordinal) noexcept { return uuid_of(0x0C0DE5ull + ordinal); }
-    static sz_size_t oracle(std::string_view query, std::string_view stored) {
+    static u32_t oracle(std::string_view query, std::string_view stored) {
         return alignment_reference(query, stored, unit_costs_k);
     }
     static bool value_equals(std::string_view first, std::string_view second) noexcept { return first == second; }
@@ -342,9 +341,9 @@ struct unit_alignment_fixture_t {
 };
 
 static_assert(a_value<sequence_value_t>, "The fixture's packed sequence is a value the index stores");
-static_assert(a_metric<containment_fixture_t::metric_t, sequence_value_t, sz_size_t>,
+static_assert(a_metric<containment_fixture_t::metric_t, sequence_value_t, u32_t>,
               "Containment scores sequences as a metric the index walks with");
-static_assert(a_metric<alignment_fixture_t::metric_t, sequence_value_t, sz_size_t>,
+static_assert(a_metric<alignment_fixture_t::metric_t, sequence_value_t, u32_t>,
               "Alignment scores sequences as a metric the index walks with");
 static_assert(a_query<std::string_view, containment_fixture_t::metric_t, sequence_value_t>,
               "Queries reach the containment metric as plain text");
@@ -377,30 +376,29 @@ void test_containment_kit(u64_t seed) {
 
         containment_metric<typename containment_ladder<capability_>::kit_t> metric;
         expect_equal(metric.init(candidates_k), status_code_t::success_k);
-        for (sz_size_t const radius : {unbounded_radius<sz_size_t>(), share_resolution_k / 2}) {
+        for (u32_t const radius : {unbounded_radius<u32_t>(), static_cast<u32_t>(share_resolution_k / 2)}) {
             // A batch scores every query as that query alone would, and the empty query
             // reopened right after it is prepared anew rather than taken for the batch.
             std::array<std::string_view, 2> const batch {candidates[0], candidates[candidates_k - 1]};
             metric.reset(std::span<std::string_view const>(batch));
             for (sequence_value_t const& candidate : candidates)
                 expect_true(metric.push(candidate) == metric_staging_t::staged_k);
-            std::array<sz_size_t, candidates_k * 2> batched;
+            std::array<u32_t, candidates_k * 2> batched;
             metric.drain(batched, radius);
             expect_equal(metric.status(), status_code_t::success_k);
             for (std::size_t slot = 0; slot != batched.size(); ++slot) {
-                sz_size_t const truth = containment_reference(batch[slot / candidates_k],
-                                                              candidates[slot % candidates_k]);
+                u32_t const truth = containment_reference(batch[slot / candidates_k], candidates[slot % candidates_k]);
                 truth <= radius ? expect_equal(batched[slot], truth) : expect_true(batched[slot] > radius);
             }
             for (std::size_t const query : {candidates_k - 1, std::size_t {0}}) {
                 metric.reset(candidates[query]);
                 for (sequence_value_t const& candidate : candidates)
                     expect_true(metric.push(candidate) == metric_staging_t::staged_k);
-                std::array<sz_size_t, candidates_k> distances;
+                std::array<u32_t, candidates_k> distances;
                 metric.drain(distances, radius);
                 expect_equal(metric.status(), status_code_t::success_k);
                 for (std::size_t candidate = 0; candidate != candidates_k; ++candidate) {
-                    sz_size_t const truth = containment_reference(candidates[query], candidates[candidate]);
+                    u32_t const truth = containment_reference(candidates[query], candidates[candidate]);
                     truth <= radius ? expect_equal(distances[candidate], truth)
                                     : expect_true(distances[candidate] > radius);
                 }
@@ -419,7 +417,7 @@ template <sz_capability_t capability_>
 void test_alignment_kit(u64_t seed) {
     constexpr std::size_t side_k = alignment_byte_alphabet_k, classes_k = 24, generated_k = 40;
     constexpr std::size_t longest_k = 4500;
-    constexpr sz_size_t tight_radius_k = 40;
+    constexpr u32_t tight_radius_k = 40;
 
     std::vector<i8_t> nucleotides(side_k * side_k);
     for (std::size_t first = 0; first != 4; ++first)
@@ -467,16 +465,16 @@ void test_alignment_kit(u64_t seed) {
 
     alignment_metric<typename alignment_ladder<capability_>::kit_t> metric;
     expect_equal(metric.init(generated_k, costs), status_code_t::success_k);
-    for (sz_size_t const radius : {unbounded_radius<sz_size_t>(), tight_radius_k}) {
+    for (u32_t const radius : {unbounded_radius<u32_t>(), tight_radius_k}) {
         for (std::size_t const query : {std::size_t {2}, std::size_t {0}, generated_k - 1}) {
             metric.reset(std::string_view {candidates[query]});
             for (std::string const& candidate : candidates)
                 expect_true(metric.push(std::string_view {candidate}) == metric_staging_t::staged_k);
-            std::array<sz_size_t, generated_k> distances;
+            std::array<u32_t, generated_k> distances;
             metric.drain(distances, radius);
             expect_equal(metric.status(), status_code_t::success_k);
             for (std::size_t candidate = 0; candidate != generated_k; ++candidate) {
-                sz_size_t const truth = alignment_reference(candidates[query], candidates[candidate], costs);
+                u32_t const truth = alignment_reference(candidates[query], candidates[candidate], costs);
                 truth <= radius ? expect_equal(distances[candidate], truth)
                                 : expect_true(distances[candidate] > radius);
             }
@@ -699,8 +697,7 @@ void test_hash_sketch_kit(u64_t seed) {
  *  band, every cell of it kept. Symbols are class codes charged through @p costs, and the query
  *  also scores as its reverse complement.
  */
-static sz_size_t banded_overlap_reference(std::string_view query, std::string_view stored,
-                                          alignment_costs_t const& costs) {
+static u32_t banded_overlap_reference(std::string_view query, std::string_view stored, alignment_costs_t const& costs) {
     constexpr u64_t ceiling_k = 32767 * 256 + 255, outside_k = u64_t {1} << 40;
     u64_t const gap = costs.gap;
     u64_t best = ceiling_k;
@@ -747,7 +744,7 @@ static sz_size_t banded_overlap_reference(std::string_view query, std::string_vi
         u64_t const secondary = ((longer - span) * 255 + longer - 1) / longer;
         best = min_of(best, primary * 256 + secondary);
     }
-    return static_cast<sz_size_t>(best);
+    return static_cast<u32_t>(best);
 }
 
 /** One banded overlap kit against the reference: the header's three reads by the distances its
@@ -770,7 +767,7 @@ void test_banded_overlap_kit(u64_t seed) {
     // the third shares no window with any.
     constexpr std::array<std::string_view, 3> handmade_k {
         "ACGTTGCAAGGCTTAACCGGTTACGATCGA", "GGCTTAACCGGTTACGATCGATTTGCAGCA", "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"};
-    constexpr std::array<sz_size_t, 3> handmade_distances_k {1258317, 0, 8388607};
+    constexpr std::array<u32_t, 3> handmade_distances_k {1258317, 0, 8388607};
     {
         metric_t metric;
         expect_equal(metric.init(handmade_k.size(), costs), status_code_t::success_k);
@@ -781,8 +778,8 @@ void test_banded_overlap_kit(u64_t seed) {
             coded[read] = encoded_classes(handmade_k[read], alphabet);
             expect_true(metric.push(std::string_view {coded[read]}) == metric_staging_t::staged_k);
         }
-        std::array<sz_size_t, 3> distances;
-        metric.drain(distances, unbounded_radius<sz_size_t>());
+        std::array<u32_t, 3> distances;
+        metric.drain(distances, unbounded_radius<u32_t>());
         expect_equal(metric.status(), status_code_t::success_k);
         for (std::size_t read = 0; read != handmade_k.size(); ++read)
             expect_equal(distances[read], handmade_distances_k[read]);
@@ -819,27 +816,27 @@ void test_banded_overlap_kit(u64_t seed) {
 
     metric_t metric;
     expect_equal(metric.init(reads_k, costs), status_code_t::success_k);
-    for (sz_size_t const radius : {unbounded_radius<sz_size_t>(), sz_size_t {100}}) {
+    for (u32_t const radius : {unbounded_radius<u32_t>(), u32_t {100}}) {
         std::array<std::string_view, 3> const batch {stored[0], stored[reads_k - 1], stored[7]};
         metric.reset(std::span<std::string_view const>(batch));
         for (std::string const& read : stored)
             expect_true(metric.push(std::string_view {read}) == metric_staging_t::staged_k);
-        std::array<sz_size_t, reads_k * 3> batched;
+        std::array<u32_t, reads_k * 3> batched;
         metric.drain(batched, radius);
         expect_equal(metric.status(), status_code_t::success_k);
         for (std::size_t slot = 0; slot != batched.size(); ++slot) {
-            sz_size_t const truth = banded_overlap_reference(batch[slot / reads_k], stored[slot % reads_k], costs);
+            u32_t const truth = banded_overlap_reference(batch[slot / reads_k], stored[slot % reads_k], costs);
             truth <= radius ? expect_equal(batched[slot], truth) : expect_true(batched[slot] > radius);
         }
         for (std::size_t const query : {std::size_t {3}, reads_k - 2, std::size_t {11}}) {
             metric.reset(std::string_view {stored[query]});
             for (std::string const& read : stored)
                 expect_true(metric.push(std::string_view {read}) == metric_staging_t::staged_k);
-            std::array<sz_size_t, reads_k> distances;
+            std::array<u32_t, reads_k> distances;
             metric.drain(distances, radius);
             expect_equal(metric.status(), status_code_t::success_k);
             for (std::size_t read = 0; read != reads_k; ++read) {
-                sz_size_t const truth = banded_overlap_reference(stored[query], stored[read], costs);
+                u32_t const truth = banded_overlap_reference(stored[query], stored[read], costs);
                 truth <= radius ? expect_equal(distances[read], truth) : expect_true(distances[read] > radius);
             }
         }
@@ -868,7 +865,7 @@ struct alignment_nvme_fixture_t {
     using coordinates_t = no_fixed_coordinates_t;
     static constexpr std::string_view metric_token_k = "protein-alignment";
     template <typename engine_type_, typename node_id_type_ = u32_t>
-    using nvme_t = us::basic::nvme_indexes<codec_t, uuid128_t, node_id_type_, sz_size_t, engine_type_, fu::pool_t>;
+    using nvme_t = us::basic::nvme_indexes<codec_t, uuid128_t, node_id_type_, u32_t, engine_type_, fu::pool_t>;
 
     std::vector<std::string> texts;
 
@@ -923,7 +920,7 @@ void test_sequence_sharded(u64_t seed) {
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(0x91A7A100ull + entry);
     auto query_of = [&](std::size_t sample) noexcept { return std::string_view {texts[entries_k + sample]}; };
     auto best_of = [&](std::size_t sample) {
-        sz_size_t best = (std::numeric_limits<sz_size_t>::max)();
+        u32_t best = (std::numeric_limits<u32_t>::max)();
         for (std::size_t entry = 0; entry != entries_k; ++entry)
             best = min_of(best, unit_alignment_fixture_t::oracle(query_of(sample), texts[entry]));
         return best;
@@ -1225,8 +1222,8 @@ void test_sequence_roles(u64_t seed) {
         expect_equal(index.search(std::string_view {sequences[pair]}, {entries_k}, canonical, context).status,
                      status_code_t::success_k);
         if (!expect_true(context.results.size() >= 2)) break;
-        expect_equal(context.results[0].distance, sz_size_t {0});
-        expect_equal(context.results[1].distance, sz_size_t {0});
+        expect_equal(context.results[0].distance, u32_t {0});
+        expect_equal(context.results[1].distance, u32_t {0});
         expect_equal(static_cast<std::size_t>(context.results[0].node_id) % pairs_k, pair);
         expect_equal(static_cast<std::size_t>(context.results[1].node_id) % pairs_k, pair);
     }

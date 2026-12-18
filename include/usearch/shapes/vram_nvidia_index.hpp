@@ -31,6 +31,9 @@ using namespace unum::usearch::utilities;
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 struct vram_nvidia_kits {
 
+    /** What the kit's kernels answer in, which the graph's walks keep. */
+    using distance_t = typename kit_type_::distance_t;
+
     /** Rungs of the fatbin's canonical kernels: one, walking by its family's kernel kind, Chamfer's
      *  serving Hausdorff too, which its builders compile on too. */
     inline static constexpr std::size_t canonical_rungs_count_k = std::size(kernels_type_::rungs_k);

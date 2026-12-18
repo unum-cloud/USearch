@@ -1212,6 +1212,7 @@ template <gpu_class_t gpu_class_>
 struct geospatial_vram_nvidia_variant {
     using executor_t = util::cuda_executor_t;
     using face_t = geospatial_vram_nvidia_build_t::face_t;
+    using distance_t = typename face_t::distance_t;
     using index_t = basic::vram_nvidia_indexes<face_t, util::uuid128_t, geospatial_vram_nvidia_build_t, util::f64_t>;
     using refine_plan_t = index_t::refine_plan_t;
     using value_t = us::geospatial::earth_observation_t;
@@ -1477,7 +1478,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::se
         config = {static_cast<util::u32_t>(candidates), static_cast<util::u32_t>(candidates), search.traversal};
         judging_bytes = aligned(count * sizeof(value_t)) + aligned(judged * sizeof(util::f64_t)) +
                         aligned(count * sizeof(util::u64_t)) + aligned(listed_count * sizeof(node_id_t)) +
-                        aligned(listed_count * sizeof(util::f32_t)) + aligned(judged * sizeof(node_id_t));
+                        aligned(listed_count * sizeof(distance_t)) + aligned(judged * sizeof(node_id_t));
     };
     take_candidates(
         util::max_of(expansion ? expansion : util::default_expansion_factor(geometry.connectivity), wanted));
@@ -1494,7 +1495,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::se
         util::f64_t* const matched_metres = util::cuda_arena_allocator<util::f64_t>(allocator).allocate(judged);
         util::u64_t* const matched_counts = util::cuda_arena_allocator<util::u64_t>(allocator).allocate(count);
         node_id_t* const candidate_ids = util::cuda_arena_allocator<node_id_t>(allocator).allocate(listed_count);
-        util::f32_t* const candidate_distances = util::cuda_arena_allocator<util::f32_t>(allocator).allocate(
+        distance_t* const candidate_distances = util::cuda_arena_allocator<distance_t>(allocator).allocate(
             listed_count);
         node_id_t* const matched_ids = util::cuda_arena_allocator<node_id_t>(allocator).allocate(judged);
         if (!device_queries || !matched_metres || !matched_counts || !candidate_ids || !candidate_distances ||
@@ -1612,13 +1613,13 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
         runs_ids = carve<node_id_t>(pages, shards * listed_count);
         runs_metres = carve<util::f64_t>(pages, shards * listed_count);
         runs_faces = carve<face_t const*>(pages, shards);
-        util::f32_t* const runs_distances = carve<util::f32_t>(pages, shards * listed_count);
+        distance_t* const runs_distances = carve<distance_t>(pages, shards * listed_count);
         if (!runs_offsets || !runs_ids || !runs_metres || !runs_faces || !runs_distances)
             return {{}, util::status_code_t::out_of_memory_k};
         std::size_t const judging_bytes = aligned(count * sizeof(value_t)) + aligned(count * sizeof(util::u64_t)) +
                                           aligned((count + 1) * sizeof(util::u64_t)) +
                                           aligned(listed_count * sizeof(node_id_t)) +
-                                          aligned(listed_count * sizeof(util::f32_t)) +
+                                          aligned(listed_count * sizeof(distance_t)) +
                                           aligned(listed_count * sizeof(node_id_t)) +
                                           aligned(listed_count * sizeof(util::f64_t));
         auto judge = [&](face_t& face, nk::matrix_span<node_id_t>, nk::matrix_span<util::f64_t>,
@@ -1634,7 +1635,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
             util::u64_t* const matched_counts = util::cuda_arena_allocator<util::u64_t>(allocator).allocate(count);
             util::u64_t* const matched_offsets = util::cuda_arena_allocator<util::u64_t>(allocator).allocate(count + 1);
             node_id_t* const candidate_ids = util::cuda_arena_allocator<node_id_t>(allocator).allocate(listed_count);
-            util::f32_t* const candidate_distances = util::cuda_arena_allocator<util::f32_t>(allocator).allocate(
+            distance_t* const candidate_distances = util::cuda_arena_allocator<distance_t>(allocator).allocate(
                 listed_count);
             node_id_t* const matched_ids = util::cuda_arena_allocator<node_id_t>(allocator).allocate(listed_count);
             util::f64_t* const matched_metres = util::cuda_arena_allocator<util::f64_t>(allocator).allocate(
@@ -1670,7 +1671,7 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
             if (cuda_copy_async(api, run_offsets, matched_offsets, (count + 1) * sizeof(util::u64_t),
                                 context.stream()) != util::cuda_success_k ||
                 cuda_copy_async(api, runs_distances + run * listed_count, candidate_distances,
-                                listed_count * sizeof(util::f32_t), context.stream()) != util::cuda_success_k)
+                                listed_count * sizeof(distance_t), context.stream()) != util::cuda_success_k)
                 return util::status_code_t::device_k;
             if (util::status_t const waited = context.wait(); failed(waited)) return waited;
             std::size_t const admitted = static_cast<std::size_t>(run_offsets[count]);
@@ -1694,7 +1695,8 @@ util::expected<traversal_stats_t> geospatial_vram_nvidia_variant<gpu_class_>::wi
         for (std::size_t run = 0; run != walked; ++run)
             for (std::size_t query = 0; query != count; ++query)
                 covered = covered &&
-                          runs_distances[run * listed_count + query * breadth + breadth - 1] > covering_chords[query];
+                          static_cast<util::f64_t>(runs_distances[run * listed_count + query * breadth + breadth - 1]) >
+                              covering_chords[query];
         if (covered || breadth >= published) break;
     }
 
@@ -1753,6 +1755,7 @@ template <gpu_class_t gpu_class_>
 struct geospatial_vram_amd_variant {
     using executor_t = util::hip_executor_t;
     using face_t = typename geospatial_vram_amd_build<gpu_class_>::face_t;
+    using distance_t = typename face_t::distance_t;
     using index_t =
         basic::vram_amd_indexes<face_t, util::uuid128_t, geospatial_vram_amd_build<gpu_class_>, util::f64_t>;
     using refine_plan_t = typename index_t::refine_plan_t;
@@ -2018,7 +2021,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::searc
         config = {static_cast<util::u32_t>(candidates), static_cast<util::u32_t>(candidates), search.traversal};
         judging_bytes = aligned(count * sizeof(value_t)) + aligned(judged * sizeof(util::f64_t)) +
                         aligned(count * sizeof(util::u64_t)) + aligned(listed_count * sizeof(node_id_t)) +
-                        aligned(listed_count * sizeof(util::f32_t)) + aligned(judged * sizeof(node_id_t));
+                        aligned(listed_count * sizeof(distance_t)) + aligned(judged * sizeof(node_id_t));
     };
     take_candidates(
         util::max_of(expansion ? expansion : util::default_expansion_factor(geometry.connectivity), wanted));
@@ -2034,8 +2037,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::searc
         util::f64_t* const matched_metres = util::hip_arena_allocator<util::f64_t>(allocator).allocate(judged);
         util::u64_t* const matched_counts = util::hip_arena_allocator<util::u64_t>(allocator).allocate(count);
         node_id_t* const candidate_ids = util::hip_arena_allocator<node_id_t>(allocator).allocate(listed_count);
-        util::f32_t* const candidate_distances = util::hip_arena_allocator<util::f32_t>(allocator).allocate(
-            listed_count);
+        distance_t* const candidate_distances = util::hip_arena_allocator<distance_t>(allocator).allocate(listed_count);
         node_id_t* const matched_ids = util::hip_arena_allocator<node_id_t>(allocator).allocate(judged);
         if (!device_queries || !matched_metres || !matched_counts || !candidate_ids || !candidate_distances ||
             !matched_ids)
@@ -2153,13 +2155,13 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
         runs_ids = carve<node_id_t>(pages, shards * listed_count);
         runs_metres = carve<util::f64_t>(pages, shards * listed_count);
         runs_faces = carve<face_t const*>(pages, shards);
-        util::f32_t* const runs_distances = carve<util::f32_t>(pages, shards * listed_count);
+        distance_t* const runs_distances = carve<distance_t>(pages, shards * listed_count);
         if (!runs_offsets || !runs_ids || !runs_metres || !runs_faces || !runs_distances)
             return {{}, util::status_code_t::out_of_memory_k};
         std::size_t const judging_bytes = aligned(count * sizeof(value_t)) + aligned(count * sizeof(util::u64_t)) +
                                           aligned((count + 1) * sizeof(util::u64_t)) +
                                           aligned(listed_count * sizeof(node_id_t)) +
-                                          aligned(listed_count * sizeof(util::f32_t)) +
+                                          aligned(listed_count * sizeof(distance_t)) +
                                           aligned(listed_count * sizeof(node_id_t)) +
                                           aligned(listed_count * sizeof(util::f64_t));
         auto judge = [&](face_t& face, nk::matrix_span<node_id_t>, nk::matrix_span<util::f64_t>,
@@ -2175,7 +2177,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
             util::u64_t* const matched_counts = util::hip_arena_allocator<util::u64_t>(allocator).allocate(count);
             util::u64_t* const matched_offsets = util::hip_arena_allocator<util::u64_t>(allocator).allocate(count + 1);
             node_id_t* const candidate_ids = util::hip_arena_allocator<node_id_t>(allocator).allocate(listed_count);
-            util::f32_t* const candidate_distances = util::hip_arena_allocator<util::f32_t>(allocator).allocate(
+            distance_t* const candidate_distances = util::hip_arena_allocator<distance_t>(allocator).allocate(
                 listed_count);
             node_id_t* const matched_ids = util::hip_arena_allocator<node_id_t>(allocator).allocate(listed_count);
             util::f64_t* const matched_metres = util::hip_arena_allocator<util::f64_t>(allocator).allocate(
@@ -2211,7 +2213,7 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
             if (failed(util::hip_vendor_t::copy(api, run_offsets, matched_offsets, (count + 1) * sizeof(util::u64_t),
                                                 context.stream())) ||
                 failed(util::hip_vendor_t::copy(api, runs_distances + run * listed_count, candidate_distances,
-                                                listed_count * sizeof(util::f32_t), context.stream())))
+                                                listed_count * sizeof(distance_t), context.stream())))
                 return util::status_code_t::device_k;
             if (util::status_t const waited = context.wait(); failed(waited)) return waited;
             std::size_t const admitted = static_cast<std::size_t>(run_offsets[count]);
@@ -2235,7 +2237,8 @@ util::expected<traversal_stats_t> geospatial_vram_amd_variant<gpu_class_>::withi
         for (std::size_t run = 0; run != walked; ++run)
             for (std::size_t query = 0; query != count; ++query)
                 covered = covered &&
-                          runs_distances[run * listed_count + query * breadth + breadth - 1] > covering_chords[query];
+                          static_cast<util::f64_t>(runs_distances[run * listed_count + query * breadth + breadth - 1]) >
+                              covering_chords[query];
         if (covered || breadth >= published) break;
     }
 

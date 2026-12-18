@@ -90,15 +90,6 @@ enum class metric_staging_t : bool {
     staged_k = true,
 };
 
-/** The radius of a round that wants every distance exact: nothing is ever too far, not even a
- *  distance that overflowed to infinity. */
-template <typename distance_type_>
-constexpr distance_type_ unbounded_radius() noexcept {
-    if constexpr (std::numeric_limits<distance_type_>::has_infinity)
-        return std::numeric_limits<distance_type_>::infinity();
-    else return (std::numeric_limits<distance_type_>::max)();
-}
-
 /**
  *  @brief Any batched similarity measure, driven as a builder.
  *

@@ -127,8 +127,8 @@ __device__ __forceinline__ void cuda_sketch_packed_ampere(spectrum_view_t const&
 /** The squared Euclidean distance between the @p bytes -byte smooth sketches at @p first and
  *  @p second, both four-byte aligned: the calling lane alone reads each a word at a time and sums
  *  in 32 bits. */
-__device__ __forceinline__ distance_t cuda_smooth_distance_ampere(byte_t const* first, byte_t const* second,
-                                                                  u32_t bytes) noexcept {
+__device__ __forceinline__ u32_t cuda_smooth_distance_ampere(byte_t const* first, byte_t const* second,
+                                                             u32_t bytes) noexcept {
     u32_t const* const first_words = reinterpret_cast<u32_t const*>(first);
     u32_t const* const second_words = reinterpret_cast<u32_t const*>(second);
     u32_t sum = 0;
@@ -141,19 +141,19 @@ __device__ __forceinline__ distance_t cuda_smooth_distance_ampere(byte_t const* 
             sum += static_cast<u32_t>(difference * difference);
         }
     }
-    return static_cast<distance_t>(sum);
+    return sum;
 }
 
 /** The slots differing between the @p bytes -byte hash sketches at @p first and @p second, both
  *  four-byte aligned: the calling lane alone reads each a word at a time. */
-__device__ __forceinline__ distance_t cuda_hash_distance_ampere(byte_t const* first, byte_t const* second,
-                                                                u32_t bytes) noexcept {
+__device__ __forceinline__ u32_t cuda_hash_distance_ampere(byte_t const* first, byte_t const* second,
+                                                           u32_t bytes) noexcept {
     u32_t const* const first_words = reinterpret_cast<u32_t const*>(first);
     u32_t const* const second_words = reinterpret_cast<u32_t const*>(second);
     u32_t unequal = 0;
     for (u32_t word = 0; word != bytes / sizeof(u32_t); ++word)
         unequal += sz_ngrams_sketch_word_distance(first_words[word], second_words[word]);
-    return static_cast<distance_t>(unequal);
+    return unequal;
 }
 
 /** Writes at @p image the complement image of the @p sequence stored a class byte a symbol under
@@ -240,6 +240,7 @@ struct utf8_ampere_containment_kit_t {
     using warp_t = cuda_warp_t;
     using scan_t = ampere_scan_t;
     using canonical_query_t = cuda_containment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with, set once before the first insert. */
@@ -297,18 +298,18 @@ struct utf8_ampere_containment_kit_t {
     }
 
     /** No candidate holds more of the query's distinct windows than it has windows. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const candidate_windows = sz_ngrams_count(sequence.bytes, query.table.widths, query.table.widths_count);
-        return static_cast<distance_t>(containment_distance(
+        return static_cast<u32_t>(containment_distance(
             query.table.distinct, min_of<u64_t>(query.table.distinct, candidate_windows), candidate_windows));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(cuda_containment_score_ampere<lanes_>(query, sequence, canonical_scratch, lane));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(cuda_containment_score_ampere<lanes_>(query, sequence, canonical_scratch, lane));
     }
 
     /** A hash sketch reads no tables, and takes a byte per slot in front of every stored
@@ -336,8 +337,8 @@ struct utf8_ampere_containment_kit_t {
 
     /** Slots differing between the @p bytes -byte sketches at @p first and @p second, both
      *  four-byte aligned, counted by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return cuda_hash_distance_ampere(first, second, bytes);
     }
 };
@@ -480,6 +481,7 @@ struct u8_ampere_banded_overlap_kit_t {
     using warp_t = cuda_warp_t;
     using scan_t = ampere_scan_t;
     using canonical_query_t = cuda_banded_overlap_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with and the costs and complement it scores under, set once
@@ -536,17 +538,17 @@ struct u8_ampere_banded_overlap_kit_t {
     }
 
     /** No overlap costs less than nothing, nor spans more than the shorter side. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const query_bytes = query.table.length;
-        return static_cast<distance_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
-                                                                  max_of<u64_t>(query_bytes, sequence.bytes)));
+        return static_cast<u32_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
+                                                             max_of<u64_t>(query_bytes, sequence.bytes)));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(cuda_banded_overlap_score_ampere(query, sequence, lane));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(cuda_banded_overlap_score_ampere(query, sequence, lane));
     }
 
     /** No sketch: builders score canonically, and a stored value is its class bytes closed to a
@@ -646,7 +648,7 @@ __device__ __forceinline__ cuda_alignment_query_t cuda_alignment_prepare_ampere(
 template <u32_t rows_>
 __device__ __forceinline__ u32_t cuda_alignment_cut_ampere(u32_t const (&cells)[rows_], u32_t held, u32_t above,
                                                            u32_t bottom_minimum, u32_t const* row_above_stripe,
-                                                           u32_t first_column, u32_t columns, distance_t radius,
+                                                           u32_t first_column, u32_t columns, u32_t radius,
                                                            u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     u32_t front = held ? min_of(above, bottom_minimum) : bottom_minimum;
@@ -655,12 +657,12 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_ampere(u32_t const (&cells)[
         if (cell < held) front = min_of(front, cells[cell]);
     u32_t least = __reduce_min_sync(warp_t::all_k, front);
     // Past the first stripe an alignment may enter right of the staircase, from the row above.
-    for (u32_t column = first_column; row_above_stripe && column <= columns && static_cast<distance_t>(least) > radius;
+    for (u32_t column = first_column; row_above_stripe && column <= columns && least > radius;
          column += warp_t::width_k)
         least = min_of(
             least, __reduce_min_sync(warp_t::all_k, column + lane <= columns ? row_above_stripe[column + lane]
                                                                              : (std::numeric_limits<u32_t>::max)()));
-    return static_cast<distance_t>(least) > radius ? least : 0u;
+    return least > radius ? least : 0u;
 }
 
 /*  Every cell and the cost added to it fit a 16-bit half, so plain 32-bit adds over two cells side
@@ -708,8 +710,8 @@ template <u32_t rows_>
 __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&cells)[rows_], u32_t held, u32_t above,
                                                                 u32_t bottom_minimum, u32_t const* row_above_stripe,
                                                                 u32_t first_column, u32_t first_columns,
-                                                                u32_t second_columns, distance_t first_radius,
-                                                                distance_t second_radius, u32_t lane) noexcept {
+                                                                u32_t second_columns, u32_t first_radius,
+                                                                u32_t second_radius, u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     constexpr u32_t half_k = (std::numeric_limits<u16_t>::max)();
     u32_t front = held ? __vminu2(above, bottom_minimum) : bottom_minimum;
@@ -720,9 +722,8 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&ce
     u32_t second_least = __reduce_min_sync(warp_t::all_k, front >> 16);
     u32_t const columns = max_of(first_columns, second_columns);
     // A half settled within its radius stays so as more of the row above lowers it.
-    for (u32_t column = first_column;
-         row_above_stripe && ((column <= first_columns && static_cast<distance_t>(first_least) > first_radius) ||
-                              (column <= second_columns && static_cast<distance_t>(second_least) > second_radius));
+    for (u32_t column = first_column; row_above_stripe && ((column <= first_columns && first_least > first_radius) ||
+                                                           (column <= second_columns && second_least > second_radius));
          column += warp_t::width_k) {
         u32_t const position = column + lane;
         u32_t const tops = position <= columns ? row_above_stripe[position] : (std::numeric_limits<u32_t>::max)();
@@ -731,9 +732,8 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&ce
         second_least = min_of(second_least,
                               __reduce_min_sync(warp_t::all_k, position <= second_columns ? tops >> 16 : half_k));
     }
-    u32_t const first_cut = first_columns && static_cast<distance_t>(first_least) > first_radius ? first_least : 0u;
-    u32_t const second_cut = second_columns && static_cast<distance_t>(second_least) > second_radius ? second_least
-                                                                                                     : 0u;
+    u32_t const first_cut = first_columns && first_least > first_radius ? first_least : 0u;
+    u32_t const second_cut = second_columns && second_least > second_radius ? second_least : 0u;
     return first_cut | second_cut << 16;
 }
 
@@ -750,15 +750,14 @@ __device__ __forceinline__ u32_t cuda_alignment_cut_pair_ampere(u32_t const (&ce
  *  last scored against the radius. Out of line, so the body compiles once per rung and unit.
  */
 template <u32_t rows_>
-__device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_query_t query,
-                                                               vram_bytes_view_u32_t sequence, distance_t radius,
-                                                               vram_bytes_span_u32_t canonical_scratch,
-                                                               u32_t lane) noexcept {
+__device__ __noinline__ u32_t cuda_alignment_score_ampere(cuda_alignment_query_t query, vram_bytes_view_u32_t sequence,
+                                                          u32_t radius, vram_bytes_span_u32_t canonical_scratch,
+                                                          u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     constexpr u32_t lanes_k = warp_t::width_k;
     u32_t const gap = query.gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
     u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
-    if (!rows || !columns) return static_cast<distance_t>((rows + columns) * gap);
+    if (!rows || !columns) return (rows + columns) * gap;
     u32_t const stripe_rows = lanes_k * rows_per_lane, stripes = cuda_alignment_stripes(rows);
     u64_t const* const profile = reinterpret_cast<u64_t const*>(query.span);
     u32_t* const boundary = reinterpret_cast<u32_t*>(canonical_scratch.start);
@@ -797,7 +796,7 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
                                               closing ? (std::numeric_limits<u32_t>::max)() : bottom_minimum,
                                               stripe ? boundary : nullptr, step + 1, columns, radius, lane)
                                         : 0u)
-                return static_cast<distance_t>(least);
+                return least;
             u32_t const from_loaded = warp_t::shuffle(loaded, step % lanes_k);
             u32_t const from_above = warp_t::shuffle_up(handed, 1);
             u32_t const incoming = lane == 0 ? from_loaded : from_above;
@@ -826,12 +825,12 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
             handed = above << 5 | next_code, costs_word = next_costs_word;
         }
         warp_t::sync();
-        if (closing) return static_cast<distance_t>(warp_t::shuffle(result, last_lane));
+        if (closing) return warp_t::shuffle(result, last_lane);
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         u32_t const crossing = warp_t::shuffle(bottom_minimum, lanes_k - 1);
-        if (static_cast<distance_t>(crossing) > radius) return static_cast<distance_t>(crossing);
+        if (crossing > radius) return crossing;
     }
-    return static_cast<distance_t>(result);
+    return result;
 }
 
 /**
@@ -847,9 +846,9 @@ __device__ __noinline__ distance_t cuda_alignment_score_ampere(cuda_alignment_qu
  *  finishes, keeps its distance while the other runs on, its half frozen from then on.
  */
 template <u32_t rows_>
-__device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_ampere(
-    cuda_alignment_query_t query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second, distance_t first_radius,
-    distance_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
+__device__ __noinline__ basic::vram_distance_pair<u32_t> cuda_alignment_score_pair_ampere(
+    cuda_alignment_query_t query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second, u32_t first_radius,
+    u32_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     using warp_t = cuda_warp_t;
     constexpr u32_t lanes_k = warp_t::width_k, code_bits_k = packed_code_bits_k;
     constexpr u32_t codes_bits_k = 2 * code_bits_k;
@@ -857,8 +856,7 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
     u32_t const gap = query.gap, gaps = gap << 16 | gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
     u32_t const first_columns = static_cast<u32_t>(packed_codes_count(first.start, first.bytes));
     u32_t const second_columns = static_cast<u32_t>(packed_codes_count(second.start, second.bytes));
-    basic::vram_distance_pair_t distances {static_cast<distance_t>((rows + first_columns) * gap),
-                                           static_cast<distance_t>((rows + second_columns) * gap)};
+    basic::vram_distance_pair<u32_t> distances {(rows + first_columns) * gap, (rows + second_columns) * gap};
     // A candidate's last column while it scores, zero once it holds its distance.
     u32_t first_limit = rows ? first_columns : 0u, second_limit = rows ? second_columns : 0u;
     if (!first_limit && !second_limit) return distances;
@@ -915,8 +913,8 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
                                         stripe ? boundary : nullptr, step + 1, first_checked, second_checked,
                                         first_radius, second_radius, lane)
                                   : 0u;
-            if (cut & low_k) distances.first = static_cast<distance_t>(cut & low_k), first_limit = 0;
-            if (cut >> 16) distances.second = static_cast<distance_t>(cut >> 16), second_limit = 0;
+            if (cut & low_k) distances.first = cut & low_k, first_limit = 0;
+            if (cut >> 16) distances.second = cut >> 16, second_limit = 0;
             steps = max_of(first_limit, second_limit) + active - 1;
             return !first_limit && !second_limit;
         };
@@ -953,16 +951,14 @@ __device__ __noinline__ basic::vram_distance_pair_t cuda_alignment_score_pair_am
             if (cell == last_cell) last_row = cells[cell];
         if (closing) {
             u32_t const results = warp_t::shuffle(last_row, last_lane);
-            if (first_limit) distances.first = static_cast<distance_t>(results & low_k);
-            if (second_limit) distances.second = static_cast<distance_t>(results >> 16);
+            if (first_limit) distances.first = results & low_k;
+            if (second_limit) distances.second = results >> 16;
             return distances;
         }
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         u32_t const crossing = warp_t::shuffle(bottom_minimum, lanes_k - 1);
-        if (first_limit && static_cast<distance_t>(crossing & low_k) > first_radius)
-            distances.first = static_cast<distance_t>(crossing & low_k), first_limit = 0;
-        if (second_limit && static_cast<distance_t>(crossing >> 16) > second_radius)
-            distances.second = static_cast<distance_t>(crossing >> 16), second_limit = 0;
+        if (first_limit && (crossing & low_k) > first_radius) distances.first = crossing & low_k, first_limit = 0;
+        if (second_limit && (crossing >> 16) > second_radius) distances.second = crossing >> 16, second_limit = 0;
         if (!first_limit && !second_limit) return distances;
     }
     return distances;
@@ -980,6 +976,7 @@ struct packed_ampere_alignment_kit_t {
     using warp_t = cuda_warp_t;
     using scan_t = ampere_scan_t;
     using canonical_query_t = cuda_alignment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The folded costs a face scores with, set once before the first insert. */
@@ -1035,24 +1032,23 @@ struct packed_ampere_alignment_kit_t {
     }
 
     /** Every code one side holds past the other's length faces a gap. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
         u32_t const difference = columns > query.codes ? columns - query.codes : query.codes - columns;
-        return static_cast<distance_t>(difference * query.gap);
+        return difference * query.gap;
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t radius,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t radius,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
         return cuda_alignment_score_ampere<rows_>(query, sequence, radius, canonical_scratch, lane);
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ basic::vram_distance_pair_t canonical_distance_pair(
+    static __device__ __forceinline__ basic::vram_distance_pair<u32_t> canonical_distance_pair(
         nk_kernel_kind_t, canonical_query_t const& query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second,
-        distance_t first_radius, distance_t second_radius, vram_bytes_span_u32_t canonical_scratch,
-        u32_t lane) noexcept {
+        u32_t first_radius, u32_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
         return cuda_alignment_score_pair_ampere<rows_>(query, first, second, first_radius, second_radius,
                                                        canonical_scratch, lane);
     }
@@ -1075,8 +1071,8 @@ struct packed_ampere_alignment_kit_t {
 
     /** Squared Euclidean distance between the @p bytes -byte sketches at @p first and @p second,
      *  both four-byte aligned, accumulated in 32 bits by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return cuda_smooth_distance_ampere(first, second, bytes);
     }
 };

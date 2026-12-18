@@ -121,7 +121,7 @@ The CMakeLists.txt file has a number of options you can pass:
   - `USEARCH_BUILD_STUB` - a brute-force stand-in answering the same verbs over the standard library alone, for isolating a binding from the engine while bisecting one.
     It holds the same library names in a `stub/` subdirectory, so pointing a binding at it is a search path rather than a different link line.
   - `USEARCH_CUDA_ARCH`, `USEARCH_ROCM_ARCH`, `USEARCH_METAL_ARCH` - build the NVIDIA, AMD or Apple variants and suites for the codes they name below, each empty and off unless a preset or `-D` names one
-  - `USEARCH_DENSE_DTYPES` - the dense storage dtypes the library, tests and benchmarks compile, as a list of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2` and `e2m3`, `bf16;u1x8;i8;e4m3` by default.
+  - `USEARCH_DENSE_DTYPES` - the dense storage dtypes the library, tests and benchmarks compile, as a list of `bf16`, `u1x8`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4x2`, `u4x2`, `e3m2`, `e2m3` and `nvfp4`, `bf16;u1x8;i8;e4m3` by default.
   - `USEARCH_SHAPES_METRICS`, `USEARCH_SEQUENCE_METRICS` and `USEARCH_GEOSPATIAL_RELATIONS` - the shapes metrics, sequence metrics and geospatial relations they compile, each a list of the names the C interface spells, empty by default, which leaves the whole modality out.
     `USEARCH_SHAPES_DTYPES` picks the shapes storage widths among `f16` and `f32`, both by default.
     `cmake/usearch_features.cmake` holds every member, and a count, a comma, or an unknown or repeated name stops configure.
@@ -271,10 +271,13 @@ A value that can only be measured, like an empirical wave width, says so in its 
 ### Numeric Precision
 
 Every score, distance and accumulator type comes from NumKong's per-input result types in `numkong/types.hpp`, read off the stored scalar or the kit wrapping it.
-The dense tier stores `bf16`, `u1`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2` and `e2m3`, whose inner products answer in `f32`, `i32` or `u32` through `dot_result_t`.
+The dense tier stores `bf16`, `u1`, `i8`, `e4m3`, `f16`, `u8`, `e5m2`, `i4`, `u4`, `e3m2`, `e2m3` and `nvfp4`, whose inner products answer in `f32`, `i32` or `u32` through `dot_result_t`.
 A sum over many of those products follows NumKong's reductions through `reduce_moments_sum_t`: `f32` for the floating formats, saturating `i64` and `u64` for the integers.
 No dense computation needs `f64`, and widening to the largest type to be safe moves twice the bytes through every hot buffer.
 The C interface's double-precision `usearch_distance_t` is where scores land, never what they are computed in.
+A walk keeps its kernel library's distance type on every residency, CPU RAM and NVMe, CUDA, HIP and Metal alike, and nothing narrows it on the way.
+Dense and F16-cloud shapes walk in `f32`, sequence in `u32`, F32-cloud shapes in NumKong's `f64`, and geospatial in its exact `u64` squared chord.
+On a GPU, a 32-bit distance packs with a 32-bit ID into one ordered 8-byte word, while a 64-bit distance keeps its key apart from its ID: registers hold the two fields, and memory holds an array of keys beside an array of IDs, never a padded struct.
 
 ### Hot Entries
 

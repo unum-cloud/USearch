@@ -149,7 +149,12 @@ inline ulong metal_make(float distance, uint node_id) {
     flipped ^= (flipped & 0x80000000u) ? ~0u : 0x80000000u;
     return (ulong(flipped >> 1) << 33) | node_id;
 }
+
+/** The same word for an integer distance, kept exact as the key of the top 31 bits, saturated at
+ *  2³¹ - 1. */
+inline ulong metal_make(uint distance, uint node_id) { return (ulong(min(distance, 0x7FFFFFFFu)) << 33) | node_id; }
 inline uint metal_distance_bits(ulong node) { return uint(node >> 33); }
+inline uint metal_exact_distance_of(ulong node) { return metal_distance_bits(node); }
 inline float metal_distance_of(ulong node) {
     uint flipped = metal_distance_bits(node) << 1;
     flipped ^= (flipped & 0x80000000u) ? 0x80000000u : ~0u;
@@ -261,7 +266,7 @@ struct metal_sorted_candidates {
 
     /** Whether the candidates already hold the ID @p staged_id names on this lane, every lane
      *  taking part. */
-    bool holds(uint staged_id, uint lane) { return deduplicate(metal_make(0, staged_id), lane) == metal_sentinel_k; }
+    bool holds(uint staged_id, uint lane) { return deduplicate(metal_make(0.f, staged_id), lane) == metal_sentinel_k; }
 
     /** The fold's result for a batch of which only the @p admitted lanes can enter, as the CUDA
      *  candidates' @c insert_each writes it: each takes its rank, ranks at and past it move up one,
@@ -753,8 +758,8 @@ struct metal_head_groups_frontier {
                 }
                 rotate();
             }
-            for (uint half = 0; half != 2; ++half)
-                emit(base_rank + half * metal_warp_t::width_k + lane, round.entries[half]);
+            for (uint side = 0; side != 2; ++side)
+                emit(base_rank + side * metal_warp_t::width_k + lane, round.entries[side]);
             last = round.rank_entry(round_ranks_k - 1);
         }
     }

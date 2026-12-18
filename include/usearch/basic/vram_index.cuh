@@ -33,7 +33,7 @@
 #pragma once
 
 #include <concepts>    // `std::same_as` - the kit concept's verbs
-#include <limits>      // `std::numeric_limits` - an unbounded radius, the node-ID type's sentinel
+#include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
 #include <type_traits> // `std::is_same_v`, `std::conditional_t` - a round's 32-bit IDs, a role's query
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the views hold the kernel kind
@@ -44,10 +44,11 @@
 namespace unum::usearch::basic {
 using namespace unum::usearch::utilities;
 
-/** The distances a paired scorer returns, one per entry. */
-struct vram_distance_pair_t {
-    distance_t first;
-    distance_t second;
+/** The distances a paired scorer returns, one per entry, in its kit's @p distance_type_. */
+template <typename distance_type_>
+struct vram_distance_pair {
+    distance_type_ first;
+    distance_type_ second;
 };
 
 /** What a basic VRAM kit binds: one modality's distance on one GPU generation, with the warp policy
@@ -61,10 +62,12 @@ struct vram_distance_pair_t {
  *  @c canonical_distance, or, for a kit whose split follows a rung, @c canonical_lanes_per_entry of
  *  the rung and a @c canonical_distance templated on it, which
  *  @ref unum::usearch::basic::vram_lanes_per_entry and @ref unum::usearch::basic::vram_score tell
- *  apart. A round's entries have no order: results go by slot, and ties break by node ID. */
+ *  apart. Its @c distance_t is what its kernels answer in, which its walks keep. A round's entries
+ *  have no order: results go by slot, and ties break by node ID. */
 template <typename kit_>
 concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& query, vram_bytes_view_u32_t entry,
                                     byte_t* span, byte_t const* parameters, nk_kernel_kind_t kernel, u32_t lane) {
+    typename kit_::distance_t;
     typename kit_::warp_t;
     typename kit_::scan_t;
     typename kit_::canonical_query_t;
@@ -74,7 +77,7 @@ concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& quer
     } || requires {
         { kit_::canonical_prepare(parameters, entry, span, lane) } -> std::same_as<typename kit_::canonical_query_t>;
     };
-    { kit_::canonical_lower_bound(kernel, query, entry) } -> std::same_as<distance_t>;
+    { kit_::canonical_lower_bound(kernel, query, entry) } -> std::same_as<typename kit_::distance_t>;
 };
 
 /** A kit whose @c canonical_prepare reads its runtime parameters beside the entry it lays out. */
@@ -88,7 +91,7 @@ concept a_parameter_preparing_kit = requires(byte_t const* parameters, vram_byte
  *  canonical score alone. */
 template <typename kit_>
 concept a_vram_sketching_kit = requires(byte_t const* sketch, u32_t bytes, u32_t lane) {
-    { kit_::sketch_distance(sketch, sketch, bytes, lane) } -> std::same_as<distance_t>;
+    { kit_::sketch_distance(sketch, sketch, bytes, lane) } -> std::same_as<typename kit_::distance_t>;
 };
 
 /** A kit that closes every stored value to a word behind the gap its sketch takes. */
@@ -152,8 +155,9 @@ constexpr u32_t vram_lanes_per_entry() noexcept {
 /** The lower bound @p kit_ answers for @p role_ under @p kernel from @p query to @p entry: none
  *  for a sketch, which always scores. */
 template <a_vram_basic_kit kit_, score_role_t role_>
-__device__ __forceinline__ distance_t vram_lower_bound(nk_kernel_kind_t kernel, vram_query<kit_, role_> const& query,
-                                                       vram_bytes_view_u32_t entry) noexcept {
+__device__ __forceinline__ typename kit_::distance_t vram_lower_bound(nk_kernel_kind_t kernel,
+                                                                      vram_query<kit_, role_> const& query,
+                                                                      vram_bytes_view_u32_t entry) noexcept {
     if constexpr (vram_scores_by_sketch<kit_, role_>()) return 0;
     else return kit_::canonical_lower_bound(kernel, query, entry);
 }
@@ -198,9 +202,9 @@ constexpr u32_t vram_records_bytes() noexcept {
  *  exact within @p radius, and at any radius for a sketch, in @p canonical_scratch for a kit
  *  scoring with one; every lane of the group scoring the entry calls it. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_>
-__device__ __forceinline__ distance_t vram_score(nk_kernel_kind_t kernel, vram_query<kit_, role_> const& query,
-                                                 vram_bytes_view_u32_t entry, distance_t radius,
-                                                 vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
+__device__ __forceinline__ typename kit_::distance_t vram_score(
+    nk_kernel_kind_t kernel, vram_query<kit_, role_> const& query, vram_bytes_view_u32_t entry,
+    typename kit_::distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     if constexpr (vram_scores_by_sketch<kit_, role_>())
         return kit_::sketch_distance(query.sketch, entry.start, entry.bytes, lane);
     else if constexpr (a_vram_team_kit<kit_>)
@@ -217,11 +221,11 @@ __device__ __forceinline__ distance_t vram_score(nk_kernel_kind_t kernel, vram_q
 template <typename kit_, score_role_t role_, u32_t rung_>
 concept a_vram_paired_kit =
     requires(nk_kernel_kind_t kernel, typename kit_::canonical_query_t const& query, vram_bytes_view_u32_t entry,
-             distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) {
+             typename kit_::distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) {
         {
             kit_::template canonical_distance_pair<rung_>(kernel, query, entry, entry, radius, radius,
                                                           canonical_scratch, lane)
-        } -> std::same_as<vram_distance_pair_t>;
+        } -> std::same_as<vram_distance_pair<typename kit_::distance_t>>;
     } &&
     vram_lanes_per_entry<kit_, role_, rung_>() == kit_::warp_t::width_k && !vram_scores_by_sketch<kit_, role_>();
 
@@ -346,8 +350,8 @@ struct vram_build_view {
 };
 
 /** Inputs & outputs of one search launch: a tape of queries in, the nearest IDs and their distances
- *  out, both ascending per query. */
-template <typename node_id_type_>
+ *  out, both ascending per query, the distances in the kit's @p distance_type_. */
+template <typename node_id_type_, typename distance_type_>
 struct vram_search_view {
     vram_ragged_view<node_id_type_> storage;
 
@@ -399,14 +403,14 @@ struct vram_search_view {
 
     /** The outputs for the matched IDs and distances, @b [queries,count] each. */
     node_id_type_* result_ids;
-    distance_t* result_distances;
+    distance_type_* result_distances;
     u32_t count;
 
     /** The ranges a scan splits the nodes into for every query, zero for a walk; each range's
-     *  nearest @c count matches, @b [queries,ranges,count]; and per query the ranges finished,
-     *  zeroed per launch, so the last to finish merges them. */
+     *  nearest @c count matches, @b [queries,ranges,count] entries as a scored span lays them out;
+     *  and per query the ranges finished, zeroed per launch, so the last to finish merges them. */
     u32_t ranges;
-    vram_scored_node<node_id_type_>* range_matches;
+    byte_t* range_matches;
     u32_t* finished_ranges;
 };
 
@@ -414,17 +418,17 @@ struct vram_search_view {
  *  through @ref sort_lanes and one bitonic half-cleaner: @p split [0] takes the warp's width of
  *  longest entries, longest at lane 0, and @p split [1] the rest, shortest at lane 0 and sentinels
  *  past them, so lane @c l pairs the @c l -th longest entry with the @c l -th shortest. */
-template <typename warp_type_, typename node_id_type_>
-__device__ __forceinline__ void vram_split_by_bytes(vram_ragged_view<node_id_type_> const& storage,
-                                                    node_id_type_ const* ids, u32_t count, u32_t lane,
-                                                    vram_scored_node<node_id_type_> (&split)[2]) noexcept {
+template <typename warp_type_, typename distance_type_, typename node_id_type_>
+__device__ __forceinline__ void vram_split_by_bytes(
+    vram_ragged_view<node_id_type_> const& storage, node_id_type_ const* ids, u32_t count, u32_t lane,
+    vram_scored_node<node_id_type_, distance_type_> (&split)[2]) noexcept {
     using warp_t = warp_type_;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using scored_node_t = vram_scored_node<node_id_type_, distance_type_>;
     constexpr u32_t width_k = warp_t::width_k;
     // Entries key by their bytes plus one, so the empty slots, keyed zero, sort below every entry.
     auto const keyed = [&](u32_t slot) noexcept {
         return slot < count
-                   ? scored_node_t::make(static_cast<distance_t>(storage.stored_bytes(ids[slot])) + 1, ids[slot])
+                   ? scored_node_t::make(static_cast<distance_type_>(storage.stored_bytes(ids[slot])) + 1, ids[slot])
                    : scored_node_t::make(0, (std::numeric_limits<node_id_type_>::max)());
     };
     scored_node_t const descending = shuffle_xor<warp_t>(sort_lanes<warp_t>(keyed(lane), lane), width_k - 1);
@@ -443,11 +447,11 @@ __device__ __forceinline__ void vram_split_by_bytes(vram_ragged_view<node_id_typ
  *  the lower bound past @p radius; an entry's lanes share its ID, so every group takes one side of
  *  each branch whole. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
-__device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_type_> const& storage,
-                                                       vram_query<kit_, role_> const& query, node_id_type_ node_id,
-                                                       distance_t radius, vram_bytes_span_u32_t canonical_scratch,
-                                                       u32_t lane) noexcept {
-    if (node_id == (std::numeric_limits<node_id_type_>::max)()) return std::numeric_limits<distance_t>::infinity();
+__device__ __forceinline__ typename kit_::distance_t vram_score_entry(
+    vram_ragged_view<node_id_type_> const& storage, vram_query<kit_, role_> const& query, node_id_type_ node_id,
+    typename kit_::distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
+    using distance_t = typename kit_::distance_t;
+    if (node_id == (std::numeric_limits<node_id_type_>::max)()) return unbounded_radius<distance_t>();
     vram_bytes_view_u32_t const entry = storage.template scored<kit_, role_>(node_id);
     distance_t const lower_bound = vram_lower_bound<kit_, role_>(storage.kernel, query, entry);
     return lower_bound > radius
@@ -461,11 +465,12 @@ __device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_
  *  ID, so all take one side of each branch. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
     requires(vram_team_warps<kit_, role_, rung_>() > 1)
-__device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_type_> const& storage,
-                                                       vram_query<kit_, role_> const& query, node_id_type_ node_id,
-                                                       distance_t radius, vram_bytes_span_u32_t canonical_scratch,
-                                                       byte_t* records, u32_t rank, u32_t warps, u32_t lane) noexcept {
-    if (node_id == (std::numeric_limits<node_id_type_>::max)()) return std::numeric_limits<distance_t>::infinity();
+__device__ __forceinline__ typename kit_::distance_t vram_score_entry(
+    vram_ragged_view<node_id_type_> const& storage, vram_query<kit_, role_> const& query, node_id_type_ node_id,
+    typename kit_::distance_t radius, vram_bytes_span_u32_t canonical_scratch, byte_t* records, u32_t rank, u32_t warps,
+    u32_t lane) noexcept {
+    using distance_t = typename kit_::distance_t;
+    if (node_id == (std::numeric_limits<node_id_type_>::max)()) return unbounded_radius<distance_t>();
     vram_bytes_view_u32_t const entry = storage.template scored<kit_, role_>(node_id);
     distance_t const lower_bound = vram_lower_bound<kit_, role_>(storage.kernel, query, entry);
     return lower_bound > radius
@@ -480,18 +485,20 @@ __device__ __forceinline__ distance_t vram_score_entry(vram_ragged_view<node_id_
  *  paired pass when both entries need scoring; every lane of the warp passes the same IDs. */
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
     requires a_vram_paired_kit<kit_, role_, rung_>
-__device__ __forceinline__ vram_distance_pair_t vram_score_pair(
+__device__ __forceinline__ vram_distance_pair<typename kit_::distance_t> vram_score_pair(
     vram_ragged_view<node_id_type_> const& storage, vram_query<kit_, role_> const& query, node_id_type_ first_id,
-    node_id_type_ second_id, distance_t radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
+    node_id_type_ second_id, typename kit_::distance_t radius, vram_bytes_span_u32_t canonical_scratch,
+    u32_t lane) noexcept {
+    using distance_t = typename kit_::distance_t;
     constexpr node_id_type_ sentinel_k = (std::numeric_limits<node_id_type_>::max)();
     vram_bytes_view_u32_t const first = first_id == sentinel_k ? vram_bytes_view_u32_t {}
                                                                : storage.template canonical_entry<kit_>(first_id);
     vram_bytes_view_u32_t const second = second_id == sentinel_k ? vram_bytes_view_u32_t {}
                                                                  : storage.template canonical_entry<kit_>(second_id);
-    vram_distance_pair_t distances {
-        first_id == sentinel_k ? std::numeric_limits<distance_t>::infinity()
+    vram_distance_pair<distance_t> distances {
+        first_id == sentinel_k ? unbounded_radius<distance_t>()
                                : vram_lower_bound<kit_, role_>(storage.kernel, query, first),
-        second_id == sentinel_k ? std::numeric_limits<distance_t>::infinity()
+        second_id == sentinel_k ? unbounded_radius<distance_t>()
                                 : vram_lower_bound<kit_, role_>(storage.kernel, query, second)};
     // An unbounded radius holds the sentinel's infinity within it, so the ID decides.
     bool const first_scored = first_id != sentinel_k && !(distances.first > radius);
@@ -518,6 +525,8 @@ struct vram_lane_round_t {};
 template <a_vram_basic_kit kit_, score_role_t role_, u32_t rung_, typename node_id_type_>
 struct vram_lane_schedule {
     using warp_t = typename kit_::warp_t;
+    using distance_t = typename kit_::distance_t;
+    using scored_node_t = vram_scored_node<node_id_type_, distance_t>;
     inline static constexpr score_role_t role_k = role_;
     using query_t = vram_query<kit_, role_>;
     inline static constexpr u32_t lanes_per_entry_k = vram_lanes_per_entry<kit_, role_, rung_>();
@@ -542,10 +551,10 @@ struct vram_lane_schedule {
             return vram_score_entry<kit_, role_, rung_>(storage, query, node_id, radius, canonical_scratch, lane);
         else if constexpr (a_vram_paired_kit<kit_, role_, rung_>) {
             // Neighbouring lanes hold entries alike in length once a round splits them by bytes.
-            distance_t distance = std::numeric_limits<distance_t>::infinity();
+            distance_t distance = unbounded_radius<distance_t>();
 #pragma unroll 1
             for (u32_t first = 0; first != warp_t::width_k; first += 2) {
-                vram_distance_pair_t const turn = vram_score_pair<kit_, role_, rung_>(
+                vram_distance_pair<distance_t> const turn = vram_score_pair<kit_, role_, rung_>(
                     storage, query, warp_t::shuffle(node_id, first), warp_t::shuffle(node_id, first + 1), radius,
                     canonical_scratch, lane);
                 if (lane == first) distance = turn.first;
@@ -554,7 +563,7 @@ struct vram_lane_schedule {
             return distance;
         }
         else {
-            distance_t distance = std::numeric_limits<distance_t>::infinity();
+            distance_t distance = unbounded_radius<distance_t>();
 #pragma unroll 1
             for (u32_t first = 0; first != warp_t::width_k; first += entries_per_turn_k) {
                 node_id_type_ const turn_id = warp_t::shuffle(node_id, first + lane / lanes_per_entry_k);
@@ -574,12 +583,11 @@ struct vram_lane_schedule {
      *  two passes cost its longest entry and the longest of the short ones. */
     __device__ __forceinline__ void score_round(vram_ragged_view<node_id_type_> const& storage, query_t const& query,
                                                 node_id_type_ const* ids, u32_t count, distance_t radius, u32_t lane,
-                                                vram_scored_node<node_id_type_> (&scored)[2]) const noexcept {
+                                                scored_node_t (&scored)[2]) const noexcept {
         vram_split_by_bytes<warp_t>(storage, ids, count, lane, scored);
-        for (vram_scored_node<node_id_type_>& entry : scored) {
+        for (scored_node_t& entry : scored) {
             distance_t const distance = score(storage, query, entry.id(), radius, lane);
-            if (!(entry == vram_scored_node<node_id_type_>::sentinel()))
-                entry = vram_scored_node<node_id_type_>::make(distance, entry.id());
+            if (!(entry == scored_node_t::sentinel())) entry = scored_node_t::make(distance, entry.id());
         }
     }
 };
@@ -650,11 +658,11 @@ __device__ __forceinline__ void vram_score_into_frontier( //
     vram_ragged_view<node_id_type_> const& storage, schedule_& schedule, typename schedule_::query_t const& query,
     node_id_type_ const* gathered_ids, u32_t gathered_count, vram_warp_context<frontier_>& context,
     u32_t lane) noexcept {
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using scored_node_t = typename frontier_::scored_node_t;
+    using distance_t = typename scored_node_t::distance_t;
     context.telemetry.scored += gathered_count;
     scored_node_t const worst = context.frontier.worst();
-    distance_t const radius = worst == scored_node_t::sentinel() ? std::numeric_limits<distance_t>::infinity()
-                                                                 : worst.distance();
+    distance_t const radius = worst == scored_node_t::sentinel() ? unbounded_radius<distance_t>() : worst.distance();
     if (gathered_count > kit_::warp_t::width_k) {
         scored_node_t scored[2];
         schedule.score_round(storage, query, gathered_ids, gathered_count, radius, lane, scored);
@@ -699,7 +707,7 @@ __device__ __forceinline__ void vram_search_ahead( //
     vram_warp_context<frontier_>& context, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using scored_node_t = typename frontier_::scored_node_t;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     frontier_& frontier = context.frontier;
     vram_telemetry_t& telemetry = context.telemetry;
@@ -796,7 +804,7 @@ struct vram_keep_diverse_t {
     template <a_vram_basic_kit kit_, typename schedule_, typename node_id_type_>
     static __device__ __forceinline__ u32_t select( //
         vram_ragged_view<node_id_type_> const& storage, schedule_& schedule, typename schedule_::query_t const&,
-        byte_t* pivot_span, node_id_type_ const* candidate_ids, f32_t const* candidate_distances,
+        byte_t* pivot_span, node_id_type_ const* candidate_ids, typename kit_::distance_t const* candidate_distances,
         u32_t candidates_count, u32_t* kept_positions, vram_telemetry_t& telemetry, u32_t lane,
         bool refill = true) noexcept {
 
@@ -805,7 +813,7 @@ struct vram_keep_diverse_t {
 #pragma unroll 1
         for (u32_t candidate_index = 0; candidate_index < candidates_count && kept_count < storage.connectivity;
              ++candidate_index) {
-            f32_t const to_query = candidate_distances[candidate_index];
+            typename kit_::distance_t const to_query = candidate_distances[candidate_index];
             typename schedule_::query_t const pivot =
                 kept_count ? vram_prepare<kit_, schedule_::role_k>(
                                  storage.parameters,
@@ -853,11 +861,12 @@ template <a_vram_basic_kit kit_, typename selector_, typename schedule_, a_vram_
           typename node_id_type_>
 __device__ __forceinline__ u32_t vram_select_neighbors( //
     vram_ragged_view<node_id_type_> const& storage, schedule_& schedule, typename schedule_::query_t const& query,
-    byte_t* pivot_span, u32_t selection_nodes, vram_selection_scratch<node_id_type_> selection,
-    vram_warp_context<frontier_>& context, u32_t lane) noexcept {
+    byte_t* pivot_span, u32_t selection_nodes,
+    vram_selection_scratch<node_id_type_, typename kit_::distance_t> selection, vram_warp_context<frontier_>& context,
+    u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using scored_node_t = typename frontier_::scored_node_t;
     node_id_type_* const candidate_ids = selection.candidate_ids;
     u32_t candidates_count = 0;
     context.frontier.for_each_rank(selection_nodes, lane, [&](u32_t rank, scored_node_t entry) noexcept {
@@ -907,8 +916,8 @@ template <a_vram_basic_kit kit_, typename selector_ = vram_keep_diverse_t, typen
 __device__ __forceinline__ void vram_insert_one( //
     vram_build_view<node_id_type_> const& view, schedule_& schedule, node_id_type_ new_node_id,
     vram_visited_set<typename kit_::warp_t, node_id_type_>& visited, byte_t* query_span, byte_t* pivot_span,
-    node_id_type_* gathered_ids, vram_selection_scratch<node_id_type_> selection, vram_warp_context<frontier_>& context,
-    u32_t lane) noexcept {
+    node_id_type_* gathered_ids, vram_selection_scratch<node_id_type_, typename kit_::distance_t> selection,
+    vram_warp_context<frontier_>& context, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
     vram_ragged_view<node_id_type_> const& storage = view.storage;
@@ -962,11 +971,12 @@ __device__ __forceinline__ void vram_insert_one( //
 template <a_vram_basic_kit kit_, typename selector_, typename schedule_, typename node_id_type_>
 __device__ __forceinline__ void vram_back_link_one( //
     vram_build_view<node_id_type_> const& view, schedule_& schedule, node_id_type_ node_id, byte_t* query_span,
-    byte_t* pivot_span, vram_selection_scratch<node_id_type_> selection, vram_telemetry_t& telemetry,
-    u32_t lane) noexcept {
+    byte_t* pivot_span, vram_selection_scratch<node_id_type_, typename kit_::distance_t> selection,
+    vram_telemetry_t& telemetry, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using distance_t = typename kit_::distance_t;
+    using scored_node_t = vram_scored_node<node_id_type_, distance_t>;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     vram_ragged_view<node_id_type_> const& storage = view.storage;
     u32_t const connectivity = storage.connectivity;
@@ -1030,12 +1040,13 @@ __device__ __forceinline__ void vram_back_link_one( //
 
         vram_query<kit_, score_role_t::build_k> const query = vram_prepare<kit_, score_role_t::build_k>(
             storage.parameters, storage.template scored<kit_, score_role_t::build_k>(node_id), query_span, lane);
-        vram_sorted_buffer<warp_t, node_id_type_> sorted_candidates {selection.scored_entries, 0, view.selection_nodes};
+        vram_sorted_buffer<warp_t, node_id_type_, distance_t> sorted_candidates {selection.scored_entries, 0,
+                                                                                 view.selection_nodes};
         for (u32_t slot_base = 0; slot_base < candidates_count; slot_base += warp_t::width_k) {
             u32_t const slot = slot_base + lane;
             node_id_type_ const candidate_id = slot < candidates_count ? candidate_ids[slot] : unknown_k;
-            distance_t const distance = schedule.score(storage, query, candidate_id,
-                                                       std::numeric_limits<distance_t>::infinity(), lane);
+            distance_t const distance = schedule.score(storage, query, candidate_id, unbounded_radius<distance_t>(),
+                                                       lane);
             scored_node_t const scored = candidate_id != unknown_k ? scored_node_t::make(distance, candidate_id)
                                                                    : scored_node_t::sentinel();
             sorted_candidates.insert_batch(sort_lanes<warp_t>(scored, lane),
@@ -1073,8 +1084,8 @@ template <a_vram_basic_kit kit_, typename selector_ = vram_keep_diverse_t, typen
 __device__ __forceinline__ void vram_reselect_one( //
     vram_build_view<node_id_type_> const& view, schedule_& schedule, node_id_type_ node_id, u32_t offset,
     vram_visited_set<typename kit_::warp_t, node_id_type_>& visited, byte_t* query_span, byte_t* pivot_span,
-    node_id_type_* gathered_ids, vram_selection_scratch<node_id_type_> selection, vram_warp_context<frontier_>& context,
-    u32_t lane) noexcept {
+    node_id_type_* gathered_ids, vram_selection_scratch<node_id_type_, typename kit_::distance_t> selection,
+    vram_warp_context<frontier_>& context, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
@@ -1123,12 +1134,13 @@ __device__ __forceinline__ void vram_reselect_one( //
 template <a_vram_basic_kit kit_, score_role_t role_, typename schedule_, a_vram_frontier frontier_,
           typename node_id_type_>
 __device__ __forceinline__ void vram_walk_one( //
-    vram_search_view<node_id_type_> const& view, schedule_& schedule, u32_t query_index, byte_t* query_span,
-    vram_visited_set<typename kit_::warp_t, node_id_type_>& visited, frontier_ frontier, node_id_type_* gathered_ids,
-    u32_t lane) noexcept {
+    vram_search_view<node_id_type_, typename kit_::distance_t> const& view, schedule_& schedule, u32_t query_index,
+    byte_t* query_span, vram_visited_set<typename kit_::warp_t, node_id_type_>& visited, frontier_ frontier,
+    node_id_type_* gathered_ids, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using distance_t = typename kit_::distance_t;
+    using scored_node_t = typename frontier_::scored_node_t;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     u64_t const origin = view.query_offsets[0];
     u64_t const first = view.query_offsets[query_index] - origin;
@@ -1190,11 +1202,12 @@ __device__ __forceinline__ void vram_walk_one( //
  *  graph, reading every slot-0 word as a walk does. */
 template <a_vram_basic_kit kit_, typename schedule_, a_vram_frontier frontier_, typename node_id_type_>
 __device__ __forceinline__ void vram_scan_one( //
-    vram_search_view<node_id_type_> const& view, schedule_& schedule, u32_t item, byte_t* query_span,
-    frontier_ frontier, node_id_type_* gathered_ids, u32_t lane) noexcept {
+    vram_search_view<node_id_type_, typename kit_::distance_t> const& view, schedule_& schedule, u32_t item,
+    byte_t* query_span, frontier_ frontier, node_id_type_* gathered_ids, u32_t lane) noexcept {
 
     using warp_t = typename kit_::warp_t;
-    using scored_node_t = vram_scored_node<node_id_type_>;
+    using distance_t = typename kit_::distance_t;
+    using scored_node_t = typename frontier_::scored_node_t;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     // Ranges lead, so the walkers in flight read the same nodes.
     u32_t const query_index = item % view.queries_count, range = item / view.queries_count;
@@ -1233,10 +1246,12 @@ __device__ __forceinline__ void vram_scan_one( //
     }
 
     u32_t const count = view.count, ranges = view.ranges;
-    scored_node_t* const query_matches = view.range_matches + std::size_t {query_index} * ranges * count;
-    scored_node_t* const range_row = query_matches + std::size_t {range} * count;
+    vram_scored_span<scored_node_t> const query_matches =
+        vram_scored_span<scored_node_t>::carve(view.range_matches, std::size_t {view.queries_count} * ranges * count)
+            .subspan(std::size_t {query_index} * ranges * count);
+    vram_scored_span<scored_node_t> const range_row = query_matches.subspan(std::size_t {range} * count);
     context.frontier.for_each_rank(count, lane, [&](u32_t rank, scored_node_t entry) noexcept {
-        if (rank < count) range_row[rank] = entry;
+        if (rank < count) range_row.store(rank, entry);
     });
     context.telemetry.tail_compactions = context.frontier.compactions();
     context.telemetry.tail_dropped = context.frontier.dropped();
@@ -1251,7 +1266,7 @@ __device__ __forceinline__ void vram_scan_one( //
         context.frontier.clear(lane);
         for (u32_t base = 0; base < ranges * count; base += warp_t::width_k) // Warp-uniform bounds.
             context.frontier.insert_batch(
-                base + lane < ranges * count ? query_matches[base + lane] : scored_node_t::sentinel(), lane);
+                base + lane < ranges * count ? query_matches.load(base + lane) : scored_node_t::sentinel(), lane);
         node_id_type_* const ids_row = vram_row(view.result_ids, query_index, count);
         distance_t* const distances_row = vram_row(view.result_distances, query_index, count);
         context.frontier.for_each_rank(count, lane, [&](u32_t rank, scored_node_t entry) noexcept {
@@ -1334,7 +1349,8 @@ __device__ __forceinline__ void vram_gather_one(vram_round_view<node_id_type_> c
                                                 u32_t lane) noexcept {
     static_assert(std::is_same_v<node_id_type_, u32_t>, "A round's records hold 32-bit IDs");
     using warp_t = typename kit_::warp_t;
-    using scored_t = vram_scored_node<node_id_type_>;
+    using distance_t = typename kit_::distance_t;
+    using scored_t = vram_scored_node<node_id_type_, distance_t>;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     vram_ragged_view<node_id_type_> const& storage = view.storage;
     u32_t const run_index = vram_span_of(view.run_entries, view.runs_count, position);
@@ -1345,7 +1361,7 @@ __device__ __forceinline__ void vram_gather_one(vram_round_view<node_id_type_> c
         storage.parameters, storage.template scored<kit_, score_role_t::build_k>(node_id), query_span, lane);
     u32_t const* const hubs = view.hub_nodes + run.first_hub;
     scored_t nearest = scored_t::sentinel();
-    distance_t radius = std::numeric_limits<distance_t>::infinity();
+    distance_t radius = unbounded_radius<distance_t>();
     for (u32_t base = 0; base < run.hubs; base += warp_t::width_k) { // Warp-uniform bounds.
         u32_t const hub = base + lane;
         node_id_type_ const hub_id = hub < run.hubs ? hubs[hub] : unknown_k;
@@ -1376,14 +1392,14 @@ __device__ __forceinline__ void vram_gather_one(vram_round_view<node_id_type_> c
  *  changed bits; its additions and drops add to @p added and @p dropped, identical on every lane.
  */
 template <a_vram_basic_kit kit_, typename selector_, typename schedule_, typename node_id_type_>
-__device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_> const& view, schedule_& schedule,
-                                                  u32_t position, byte_t* query_span, byte_t* pivot_span,
-                                                  vram_selection_scratch<node_id_type_> selection,
-                                                  vram_telemetry_t& telemetry, u32_t& added, u32_t& dropped,
-                                                  u32_t& changed, u32_t lane) noexcept {
+__device__ __forceinline__ void vram_restitch_one(
+    vram_round_view<node_id_type_> const& view, schedule_& schedule, u32_t position, byte_t* query_span,
+    byte_t* pivot_span, vram_selection_scratch<node_id_type_, typename kit_::distance_t> selection,
+    vram_telemetry_t& telemetry, u32_t& added, u32_t& dropped, u32_t& changed, u32_t lane) noexcept {
     static_assert(std::is_same_v<node_id_type_, u32_t>, "A round's records hold 32-bit IDs");
     using warp_t = typename kit_::warp_t;
-    using scored_t = vram_scored_node<node_id_type_>;
+    using distance_t = typename kit_::distance_t;
+    using scored_t = vram_scored_node<node_id_type_, distance_t>;
     constexpr node_id_type_ unknown_k = (std::numeric_limits<node_id_type_>::max)();
     vram_ragged_view<node_id_type_> const& storage = view.storage;
     vram_health_t const& health = view.health;
@@ -1393,7 +1409,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
     u32_t const count = view.neighborhood_offsets[neighborhood + 1] - first;
     node_id_type_ const node_id = view.entries[position];
     node_id_type_* const candidate_ids = selection.candidate_ids;
-    f32_t* const candidate_distances = selection.candidate_distances;
+    distance_t* const candidate_distances = selection.candidate_distances;
     vram_neighbors_ref<warp_t, node_id_type_> const live_row {storage.neighbors_for(node_id), connectivity};
 
     // The live links first; a self-loop in slot 0 means none.
@@ -1412,7 +1428,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
 
     // Then the nearest mates no live link names, kept ascending, each scored within the farthest
     // kept once the row's worth of them is full.
-    vram_sorted_buffer<warp_t, node_id_type_> nearest {selection.scored_entries, 0, connectivity};
+    vram_sorted_buffer<warp_t, node_id_type_, distance_t> nearest {selection.scored_entries, 0, connectivity};
     for (u32_t base = 0; base < count; base += warp_t::width_k) { // Warp-uniform bounds.
         u32_t const at = base + lane;
         node_id_type_ mate_id = at < count ? view.entries[first + at] : unknown_k;
@@ -1420,7 +1436,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
         for (u32_t live = 0; fresh && live != live_count; ++live) fresh = candidate_ids[live] != mate_id;
         if (!fresh) mate_id = unknown_k;
         distance_t const radius = nearest.size_ == connectivity ? nearest.at(connectivity - 1).distance()
-                                                                : std::numeric_limits<distance_t>::infinity();
+                                                                : unbounded_radius<distance_t>();
         distance_t const distance = schedule.score(storage, query, mate_id, radius, lane);
         u32_t const scored_count = warp_t::count(warp_t::ballot(fresh));
         nearest.insert_batch(sort_lanes<warp_t>(fresh ? scored_t::make(distance, mate_id) : scored_t::sentinel(), lane),
@@ -1436,7 +1452,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
     for (u32_t base = 0; base < live_count; base += warp_t::width_k) { // Warp-uniform bounds.
         u32_t const at = base + lane;
         distance_t const distance = schedule.score(storage, query, at < live_count ? candidate_ids[at] : unknown_k,
-                                                   std::numeric_limits<distance_t>::infinity(), lane);
+                                                   unbounded_radius<distance_t>(), lane);
         if (at < live_count) candidate_distances[at] = distance;
     }
     telemetry.scored += live_count;
@@ -1445,7 +1461,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
     if (!candidates_count) return;
 
     // Ascending by distance, positions breaking ties, into the second half, as the selector reads.
-    vram_sorted_buffer<warp_t, node_id_type_> ascending {selection.scored_entries, 0, candidates_count};
+    vram_sorted_buffer<warp_t, node_id_type_, distance_t> ascending {selection.scored_entries, 0, candidates_count};
     for (u32_t base = 0; base < candidates_count; base += warp_t::width_k) {
         u32_t const at = base + lane;
         scored_t const scored = at < candidates_count ? scored_t::make(candidate_distances[at], at)
@@ -1454,7 +1470,7 @@ __device__ __forceinline__ void vram_restitch_one(vram_round_view<node_id_type_>
                                min_of<u32_t>(candidates_count - base, warp_t::width_k), lane);
     }
     node_id_type_* const sorted_ids = candidate_ids + half;
-    f32_t* const sorted_distances = candidate_distances + half;
+    distance_t* const sorted_distances = candidate_distances + half;
     for (u32_t rank = lane; rank < candidates_count; rank += warp_t::width_k) {
         sorted_ids[rank] = candidate_ids[ascending.at(rank).id()];
         sorted_distances[rank] = ascending.at(rank).distance();

@@ -162,8 +162,9 @@ __device__ __forceinline__ u32_t vram_superposition_points(void const* pack) noe
  *  A non-finite pack bounds nothing, so the pair reaches the scorer and scores NaN.
  */
 template <typename scalar_type_>
-__device__ __forceinline__ distance_t vram_superposition_bound(void const* first, void const* second) noexcept {
-    using math_t = std::conditional_t<std::is_same_v<scalar_type_, nk::f32_t>, nk_f64_t, nk_f32_t>;
+__device__ __forceinline__ typename scalar_type_::shapes_distance_t::raw_t vram_superposition_bound(
+    void const* first, void const* second) noexcept {
+    using math_t = typename scalar_type_::shapes_distance_t::raw_t;
     using pack_t = vram_superposition_pack<scalar_type_>;
     if (!pack_t::finite(first) || !pack_t::finite(second)) return 0;
     u32_t const first_points = vram_superposition_points<scalar_type_>(first);
@@ -171,7 +172,7 @@ __device__ __forceinline__ distance_t vram_superposition_bound(void const* first
     if (!first_points || !second_points) return 0;
     u32_t const shorter = first_points < second_points ? first_points : second_points;
     math_t const length = (math_t(first_points) + math_t(second_points)) / 2;
-    return static_cast<distance_t>(1 - math_t(shorter) / length);
+    return 1 - math_t(shorter) / length;
 }
 
 /**

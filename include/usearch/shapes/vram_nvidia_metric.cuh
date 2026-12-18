@@ -31,7 +31,6 @@
 #include <cstddef> // `std::size_t`
 
 #include <iterator>    // `std::size` - every rung's kernels
-#include <limits>      // `std::numeric_limits` - a transport's saturated f32 distance
 #include <span>        // `std::span` - the kits' rungs
 #include <type_traits> // `std::is_same_v` - a pack's scalar
 #include <utility>     // `std::index_sequence` - every rung's kernels
@@ -139,24 +138,16 @@ constexpr std::size_t cuda_shapes_scratch_bytes(std::size_t bytes, nk_kernel_kin
     return round_up_to_multiple<std::size_t>(state, 16);
 }
 
-/** An f32 pack's transport distance, scored in f64, as the f32 the walks keep: a finite one past
- *  the largest finite f32 saturates there, so only an infinite or NaN distance reads as one. */
-__device__ __forceinline__ distance_t cuda_shapes_narrowed(nk_f64_t distance) noexcept {
-    constexpr nk_f64_t largest = (std::numeric_limits<distance_t>::max)();
-    bool const saturates = distance > largest && distance <= (std::numeric_limits<nk_f64_t>::max)();
-    return saturates ? (std::numeric_limits<distance_t>::max)() : static_cast<distance_t>(distance);
-}
-
 /** The Wasserstein-Procrustes distance between the packs @p query and @p shape of @p scalar_type_
  *  points on warp @p rank of the @p warps scoring it, each in its own @p scratch , meeting through
  *  @p records ; out of line, so only this transport's walks carry its frame. */
 template <typename scalar_type_>
-__device__ __noinline__ distance_t cuda_wasserstein_procrustes(byte_t const* query, byte_t const* shape,
-                                                               vram_bytes_span_u32_t scratch, byte_t* records,
-                                                               u32_t rank, u32_t warps, u32_t lane) noexcept {
+__device__ __noinline__ typename scalar_type_::shapes_distance_t::raw_t cuda_wasserstein_procrustes(
+    byte_t const* query, byte_t const* shape, vram_bytes_span_u32_t scratch, byte_t* records, u32_t rank, u32_t warps,
+    u32_t lane) noexcept {
     if constexpr (std::is_same_v<scalar_type_, nk::f32_t>)
-        return cuda_shapes_narrowed(nk_wassersteinprocrustes_warp_packed_f32_cuda_(
-            query, shape, scratch.start, reinterpret_cast<nk_f64_t*>(records), rank, warps, lane));
+        return nk_wassersteinprocrustes_warp_packed_f32_cuda_(query, shape, scratch.start,
+                                                              reinterpret_cast<nk_f64_t*>(records), rank, warps, lane);
     else
         return nk_wassersteinprocrustes_warp_packed_f16_cuda_(query, shape, scratch.start,
                                                               reinterpret_cast<nk_f32_t*>(records), rank, warps, lane);
@@ -165,28 +156,29 @@ __device__ __noinline__ distance_t cuda_wasserstein_procrustes(byte_t const* que
 /** The Warping-Procrustes distance between the packs @p query and @p shape of @p scalar_type_ points
  *  on one warp in its own @p scratch ; out of line, so only its walks carry its frame. */
 template <typename scalar_type_>
-__device__ __noinline__ distance_t cuda_warping_procrustes(byte_t const* query, byte_t const* shape,
-                                                           vram_bytes_span_u32_t scratch, u32_t lane) noexcept {
+__device__ __noinline__ typename scalar_type_::shapes_distance_t::raw_t cuda_warping_procrustes(
+    byte_t const* query, byte_t const* shape, vram_bytes_span_u32_t scratch, u32_t lane) noexcept {
     if constexpr (std::is_same_v<scalar_type_, nk::f32_t>)
-        return cuda_shapes_narrowed(nk_warpingprocrustes_warp_packed_f32_cuda_(query, shape, scratch.start, lane));
+        return nk_warpingprocrustes_warp_packed_f32_cuda_(query, shape, scratch.start, lane);
     else return nk_warpingprocrustes_warp_packed_f16_cuda_(query, shape, scratch.start, lane);
 }
 
 /** The Gromov-Wasserstein distance between two packs, as @ref cuda_wasserstein_procrustes scores
  *  its own. */
 template <typename scalar_type_>
-__device__ __noinline__ distance_t cuda_gromov_wasserstein(byte_t const* query, byte_t const* shape,
-                                                           vram_bytes_span_u32_t scratch, byte_t* records, u32_t rank,
-                                                           u32_t warps, u32_t lane) noexcept {
+__device__ __noinline__ typename scalar_type_::shapes_distance_t::raw_t cuda_gromov_wasserstein(
+    byte_t const* query, byte_t const* shape, vram_bytes_span_u32_t scratch, byte_t* records, u32_t rank, u32_t warps,
+    u32_t lane) noexcept {
     if constexpr (std::is_same_v<scalar_type_, nk::f32_t>)
-        return cuda_shapes_narrowed(nk_gromovwassersteins_warp_packed_f32_cuda_(
-            query, shape, scratch.start, reinterpret_cast<nk_f64_t*>(records), rank, warps, lane));
+        return nk_gromovwassersteins_warp_packed_f32_cuda_(query, shape, scratch.start,
+                                                           reinterpret_cast<nk_f64_t*>(records), rank, warps, lane);
     else
         return nk_gromovwassersteins_warp_packed_f16_cuda_(query, shape, scratch.start,
                                                            reinterpret_cast<nk_f32_t*>(records), rank, warps, lane);
 }
 
-/** Chamfer, Hausdorff and both transports between f16 packs in f32 math, a warp to a shape. */
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f16 packs in f32 math, a
+ *  warp to a shape. */
 struct f16_ampere_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
 
@@ -199,6 +191,7 @@ struct f16_ampere_shapes_kit_t {
     using canonical_query_t = vram_pack_query_t;
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f16_t;
+    using distance_t = nk_f32_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
     static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
@@ -261,7 +254,7 @@ struct f16_ampere_shapes_kit_t {
 
 /** Chamfer and Hausdorff between f16 packs in f32 math, a warp to a shape, each lane scanning two
  *  inner points per step through packed f32x2 and the f16 widening folded into every difference,
- *  and both transports through the bodies the Ampere kit scores them by. */
+ *  and both transports and Warping-Procrustes through the bodies the Ampere kit scores them by. */
 struct f16_blackwell_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_blackwell_k;
 
@@ -274,6 +267,7 @@ struct f16_blackwell_shapes_kit_t {
     using canonical_query_t = vram_pack_query_t;
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f16_t;
+    using distance_t = nk_f32_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
     static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
@@ -329,7 +323,8 @@ struct f16_blackwell_shapes_kit_t {
     }
 };
 
-/** Chamfer, Hausdorff and both transports between f32 packs in f64 math, a warp to a shape. */
+/** Chamfer, Hausdorff, both transports and Warping-Procrustes between f32 packs in f64 math, a
+ *  warp to a shape. */
 struct f32_ampere_shapes_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
 
@@ -342,6 +337,7 @@ struct f32_ampere_shapes_kit_t {
     using canonical_query_t = vram_pack_query_t;
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f32_t;
+    using distance_t = nk_f64_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
     static constexpr u32_t canonical_lanes_per_entry(u32_t) noexcept { return warp_t::width_k; }
@@ -375,9 +371,8 @@ struct f32_ampere_shapes_kit_t {
     static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t kernel,
                                                                        canonical_query_t const& query,
                                                                        vram_bytes_view_u32_t shape) noexcept {
-        return kernel == nk_kernel_hausdorffs_packed_k
-                   ? static_cast<distance_t>(nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.start))
-                   : 0;
+        return kernel == nk_kernel_hausdorffs_packed_k ? nk_hausdorff_bound_packed_f32_simt_(query.pack, shape.start)
+                                                       : 0;
     }
     template <u32_t rung_>
     static __device__ __forceinline__ distance_t canonical_distance(
@@ -392,10 +387,9 @@ struct f32_ampere_shapes_kit_t {
         else if constexpr (rung_ == nk_kernel_warpingprocrustes_packed_k)
             return cuda_warping_procrustes<scalar_t>(query.pack, shape.start, canonical_scratch, lane);
         else
-            return static_cast<distance_t>(
-                kernel == nk_kernel_hausdorffs_packed_k
-                    ? nk_hausdorff_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane)
-                    : nk_chamfer_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane));
+            return kernel == nk_kernel_hausdorffs_packed_k
+                       ? nk_hausdorff_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane)
+                       : nk_chamfer_warp_packed_f32_cuda_(query.pack, shape.start, radius, lane);
     }
 };
 
@@ -426,6 +420,7 @@ struct f16_ampere_protein_superposition_kit_t {
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f16_t;
     using math_t = nk_f32_t;
+    using distance_t = math_t;
     using scale_t = protein_superposition_scale_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
@@ -457,8 +452,8 @@ struct f16_ampere_protein_superposition_kit_t {
                                                                     vram_bytes_view_u32_t shape, distance_t,
                                                                     vram_bytes_span_u32_t canonical_scratch, byte_t*,
                                                                     u32_t, u32_t, u32_t lane) noexcept {
-        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
-            query.pack, shape.start, canonical_scratch, lane));
+        return vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(query.pack, shape.start,
+                                                                              canonical_scratch, lane);
     }
 };
 
@@ -474,6 +469,7 @@ struct f16_ampere_rna_superposition_kit_t {
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f16_t;
     using math_t = nk_f32_t;
+    using distance_t = math_t;
     using scale_t = rna_superposition_scale_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
@@ -505,8 +501,8 @@ struct f16_ampere_rna_superposition_kit_t {
                                                                     vram_bytes_view_u32_t shape, distance_t,
                                                                     vram_bytes_span_u32_t canonical_scratch, byte_t*,
                                                                     u32_t, u32_t, u32_t lane) noexcept {
-        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
-            query.pack, shape.start, canonical_scratch, lane));
+        return vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(query.pack, shape.start,
+                                                                              canonical_scratch, lane);
     }
 };
 
@@ -522,6 +518,7 @@ struct f32_ampere_protein_superposition_kit_t {
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f32_t;
     using math_t = nk_f64_t;
+    using distance_t = math_t;
     using scale_t = protein_superposition_scale_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
@@ -553,8 +550,8 @@ struct f32_ampere_protein_superposition_kit_t {
                                                                     vram_bytes_view_u32_t shape, distance_t,
                                                                     vram_bytes_span_u32_t canonical_scratch, byte_t*,
                                                                     u32_t, u32_t, u32_t lane) noexcept {
-        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
-            query.pack, shape.start, canonical_scratch, lane));
+        return vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(query.pack, shape.start,
+                                                                              canonical_scratch, lane);
     }
 };
 
@@ -570,6 +567,7 @@ struct f32_ampere_rna_superposition_kit_t {
     using selector_t = basic::vram_keep_diverse_t;
     using scalar_t = nk::f32_t;
     using math_t = nk_f64_t;
+    using distance_t = math_t;
     using scale_t = rna_superposition_scale_t;
 
     static constexpr bool canonical_serves(std::size_t) noexcept { return true; }
@@ -601,8 +599,8 @@ struct f32_ampere_rna_superposition_kit_t {
                                                                     vram_bytes_view_u32_t shape, distance_t,
                                                                     vram_bytes_span_u32_t canonical_scratch, byte_t*,
                                                                     u32_t, u32_t, u32_t lane) noexcept {
-        return static_cast<distance_t>(vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(
-            query.pack, shape.start, canonical_scratch, lane));
+        return vram_superposition_distance<warp_t, scalar_t, math_t, scale_t>(query.pack, shape.start,
+                                                                              canonical_scratch, lane);
     }
 };
 

@@ -36,6 +36,7 @@ using namespace unum::usearch::utilities;
  *  the parameters it scores with. */
 template <typename kit_type_, typename node_id_type_, typename kernels_type_>
 struct vram_amd_kits {
+    using distance_t = typename kit_type_::distance_t;
     using canonical_parameters_t = typename kit_type_::canonical_parameters_t;
     using sketch_tables_t = typename kit_type_::sketch_tables_t;
 

@@ -137,8 +137,7 @@ __device__ __forceinline__ void hip_sketch_packed(spectrum_view_t const& tables,
 /** The squared Euclidean distance between the @p bytes -byte smooth sketches at @p first and
  *  @p second, both four-byte aligned: the calling lane alone reads each a word at a time and sums
  *  in 32 bits. */
-__device__ __forceinline__ distance_t hip_smooth_distance(byte_t const* first, byte_t const* second,
-                                                          u32_t bytes) noexcept {
+__device__ __forceinline__ u32_t hip_smooth_distance(byte_t const* first, byte_t const* second, u32_t bytes) noexcept {
     u32_t const* const first_words = reinterpret_cast<u32_t const*>(first);
     u32_t const* const second_words = reinterpret_cast<u32_t const*>(second);
     u32_t sum = 0;
@@ -151,19 +150,18 @@ __device__ __forceinline__ distance_t hip_smooth_distance(byte_t const* first, b
             sum += static_cast<u32_t>(difference * difference);
         }
     }
-    return static_cast<distance_t>(sum);
+    return sum;
 }
 
 /** The slots differing between the @p bytes -byte hash sketches at @p first and @p second, both
  *  four-byte aligned: the calling lane alone reads each a word at a time. */
-__device__ __forceinline__ distance_t hip_hash_distance(byte_t const* first, byte_t const* second,
-                                                        u32_t bytes) noexcept {
+__device__ __forceinline__ u32_t hip_hash_distance(byte_t const* first, byte_t const* second, u32_t bytes) noexcept {
     u32_t const* const first_words = reinterpret_cast<u32_t const*>(first);
     u32_t const* const second_words = reinterpret_cast<u32_t const*>(second);
     u32_t unequal = 0;
     for (u32_t word = 0; word != bytes / sizeof(u32_t); ++word)
         unequal += sz_ngrams_sketch_word_distance(first_words[word], second_words[word]);
-    return static_cast<distance_t>(unequal);
+    return unequal;
 }
 
 /** Writes at @p image the complement image of the @p sequence stored a class byte a
@@ -260,6 +258,7 @@ struct utf8_cdna3_containment_kit_t {
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
     using canonical_query_t = hip_containment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with, set once before the first insert. */
@@ -313,18 +312,18 @@ struct utf8_cdna3_containment_kit_t {
     }
 
     /** No candidate holds more of the query's distinct windows than it has windows. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const candidate_windows = sz_ngrams_count(sequence.bytes, query.table.widths, query.table.widths_count);
-        return static_cast<distance_t>(containment_distance(
+        return static_cast<u32_t>(containment_distance(
             query.table.distinct, min_of<u64_t>(query.table.distinct, candidate_windows), candidate_windows));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(hip_containment_score<warp_t>(query, sequence, canonical_scratch, lane, lanes_));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(hip_containment_score<warp_t>(query, sequence, canonical_scratch, lane, lanes_));
     }
 
     /** A hash sketch reads no tables, and takes a byte per slot in front of every stored
@@ -354,8 +353,8 @@ struct utf8_cdna3_containment_kit_t {
 
     /** Slots differing between the @p bytes -byte sketches at @p first and @p second, both
      *  four-byte aligned, counted by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return hip_hash_distance(first, second, bytes);
     }
 };
@@ -371,6 +370,7 @@ struct utf8_cdna5_containment_kit_t {
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
     using canonical_query_t = hip_containment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with, set once before the first insert. */
@@ -424,18 +424,18 @@ struct utf8_cdna5_containment_kit_t {
     }
 
     /** No candidate holds more of the query's distinct windows than it has windows. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const candidate_windows = sz_ngrams_count(sequence.bytes, query.table.widths, query.table.widths_count);
-        return static_cast<distance_t>(containment_distance(
+        return static_cast<u32_t>(containment_distance(
             query.table.distinct, min_of<u64_t>(query.table.distinct, candidate_windows), candidate_windows));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(hip_containment_score<warp_t>(query, sequence, canonical_scratch, lane, lanes_));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(hip_containment_score<warp_t>(query, sequence, canonical_scratch, lane, lanes_));
     }
 
     /** A hash sketch reads no tables, and takes a byte per slot in front of every stored
@@ -465,8 +465,8 @@ struct utf8_cdna5_containment_kit_t {
 
     /** Slots differing between the @p bytes -byte sketches at @p first and @p second, both
      *  four-byte aligned, counted by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return hip_hash_distance(first, second, bytes);
     }
 };
@@ -610,6 +610,7 @@ struct u8_cdna3_banded_overlap_kit_t {
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
     using canonical_query_t = hip_banded_overlap_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with and the costs and complement it scores under, set once
@@ -666,17 +667,17 @@ struct u8_cdna3_banded_overlap_kit_t {
     }
 
     /** No overlap costs less than nothing, nor spans more than the shorter side. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const query_bytes = query.table.length;
-        return static_cast<distance_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
-                                                                  max_of<u64_t>(query_bytes, sequence.bytes)));
+        return static_cast<u32_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
+                                                             max_of<u64_t>(query_bytes, sequence.bytes)));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(hip_banded_overlap_score(query, sequence, lane));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(hip_banded_overlap_score(query, sequence, lane));
     }
 
     /** No sketch: builders score canonically, and a stored value is its class bytes closed to a
@@ -698,6 +699,7 @@ struct u8_cdna5_banded_overlap_kit_t {
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
     using canonical_query_t = hip_banded_overlap_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The window widths a face hashes with and the costs and complement it scores under, set once
@@ -754,17 +756,17 @@ struct u8_cdna5_banded_overlap_kit_t {
     }
 
     /** No overlap costs less than nothing, nor spans more than the shorter side. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u64_t const query_bytes = query.table.length;
-        return static_cast<distance_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
-                                                                  max_of<u64_t>(query_bytes, sequence.bytes)));
+        return static_cast<u32_t>(banded_overlap_lower_bound(min_of<u64_t>(query_bytes, sequence.bytes),
+                                                             max_of<u64_t>(query_bytes, sequence.bytes)));
     }
     template <u32_t lanes_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t,
-                                                                    u32_t lane) noexcept {
-        return static_cast<distance_t>(hip_banded_overlap_score(query, sequence, lane));
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t,
+                                                               u32_t lane) noexcept {
+        return static_cast<u32_t>(hip_banded_overlap_score(query, sequence, lane));
     }
 
     /** No sketch: builders score canonically, and a stored value is its class bytes closed to a
@@ -874,14 +876,14 @@ __device__ __forceinline__ hip_alignment_query_t hip_alignment_prepare(byte_t co
  *  body compiles once per rung and unit.
  */
 template <u32_t rows_, typename warp_type_>
-__device__ __noinline__ distance_t hip_alignment_score(hip_alignment_query_t query, vram_bytes_view_u32_t sequence,
-                                                       distance_t radius, vram_bytes_span_u32_t canonical_scratch,
-                                                       u32_t lane) noexcept {
+__device__ __noinline__ u32_t hip_alignment_score(hip_alignment_query_t query, vram_bytes_view_u32_t sequence,
+                                                  u32_t radius, vram_bytes_span_u32_t canonical_scratch,
+                                                  u32_t lane) noexcept {
     using warp_t = warp_type_;
     constexpr u32_t lanes_k = warp_t::width_k;
     u32_t const gap = query.gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
     u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
-    if (!rows || !columns) return static_cast<distance_t>((rows + columns) * gap);
+    if (!rows || !columns) return (rows + columns) * gap;
     u32_t const stripe_rows = lanes_k * rows_per_lane, stripes = hip_alignment_stripes<warp_t>(rows);
     u64_t const* const profile = reinterpret_cast<u64_t const*>(query.span);
     u32_t* const boundary = reinterpret_cast<u32_t*>(canonical_scratch.start);
@@ -941,12 +943,12 @@ __device__ __noinline__ distance_t hip_alignment_score(hip_alignment_query_t que
             handed = above << 5 | next_code, costs_word = next_costs_word;
         }
         warp_t::sync();
-        if (closing) return static_cast<distance_t>(warp_t::shuffle(result, last_lane));
+        if (closing) return warp_t::shuffle(result, last_lane);
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         u32_t const crossing = warp_t::shuffle(bottom_minimum, lanes_k - 1);
-        if (static_cast<distance_t>(crossing) > radius) return static_cast<distance_t>(crossing);
+        if (crossing > radius) return crossing;
     }
-    return static_cast<distance_t>(result);
+    return result;
 }
 
 /*  Every cell and the cost added to it fit a 16-bit half, so plain 32-bit adds over two cells side
@@ -998,9 +1000,9 @@ __device__ __forceinline__ u32_t hip_alignment_column_pair(u32_t (&cells)[rows_]
  *  frozen from then on.
  */
 template <u32_t rows_, typename warp_type_>
-__device__ __noinline__ basic::vram_distance_pair_t hip_alignment_score_pair(
-    hip_alignment_query_t query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second, distance_t first_radius,
-    distance_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
+__device__ __noinline__ basic::vram_distance_pair<u32_t> hip_alignment_score_pair(
+    hip_alignment_query_t query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second, u32_t first_radius,
+    u32_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
     using warp_t = warp_type_;
     constexpr u32_t lanes_k = warp_t::width_k, code_bits_k = packed_code_bits_k;
     constexpr u32_t codes_bits_k = 2 * code_bits_k;
@@ -1008,8 +1010,7 @@ __device__ __noinline__ basic::vram_distance_pair_t hip_alignment_score_pair(
     u32_t const gap = query.gap, gaps = gap << 16 | gap, rows = query.codes, rows_per_lane = query.rows_per_lane;
     u32_t const first_columns = static_cast<u32_t>(packed_codes_count(first.start, first.bytes));
     u32_t const second_columns = static_cast<u32_t>(packed_codes_count(second.start, second.bytes));
-    basic::vram_distance_pair_t distances {static_cast<distance_t>((rows + first_columns) * gap),
-                                           static_cast<distance_t>((rows + second_columns) * gap)};
+    basic::vram_distance_pair<u32_t> distances {(rows + first_columns) * gap, (rows + second_columns) * gap};
     // A candidate's last column while it scores, zero once it holds its distance.
     u32_t first_limit = rows ? first_columns : 0u, second_limit = rows ? second_columns : 0u;
     if (!first_limit && !second_limit) return distances;
@@ -1083,16 +1084,14 @@ __device__ __noinline__ basic::vram_distance_pair_t hip_alignment_score_pair(
         for (u32_t cell = 0; cell != rows_; ++cell) last_row = cell == last_cell ? cells[cell] : last_row;
         if (closing) {
             u32_t const results = warp_t::shuffle(last_row, last_lane);
-            if (first_limit) distances.first = static_cast<distance_t>(results & low_k);
-            if (second_limit) distances.second = static_cast<distance_t>(results >> 16);
+            if (first_limit) distances.first = results & low_k;
+            if (second_limit) distances.second = results >> 16;
             return distances;
         }
         // Every alignment crosses a stripe's bottom row, so none ends below its minimum.
         u32_t const crossing = warp_t::shuffle(bottom_minimum, lanes_k - 1);
-        if (first_limit && static_cast<distance_t>(crossing & low_k) > first_radius)
-            distances.first = static_cast<distance_t>(crossing & low_k), first_limit = 0;
-        if (second_limit && static_cast<distance_t>(crossing >> 16) > second_radius)
-            distances.second = static_cast<distance_t>(crossing >> 16), second_limit = 0;
+        if (first_limit && (crossing & low_k) > first_radius) distances.first = crossing & low_k, first_limit = 0;
+        if (second_limit && (crossing >> 16) > second_radius) distances.second = crossing >> 16, second_limit = 0;
         if (!first_limit && !second_limit) return distances;
     }
     return distances;
@@ -1110,6 +1109,7 @@ struct packed_cdna3_alignment_kit_t {
     using warp_t = hip_warp<64>;
     using scan_t = cdna3_scan_t;
     using canonical_query_t = hip_alignment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The folded costs a face scores with, set once before the first insert. */
@@ -1159,24 +1159,23 @@ struct packed_cdna3_alignment_kit_t {
     }
 
     /** Every code one side holds past the other's length faces a gap. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
         u32_t const difference = columns > query.codes ? columns - query.codes : query.codes - columns;
-        return static_cast<distance_t>(difference * query.gap);
+        return difference * query.gap;
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t radius,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t radius,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
         return hip_alignment_score<rows_, warp_t>(query, sequence, radius, canonical_scratch, lane);
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ basic::vram_distance_pair_t canonical_distance_pair(
+    static __device__ __forceinline__ basic::vram_distance_pair<u32_t> canonical_distance_pair(
         nk_kernel_kind_t, canonical_query_t const& query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second,
-        distance_t first_radius, distance_t second_radius, vram_bytes_span_u32_t canonical_scratch,
-        u32_t lane) noexcept {
+        u32_t first_radius, u32_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
         return hip_alignment_score_pair<rows_, warp_t>(query, first, second, first_radius, second_radius,
                                                        canonical_scratch, lane);
     }
@@ -1199,8 +1198,8 @@ struct packed_cdna3_alignment_kit_t {
 
     /** Squared Euclidean distance between the @p bytes -byte sketches at @p first and @p second,
      *  both four-byte aligned, accumulated in 32 bits by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return hip_smooth_distance(first, second, bytes);
     }
 };
@@ -1216,6 +1215,7 @@ struct packed_cdna5_alignment_kit_t {
     using warp_t = hip_warp<32>;
     using scan_t = cdna5_scan_t;
     using canonical_query_t = hip_alignment_query_t;
+    using distance_t = u32_t;
     using selector_t = basic::vram_keep_diverse_t;
 
     /** The folded costs a face scores with, set once before the first insert. */
@@ -1265,24 +1265,23 @@ struct packed_cdna5_alignment_kit_t {
     }
 
     /** Every code one side holds past the other's length faces a gap. */
-    static __device__ __forceinline__ distance_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                       vram_bytes_view_u32_t sequence) noexcept {
+    static __device__ __forceinline__ u32_t canonical_lower_bound(nk_kernel_kind_t, canonical_query_t const& query,
+                                                                  vram_bytes_view_u32_t sequence) noexcept {
         u32_t const columns = static_cast<u32_t>(packed_codes_count(sequence.start, sequence.bytes));
         u32_t const difference = columns > query.codes ? columns - query.codes : query.codes - columns;
-        return static_cast<distance_t>(difference * query.gap);
+        return difference * query.gap;
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ distance_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
-                                                                    vram_bytes_view_u32_t sequence, distance_t radius,
-                                                                    vram_bytes_span_u32_t canonical_scratch,
-                                                                    u32_t lane) noexcept {
+    static __device__ __forceinline__ u32_t canonical_distance(nk_kernel_kind_t, canonical_query_t const& query,
+                                                               vram_bytes_view_u32_t sequence, u32_t radius,
+                                                               vram_bytes_span_u32_t canonical_scratch,
+                                                               u32_t lane) noexcept {
         return hip_alignment_score<rows_, warp_t>(query, sequence, radius, canonical_scratch, lane);
     }
     template <u32_t rows_>
-    static __device__ __forceinline__ basic::vram_distance_pair_t canonical_distance_pair(
+    static __device__ __forceinline__ basic::vram_distance_pair<u32_t> canonical_distance_pair(
         nk_kernel_kind_t, canonical_query_t const& query, vram_bytes_view_u32_t first, vram_bytes_view_u32_t second,
-        distance_t first_radius, distance_t second_radius, vram_bytes_span_u32_t canonical_scratch,
-        u32_t lane) noexcept {
+        u32_t first_radius, u32_t second_radius, vram_bytes_span_u32_t canonical_scratch, u32_t lane) noexcept {
         return hip_alignment_score_pair<rows_, warp_t>(query, first, second, first_radius, second_radius,
                                                        canonical_scratch, lane);
     }
@@ -1305,8 +1304,8 @@ struct packed_cdna5_alignment_kit_t {
 
     /** Squared Euclidean distance between the @p bytes -byte sketches at @p first and @p second,
      *  both four-byte aligned, accumulated in 32 bits by the calling lane alone; symmetric. */
-    static __device__ __forceinline__ distance_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
-                                                                 u32_t) noexcept {
+    static __device__ __forceinline__ u32_t sketch_distance(byte_t const* first, byte_t const* second, u32_t bytes,
+                                                            u32_t) noexcept {
         return hip_smooth_distance(first, second, bytes);
     }
 };

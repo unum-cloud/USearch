@@ -83,8 +83,9 @@ struct vram_keep_octants_t {
     template <basic::a_vram_basic_kit kit_, typename schedule_, typename node_id_type_>
     static __device__ __forceinline__ u32_t select( //
         basic::vram_ragged_view<node_id_type_> const& storage, schedule_&,
-        typename kit_::canonical_query_t const& query, byte_t*, node_id_type_ const* candidate_ids, f32_t const*,
-        u32_t candidates_count, u32_t* kept_positions, vram_telemetry_t&, u32_t lane, bool = true) noexcept {
+        typename kit_::canonical_query_t const& query, byte_t*, node_id_type_ const* candidate_ids,
+        typename kit_::distance_t const*, u32_t candidates_count, u32_t* kept_positions, vram_telemetry_t&, u32_t lane,
+        bool = true) noexcept {
 
         using warp_t = typename kit_::warp_t;
         constexpr u32_t cones_k = static_cast<u32_t>(surface_keep_octants_t::cones_k);
@@ -155,6 +156,7 @@ struct i32_cdna3_geospatial_kit_t {
     using scan_t = cdna3_scan_t;
     using canonical_query_t = earth_fixed_t;
     using selector_t = vram_keep_octants_t;
+    using distance_t = nk_u64_t;
 
     static constexpr bool canonical_serves(std::size_t bytes) noexcept { return bytes <= sizeof(earth_observation_t); }
 
@@ -194,6 +196,7 @@ struct i32_cdna5_geospatial_kit_t {
     using scan_t = cdna5_scan_t;
     using canonical_query_t = earth_fixed_t;
     using selector_t = vram_keep_octants_t;
+    using distance_t = nk_u64_t;
 
     static constexpr bool canonical_serves(std::size_t bytes) noexcept { return bytes <= sizeof(earth_observation_t); }
 

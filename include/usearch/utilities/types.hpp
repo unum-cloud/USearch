@@ -2243,6 +2243,16 @@ struct node_id_limits {
 /** Distance representation shared by all metrics, regardless of the stored dtype. */
 using distance_t = f32_t;
 
+/** The radius of a round that wants every distance exact: nothing is ever too far, not even a
+ *  distance that overflowed to infinity. It is @c constexpr, so the CUDA and HIP toolchains,
+ *  relaxed-constexpr, call it from device code through this one definition. */
+template <typename distance_type_>
+constexpr distance_type_ unbounded_radius() noexcept {
+    if constexpr (std::numeric_limits<distance_type_>::has_infinity)
+        return std::numeric_limits<distance_type_>::infinity();
+    else return (std::numeric_limits<distance_type_>::max)();
+}
+
 /** One traversal candidate as the device result buffers hold it: a 32-bit node ID paired with its
  *  distance to the query. */
 struct scored_node_t {

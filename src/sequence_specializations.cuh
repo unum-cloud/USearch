@@ -590,7 +590,7 @@ util::expected<std::size_t> sequence_ram_variant<metric_, cpu_class_>::storage_r
 template <usearch_sequence_metric_t metric_, cpu_class_t cpu_class_>
 struct sequence_nvme_variant {
     using executor_t = nvme_executor_t;
-    using index_t = basic::nvme_indexes<us::sequence::codec_t, util::uuid128_t, util::u32_t, sz_size_t,
+    using index_t = basic::nvme_indexes<us::sequence::codec_t, util::uuid128_t, util::u32_t, util::u32_t,
                                         default_io_queue_t, fu::pool_t, row_kit_of<cpu_class_>,
                                         atomic_ref_for_cpu_class<cpu_class_>::template type, waiter_of<cpu_class_>>;
     using cache_hints_t = typename cache_hints_for_cpu_class<cpu_class_>::type;

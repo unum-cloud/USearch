@@ -322,9 +322,13 @@ struct nvidia_cells_t {
         cuda_api_t const& api = executor.stream(0).handle.api();
         return succeeded(cuda_vendor_t::copy(api, to.get(), from, bytes, {})) && api.stream_synchronize({}) == 0;
     }
-    static bool download(executor_t& executor, void* to, device_bytes_t const& from, std::size_t bytes) noexcept {
+    static bool download(executor_t& executor, void* to, void const* from, std::size_t bytes) noexcept {
         cuda_api_t const& api = executor.stream(0).handle.api();
-        return succeeded(cuda_vendor_t::copy(api, to, from.get(), bytes, {})) && api.stream_synchronize({}) == 0;
+        return succeeded(cuda_vendor_t::copy(api, to, from, bytes, {})) && api.stream_synchronize({}) == 0;
+    }
+    static expected<cuda_device_specs_t> specs(executor_t& executor) noexcept {
+        return cuda_device_specs_t::query(executor.stream(0).handle.api(),
+                                          static_cast<int>(executor.stream(0).ordinal));
     }
     template <typename... argument_types_>
     static status_t launch(executor_t& executor, module_t::function_t kernel, u32_t blocks,
@@ -389,9 +393,12 @@ struct amd_cells_t {
         hip_api_t const& api = executor.stream(0).handle.api();
         return succeeded(hip_vendor_t::copy(api, to.get(), from, bytes, {})) && api.stream_synchronize({}) == 0;
     }
-    static bool download(executor_t& executor, void* to, device_bytes_t const& from, std::size_t bytes) noexcept {
+    static bool download(executor_t& executor, void* to, void const* from, std::size_t bytes) noexcept {
         hip_api_t const& api = executor.stream(0).handle.api();
-        return succeeded(hip_vendor_t::copy(api, to, from.get(), bytes, {})) && api.stream_synchronize({}) == 0;
+        return succeeded(hip_vendor_t::copy(api, to, from, bytes, {})) && api.stream_synchronize({}) == 0;
+    }
+    static expected<hip_device_specs_t> specs(executor_t& executor) noexcept {
+        return hip_device_specs_t::query(executor.stream(0).handle.api(), static_cast<int>(executor.stream(0).ordinal));
     }
     template <typename... argument_types_>
     static status_t launch(executor_t& executor, module_t::function_t kernel, u32_t blocks,
@@ -464,10 +471,17 @@ struct apple_cells_t {
         std::memcpy(to.host, from, bytes);
         return true;
     }
-    static bool download(executor_t&, void* to, device_bytes_t const& from, std::size_t bytes) noexcept {
-        std::memcpy(to, from.host, bytes);
+    static bool download(executor_t&, void* to, void const* from, std::size_t bytes) noexcept {
+        std::memcpy(to, from, bytes);
         return true;
     }
+    static expected<metal_device_specs_t> specs(executor_t& executor) noexcept {
+        return metal_device_specs_t::query(*executor.stream(0).handle.context(),
+                                           static_cast<int>(executor.stream(0).ordinal));
+    }
+
+    /** The address the host and the device share. */
+    static byte_t* argument(device_bytes_t const& buffer) noexcept { return buffer.host; }
     template <typename... argument_types_>
     static status_t launch(executor_t& executor, module_t::function_t kernel, u32_t blocks,
                            argument_types_ const&... arguments) noexcept {
@@ -494,14 +508,13 @@ using cell_vendor_t = apple_cells_t;
 
 /** Matches, of @p wanted at most, whose distances reach no further than the @p wanted -th exact
  *  one: ties make the IDs ambiguous, the distances never. */
-static std::size_t matched_count(std::span<sz_size_t const> found, nk::vector_view<sz_size_t> exact,
-                                 std::size_t wanted) {
-    nk::vector<sz_size_t> ranked = make_vector<sz_size_t>(exact.size());
-    std::memcpy(ranked.data(), exact.data(), exact.size() * sizeof(sz_size_t));
-    std::span<sz_size_t> const nearest = to_writable_span(ranked);
+static std::size_t matched_count(std::span<u32_t const> found, nk::vector_view<u32_t> exact, std::size_t wanted) {
+    nk::vector<u32_t> ranked = make_vector<u32_t>(exact.size());
+    std::memcpy(ranked.data(), exact.data(), exact.size() * sizeof(u32_t));
+    std::span<u32_t> const nearest = to_writable_span(ranked);
     std::nth_element(nearest.begin(), nearest.begin() + (wanted - 1), nearest.end());
     std::size_t matched = 0;
-    for (sz_size_t const distance : found) matched += distance <= nearest[wanted - 1];
+    for (u32_t const distance : found) matched += distance <= nearest[wanted - 1];
     return min_of(matched, wanted);
 }
 
@@ -547,13 +560,13 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
     byte_t const* const tape_bytes = reinterpret_cast<byte_t const*>(tape.data());
 
     // The exact distances of every query to every stored string, through the serial kit.
-    nk::matrix<sz_size_t> exact = make_matrix<sz_size_t>(queries_count, count);
+    nk::matrix<u32_t> exact = make_matrix<u32_t>(queries_count, count);
     auto serial_metric = make_sequence_metric<metric_, sz_cap_serial_k>(count, costs);
     for (std::size_t query = 0; query != queries_count; ++query) {
         serial_metric.reset(std::string_view {strings[count + query]});
         for (std::size_t entry = 0; entry != count; ++entry) serial_metric.push(std::string_view {strings[entry]});
-        nk::vector_span<sz_size_t> const distances = exact.span().row(query).as_vector();
-        serial_metric.drain(to_writable_span(distances), us::basic::unbounded_radius<sz_size_t>());
+        nk::vector_span<u32_t> const distances = exact.span().row(query).as_vector();
+        serial_metric.drain(to_writable_span(distances), us::basic::unbounded_radius<u32_t>());
     }
 
     // The RAM index over the same sequences, at the same breadth, which an exact-distance reference
@@ -578,7 +591,7 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
             expect_equal(
                 ram_index.search(std::string_view {strings[count + query]}, {expansion_k}, metric, ram_context).status,
                 status_code_t::success_k);
-            std::vector<sz_size_t> found;
+            std::vector<u32_t> found;
             for (std::size_t rank = 0; rank != min_of(wanted_k, ram_context.results.size()); ++rank)
                 found.push_back(ram_context.results[rank].distance);
             ram_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
@@ -611,7 +624,7 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
     expect_equal(vram_index.size(), count);
 
     nk::matrix<node_id_type_> ids = make_matrix<node_id_type_>(queries_count, wanted_k);
-    nk::matrix<f32_t> distances = make_matrix<f32_t>(queries_count, wanted_k);
+    nk::matrix<u32_t> distances = make_matrix<u32_t>(queries_count, wanted_k);
     std::span<std::size_t const> const query_offsets {offsets.data() + count, queries_count + 1};
     typename vram_index_t::search_config_t const search_config {expansion_k, wanted_k};
     expect_equal(
@@ -624,17 +637,13 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
             vram_index.search({tape_bytes, query_offsets}, ids.span(), distances.span(), search_config, context).status,
             status_code_t::success_k);
     std::size_t vram_matched = 0;
-    error_stats_t distance_errors;
     for (std::size_t query = 0; query != queries_count && held(); ++query) {
-        std::vector<sz_size_t> found;
+        std::vector<u32_t> found;
         for (std::size_t rank = 0; rank != wanted_k; ++rank) {
             node_id_type_ const id = ids[query, rank];
             if (id == (std::numeric_limits<node_id_type_>::max)()) break;
-            // The candidates keep 31 bits of a float, so containment's fixed point loses a
-            // mantissa bit more on the device.
-            f32_t const distance = distances[query, rank];
             if (!expect_true(id < count)) break;
-            distance_errors.add(distance, static_cast<f32_t>(exact[query, id]));
+            expect_equal(distances[query, rank], exact[query, id]);
             expect_true(found.empty() || found.back() <= exact[query, id]);
             auto const [stored_key, key_status] = vram_index.key_of(id);
             expect_true(succeeded(key_status) && stored_key == keys[id]);
@@ -649,8 +658,6 @@ static void test_sequence_vram_collection(u64_t seed, cell_vendor_t::executor_t&
         fmt::print(stderr, "  recall at ten on {} strings of {} bytes: {:.3f} on the GPU, {:.3f} in RAM\n", count,
                    length, vram_recall, ram_recall);
     expect_true(vram_recall + recall_margin_k >= ram_recall);
-    expect_errors("vram sequence distances", comparison_family_t::approximate_k, comparison_verdict_t::assert_k,
-                  distance_errors, 0);
 }
 
 #endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
@@ -730,15 +737,15 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
                                 default_sketch_bytes(usearch_sequence_metric_protein_alignment_k)};
     tape_view<byte_t const> const sequences = stored.view(0, entries_k);
     tape_view<byte_t const> const queries {tape_bytes, {offsets.data() + entries_k, recall_samples_k + 1}};
-    nk::matrix<sz_size_t> exact = make_matrix<sz_size_t>(recall_samples_k, entries_k);
+    nk::matrix<u32_t> exact = make_matrix<u32_t>(recall_samples_k, entries_k);
     alignment_costs_t const costs = vram_cell_costs<usearch_sequence_metric_protein_alignment_k>();
     auto serial_metric = make_sequence_metric<usearch_sequence_metric_protein_alignment_k, sz_cap_cpus_k>(entries_k,
                                                                                                           costs);
     for (std::size_t query = 0; query != recall_samples_k; ++query) {
         serial_metric.reset(std::string_view {strings[entries_k + query]});
         for (std::size_t entry = 0; entry != entries_k; ++entry) serial_metric.push(std::string_view {strings[entry]});
-        nk::vector_span<sz_size_t> const distances = exact.span().row(query).as_vector();
-        serial_metric.drain(to_writable_span(distances), us::basic::unbounded_radius<sz_size_t>());
+        nk::vector_span<u32_t> const distances = exact.span().row(query).as_vector();
+        serial_metric.drain(to_writable_span(distances), us::basic::unbounded_radius<u32_t>());
     }
     nk::vector<uuid128_t> keys = make_vector<uuid128_t>(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
@@ -762,7 +769,7 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
     expect_equal(health.reachable_nodes, entries_k);
 
     nk::matrix<uuid128_t> found_keys = make_matrix<uuid128_t>(recall_samples_k, wanted_k);
-    nk::matrix<f32_t> found_distances = make_matrix<f32_t>(recall_samples_k, wanted_k);
+    nk::matrix<u32_t> found_distances = make_matrix<u32_t>(recall_samples_k, wanted_k);
     nk::vector<std::size_t> counts = make_vector<std::size_t>(recall_samples_k);
     typename index_t::search_config_t const search_config {expansion_k, wanted_k};
     expect_equal(indexes
@@ -772,9 +779,8 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
                  status_code_t::success_k);
     std::size_t sharded_matched = 0;
     for (std::size_t query = 0; query != recall_samples_k; ++query) {
-        std::vector<sz_size_t> found;
-        for (std::size_t rank = 0; rank != counts[query]; ++rank)
-            found.push_back(static_cast<sz_size_t>(found_distances[query, rank]));
+        std::vector<u32_t> found;
+        for (std::size_t rank = 0; rank != counts[query]; ++rank) found.push_back(found_distances[query, rank]);
         sharded_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
     }
 
@@ -794,9 +800,9 @@ static void test_sequence_vram_sharded(u64_t seed, cell_vendor_t::executor_t& ex
                  status_code_t::success_k);
     std::size_t single_matched = 0;
     for (std::size_t query = 0; query != recall_samples_k; ++query) {
-        std::vector<sz_size_t> found;
+        std::vector<u32_t> found;
         for (std::size_t rank = 0; rank != wanted_k && ids[query, rank] != (std::numeric_limits<u32_t>::max)(); ++rank)
-            found.push_back(static_cast<sz_size_t>(found_distances[query, rank]));
+            found.push_back(found_distances[query, rank]);
         single_matched += matched_count(found, exact.view().row(query).as_vector(), wanted_k);
     }
     expect_true(sharded_matched + recall_margin_k * recall_samples_k * wanted_k >= single_matched);
@@ -1031,7 +1037,8 @@ static void test_sequence_vram_get(u64_t seed, std::int32_t ordinal) {
     usearch_arena_free(arena);
 }
 
-#if USEARCH_ARCH_CUDA_
+#endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
+#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
 
 /** The round trip of @c ram_index.cpp through a checkpoint, on the device the listing names at
  *  @p ordinal under @p residency. */
@@ -1039,8 +1046,8 @@ void test_sequence_sketched_round_trip(u64_t seed, usearch_residency_t residency
 
 /** Adopted rows replace the stored ones on the device: a fixed row drops its sentinel, keeps the
  *  rest in order and pads with sentinels, and a ragged row naming no node is refused. */
-static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
-    using vram_index_t = nvidia_cells_t::index_t<usearch_sequence_metric_protein_alignment_k, u32_t>;
+static void test_sequence_vram_adopted(u64_t seed, cell_vendor_t::executor_t& executor) {
+    using vram_index_t = cell_vendor_t::index_t<usearch_sequence_metric_protein_alignment_k, u32_t>;
     constexpr std::size_t entries_k = 64, degree_k = 3, expansion_k = 64;
     constexpr std::size_t connectivity_k = static_cast<std::size_t>(connectivity_32_k);
     constexpr u32_t sentinel_k = (std::numeric_limits<u32_t>::max)();
@@ -1051,22 +1058,24 @@ static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
     std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
 
-    vram_index_t index {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+    vram_index_t index {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
     configure_cell<usearch_sequence_metric_protein_alignment_k>(index);
     expect_equal(index.reserve({entries_k, connectivity_32_k, stored.bytes()}).status, status_code_t::success_k);
     vram_index_t::insert_config_t const insert_config {expansion_k};
     expect_equal(reserve_scratch(executor.stream(0), index.traversal_memory_usage(sequences, insert_config)),
                  status_code_t::success_k);
-    vram_index_t::traversal_context_t context {nvidia_cells_t::arena(executor)};
+    vram_index_t::traversal_context_t context {cell_vendor_t::arena(executor)};
     expect_equal(index.insert(keys, sequences, context, insert_config).status, status_code_t::success_k);
 
-    cuda_api_t const& api = executor.stream(0).handle.api();
+    using device_bytes_t = cell_vendor_t::device_bytes_t;
     auto const uploaded = [&]<typename element_type_>(std::vector<element_type_> const& host) {
-        cuda_unique_ptr<element_type_> device = cuda_make_unique(cuda_device_allocator<element_type_> {api},
-                                                                 host.size());
-        expect_true(device &&
-                    cuda_copy(api, device.get(), host.data(), host.size() * sizeof(element_type_)) == cuda_success_k);
+        std::size_t const bytes = host.size() * sizeof(element_type_);
+        device_bytes_t device = cell_vendor_t::allocate(executor, bytes);
+        expect_true(device && cell_vendor_t::upload(executor, device, host.data(), bytes));
         return device;
+    };
+    auto const ids_of = [](device_bytes_t const& device) {
+        return reinterpret_cast<u32_t const*>(cell_vendor_t::argument(device));
     };
     std::vector<u32_t> fixed(entries_k * degree_k);
     for (std::size_t node = 0; node != entries_k; ++node) {
@@ -1074,8 +1083,8 @@ static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
         fixed[node * degree_k + 1] = sentinel_k;
         fixed[node * degree_k + 2] = static_cast<u32_t>((node + 2) % entries_k);
     }
-    cuda_unique_ptr<u32_t> const device_fixed = uploaded(fixed);
-    expect_equal(index.adopt_links({{device_fixed.get(), fixed.size()}, {}, degree_k}, context),
+    device_bytes_t const device_fixed = uploaded(fixed);
+    expect_equal(index.adopt_links({{ids_of(device_fixed), fixed.size()}, {}, degree_k}, context),
                  status_code_t::success_k);
     std::vector<u32_t> rows(entries_k * connectivity_k);
     expect_equal(index.neighbors(0, rows), status_code_t::success_k);
@@ -1089,9 +1098,9 @@ static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
     std::vector<u64_t> ragged_offsets(entries_k + 1, 0);
     ragged_offsets.back() = 1;
     std::vector<u32_t> const ragged {static_cast<u32_t>(entries_k)};
-    cuda_unique_ptr<u64_t> const device_offsets = uploaded(ragged_offsets);
-    cuda_unique_ptr<u32_t> const device_ragged = uploaded(ragged);
-    expect_equal(index.adopt_links({{device_ragged.get(), 1}, {device_offsets.get(), entries_k + 1}, 0}, context),
+    device_bytes_t const device_offsets = uploaded(ragged_offsets), device_ragged = uploaded(ragged);
+    u64_t const* const offsets = reinterpret_cast<u64_t const*>(cell_vendor_t::argument(device_offsets));
+    expect_equal(index.adopt_links({{ids_of(device_ragged), 1}, {offsets, entries_k + 1}, 0}, context),
                  status_code_t::malformed_k);
 }
 
@@ -1101,8 +1110,8 @@ static void test_sequence_vram_adopted(u64_t seed, cuda_executor_t& executor) {
  *  byte for byte, the padding is zeroes closing with its own count, and the values a load stores
  *  from a checkpoint read alike. */
 template <usearch_sequence_metric_t metric_>
-static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_executor_t& executor) {
-    using vram_index_t = nvidia_cells_t::index_t<metric_, u32_t>;
+static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cell_vendor_t::executor_t& executor) {
+    using vram_index_t = cell_vendor_t::index_t<metric_, u32_t>;
     using host_kit_t = sequence_kit<metric_, sz_cap_serial_k>;
     constexpr std::size_t entries_k = 96, expansion_k = 64;
     checks_held_t const held;
@@ -1115,16 +1124,15 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
     std::vector<uuid128_t> keys(entries_k);
     for (std::size_t entry = 0; entry != entries_k; ++entry) keys[entry] = uuid_of(entry);
     vram_cell_tables<metric_, vram_index_t> const tables {sketched};
-    cuda_api_t const& api = executor.stream(0).handle.api();
 
     auto const expect_stored = [&](vram_index_t& index) {
-        us::basic::vram_ragged_storage<u32_t> const device = index.storage();
+        auto const device = index.storage();
         std::vector<u64_t> starts(entries_k + 1);
-        if (!expect_true(cuda_copy(api, starts.data(), device.offsets, starts.size() * sizeof(u64_t)) ==
-                         cuda_success_k))
+        if (!expect_true(
+                cell_vendor_t::download(executor, starts.data(), device.offsets, starts.size() * sizeof(u64_t))))
             return;
         std::vector<byte_t> values(starts.back());
-        if (!expect_true(cuda_copy(api, values.data(), device.values, values.size()) == cuda_success_k)) return;
+        if (!expect_true(cell_vendor_t::download(executor, values.data(), device.values, values.size()))) return;
         std::size_t mismatched = 0;
         for (std::size_t entry = 0; entry != entries_k; ++entry) {
             bytes_view_t const value {values.data() + starts[entry], starts[entry + 1] - starts[entry]};
@@ -1147,7 +1155,7 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
 
     // A smooth sketch's face that kept no tables refuses its first reservation.
     if constexpr (!std::is_empty_v<typename vram_index_t::sketch_tables_t>) {
-        vram_index_t untabled {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+        vram_index_t untabled {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
         configure_cell_parameters<metric_>(untabled);
         expect_equal(untabled.reserve({entries_k, connectivity_32_k, stored.bytes()}).status,
                      status_code_t::uninitialized_k);
@@ -1155,24 +1163,23 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
 
     // Sketch ranks a block cannot hold in shared memory are refused at the first reservation.
     if constexpr (std::is_empty_v<typename vram_index_t::sketch_tables_t> && a_sketching_kit<host_kit_t>) {
-        auto const [specs, query_status] = cuda_device_specs_t::query(api,
-                                                                      static_cast<int>(executor.stream(0).ordinal));
+        auto const [specs, query_status] = cell_vendor_t::specs(executor);
         expect_equal(query_status, status_code_t::success_k);
-        vram_index_t oversketched {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+        vram_index_t oversketched {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
         configure_cell<metric_>(oversketched,
                                 round_up_to_multiple<std::size_t>(specs.shared_memory_per_block_bytes, 4));
         expect_equal(oversketched.reserve({entries_k, connectivity_32_k, stored.bytes()}).status,
                      status_code_t::config_mismatch_k);
     }
 
-    vram_index_t index {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+    vram_index_t index {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
     configure_cell<metric_>(index, sketched);
     expect_equal(index.reserve({entries_k, connectivity_32_k, stored.bytes()}).status, status_code_t::success_k);
     typename vram_index_t::insert_config_t const insert_config {expansion_k};
     expect_equal(
         reserve_scratch(executor.stream(0), index.traversal_memory_usage(stored.view(0, entries_k), insert_config)),
         status_code_t::success_k);
-    typename vram_index_t::traversal_context_t context {nvidia_cells_t::arena(executor)};
+    typename vram_index_t::traversal_context_t context {cell_vendor_t::arena(executor)};
 
     // A tape of bare sequences is refused whole, and claims nothing.
     std::string bare_bytes;
@@ -1205,16 +1212,12 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
     columns.neighbor_ids = saved_neighbors, columns.neighbor_offsets = saved_neighbor_offsets;
     columns.value_offsets = saved_value_offsets, columns.values = saved_values;
     columns.element_bytes = 1;
-    vram_index_t loaded {nvidia_cells_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
+    vram_index_t loaded {cell_vendor_t::storage(executor, static_cast<int>(executor.stream(0).ordinal))};
     configure_cell<metric_>(loaded, sketched);
     expect_equal(loaded.reserve({entries_k, connectivity_32_k, stored.bytes()}).status, status_code_t::success_k);
     expect_equal(loaded.load(columns, context), status_code_t::success_k);
     if (held()) expect_stored(loaded);
 }
-
-#endif
-#endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_
-#if USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_ || USEARCH_ARCH_METAL_
 
 /**
  *  @brief The paired alignment scorer answers bit for bit what the single scorer answers for
@@ -1223,7 +1226,9 @@ static void test_sequence_vram_sketches(u64_t seed, std::size_t sketched, cuda_e
  *  Queries and candidates span 16 to 1100 protein codes, so a query takes one stripe or several and
  *  a pair's candidates differ in length; a candidate is an edit of its query, an unrelated draw, or
  *  the query itself. Costs are BLOSUM62's folded, under gaps of 4 to 15, and each candidate's
- *  radius is drawn apart: its exact distance, one below, half of it, or none.
+ *  radius is drawn apart: its exact distance, one below, half of it, or none. The serial kit and
+ *  the device must measure the smooth sketches of the default width alike, as their squared
+ *  distances pass 2^24 and so need every bit of the 32 they take.
  */
 static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor) {
     using device_bytes_t = cell_vendor_t::device_bytes_t;
@@ -1300,49 +1305,68 @@ static void test_alignment_pairs(u64_t seed, cell_vendor_t::executor_t& executor
     device_bytes_t const device_tape = uploaded(tape.data(), tape.size());
     device_bytes_t const device_offsets = uploaded(offsets.data(), offsets.size() * sizeof(u32_t));
     device_bytes_t const spans = cell_vendor_t::allocate(executor, tasks_k * span_bytes);
-    device_bytes_t const device_distances = cell_vendor_t::allocate(executor, 4 * tasks_k * sizeof(distance_t));
+    device_bytes_t const device_distances = cell_vendor_t::allocate(executor, 6 * tasks_k * sizeof(u32_t));
+
+    // A query's sketch lies among the lowest bytes and its two candidates' among the highest.
+    constexpr u32_t sketch_bytes_k = static_cast<u32_t>(
+        default_sketch_bytes(usearch_sequence_metric_protein_alignment_k));
+    std::vector<i8_t> sketches(3 * tasks_k * sketch_bytes_k);
+    for (std::size_t sketch = 0; sketch != 3 * tasks_k; ++sketch)
+        for (std::size_t column = 0; column != sketch_bytes_k; ++column)
+            sketches[sketch * sketch_bytes_k + column] = static_cast<i8_t>(
+                sketch % 3 == 0 ? -128 + random_generator.below(29) : 127 - random_generator.below(28));
+    device_bytes_t const device_sketches = uploaded(sketches.data(), sketches.size());
     if (!expect_true(spans && device_distances) || !held()) return;
 
     std::vector<u32_t> column(longest_k + 1);
     for (u8_t const gap : gaps_k) {
         costs.gap = gap;
-        std::vector<sz_size_t> exact(3 * tasks_k);
-        std::vector<distance_t> radii(2 * tasks_k);
+        std::vector<u32_t> exact(3 * tasks_k);
+        std::vector<u32_t> radii(2 * tasks_k);
         for (std::size_t task = 0; task != tasks_k; ++task)
             for (std::size_t candidate = 1; candidate != 3; ++candidate) {
                 std::size_t const slot = 3 * task + candidate;
                 exact[slot] = alignment_serial(
                     costs, sequences[3 * task],
                     bytes_of(tape.data() + offsets[slot], std::size_t {offsets[slot + 1] - offsets[slot]}),
-                    (std::numeric_limits<sz_size_t>::max)(), column.data());
-                distance_t const distance = static_cast<distance_t>(exact[slot]);
+                    (std::numeric_limits<u32_t>::max)(), column.data());
+                u32_t const distance = exact[slot];
                 switch (random_generator.below(4)) {
                 case 0: radii[2 * task + candidate - 1] = distance; break;
                 case 1: radii[2 * task + candidate - 1] = distance - 1; break;
-                case 2: radii[2 * task + candidate - 1] = static_cast<distance_t>(exact[slot] / 2); break;
-                default: radii[2 * task + candidate - 1] = std::numeric_limits<distance_t>::infinity(); break;
+                case 2: radii[2 * task + candidate - 1] = exact[slot] / 2; break;
+                default: radii[2 * task + candidate - 1] = us::basic::unbounded_radius<u32_t>(); break;
                 }
             }
         device_bytes_t const device_costs = uploaded(&costs, sizeof(costs));
-        device_bytes_t const device_radii = uploaded(radii.data(), radii.size() * sizeof(distance_t));
-        std::vector<distance_t> distances(4 * tasks_k);
-        expect_equal(
-            cell_vendor_t::launch(executor, kernel, static_cast<u32_t>(tasks_k), device_costs, device_tape,
-                                  device_offsets, device_radii, spans, span_bytes, scratch_bytes, device_distances),
-            status_code_t::success_k);
-        expect_true(cell_vendor_t::download(executor, distances.data(), device_distances,
-                                            distances.size() * sizeof(distance_t)));
+        device_bytes_t const device_radii = uploaded(radii.data(), radii.size() * sizeof(u32_t));
+        std::vector<u32_t> distances(6 * tasks_k);
+        expect_equal(cell_vendor_t::launch(executor, kernel, static_cast<u32_t>(tasks_k), device_costs, device_tape,
+                                           device_offsets, device_radii, spans, span_bytes, scratch_bytes,
+                                           device_distances, device_sketches, sketch_bytes_k),
+                     status_code_t::success_k);
+        expect_true(cell_vendor_t::download(executor, distances.data(), cell_vendor_t::argument(device_distances),
+                                            distances.size() * sizeof(u32_t)));
         if (!held()) return;
         for (std::size_t task = 0; task != tasks_k; ++task)
             for (std::size_t candidate = 0; candidate != 2; ++candidate) {
                 std::size_t const slot = 3 * task + candidate + 1;
-                distance_t const single = distances[4 * task + candidate], paired = distances[4 * task + candidate + 2];
-                distance_t const radius = radii[2 * task + candidate];
+                u32_t const single = distances[6 * task + candidate], paired = distances[6 * task + candidate + 2];
+                u32_t const radius = radii[2 * task + candidate];
                 std::size_t const rows = sequences[3 * task].size(), columns = sequences[slot].size();
                 expect_equal(paired, single, "gap {}, task {}, candidate {}: {} by {} codes, exact {}, radius {}", gap,
                              task, candidate, rows, columns, exact[slot], radius);
-                if (static_cast<distance_t>(exact[slot]) <= radius)
-                    expect_equal(single, static_cast<distance_t>(exact[slot]),
+                nk_u32_t sketched = 0;
+                [[maybe_unused]] nk_status_t const measured =
+                    sequence_kit<usearch_sequence_metric_protein_alignment_k, sz_cap_serial_k>::sketch_distance(
+                        reinterpret_cast<nk_i8_t const*>(sketches.data() + 3 * task * sketch_bytes_k),
+                        reinterpret_cast<nk_i8_t const*>(sketches.data() + slot * sketch_bytes_k), sketch_bytes_k,
+                        &sketched, nullptr);
+                expect_true(sketched > (u32_t {1} << 24));
+                expect_equal(distances[6 * task + 4 + candidate], sketched, "gap {}, task {}, candidate {}", gap, task,
+                             candidate);
+                if (exact[slot] <= radius)
+                    expect_equal(single, exact[slot],
                                  "gap {}, task {}, candidate {}: {} by {} codes, exact {}, radius {}", gap, task,
                                  candidate, rows, columns, exact[slot], radius);
             }
@@ -1362,6 +1386,62 @@ static void run_case(char const* call, std::string_view arguments, check_type_&&
                                                usearch_sequence_metric_name(metric_));
         run_test_case(label.c_str(), skip_left_out, reason.c_str());
     }
+}
+
+/** The cases every vendor's cells run on @p executor, on the same data, judged the same. */
+static void run_shared_cases(gpu_device_t const& device, cell_vendor_t::executor_t& executor) {
+    u64_t const seed = test_run.settings.seed;
+    char const* const vendor = constant_of(cell_vendor_t::vendor_k);
+    constexpr usearch_sequence_metric_t aligned_k = usearch_sequence_metric_protein_alignment_k;
+    constexpr usearch_sequence_metric_t overlapped_k = usearch_sequence_metric_dna_overlap_k;
+    constexpr usearch_sequence_metric_t containment_k = usearch_sequence_metric_utf8_containment_k;
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
+        test_sequence_vram_collection<containment_k>(stream_key(seed, "short"), executor, 2048, 100, recall_samples_k);
+    });
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
+        test_sequence_vram_collection<containment_k>(stream_key(seed, "block"), executor, 256, 1100, recall_samples_k);
+    });
+    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
+        test_sequence_vram_collection<containment_k>(stream_key(seed, "overlap"), executor, 512, 200, recall_samples_k);
+    });
+    run_case<overlapped_k>("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
+        test_sequence_vram_collection<overlapped_k>(stream_key(seed, "banded_overlap"), executor, 512, 200,
+                                                    recall_samples_k);
+    });
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
+        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned"), executor, 512, 200, recall_samples_k);
+    });
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
+        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_two_stripes"), executor, 256, 300,
+                                                 recall_samples_k);
+    });
+    // Strided alignments past one tile only need to match the exact costs; a host index over them
+    // would spend its minutes on diversity pruning.
+    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
+        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_stripes"), executor, 256, 1100, 8,
+                                                 recall_reference_t::exact_distances_k);
+    });
+    run_case<aligned_k>("test_sequence_vram_adopted", "",
+                        [&] { test_sequence_vram_adopted(stream_key(seed, "adopted"), executor); });
+    // A part of one pass, a pass and a tail, and two passes of a warp's sketching lanes.
+    for (std::size_t const sketched : {std::size_t {64}, std::size_t {516}, std::size_t {1024}}) {
+        run_case<containment_k>("test_sequence_vram_sketches<containment_k>", fmt::format("{}", sketched), [&] {
+            test_sequence_vram_sketches<containment_k>(stream_key(seed, "hash_sketches"), sketched, executor);
+        });
+        run_case<aligned_k>("test_sequence_vram_sketches<aligned_k>", fmt::format("{}", sketched), [&] {
+            test_sequence_vram_sketches<aligned_k>(stream_key(seed, "smooth_sketches"), sketched, executor);
+        });
+    }
+    run_case<overlapped_k>("test_sequence_vram_sketches<overlapped_k>", "0", [&] {
+        test_sequence_vram_sketches<overlapped_k>(stream_key(seed, "no_sketches"), 0, executor);
+    });
+    run_case<aligned_k>("test_sequence_sketched_round_trip", "usearch_residency_vram_k", [&] {
+        test_sequence_sketched_round_trip(stream_key(seed, "sketched_round_trip"), usearch_residency_vram_k,
+                                          static_cast<std::int32_t>(&device - test::gpu_devices().data()));
+    });
+    // The pairs kernel is the suite's own, so it runs whichever metrics the build keeps.
+    run_test_case(fmt::format("test_alignment_pairs({})", vendor).c_str(),
+                  [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
 }
 
 #endif
@@ -1386,34 +1466,8 @@ void run_sequence_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& devi
         return;
     u64_t const seed = test_run.settings.seed;
     constexpr usearch_sequence_metric_t aligned_k = usearch_sequence_metric_protein_alignment_k;
-    constexpr usearch_sequence_metric_t overlapped_k = usearch_sequence_metric_dna_overlap_k;
     constexpr usearch_sequence_metric_t containment_k = usearch_sequence_metric_utf8_containment_k;
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "short"), executor, 2048, 100, recall_samples_k);
-    });
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "block"), executor, 256, 1100, recall_samples_k);
-    });
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "overlap"), executor, 512, 200, recall_samples_k);
-    });
-    run_case<overlapped_k>("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<overlapped_k>(stream_key(seed, "banded_overlap"), executor, 512, 200,
-                                                    recall_samples_k);
-    });
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned"), executor, 512, 200, recall_samples_k);
-    });
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_two_stripes"), executor, 256, 300,
-                                                 recall_samples_k);
-    });
-    // Strided alignments past one tile only need to match the exact costs; a host index over them
-    // would spend its minutes on diversity pruning.
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_stripes"), executor, 256, 1100, 8,
-                                                 recall_reference_t::exact_distances_k);
-    });
+    run_shared_cases(device, executor);
     run_case<aligned_k>("test_sequence_vram_sharded", "",
                         [&] { test_sequence_vram_sharded(stream_key(seed, "plural"), executor); });
     run_case<aligned_k>("test_sequence_vram_rounds", "",
@@ -1425,75 +1479,18 @@ void run_sequence_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& devi
         test_sequence_vram_get(stream_key(seed, "get"),
                                static_cast<std::int32_t>(&device - test::gpu_devices().data()));
     });
-    // The pairs kernel is the suite's own, so it runs whichever metrics the build keeps.
-    run_test_case(fmt::format("test_alignment_pairs({})", vendor).c_str(),
-                  [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
-#endif
-#if USEARCH_ARCH_CUDA_
-    run_case<aligned_k>("test_sequence_vram_adopted", "",
-                        [&] { test_sequence_vram_adopted(stream_key(seed, "adopted"), executor); });
-    // A part of one pass, a pass and a tail, and two passes of a warp's sketching lanes.
-    for (std::size_t const sketched : {std::size_t {64}, std::size_t {516}, std::size_t {1024}}) {
-        run_case<containment_k>("test_sequence_vram_sketches<containment_k>", fmt::format("{}", sketched), [&] {
-            test_sequence_vram_sketches<containment_k>(stream_key(seed, "hash_sketches"), sketched, executor);
-        });
-        run_case<aligned_k>("test_sequence_vram_sketches<aligned_k>", fmt::format("{}", sketched), [&] {
-            test_sequence_vram_sketches<aligned_k>(stream_key(seed, "smooth_sketches"), sketched, executor);
-        });
-    }
-    run_case<overlapped_k>("test_sequence_vram_sketches<overlapped_k>", "0", [&] {
-        test_sequence_vram_sketches<overlapped_k>(stream_key(seed, "no_sketches"), 0, executor);
-    });
-    run_case<aligned_k>("test_sequence_sketched_round_trip", "usearch_residency_vram_k", [&] {
-        test_sequence_sketched_round_trip(stream_key(seed, "sketched_round_trip"), usearch_residency_vram_k,
-                                          static_cast<std::int32_t>(&device - test::gpu_devices().data()));
-    });
 #endif
 }
 
 #elif USEARCH_ARCH_METAL_
 
-/** The Apple cells: every kind the NVIDIA collections check, on the same data, judged the same. */
 template <>
 void run_sequence_vram_cases<metal_executor_t>(gpu_device_t const& device) {
     if (device.vendor != gpu_vendor_t::apple_k) return;
     int const ordinal = static_cast<int>(device.vendor_ordinal);
     auto [executor, spawn_status] = spawn_harness_executor<metal_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "Metal device #{} opens no stream", ordinal)) return;
-    u64_t const seed = test_run.settings.seed;
-    char const* const vendor = constant_of(cell_vendor_t::vendor_k);
-    constexpr usearch_sequence_metric_t aligned_k = usearch_sequence_metric_protein_alignment_k;
-    constexpr usearch_sequence_metric_t overlapped_k = usearch_sequence_metric_dna_overlap_k;
-    constexpr usearch_sequence_metric_t containment_k = usearch_sequence_metric_utf8_containment_k;
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "2048, 100, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "short"), executor, 2048, 100, recall_samples_k);
-    });
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "256, 1100, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "block"), executor, 256, 1100, recall_samples_k);
-    });
-    run_case<containment_k>("test_sequence_vram_collection<containment_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<containment_k>(stream_key(seed, "overlap"), executor, 512, 200, recall_samples_k);
-    });
-    run_case<overlapped_k>("test_sequence_vram_collection<overlapped_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<overlapped_k>(stream_key(seed, "banded_overlap"), executor, 512, 200,
-                                                    recall_samples_k);
-    });
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "512, 200, recall_samples_k", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned"), executor, 512, 200, recall_samples_k);
-    });
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 300, recall_samples_k", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_two_stripes"), executor, 256, 300,
-                                                 recall_samples_k);
-    });
-    // Strided alignments past one tile only need to match the exact costs; a host index over them
-    // would spend its minutes on diversity pruning.
-    run_case<aligned_k>("test_sequence_vram_collection<aligned_k>", "256, 1100, 8", [&] {
-        test_sequence_vram_collection<aligned_k>(stream_key(seed, "aligned_stripes"), executor, 256, 1100, 8,
-                                                 recall_reference_t::exact_distances_k);
-    });
-    // The pairs kernel is the suite's own, so it runs whichever metrics the build keeps.
-    run_test_case(fmt::format("test_alignment_pairs({})", vendor).c_str(),
-                  [&] { test_alignment_pairs(stream_key(seed, "needleman_wunsch_pairs"), executor); });
+    run_shared_cases(device, executor);
 }
 
 #endif // USEARCH_ARCH_CUDA_ || USEARCH_ARCH_ROCM_

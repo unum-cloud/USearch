@@ -114,7 +114,7 @@ struct vram_search {
     u32_t concurrent_walks = 0;
     u32_t filling_nodes = 0;
     node_id_type_* result_ids = nullptr;
-    distance_t* result_distances = nullptr;
+    byte_t* result_distances = nullptr;
     u32_t count = 0;
     u32_t ranges = 0;
     byte_t* range_matches = nullptr;
@@ -532,7 +532,7 @@ struct vram_ragged_graph {
 
     /** Neighbor rows another graph hands @ref adopt_links, in device memory. */
     using links_view_t = links_view<node_id_t>;
-    using distance_t = distance_t;
+    using distance_t = typename kits_type_::distance_t;
     using candidates_count_t = u32_t;
 
     /** The node-ID space, less the sentinel. */
@@ -1089,7 +1089,7 @@ struct vram_ragged_graph {
             if (status_t const queued = kits_.queue_sketches_(step); failed(queued)) return refuse(queued);
         // Every node walks twice, to insert and to re-select, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
-            2 * entries, arena_bytes_before, shape.arena_shape.template slice_bytes<node_id_t>(),
+            2 * entries, arena_bytes_before, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             shape.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return refuse(epochs_status);
 
@@ -1292,20 +1292,20 @@ struct vram_ragged_graph {
         byte_t* const staging = context.staging_.get();
         std::size_t const tape_bytes = round_up_to_multiple<std::size_t>(batch_bytes + tape_margin_k, sizeof(u64_t));
         u64_t* const staged_offsets = reinterpret_cast<u64_t*>(staging + tape_bytes);
-        node_id_t* const device_ids = reinterpret_cast<node_id_t*>(staged_offsets + queries_count + 1);
-        distance_t* const device_distances = reinterpret_cast<distance_t*>(device_ids + results_count);
+        distance_t* const device_distances = reinterpret_cast<distance_t*>(staged_offsets + queries_count + 1);
+        node_id_t* const device_ids = reinterpret_cast<node_id_t*>(device_distances + results_count);
         std::size_t const seeds_count = scanning ? 0 : seeds_count_(config);
-        node_id_t* const seed_ids = reinterpret_cast<node_id_t*>(device_distances + results_count);
+        node_id_t* const seed_ids = device_ids + results_count;
         byte_t* const query_sketches = reinterpret_cast<byte_t*>(seed_ids + queries_count * seeds_count);
         byte_t* const range_matches = staging +
                                       round_up_to_multiple<std::size_t>(
                                           search_staging_bytes_(queries_count, batch_bytes, config, 0), sizeof(u64_t));
-        u32_t* const finished_ranges = reinterpret_cast<u32_t*>(range_matches + queries_count * ranges * config.count *
-                                                                                    gpu_scored_node_bytes<node_id_t>);
+        u32_t* const finished_ranges = reinterpret_cast<u32_t*>(
+            range_matches + queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>);
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
             (seeds_count ? 2 : 1) * queries_count, arena_bytes_before,
-            searching.arena_shape.template slice_bytes<node_id_t>(),
+            searching.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             searching.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         if ((scanning &&
@@ -1335,7 +1335,7 @@ struct vram_ragged_graph {
         search.assigned_queries = context.assigned_nodes_.get();
         search.filling_nodes = filling_nodes<u32_t>(search.expansion, static_cast<u32_t>(connectivity()));
         search.result_ids = device_ids;
-        search.result_distances = device_distances;
+        search.result_distances = reinterpret_cast<byte_t*>(device_distances);
         search.count = config.count;
         search.ranges = static_cast<u32_t>(ranges);
         search.range_matches = range_matches;
@@ -3319,7 +3319,7 @@ struct vram_ragged_graph {
         // each query finished.
         if (!ranges) return walk_bytes;
         return round_up_to_multiple<std::size_t>(walk_bytes, sizeof(u64_t)) +
-               queries * (ranges * count * gpu_scored_node_bytes<node_id_t> + sizeof(u32_t));
+               queries * (ranges * count * gpu_scored_node_bytes<node_id_t, distance_t> + sizeof(u32_t));
     }
 
     /** Seeds a search walk under @p config scores first per query: every candidate its seeding walk
@@ -3389,7 +3389,7 @@ struct vram_ragged_graph {
 
         /** Bytes of the arena its grid carves, a slice per walker. */
         std::size_t arena_bytes() const noexcept {
-            return std::size_t {blocks} * fit.walkers * arena_shape.template slice_bytes<node_id_t>();
+            return std::size_t {blocks} * fit.walkers * arena_shape.template slice_bytes<node_id_t, distance_t>();
         }
     };
 
@@ -3447,8 +3447,8 @@ struct vram_ragged_graph {
      *  its kept position and its distance, in whole 16-byte words. A count past what @c u32_t
      *  holds saturates at its largest value. */
     static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes) noexcept {
-        std::size_t const candidate_bytes = gpu_scored_node_bytes<node_id_t> + 2 * sizeof(node_id_t) + sizeof(u32_t) +
-                                            sizeof(f32_t);
+        std::size_t const candidate_bytes = gpu_scored_node_bytes<node_id_t, distance_t> + 2 * sizeof(node_id_t) +
+                                            sizeof(u32_t) + sizeof(distance_t);
         return static_cast<u32_t>(min_of<std::size_t>(
             round_up_to_multiple<std::size_t>(std::size_t {2} * span_bytes + selection_nodes * candidate_bytes, 16),
             (std::numeric_limits<u32_t>::max)()));
@@ -3491,7 +3491,7 @@ struct vram_ragged_graph {
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), 2 * reselection_nodes_()));
         std::size_t const widest_warps = cuda_resident_blocks<kits_type_>(vram_kernel_t::insert_k, 0) *
                                          vram_warps_per_block_k;
-        u32_t const slice_bytes = widest.template slice_bytes<node_id_t>();
+        u32_t const slice_bytes = widest.template slice_bytes<node_id_t, distance_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) +
                        widest_warps * canonical_scratch_bytes_(score_role_t::build_k, longest) <=
@@ -3512,7 +3512,7 @@ struct vram_ragged_graph {
      *  launch takes: one slice per walker of the widest grid it starts. */
     std::size_t build_arena_bytes_(build_shape_t const& shape, std::size_t items) const noexcept {
         return std::size_t {build_blocks_(shape, items)} * shape.fit.walkers *
-               shape.arena_shape.template slice_bytes<node_id_t>();
+               shape.arena_shape.template slice_bytes<node_id_t, distance_t>();
     }
 
     /** One warp's arena slice for a walk keeping @p candidate_nodes candidates: the exact visited
@@ -3553,7 +3553,7 @@ struct vram_ragged_graph {
     bool search_fits_(search_config_t config, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
         std::size_t const widest_warps =
             cuda_resident_blocks<kits_type_>(vram_kernel_t::search_k, walk_slots_(config)) * vram_warps_per_block_k;
-        u32_t const slice_bytes = walk_arena_shape_(config, 0).template slice_bytes<node_id_t>();
+        u32_t const slice_bytes = walk_arena_shape_(config, 0).template slice_bytes<node_id_t, distance_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(span_bytes, 16) +
                        widest_warps * canonical_scratch_bytes <=
@@ -3917,7 +3917,7 @@ struct vram_ragged_graph {
     std::size_t round_arena_bytes_(round_launch_t const& launch) const noexcept {
         if (!launch.arena_shape.scratch_bytes) return 0;
         return std::size_t {device_.multiprocessor_count} * launch.fit.resident_blocks() * launch.fit.walkers *
-               launch.arena_shape.template slice_bytes<node_id_t>();
+               launch.arena_shape.template slice_bytes<node_id_t, distance_t>();
     }
 
     /** Bytes a round's device scratch and its page-locked mirrors take, and the offset of the
@@ -4261,7 +4261,7 @@ struct vram_ragged_graph {
         lay_out_reach_(plan.shape_.entries, plan.health.columns_.bytes.get() + lay_out_round_(plan.shape_, 0).reach,
                        &build);
         auto const [epoch_base, epochs_status] = context.take_epochs(
-            rows, 0, shape.arena_shape.template slice_bytes<node_id_t>(),
+            rows, 0, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             shape.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return epochs_status;
         build.epoch_base = epoch_base;

@@ -101,8 +101,10 @@ struct metal_basic_source {
             "#define USEARCH_METAL_KIT_RUNGS %zu\n"                    //
             "namespace unum { namespace usearch { namespace basic {\n" //
             "using metal_kit_t = %s;\n"                                //
+            "using metal_distance_t = %s;\n"                           //
             "} } }\n",                                                 //
-            kits_type_::canonical_rungs_count_k, kits_type_::metal_kit_name_k));
+            kits_type_::canonical_rungs_count_k, kits_type_::metal_kit_name_k,
+            std::is_floating_point_v<typename kits_type_::distance_t> ? "float" : "uint"));
         std::memcpy(text.data() + length_, metal_basic_index_source_k, sizeof(metal_basic_index_source_k));
     }
 
@@ -445,7 +447,7 @@ struct vram_apple_graph {
     /** Neighbor rows another graph hands @ref adopt_links, in memory host and device share. */
     using links_view_t = links_view<node_id_t>;
     using key_t = key_type_;
-    using distance_t = distance_t;
+    using distance_t = typename kits_type_::distance_t;
     using candidates_count_t = u32_t;
 
     /** The node-ID space, less the sentinel. */
@@ -3021,7 +3023,7 @@ struct vram_apple_graph {
         /** Bytes of the arena its grid carves, a slice per simdgroup, as @c shape_arena_ carves
          *  it. */
         std::size_t arena_bytes() const noexcept {
-            return std::size_t {blocks} * metal_simdgroups_k * arena_shape.template slice_bytes<u32_t>();
+            return std::size_t {blocks} * metal_simdgroups_k * arena_shape.template slice_bytes<u32_t, distance_t>();
         }
     };
 
@@ -3097,7 +3099,8 @@ struct vram_apple_graph {
     static u32_t build_scratch_bytes_(u32_t span_bytes, u32_t selection_nodes, u32_t canonical_scratch_bytes) noexcept {
         std::size_t const ids_bytes = round_up_to_multiple<std::size_t>(3 * metal_simdgroup_width_k * sizeof(u32_t),
                                                                         16);
-        std::size_t const candidate_bytes = gpu_scored_node_bytes<u32_t> + 3 * sizeof(u32_t) + sizeof(f32_t);
+        std::size_t const candidate_bytes = gpu_scored_node_bytes<u32_t, distance_t> + 3 * sizeof(u32_t) +
+                                            sizeof(distance_t);
         std::size_t const canonical_bytes = std::size_t {canonical_simdgroups_()} * canonical_scratch_bytes;
         return static_cast<u32_t>(min_of<std::size_t>(
             canonical_bytes + round_up_to_multiple<std::size_t>(
@@ -3173,7 +3176,7 @@ struct vram_apple_graph {
         widest.scratch_bytes = build_scratch_bytes_(
             0, max_of(max_of(spanless.walk_selection_nodes, spanless.reselection_nodes), round_selection_nodes_()),
             canonical_scratch_bytes);
-        u32_t const slice_bytes = widest.template slice_bytes<u32_t>();
+        u32_t const slice_bytes = widest.template slice_bytes<u32_t, distance_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
                    (std::numeric_limits<u32_t>::max)() - 15;
@@ -3183,7 +3186,8 @@ struct vram_apple_graph {
      *  @p span_bytes and each simdgroup's @p canonical_scratch_bytes included, stays within the 32
      *  bits a kernel addresses a slice in. */
     bool search_fits_(search_config_t config, std::size_t span_bytes, u32_t canonical_scratch_bytes) const noexcept {
-        u32_t const slice_bytes = walk_arena_shape_(config, 0, canonical_scratch_bytes).template slice_bytes<u32_t>();
+        u32_t const slice_bytes =
+            walk_arena_shape_(config, 0, canonical_scratch_bytes).template slice_bytes<u32_t, distance_t>();
         return slice_bytes != (std::numeric_limits<u32_t>::max)() &&
                slice_bytes + round_up_to_multiple<std::size_t>(2 * span_bytes, 16) <=
                    (std::numeric_limits<u32_t>::max)() - 15;
@@ -3222,7 +3226,8 @@ struct vram_apple_graph {
                           std::size_t blocks, std::size_t work) const noexcept {
         std::size_t const slices = blocks * metal_simdgroups_k;
         bool fresh = false;
-        if (status_t const sized = context.reserve_arena(slices * shape.template slice_bytes<u32_t>(), fresh);
+        if (status_t const sized = context.reserve_arena(slices * shape.template slice_bytes<u32_t, distance_t>(),
+                                                         fresh);
             failed(sized))
             return sized;
         if (fresh || context.epoch_floor_ + work > 0xFFFFFFFEull) {
@@ -3233,7 +3238,7 @@ struct vram_apple_graph {
         arguments.hash_shift = shape.visited_hash_shift;
         arguments.tail_entries = shape.tail_entries;
         arguments.scratch_bytes_per_warp = shape.scratch_bytes;
-        arguments.slice_bytes = shape.template slice_bytes<u32_t>();
+        arguments.slice_bytes = shape.template slice_bytes<u32_t, distance_t>();
         arguments.epoch_base = static_cast<u32_t>(context.epoch_floor_);
         context.epoch_floor_ += work;
         return status_code_t::success_k;
@@ -3573,7 +3578,7 @@ struct vram_apple_graph {
     std::size_t round_slice_bytes_(std::size_t longest) const noexcept {
         u32_t const scratch = build_scratch_bytes_(static_cast<u32_t>(span_bytes_), round_selection_nodes_(),
                                                    canonical_scratch_bytes_(score_role_t::build_k, longest));
-        return gpu_arena_shape(0, 0, scratch).template slice_bytes<u32_t>();
+        return gpu_arena_shape(0, 0, scratch).template slice_bytes<u32_t, distance_t>();
     }
 
     /**
@@ -3717,7 +3722,7 @@ struct vram_apple_graph {
         plan.reach_shape_ = reach;
         std::size_t const slices = std::size_t {build_blocks_(reach, entries)} * metal_simdgroups_k;
         bool fresh = false;
-        return context.reserve_arena(slices * reach.arena_shape.template slice_bytes<u32_t>(), fresh);
+        return context.reserve_arena(slices * reach.arena_shape.template slice_bytes<u32_t, distance_t>(), fresh);
     }
 
     /** One column of the round buffer and the slot it binds at. */

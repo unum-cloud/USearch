@@ -1080,7 +1080,7 @@ struct metal_stitch_t {
     device ulong* sorted;
     device ulong* mates;
     device uint* ids;
-    device float* distances;
+    device metal_distance_t* distances;
     device uint* kept;
 };
 
@@ -1322,7 +1322,7 @@ struct metal_basic_walk_t {
     device uint* selected_ids;
     device uint* candidate_ids;
     device uint* kept_positions;
-    device float* candidate_distances;
+    device metal_distance_t* candidate_distances;
 
     uint connectivity, tail_entries, expansion, selection_nodes, walk_width;
     uint simdgroup, lane;
@@ -1347,14 +1347,30 @@ struct metal_basic_walk_t {
     }
 };
 
+/** Two distances of the kit's type. */
+using metal_distance2_t = vec<metal_distance_t, 2>;
+
+/** The radius holding every distance within it: infinity for a float distance, the largest value
+ *  for an integer one. */
+inline metal_distance_t metal_unbounded_radius() {
+    if constexpr (is_same<metal_distance_t, float>::value) return numeric_limits<float>::infinity();
+    else return numeric_limits<metal_distance_t>::max();
+}
+
+/** The distance a scored node holds, as the kit's type keys it. */
+inline metal_distance_t metal_distance_from(ulong node) {
+    if constexpr (is_same<metal_distance_t, float>::value) return metal_distance_of(node);
+    else return metal_exact_distance_of(node);
+}
+
 /** The canonical distance @p kit_ scores on rung @p rung_ from @p query to the @p bytes of @p data
  *  within @p radius : a team kit's on simdgroup @p rank of the @p simdgroups scoring it, in its own
  *  @p canonical_scratch , meeting through @p records , and any other kit's on its lane. */
 template <typename kit_, uint rung_>
-inline float metal_canonical_distance(uint metric, thread typename kit_::canonical_query_t const& query,
-                                      device uchar const* data, uint bytes, float radius,
-                                      device uchar* canonical_scratch, threadgroup float* records, uint rank,
-                                      uint simdgroups, uint lane, uint simdgroup) {
+inline metal_distance_t metal_canonical_distance(uint metric, thread typename kit_::canonical_query_t const& query,
+                                                 device uchar const* data, uint bytes, metal_distance_t radius,
+                                                 device uchar* canonical_scratch, threadgroup float* records, uint rank,
+                                                 uint simdgroups, uint lane, uint simdgroup) {
     if constexpr (metal_team_kit<kit_>::value)
         return kit_::template canonical_distance<rung_>(metric, query, data, bytes, radius, canonical_scratch, records,
                                                         rank, simdgroups, lane);
@@ -1367,16 +1383,17 @@ inline float metal_canonical_distance(uint metric, thread typename kit_::canonic
  *  lane of the entry's group calls it, and every lane of a team passes the same ID, so the whole
  *  team takes one side of each branch. */
 template <typename kit_, metal_score_role_t role_, uint rung_>
-inline float metal_score_entry(thread metal_ragged_t& storage, thread metal_query<role_> const& query, uint node_id,
-                               float radius, device uchar* canonical_scratch, threadgroup float* records, uint rank,
-                               uint simdgroups, uint lane, uint simdgroup) {
-    if (node_id == metal_unknown_k) return numeric_limits<float>::infinity();
+inline metal_distance_t metal_score_entry(thread metal_ragged_t& storage, thread metal_query<role_> const& query,
+                                          uint node_id, metal_distance_t radius, device uchar* canonical_scratch,
+                                          threadgroup float* records, uint rank, uint simdgroups, uint lane,
+                                          uint simdgroup) {
+    if (node_id == metal_unknown_k) return metal_unbounded_radius();
     device uchar const* const data = storage.data_of<role_>(node_id);
     if constexpr (metal_scores_by_sketch<kit_, role_>::value)
         return kit_::sketch_distance(query.sketch, data, storage.sketch_bytes, lane);
     else {
         uint const bytes = storage.bytes_of<role_>(node_id);
-        float const lower_bound = kit_::canonical_lower_bound(storage.metric, query, data, bytes);
+        metal_distance_t const lower_bound = kit_::canonical_lower_bound(storage.metric, query, data, bytes);
         if (lower_bound > radius) return lower_bound;
         return metal_canonical_distance<kit_, rung_>(storage.metric, query, data, bytes, radius, canonical_scratch,
                                                      records, rank, simdgroups, lane, simdgroup);
@@ -1388,16 +1405,16 @@ inline float metal_score_entry(thread metal_ragged_t& storage, thread metal_quer
  *  infinite for the sentinel, the lower bound past @p radius, and in one paired pass when both
  *  entries need scoring; every lane of the simdgroup calls it with the same IDs. */
 template <typename kit_, metal_score_role_t role_, uint rung_>
-inline float2 metal_score_pair(thread metal_ragged_t& storage, thread metal_query<role_> const& query, uint first_id,
-                               uint second_id, float radius, uint lane, uint simdgroup) {
+inline metal_distance2_t metal_score_pair(thread metal_ragged_t& storage, thread metal_query<role_> const& query,
+                                          uint first_id, uint second_id, metal_distance_t radius, uint lane,
+                                          uint simdgroup) {
     device uchar const* const first = first_id == metal_unknown_k ? nullptr : storage.data_of<role_>(first_id);
     device uchar const* const second = second_id == metal_unknown_k ? nullptr : storage.data_of<role_>(second_id);
     uint const first_bytes = first ? storage.bytes_of<role_>(first_id) : 0u;
     uint const second_bytes = second ? storage.bytes_of<role_>(second_id) : 0u;
-    float2 distances = float2(first ? kit_::canonical_lower_bound(storage.metric, query, first, first_bytes)
-                                    : numeric_limits<float>::infinity(),
-                              second ? kit_::canonical_lower_bound(storage.metric, query, second, second_bytes)
-                                     : numeric_limits<float>::infinity());
+    metal_distance2_t distances = metal_distance2_t(
+        first ? kit_::canonical_lower_bound(storage.metric, query, first, first_bytes) : metal_unbounded_radius(),
+        second ? kit_::canonical_lower_bound(storage.metric, query, second, second_bytes) : metal_unbounded_radius());
     // An unbounded radius holds the sentinel's infinity within it, so the ID decides.
     bool const first_scored = first && !(distances.x > radius);
     bool const second_scored = second && !(distances.y > radius);
@@ -1415,14 +1432,14 @@ inline float2 metal_score_pair(thread metal_ragged_t& storage, thread metal_quer
 
 /** The radius a kit may prune past at a scored node: its packed distance, as the CUDA walks read
  *  @c worst().distance(), so both backends bound every score alike; none for the empty slot. */
-inline float metal_radius_of(ulong node) {
-    return node == metal_sentinel_k ? numeric_limits<float>::infinity() : metal_distance_of(node);
+inline metal_distance_t metal_radius_of(ulong node) {
+    return node == metal_sentinel_k ? metal_unbounded_radius() : metal_distance_from(node);
 }
 template <uint slots_>
-inline float metal_radius_of(thread metal_register_frontier<slots_>& frontier) {
+inline metal_distance_t metal_radius_of(thread metal_register_frontier<slots_>& frontier) {
     return metal_radius_of(metal_warp_t::shuffle(frontier.ranks.entries[slots_ - 1], metal_warp_t::width_k - 1));
 }
-inline float metal_radius_of(thread metal_arena_frontier_t&) { return numeric_limits<float>::infinity(); }
+inline metal_distance_t metal_radius_of(thread metal_arena_frontier_t&) { return metal_unbounded_radius(); }
 
 /**
  *  @brief Scores each round of a walk's entries for @p role_ with the whole threadgroup:
@@ -1450,8 +1467,8 @@ struct metal_schedule {
     struct shared_t {
         query_t query;
         uint ids[metal_simdgroup_width_k];
-        float distances[metal_simdgroup_width_k];
-        float radius;
+        metal_distance_t distances[metal_simdgroup_width_k];
+        metal_distance_t radius;
         uint entries, finished, live;
         float records[team_t::records_floats_k ? team_t::records_floats_k : 1];
     };
@@ -1466,7 +1483,7 @@ struct metal_schedule {
     }
 
     /** The distance from @p query to the entry this lane of simdgroup zero names. */
-    float score(thread query_t const& query, uint node_id, float radius) {
+    metal_distance_t score(thread query_t const& query, uint node_id, metal_distance_t radius) {
         posted->ids[lane] = node_id;
         if (lane == 0) posted->query = query, posted->radius = radius, posted->entries = metal_warp_t::width_k;
         if (team_t::simdgroups_k > 1) {
@@ -1497,11 +1514,11 @@ struct metal_schedule {
 
     void score_share_() {
         query_t const query = posted->query;
-        float const radius = posted->radius;
+        metal_distance_t const radius = posted->radius;
         uint const entries = posted->entries;
         if (team_t::simdgroups_k > 1 && posted->live * 2 <= simdgroups) {
             for (uint position = 0; position != entries; ++position) {
-                float const distance = metal_score_entry<metal_kit_t, role_, rung_>(
+                metal_distance_t const distance = metal_score_entry<metal_kit_t, role_, rung_>(
                     storage, query, posted->ids[position], radius, canonical_scratch, posted->records, simdgroup,
                     simdgroups, lane, simdgroup);
                 if (simdgroup == 0 && lane == 0) posted->distances[position] = distance;
@@ -1510,7 +1527,7 @@ struct metal_schedule {
         }
         if constexpr (metal_paired_kit<metal_kit_t, role_>::value && lanes_per_entry_ == metal_warp_t::width_k) {
             for (uint first = 2 * simdgroup; first < entries; first += 2 * simdgroups) {
-                float2 const distances = metal_score_pair<metal_kit_t, role_, rung_>(
+                metal_distance2_t const distances = metal_score_pair<metal_kit_t, role_, rung_>(
                     storage, query, posted->ids[first], posted->ids[first + 1], radius, lane, simdgroup);
                 if (lane == 0) posted->distances[first] = distances.x, posted->distances[first + 1] = distances.y;
             }
@@ -1519,7 +1536,7 @@ struct metal_schedule {
         for (uint first = simdgroup * entries_per_simdgroup_k; first < entries;
              first += entries_per_simdgroup_k * simdgroups) {
             uint const position = first + lane / lanes_per_entry_;
-            float const distance = metal_score_entry<metal_kit_t, role_, rung_>(
+            metal_distance_t const distance = metal_score_entry<metal_kit_t, role_, rung_>(
                 storage, query, posted->ids[position], radius, canonical_scratch, nullptr, 0, 1, lane, simdgroup);
             if (lane % lanes_per_entry_ == 0) posted->distances[position] = distance;
         }
@@ -1545,7 +1562,7 @@ struct metal_schedule<role_, rung_, 1> {
     uint simdgroup, lane;
 
     void open() {}
-    float score(thread query_t const& query, uint node_id, float radius) {
+    metal_distance_t score(thread query_t const& query, uint node_id, metal_distance_t radius) {
         return metal_score_entry<metal_kit_t, role_, rung_>(storage, query, node_id, radius, canonical_scratch, nullptr,
                                                             0, 1, lane, 0);
     }
@@ -1566,9 +1583,9 @@ inline void metal_score_into_frontier(thread metal_basic_walk_t& walk, thread fr
                                       thread schedule_& schedule, thread typename schedule_::query_t const& query,
                                       uint count) {
     walk.scored_count += count;
-    float const radius = metal_radius_of(frontier);
+    metal_distance_t const radius = metal_radius_of(frontier);
     uint const node_id = walk.lane < count ? walk.ids[walk.lane] : metal_unknown_k;
-    float const distance = schedule.score(query, node_id, radius);
+    metal_distance_t const distance = schedule.score(query, node_id, radius);
     frontier.insert_batch(walk.lane < count ? metal_make(distance, node_id) : metal_sentinel_k, walk.lane);
 }
 
@@ -1654,12 +1671,12 @@ inline void metal_search_ahead(thread metal_basic_walk_t& walk, thread frontier_
  *  it kept of them. */
 template <typename schedule_>
 inline uint metal_keep_diverse(thread metal_basic_walk_t& walk, thread schedule_& schedule,
-                               device uint const* candidate_ids, device float const* candidate_distances,
+                               device uint const* candidate_ids, device metal_distance_t const* candidate_distances,
                                uint candidates_count, device uint* kept_positions) {
     uint kept_count = 0;
 #pragma unroll 1
     for (uint candidate = 0; candidate < candidates_count && kept_count < walk.connectivity; ++candidate) {
-        float const to_query = candidate_distances[candidate];
+        metal_distance_t const to_query = candidate_distances[candidate];
         typename schedule_::query_t const pivot = kept_count ? walk.prepare_node<schedule_::role_k>(
                                                                    candidate_ids[candidate], walk.pivot_span)
                                                              : typename schedule_::query_t {};
@@ -1685,7 +1702,8 @@ inline uint metal_keep_diverse(thread metal_basic_walk_t& walk, thread schedule_
 template <typename kit_, typename schedule_>
 inline uint metal_select(thread metal_basic_walk_t& walk, thread schedule_& schedule,
                          thread typename schedule_::query_t const& query, device uint const* candidate_ids,
-                         device float const* candidate_distances, uint candidates_count, device uint* kept_positions) {
+                         device metal_distance_t const* candidate_distances, uint candidates_count,
+                         device uint* kept_positions) {
     if constexpr (metal_has_selector<kit_>::value)
         return kit_::selector_t::template select<kit_>(query, walk.storage.values, walk.storage.offsets, candidate_ids,
                                                        candidates_count, walk.connectivity, kept_positions, walk.lane);
@@ -1724,7 +1742,7 @@ inline uint metal_select_neighbors(thread metal_basic_walk_t& walk, thread front
         bool const live = rank < walk.selection_nodes && entry != metal_sentinel_k;
         if (live) {
             walk.candidate_ids[rank] = metal_id_of(entry);
-            walk.candidate_distances[rank] = metal_distance_of(entry);
+            walk.candidate_distances[rank] = metal_distance_from(entry);
         }
         candidates_count += popcount(metal_warp_t::ballot(live));
     };
@@ -1933,7 +1951,7 @@ inline void metal_back_link_one(thread metal_basic_walk_t& walk, thread schedule
         for (uint slot_base = 0; slot_base < candidates_count; slot_base += metal_warp_t::width_k) {
             uint const slot = slot_base + walk.lane;
             uint const candidate_id = slot < candidates_count ? candidate_ids[slot] : metal_unknown_k;
-            float const distance = schedule.score(query, candidate_id, numeric_limits<float>::infinity());
+            metal_distance_t const distance = schedule.score(query, candidate_id, metal_unbounded_radius());
             ulong const scored = candidate_id != metal_unknown_k ? metal_make(distance, candidate_id)
                                                                  : metal_sentinel_k;
             sorted_candidates.insert_batch(metal_sort_lanes(scored, walk.lane),
@@ -1945,7 +1963,7 @@ inline void metal_back_link_one(thread metal_basic_walk_t& walk, thread schedule
         // The union is scored, so its IDs take their places, ascending.
         for (uint position = walk.lane; position < sorted_candidates.size; position += metal_warp_t::width_k) {
             candidate_ids[position] = metal_id_of(sorted_candidates.at(position));
-            walk.candidate_distances[position] = metal_distance_of(sorted_candidates.at(position));
+            walk.candidate_distances[position] = metal_distance_from(sorted_candidates.at(position));
         }
         metal_warp_t::sync();
         uint refined_count = metal_select<metal_kit_t>(walk, schedule, query, candidate_ids, walk.candidate_distances,
@@ -1963,7 +1981,7 @@ inline void metal_back_link_one(thread metal_basic_walk_t& walk, thread schedule
  *  the queries' sketches a seeding walk scores by, a sketch apart. */
 struct metal_walk_outputs_t {
     device uint* result_ids;
-    device float* result_distances;
+    device metal_distance_t* result_distances;
     device uint* seed_ids;
     device uchar const* query_sketches;
 };
@@ -2007,11 +2025,11 @@ inline void metal_walk_one(thread metal_basic_walk_t& walk, thread schedule_& sc
     if constexpr (role_ == metal_score_search_k) {
         uint const count = arguments.count;
         device uint* const ids_row = metal_row(outputs.result_ids, query_index, count);
-        device float* const distances_row = metal_row(outputs.result_distances, query_index, count);
+        device metal_distance_t* const distances_row = metal_row(outputs.result_distances, query_index, count);
         auto write_rank = [&](uint rank, ulong entry) {
             if (rank >= count) return;
             ids_row[rank] = metal_id_of(entry);
-            distances_row[rank] = metal_distance_of(entry);
+            distances_row[rank] = metal_distance_from(entry);
         };
         frontier.for_each_rank(count, walk.lane, write_rank);
     }
@@ -2081,11 +2099,11 @@ inline void metal_scan_one(thread metal_basic_walk_t& walk, thread schedule_& sc
         frontier.insert_batch(base + walk.lane < ranges * count ? query_matches[base + walk.lane] : metal_sentinel_k,
                               walk.lane);
     device uint* const ids_row = metal_row(outputs.result_ids, query_index, count);
-    device float* const distances_row = metal_row(outputs.result_distances, query_index, count);
+    device metal_distance_t* const distances_row = metal_row(outputs.result_distances, query_index, count);
     auto write_rank = [&](uint rank, ulong entry) {
         if (rank >= count) return;
         ids_row[rank] = metal_id_of(entry);
-        distances_row[rank] = metal_distance_of(entry);
+        distances_row[rank] = metal_distance_from(entry);
     };
     frontier.for_each_rank(count, walk.lane, write_rank);
 }
@@ -2136,11 +2154,11 @@ inline void metal_gather_one(thread metal_basic_walk_t& walk, thread schedule_& 
     metal_query<metal_score_build_k> const query = walk.prepare_node<metal_score_build_k>(node_id, walk.query_span);
     device uint const* const hubs = round.hub_nodes + run.z;
     ulong nearest = metal_sentinel_k;
-    float radius = numeric_limits<float>::infinity();
+    metal_distance_t radius = metal_unbounded_radius();
     // Simdgroup-uniform bounds.
     for (uint base = 0; base < run.w; base += metal_warp_t::width_k) {
         uint const hub = base + walk.lane;
-        float const distance = schedule.score(query, hub < run.w ? hubs[hub] : metal_unknown_k, radius);
+        metal_distance_t const distance = schedule.score(query, hub < run.w ? hubs[hub] : metal_unknown_k, radius);
         // Past the radius a score is a bound, never a nearer hub.
         ulong const scored = hub < run.w && !(distance > radius) ? metal_make(distance, hub) : metal_sentinel_k;
         nearest = metal_warp_t::reduce_min(scored < nearest ? scored : nearest);
@@ -2174,9 +2192,9 @@ inline uint metal_nearest_mates(thread metal_basic_walk_t& walk, thread schedule
         bool fresh = mate_id != metal_unknown_k && mate_id != node_id;
         for (uint live = 0; fresh && live != live_count; ++live) fresh = candidate_ids[live] != mate_id;
         if (!fresh) mate_id = metal_unknown_k;
-        float const radius = nearest.size == connectivity ? metal_radius_of(nearest.at(connectivity - 1))
-                                                          : numeric_limits<float>::infinity();
-        float const distance = schedule.score(query, mate_id, radius);
+        metal_distance_t const radius = nearest.size == connectivity ? metal_radius_of(nearest.at(connectivity - 1))
+                                                                     : metal_unbounded_radius();
+        metal_distance_t const distance = schedule.score(query, mate_id, radius);
         uint const scored_count = popcount(metal_warp_t::ballot(fresh));
         nearest.insert_batch(metal_sort_lanes(fresh ? metal_make(distance, mate_id) : metal_sentinel_k, walk.lane),
                              scored_count, walk.lane);
@@ -2184,7 +2202,7 @@ inline uint metal_nearest_mates(thread metal_basic_walk_t& walk, thread schedule
     }
     for (uint mate = walk.lane; mate < nearest.size; mate += metal_warp_t::width_k) {
         candidate_ids[live_count + mate] = metal_id_of(nearest.at(mate));
-        walk.candidate_distances[live_count + mate] = metal_distance_of(nearest.at(mate));
+        walk.candidate_distances[live_count + mate] = metal_distance_from(nearest.at(mate));
     }
     metal_warp_t::sync();
     return nearest.size;
@@ -2210,7 +2228,7 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
     uint const count = round.neighborhood_offsets[neighborhood + 1] - first;
     uint const node_id = round.neighborhood_entries[position];
     device uint* const candidate_ids = walk.candidate_ids;
-    device float* const candidate_distances = walk.candidate_distances;
+    device metal_distance_t* const candidate_distances = walk.candidate_distances;
     device uint* const kept_positions = walk.kept_positions;
     device uint* const live_row = walk.neighbors_for(node_id);
 
@@ -2222,8 +2240,8 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
     // Simdgroup-uniform bounds.
     for (uint base = 0; base < live_count; base += metal_warp_t::width_k) {
         uint const at = base + walk.lane;
-        float const distance = schedule.score(query, at < live_count ? candidate_ids[at] : metal_unknown_k,
-                                              numeric_limits<float>::infinity());
+        metal_distance_t const distance = schedule.score(query, at < live_count ? candidate_ids[at] : metal_unknown_k,
+                                                         metal_unbounded_radius());
         if (at < live_count) candidate_distances[at] = distance;
     }
     walk.scored_count += live_count;
@@ -2240,10 +2258,10 @@ inline void metal_restitch_one(thread metal_basic_walk_t& walk, thread schedule_
                                walk.lane);
     }
     device uint* const sorted_ids = candidate_ids + sorted_at;
-    device float* const sorted_distances = candidate_distances + sorted_at;
+    device metal_distance_t* const sorted_distances = candidate_distances + sorted_at;
     for (uint rank = walk.lane; rank < candidates_count; rank += metal_warp_t::width_k) {
         sorted_ids[rank] = candidate_ids[metal_id_of(ascending.at(rank))];
-        sorted_distances[rank] = metal_distance_of(ascending.at(rank));
+        sorted_distances[rank] = metal_distance_from(ascending.at(rank));
     }
     metal_warp_t::sync();
     uint kept = metal_select<metal_kit_t>(walk, schedule, query, sorted_ids, sorted_distances, candidates_count,
@@ -2313,7 +2331,7 @@ inline metal_basic_walk_t metal_open(constant metal_basic_arguments_t& arguments
     walk.selected_ids = (device uint*)carve(selection_nodes * 4);
     walk.candidate_ids = (device uint*)carve(selection_nodes * 4);
     walk.kept_positions = (device uint*)carve(selection_nodes * 4);
-    walk.candidate_distances = (device float*)carve(selection_nodes * 4);
+    walk.candidate_distances = (device metal_distance_t*)carve(selection_nodes * 4);
     walk.connectivity = arguments.connectivity, walk.tail_entries = arguments.tail_entries;
     walk.expansion = arguments.expansion, walk.selection_nodes = selection_nodes, walk.walk_width = 1;
     walk.lane = lane, walk.simdgroup = simdgroup;
@@ -2531,7 +2549,7 @@ kernel void metal_search_kernel(constant metal_basic_arguments_t& arguments [[bu
                                 device atomic_uint* counters [[buffer(metal_basic_counters_buffer_k)]],
                                 device ulong const* query_offsets [[buffer(metal_basic_query_offsets_buffer_k)]],
                                 device uint* ids [[buffer(metal_basic_ids_buffer_k)]],
-                                device float* distances [[buffer(metal_basic_distances_buffer_k)]],
+                                device metal_distance_t* distances [[buffer(metal_basic_distances_buffer_k)]],
                                 device uint* seed_ids [[buffer(metal_basic_seed_ids_buffer_k)]],
                                 device uchar const* query_sketches [[buffer(metal_basic_query_sketches_buffer_k)]],
                                 device uchar const* parameters [[buffer(metal_basic_parameters_buffer_k)]],
@@ -2557,7 +2575,7 @@ kernel void metal_seed_kernel(constant metal_basic_arguments_t& arguments [[buff
                               device atomic_uint* counters [[buffer(metal_basic_counters_buffer_k)]],
                               device ulong const* query_offsets [[buffer(metal_basic_query_offsets_buffer_k)]],
                               device uint* ids [[buffer(metal_basic_ids_buffer_k)]],
-                              device float* distances [[buffer(metal_basic_distances_buffer_k)]],
+                              device metal_distance_t* distances [[buffer(metal_basic_distances_buffer_k)]],
                               device uint* seed_ids [[buffer(metal_basic_seed_ids_buffer_k)]],
                               device uchar const* query_sketches [[buffer(metal_basic_query_sketches_buffer_k)]],
                               device uchar const* parameters [[buffer(metal_basic_parameters_buffer_k)]],
@@ -2584,7 +2602,7 @@ kernel void metal_scan_kernel(constant metal_basic_arguments_t& arguments [[buff
                               device atomic_uint* counters [[buffer(metal_basic_counters_buffer_k)]],
                               device ulong const* query_offsets [[buffer(metal_basic_query_offsets_buffer_k)]],
                               device uint* ids [[buffer(metal_basic_ids_buffer_k)]],
-                              device float* distances [[buffer(metal_basic_distances_buffer_k)]],
+                              device metal_distance_t* distances [[buffer(metal_basic_distances_buffer_k)]],
                               device ulong* range_matches [[buffer(metal_basic_range_matches_buffer_k)]],
                               device atomic_uint* finished_ranges [[buffer(metal_basic_finished_ranges_buffer_k)]],
                               device uchar const* parameters [[buffer(metal_basic_parameters_buffer_k)]],
@@ -2814,11 +2832,11 @@ inline void metal_sketch_values(constant metal_basic_arguments_t& arguments, dev
 #define USEARCH_METAL_SEARCH                                                                             \
     constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
         device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
-        device float *, device uint *, device uchar const *, device uchar const *, uint, uint, uint
+        device metal_distance_t *, device uint *, device uchar const *, device uchar const *, uint, uint, uint
 #define USEARCH_METAL_SCAN                                                                               \
     constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *,       \
         device uchar const *, device uchar *, device atomic_uint *, device ulong const *, device uint *, \
-        device float *, device ulong *, device atomic_uint *, device uchar const *, uint, uint, uint
+        device metal_distance_t *, device ulong *, device atomic_uint *, device uchar const *, uint, uint, uint
 #define USEARCH_METAL_GATHER                                                                                       \
     constant metal_basic_arguments_t &, device uchar const *, device ulong const *, device uint *, device uchar *, \
         device atomic_uint *, device uint *, device ushort *, device uint const *, device uint const *,            \

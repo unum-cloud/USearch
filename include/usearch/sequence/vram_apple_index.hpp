@@ -295,6 +295,7 @@ template <typename kit_type_, typename node_id_type_>
 struct vram_apple_kits {
     using canonical_parameters_t = typename kit_type_::canonical_parameters_t;
     using sketch_tables_t = typename kit_type_::sketch_tables_t;
+    using distance_t = u32_t;
 
     /** Rungs of the kit's canonical kernels, and the first of them its builders compile on: one
      *  under a sketching kit, as no length sizes a sketch, and every one otherwise. */
