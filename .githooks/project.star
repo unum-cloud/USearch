@@ -1,7 +1,7 @@
 # USearch's own checks, behind the settings the shared checks read.
 
 settings(
-    shared_sha256 = "b23b303a32223c54ba5581b2176886a5a52fbed37f68bfd8bdeb9631a6e9402b",
+    shared_sha256 = "8e8298b7509586725835b62c43c46aef4c13a4cbfe1938dc0e2af66836010c3e",
     project_name = "USearch",
     project_namespace = "unum::usearch",
     project_include_prefix = "usearch",
@@ -16,11 +16,13 @@ settings(
     ownership_words_refused = ["lent", "lend", "lends", "lending", "lender", "borrow", "borrowed", "borrows", "borrowing", "loan", "loans", "loaned", "lease", "leases", "leased"],
     # Names no library record member carries, trailing underscore stripped: say what it holds and when.
     member_names_refused = ["bits", "current", "state", "data", "flags", "tmp", "scratch", "bitset", "buffer"],
-    # Names the word lists above let pass: spellings of the languages and libraries called, qualified as `fu::pool_t`
-    # or ending in `*` for a prefix.
-    identifier_words_exempt = ["fu_pool_*", "fu::pool_t", "fu::dummy_pool_t", "seen_k", "usearch_geospatial_relation_seen_k", "borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
-    # Name prefixes of third-party APIs the code calls, whose abbreviations are not this project's to spell out.
-    third_party_identifier_prefixes = ["vec_", "Py"],
+    # Names the word lists above let pass beyond the third-party ones below: exact spellings, or ending in `*` for a prefix.
+    identifier_words_exempt = ["seen_k", "usearch_geospatial_relation_seen_k", "borrow", "borrow_mut", "borrow_raw", "Borrow", "BorrowMut", "Borrowed", "BorrowedFd", "BorrowedHandle"],
+    # Patterns that start the names of the third-party APIs the code calls, as `nk_` or `cu[A-Z]`: no vocabulary check
+    # judges such a name, nor a member of a value declared with its type.
+    third_party_identifier_prefixes = ["vec_", "Py", "std::", "fmt::", "nk_", "nk::", "NUMKONG_", "sz_", "sz::", "STRINGZILLA_", "fu_",
+                                       "fu::", "FORKUNION_", "st::", "SMASHTABLE_", "CU(_|[a-z]|DA_)", "cu[A-Z]", "cuda::", "hip[A-Z]", "yyjson_",
+                                       "spdk_", "io_uring_"],
     # The static objects that predate the hardening rules: the GPU driver tables each process loads once.
     static_objects_kept = ["gpu_runtime_t", "linux_spdk_process_t"],
     width_free_directories = ["include/usearch/utilities", "include/usearch/basic"],
@@ -244,9 +246,19 @@ check("ids_capitalized_prose", _ids_capitalized_prose, paths = ["*.md"], view = 
 example(rejects = "ids_capitalized_prose", path = "docs/probe.md", text = "Each node carries an id.\n")
 example(accepts = "ids_capitalized_prose", path = "docs/probe.md", text = "Each node carries an ID, read through `node.id`.\n")
 
-check("flat_storage_wording", paths = ["*vram*", "*.cu", "*.cuh", "*.hip", "*.metal"], view = "raw",
-      patterns = {"plane": r"(^|[^A-Za-z0-9-])[Pp]lanes?([^A-Za-z0-9-]|$)"},
-      message = "{path} calls device row storage a plane; write flat matrix or flat column:")
+PLANE_WORD = r"(^|[^A-Za-z0-9-])[Pp]lanes?([^A-Za-z0-9-]|$)"
+
+def _flat_storage_wording(c):
+    numbers = added_hit_lines(c, ["plane"])
+    raw = c.lines()
+    planes = [number for number, line in zip(numbers, without_external_names(c, numbers, [raw[number - 1] for number in numbers]))
+              if re.search(PLANE_WORD, line)]
+    if not planes:
+        return []
+    return [c.deny(planes, "%s calls device row storage a plane; write flat matrix or flat column:" % c.path())]
+
+check("flat_storage_wording", _flat_storage_wording, paths = ["*vram*", "*.cu", "*.cuh", "*.hip", "*.metal"], view = "raw",
+      patterns = {"plane": PLANE_WORD})
 example(rejects = "flat_storage_wording", path = "src/probe_kernels.cuh",
         text = source_file("src/probe_kernels.cuh", r"""/** Walks one plane of the matrix. */
 void probe();
@@ -255,6 +267,8 @@ example(accepts = "flat_storage_wording", path = "src/probe_kernels.cuh",
         text = source_file("src/probe_kernels.cuh", r"""/** Walks one flat matrix, never a hyperplane. */
 void probe();
 """))
+example(accepts = "flat_storage_wording", path = "src/probe_kernels.cuh",
+        text = source_file("src/probe_kernels.cuh", "inline std::size_t probe(std::size_t keys) { return keys * nk_attention_raw_plane_k; }\n"))
 
 def _blank_line_runs(c):
     if not c.added():
@@ -1681,7 +1695,9 @@ static_assert(sizeof(probe_entry_t) == 8, "A probe entry packs eight to a cache 
 DENSE_WORD = r"(^|[^A-Za-z0-9_])(rows?|vectors?|dimensions?|norms?|heads?)([^A-Za-z0-9_]|$)"
 
 def _utilities_vocabulary(c):
-    dense_words = [hit for hit in c.hits("word") if re.search(DENSE_WORD, re.sub("nk::(matrix|vector)_span", "", re.sub(QUOTED_STRING, "", hit.text)))]
+    hits = c.hits("word")
+    dense_words = [hit for hit, line in zip(hits, without_external_names(c, [hit.line for hit in hits], [re.sub(QUOTED_STRING, "", hit.text) for hit in hits]))
+                   if re.search(DENSE_WORD, line)]
     if not dense_words:
         return []
     return [c.deny(dense_words, "%s speaks of rows, vectors, dimensions, norms or heads in a utility; the utilities know entries,\n" % c.path() +

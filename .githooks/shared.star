@@ -3426,8 +3426,16 @@ def _binding_prose_filled(c):
     held = []
     previous_flowing = False
     previous_marker = ""
+    in_metadata = False
     for record in _binding_scan(c):
         body = record["body"]
+        # A PEP 723 `# /// script` block holds TOML, not prose, up to its closing `# ///`.
+        if re.match(r"///", body) or in_metadata:
+            in_metadata = re.match(r"///\s*\S", body) != None or (in_metadata and body.strip() != "///")
+            reports.extend(paragraph_room(c, held, _characters))
+            held = []
+            previous_flowing = False
+            continue
         note_marker = ""
         note = re.match(r"[?!]\s+", body)
         if note:
@@ -3453,6 +3461,11 @@ def _binding_prose_filled(c):
                             "            fits under the paragraph's widest line, so pull the word up or re-flow:")]
 
 check("binding_prose_filled", _binding_prose_filled, paths = BINDING_SOURCES, view = "raw")
+example(accepts = "binding_prose_filled", path = "python/probe.py", text = source_file("python/probe.py", r"""# /// script
+# requires-python = ">=3.12"
+# dependencies = ["numpy"]
+# ///
+"""))
 example(rejects = "binding_prose_filled", path = "rust/probe.rs", text = source_file("rust/probe.rs", r"""/// Computes the probe over every row of the input, accumulating in f64 so the long rows stay exact,
 /// and writes
 /// one value per row back into the output.
@@ -4110,10 +4123,11 @@ example(accepts = "python_attributes_use_docstrings", path = "golang/probe.go", 
 func Probe() {}
 """))
 check("python_arguments_unaligned", paths = ["*.py", "*.pyi"], view = "raw",
-      patterns = {"aligned": r"^\s+[A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?:  +[^\s#]"},
+      patterns = {"aligned": r"^\s+[A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?:  +[^\s#]", "table": r"\S\s+#\s"}, unless = ["table"],
       message = "{path} aligns docstring arguments into a column by hand; put one space after the colon:")
 example(rejects = "python_arguments_unaligned", path = "python/probe.py", text = source_file("python/probe.py", "\"\"\"Probes a value.\n\nArgs:\n    value:   The value.\n    count:   How many times.\n\"\"\"\n"))
 example(accepts = "python_arguments_unaligned", path = "python/probe.py", text = source_file("python/probe.py", "\"\"\"Probes a value.\n\nArgs:\n    value: The value.\n    count: How many times.\n\"\"\"\n"))
+example(accepts = "python_arguments_unaligned", path = "python/probe.py", text = source_file("python/probe.py", "\"\"\"Writes rows of:\n\n    mp4:       binary        # one clip\n    captions:  list<string>  # its descriptions\n\"\"\"\n"))
 
 # endregion Binding Docs
 
@@ -4350,7 +4364,7 @@ def _proper_names_capitalized(c):
         text = c.lines()[line - 1]
         if not re.search(r"^\s*(//|/\*|\*|#)", text):
             continue
-        if re.search(PROPER_NAMES, re.sub(r"https?://[^\s]*", "", re.sub("`[^`]*`", "", text))):
+        if re.search(PROPER_NAMES, re.sub(r"https?://[^\s]*", "", re.sub("`[^`]*`|\"[^\"]*\"", "", text))):
             miscased.append(line)
     if not miscased:
         return []
@@ -4385,6 +4399,86 @@ DIGITS = "0123456789"
 def _without_strings(line):
     return re.sub(r'"([^"\\]|\\.)*"', "", line)
 
+# Words that open a statement as a type opens a declaration, as `return value;` does.
+DECLARATION_KEYWORDS = ["return", "case", "goto", "throw", "delete", "new", "else", "do", "sizeof", "alignof", "typename",
+                        "using", "namespace", "operator", "co_return", "co_yield", "co_await"]
+
+def without_external_names(c, numbers, lines):
+    """`lines`, each line `numbers[i]` of the path, with each name a dependency owns blanked: a name a
+    `third_party_identifier_prefixes` pattern starts, as `nk_cross_slab_bytes_ampere_k` or `fu::pool_t`, and a member of a
+    value whose nearest visible declaration has such a type, as `arguments.depth_slabs` of a `nk_cross_tile_arguments_t
+    arguments` or `arguments->depth_slabs` of a pointer to one."""
+    prefixes = c.setting("third_party_identifier_prefixes")
+    if not prefixes or not lines:
+        return lines
+    external = "(" + "|".join(prefixes) + ")"
+    wanted = {number: True for number in numbers}
+    # Per wanted line, each visible name's accessor: "." for a value of an external type, "->" for a pointer to one, else "".
+    visible = {}
+    scopes = [{}]
+    parameters = {}
+    parentheses = 0
+    code = c.lines(view = "code")
+    for index in range(len(code)):
+        number = index + 1
+        seen = {}
+        if number in wanted:
+            for scope in scopes:
+                seen.update(scope)
+        text = code[index]
+        pieces = []
+        start = 0
+        for found in re.finditer("[(){};]", text):
+            pieces.append([text[start:found.end()], found.group(0)])
+            start = found.end()
+        pieces.append([text[start:], ""])
+        for segment, character in pieces:
+            for found in re.finditer(r"(^|[^A-Za-z0-9_:])([A-Za-z_][A-Za-z0-9_:]*)(<[^;()]*>)?(\s+const)?([\s*&]+)(const\s+)?(" +
+                                     IDENTIFIER + r")\s*[;={,)\[]", segment):
+                if found.group(2) in DECLARATION_KEYWORDS:
+                    continue
+                accessor = ""
+                if re.match(external, found.group(2)):
+                    accessor = "->" if "*" in found.group(5) else "."
+                # A parameter belongs to the body its list opens, if one follows.
+                if parentheses:
+                    parameters[found.group(7)] = accessor
+                else:
+                    scopes[-1][found.group(7)] = accessor
+                seen[found.group(7)] = accessor
+            if character == "(":
+                parentheses += 1
+            elif character == ")" and parentheses:
+                parentheses -= 1
+            elif character == "{":
+                scopes.append(parameters)
+                parameters = {}
+            elif character == "}" and len(scopes) > 1:
+                scopes.pop()
+            elif character == ";" and not parentheses:
+                parameters = {}
+        if number in wanted:
+            visible[number] = seen
+    names = "(^|[^A-Za-z0-9_:])" + external + "[A-Za-z0-9_]*(::" + IDENTIFIER + ")*"
+    members = r"((^|[^A-Za-z0-9_.:])(" + IDENTIFIER + r")\s*(\.|->))\s*" + IDENTIFIER
+    blanked = []
+    for number, line in zip(numbers, lines):
+        seen = visible.get(number, {})
+        text = line
+        for pattern in [names, members]:
+            kept = ""
+            end = 0
+            for found in re.finditer(pattern, text):
+                if pattern == members and seen.get(found.group(3)) != found.group(4):
+                    continue
+                # Blanking past the first group keeps the boundary and any receiver.
+                start = found.start() + len(found.group(1))
+                kept += text[end:start] + " " * (found.end() - start)
+                end = found.end()
+            text = kept + text[end:]
+        blanked.append(text)
+    return blanked
+
 def _head_include_identifiers(t):
     """Every identifier the HEAD headers under include/ spell, which a new file may reuse."""
     names = {}
@@ -4405,13 +4499,13 @@ def _abbreviations_spelled_out(c):
     numbers = [number for number in c.added() if number <= len(unquoted) and re.search(candidate, unquoted[number - 1])]
     if not numbers:
         return []
+    checked = without_external_names(c, numbers, [unquoted[number - 1] for number in numbers])
     previous_text = c.read("head", c.path())
     if previous_text == None:
         existing = c.fact("head_include_identifiers")
     else:
         existing = {name: True for name in re.findall(IDENTIFIER, previous_text)}
     banned = {word: True for word in refused}
-    prefixes = c.setting("third_party_identifier_prefixes")
     defined = {}
     declared = {}
     for line in c.lines(view = "code"):
@@ -4422,8 +4516,7 @@ def _abbreviations_spelled_out(c):
             declared[name] = True
     raw = c.lines()
     abbreviated = []
-    for number in numbers:
-        line = unquoted[number - 1]
+    for number, line in zip(numbers, checked):
         prose = re.match(r"\s*(\*(\s|$)|/\*|//)", line) != None
         if prose:
             line = re.sub(r'"[^"]*"', "", line)
@@ -4442,7 +4535,7 @@ def _abbreviations_spelled_out(c):
             previous = token
             if not any([segment.lower() in banned for segment in token.split("_")]):
                 continue
-            if re.search(r"(\.|->)$", accessor) or standard or any([token.startswith(prefix) for prefix in prefixes]):
+            if re.search(r"(\.|->)$", accessor) or standard:
                 continue
             if token == token.upper() and not token in defined:
                 continue
@@ -4637,6 +4730,10 @@ LIBRARY_DIRECTORIES = ["c", "cpp", "include", "src", "python", "javascript", "sw
 LIBRARY_EXTENSIONS = [".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".hip", ".cc", ".cxx", ".mm"]
 LIBRARY_HARNESSES = ["c/test.c", "src_stub/test.c", "cpp/test.cpp"]
 
+def library_paths(c, extensions):
+    """The library directories every sibling shares, plus the ones this repository's settings add."""
+    return within(LIBRARY_DIRECTORIES + c.setting("library_directories"), extensions)
+
 check("filesystem_in_harnesses_only", paths = within(LIBRARY_DIRECTORIES, LIBRARY_EXTENSIONS), exclude = LIBRARY_HARNESSES, view = "raw",
       patterns = {"filesystem": r"\bstd::filesystem\b|#\s*include\s*<filesystem>", "comment": COMMENT_LINE}, unless = ["comment"],
       message = "{path} uses std::filesystem in library code - it is allowed only in test/, bench/ and tools/ harnesses:")
@@ -4646,7 +4743,8 @@ example(accepts = "filesystem_in_harnesses_only", path = "test/probe.cpp", text 
 """))
 
 def _std_collections_absent(c):
-    if c.path() in c.setting("std_collections_baseline_paths"):
+    judged = library_paths(c, LIBRARY_EXTENSIONS) + within(["tools"], [".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".hip", ".cc"])
+    if c.path() in c.setting("std_collections_baseline_paths") or not c.path() in c.changed(judged):
         return []
     reached = [line for line in added_hit_lines(c, ["std"]) if not c.has("comment", line) and not c.has("boundary", line)]
     if not reached:
@@ -4655,8 +4753,7 @@ def _std_collections_absent(c):
                             "            view the caller's bytes, take %s, or move the code to a test/ or bench/\n" % c.setting("owning_replacements") +
                             "            harness:")]
 
-check("std_collections_absent", _std_collections_absent,
-      paths = within(LIBRARY_DIRECTORIES, LIBRARY_EXTENSIONS) + within(["tools"], [".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".hip", ".cc"]),
+check("std_collections_absent", _std_collections_absent, paths = ["*" + extension for extension in LIBRARY_EXTENSIONS],
       exclude = LIBRARY_HARNESSES, view = "raw",
       patterns = {"std": r"\bstd::(vector|pair|tuple|deque|list|forward_list|map|multimap|set|multiset|unordered_map|unordered_multimap|" +
                          r"unordered_set|unordered_multiset|queue|priority_queue|stack|valarray)\b|\bstd::(basic_|w|u8|u16|u32)?string\b|" +
@@ -4710,6 +4807,8 @@ struct probe_t {
     int flag = 0; // device-boundary
 };
 """))
+example(rejects = "std_collections_absent", path = "daemon/probe.cpp", text = source_file("daemon/probe.cpp", r"""std::vector<int> probe_items;
+"""), settings = {"library_directories": ["daemon"]})
 
 def _type_suffixes(c):
     verdicts = []
@@ -5861,7 +5960,9 @@ def _identifier_words(c):
 
     vocabulary = []
     handover = []
-    for added in _added_code_without_literals(c):
+    added_lines = _added_code_without_literals(c)
+    numbers = [number for number in c.added() if number <= len(c.lines())]
+    for added in without_external_names(c, numbers, added_lines):
         line = added[1:]
         reported = False
         for found in re.finditer(IDENTIFIER + "(::" + IDENTIFIER + ")*", line):
@@ -5893,6 +5994,20 @@ def _identifier_words(c):
 check("identifier_words", _identifier_words, view = "raw",
       paths = ["*.c", "*.h", "*.hpp", "*.cpp", "*.cc", "*.cxx", "*.cu", "*.cuh", "*.hip", "*.metal", "*.rs", "*.go", "*.py", "*.pyi",
                "*.mojo", "*.swift", "*.ts", "*.mts", "*.js", "*.mjs", "*.cjs", "*.zig", "*.java", "*.kt", "*.cs", "*.m"])
+example(accepts = "identifier_words", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline void probe(nk_cross_tile_arguments_t &arguments, std::size_t bytes) noexcept {
+    arguments.cell_count = bytes / nk_cross_cell_bytes_k;
+}
+"""), settings = {"identifier_words_refused": ["cell"], "third_party_identifier_prefixes": ["nk_"]})
+example(rejects = "identifier_words", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline void probe(nk_cross_tile_arguments_t const *arguments, tile_plan_t *plan) noexcept {
+    plan->cell_count = arguments->cell_count;
+}
+"""), settings = {"identifier_words_refused": ["cell"], "third_party_identifier_prefixes": ["nk_"]})
+example(rejects = "identifier_words", path = "include/@project_include_prefix@/probe.hpp", text = source_file("include/@project_include_prefix@/probe.hpp", r"""inline void probe(std::size_t bytes) noexcept {
+    nk_cross_tile_arguments_t arguments {};
+    arguments.depth_bytes = bytes;
+}
+inline void probe(tile_arguments_t &arguments) noexcept { arguments.cell_count = 0; }
+"""), settings = {"identifier_words_refused": ["cell"], "third_party_identifier_prefixes": ["nk_"]})
 
 def _record_scopes(lines):
     """The scope each line starts in: "record" in a struct, class or union body, "code" in a function body, else another."""
@@ -8981,6 +9096,39 @@ example(rejects = "sibling_pins_agree", path = "cmake/@project_include_prefix@_s
 example(accepts = "sibling_pins_agree", path = "cmake/@project_include_prefix@_siblings.cmake", text = PROBE_PIN,
         files = {"probe": gitlink("1111111111111111111111111111111111111111")}, settings = PROBE_SIBLINGS)
 
+def _sibling_declared_once(c):
+    if not c.changed(CMAKE_SOURCES):
+        return []
+    siblings = c.setting("sibling_projects")
+    declared = {}
+    for path in c.files("proposed", CMAKE_SOURCES):
+        code = "\n".join([re.sub(r"#.*", "", line) for line in (c.read("proposed", path) or "").split("\n")])
+        for found in re.finditer(r"(?i)(^|[^A-Za-z0-9_])(FetchContent_Declare|[a-z]+_sibling)\s*\(\s*([A-Za-z0-9_]+)", code):
+            name = found.group(3).lower()
+            if name in siblings:
+                declared.setdefault(name, []).append("%s:%d" % (path, code[:found.start(3)].count("\n") + 1))
+    repeated = ["%s: %s" % (name, ", ".join(sites)) for name, sites in sorted(declared.items()) if len(sites) > 1]
+    if not repeated:
+        return []
+    return [c.deny(repeated, "a sibling is declared more than once in the CMake tree; declare it once, beside its pin, and let\n" +
+                             "            the other directories reuse what that declaration made available:")]
+
+check("sibling_declared_once", _sibling_declared_once, trigger = "tree")
+USEARCH_DECLARED = """include(FetchContent)
+FetchContent_Declare(
+    usearch
+    GIT_REPOSITORY https://github.com/unum-cloud/USearch
+    GIT_TAG 39cd5ec1fc9d1178c141303437c757699b5eb352
+    EXCLUDE_FROM_ALL SYSTEM
+)
+FetchContent_MakeAvailable(usearch)
+"""
+example(rejects = "sibling_declared_once", path = "CMakeLists.txt", text = USEARCH_DECLARED + "add_subdirectory(daemon)\n",
+        files = {"daemon/CMakeLists.txt": USEARCH_DECLARED + "add_executable(probed probed.cpp)\n"}, settings = {"sibling_projects": ["usearch"]})
+example(accepts = "sibling_declared_once", path = "CMakeLists.txt", text = USEARCH_DECLARED + "add_subdirectory(daemon)\n",
+        files = {"daemon/CMakeLists.txt": "# FetchContent_Declare(usearch) ran at the root.\nadd_executable(probed probed.cpp)\n"},
+        settings = {"sibling_projects": ["usearch"]})
+
 # endregion Shared Builds
 
 # region Shared Harnesses
@@ -9619,6 +9767,31 @@ void probe_register(section_t &check) {
           nk_probe_f32_serial);
 }
 """))
+
+_format_trait = r"::(max_exponent|min_exponent|mantissa_bits|exponent_bits|digits)\b(\s*\(\))?"
+
+def _format_traits_meet_named_types(c):
+    """Flags added lines that compare a format trait with a bare number, or let one pick a literal scale."""
+    lines = [number for number in c.hit_lines(["bare", "picked"]) if c.is_added(number)]
+    if not lines:
+        return []
+    return [c.deny(lines, "%s compares a format trait with a bare number, or lets one pick a literal scale; compare it with\n" % c.path() +
+                          "            a named type's trait, as f64_t::max_exponent(), or derive the scale from the case's data:")]
+
+check("format_traits_meet_named_types", _format_traits_meet_named_types, paths = C_SOURCES, view = "code", patterns = {
+    "bare": _format_trait + r"\s*(<=?|>=?|==|!=)\s*[0-9]+\b|\b[0-9]+\s*(<=?|>=?|==|!=)\s*[A-Za-z_][A-Za-z0-9_:<>]*" + _format_trait,
+    "picked": _format_trait + r"[^;]*(\?|\)\s*return\b)[^;]*\b0x[0-9a-fA-F.]*[pP][-+]?[0-9]+",
+})
+example(rejects = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (scalar_t::max_exponent() > 1023) run();\n}\n"))
+example(rejects = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (std::numeric_limits<scalar_t>::max_exponent > 1023) run();\n}\n"))
+example(rejects = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (scalar_t::mantissa_bits() >= 40) run();\n}\n"))
+example(rejects = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "double probe() {\n    return scalar_t::max_exponent() <= 2 * 66 ? 0x1p66 : 0x1p121;\n}\n"))
+example(accepts = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (scalar_t::max_exponent() >= f64_t::max_exponent()) run();\n}\n"))
+example(accepts = "format_traits_meet_named_types", path = "test/probe.cpp", text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (2 * scalar_t::max_exponent() > reference_t::max_exponent()) run();\n}\n"))
+example(accepts = "format_traits_meet_named_types", path = "include/probe/serial.h", text = source_file("include/probe/serial.h", "int probe(int digits) { return ++digits > 8; }\n"))
+example(accepts = "format_traits_meet_named_types", path = "test/probe.cpp",
+        head = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (scalar_t::max_exponent() > 1023) run();\n}\n"),
+        text = source_file("test/probe.cpp", "void test_probe() {\n    if constexpr (scalar_t::max_exponent() > 1023) run();\n    run();\n}\n"))
 
 # endregion Shared Harnesses
 
