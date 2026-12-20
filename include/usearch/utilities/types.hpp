@@ -1519,6 +1519,24 @@ concept an_index_family = an_index_plan<typename index_type_::save_plan_t> &&
                               } noexcept -> std::same_as<expected<std::size_t>>;
                           };
 
+/** Orders distances nearest first, with -0 before +0 and all NaNs tied after +Inf. */
+template <typename distance_type_>
+constexpr std::weak_ordering compare_distances(distance_type_ first, distance_type_ second) noexcept {
+    if constexpr (std::floating_point<distance_type_>) {
+        bool const first_nan = first != first, second_nan = second != second;
+        if (first_nan || second_nan) return first_nan <=> second_nan;
+    }
+    return std::strong_order(first, second);
+}
+
+/** Break distance ties by locator so the ranking is independent of arrival order. */
+template <typename locator_type_, typename distance_type_>
+constexpr bool closer_ranked(distance_type_ distance, locator_type_ const& locator, distance_type_ other_distance,
+                             locator_type_ const& other) noexcept {
+    std::weak_ordering const order = compare_distances(distance, other_distance);
+    return order == 0 ? locator < other : order < 0;
+}
+
 /**
  *  @brief Merges the ascending @p results of one search into the caller's bounded ranking,
  *      keeping it ascending by distance.
@@ -2320,26 +2338,34 @@ inline constexpr u32_t vram_widest_candidate_slots_k = 16;
  *  head points at is explored as surely as the one the largest dots point at. */
 inline constexpr u32_t attend_head_groups_k = 8;
 
-/** Keys each query-head group of an attend keeps when the walk's breadth is @p expansion: an equal
- *  share of it, rounded up, so the groups together keep at least the breadth. */
+/** Keys each of @p head_groups_ query-head groups keeps at breadth @p expansion. */
+template <u32_t head_groups_ = attend_head_groups_k>
 constexpr std::size_t attend_group_breadth(std::size_t expansion) noexcept {
-    return divide_round_up<std::size_t>(expansion, attend_head_groups_k);
+    static_assert(head_groups_ > 0, "The breadth is shared out among the groups, so at least one must exist");
+    return divide_round_up<std::size_t>(expansion, head_groups_);
 }
 
-/** Query-head groups a token of @p heads_count query heads ranks for: one per head, at most
- *  @ref attend_head_groups_k. */
+/** Query-head groups a token of @p heads_count query heads ranks for. */
+template <u32_t head_groups_ = attend_head_groups_k>
 constexpr std::size_t attend_groups_count(std::size_t heads_count) noexcept {
-    return min_of<std::size_t>(heads_count, attend_head_groups_k);
+    static_assert(head_groups_ > 0, "A token with query heads needs at least one group to rank its keys");
+    return min_of<std::size_t>(heads_count, head_groups_);
+}
+
+/** Keeps the larger dot, ignoring NaNs whenever a head supplies a number. */
+template <typename dot_type_>
+constexpr dot_type_ attend_best_dot(dot_type_ best, dot_type_ candidate) noexcept {
+    return best != best || candidate > best ? candidate : best;
 }
 
 /** The distance at which query-head group @p group ranks the key in lane @p lane of @p dots,
- *  @b [heads,lanes]: one less the best dot among the group's heads, @p group and every head a
- *  multiple of @ref attend_head_groups_k past it. */
-template <typename dots_type_>
+ *  @b [heads,lanes], ignoring NaNs when another head supplies a numerical dot. */
+template <u32_t head_groups_ = attend_head_groups_k, typename dots_type_>
 distance_t attend_group_distance(dots_type_ const& dots, std::size_t group, std::size_t lane) noexcept {
+    static_assert(head_groups_ > 0, "A group's heads stride by the group count, so a zero count never ends");
     distance_t best = static_cast<distance_t>(dots[group, lane]);
-    for (std::size_t member = group + attend_head_groups_k; member < dots.extent(0); member += attend_head_groups_k)
-        best = max_of(best, static_cast<distance_t>(dots[member, lane]));
+    for (std::size_t member = group + head_groups_; member < dots.extent(0); member += head_groups_)
+        best = attend_best_dot(best, static_cast<distance_t>(dots[member, lane]));
     return 1 - best;
 }
 

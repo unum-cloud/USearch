@@ -51,8 +51,8 @@ void test_dense_vram_attend(u64_t seed, metal_executor_t& executor) {
         std::memcpy(target, source, bytes);
         return true;
     };
-    auto final_ranks_sink_of = [&](u32_t final_ranks) {
-        return dense_metal_final_ranks_sink_t {sink_of(0), final_ranks};
+    auto final_ranks_sink_of = [&](u32_t final_ranks, std::size_t heads_count = dense_attend_heads_k) {
+        return dense_metal_final_ranks_sink_t {sink_of(0, heads_count), final_ranks};
     };
     dense_expect_vram_attend<index_t>(make_index, context, records.host, sink_of, copy, seed, final_ranks_sink_of);
 }

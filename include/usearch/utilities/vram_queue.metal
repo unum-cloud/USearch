@@ -142,28 +142,54 @@ constant constexpr ulong metal_expanded_bit_k = 1ul << 32;
 /** The chunks of @p divisor that cover @p value, the last one partial. */
 inline constexpr uint divide_round_up(uint value, uint divisor) { return value / divisor + uint(value % divisor != 0); }
 
-/** One candidate in eight bytes, ordered as a raw word: the top 31 bits of the sign-flipped
- *  distance, the expanded bit, then the full node ID; the all-ones word is the empty slot. */
-inline ulong metal_make(float distance, uint node_id) {
-    uint flipped = as_type<uint>(distance);
-    flipped ^= (flipped & 0x80000000u) ? ~0u : 0x80000000u;
-    return (ulong(flipped >> 1) << 33) | node_id;
+/** A scan never expands a node, so its rank keeps all 32 ordering bits. */
+inline ulong metal_make_ranked(float distance, uint node_id) {
+    uint const bits = as_type<uint>(distance);
+    uint const flipped = bits ^ ((0u - (bits >> 31)) | 0x80000000u);
+    // Map both signs and every NaN payload to the same rank above positive infinity.
+    uint const nan_mask = 0u - uint((bits & 0x7FFFFFFFu) > 0x7F800000u);
+    uint const rank = (flipped & ~nan_mask) | (0xFFC00000u & nan_mask);
+    return (ulong(rank) << 32) | node_id;
 }
+
+/** Expansion never breaks a tie between two IDs in the same distance bucket. */
+inline ulong metal_walk_rank(ulong node) { return node & ~metal_expanded_bit_k; }
+
+inline ulong metal_make(float distance, uint node_id) { return metal_walk_rank(metal_make_ranked(distance, node_id)); }
 
 /** The same word for an integer distance, kept exact as the key of the top 31 bits, saturated at
  *  2³¹ - 1. */
 inline ulong metal_make(uint distance, uint node_id) { return (ulong(min(distance, 0x7FFFFFFFu)) << 33) | node_id; }
 inline uint metal_distance_bits(ulong node) { return uint(node >> 33); }
 inline uint metal_exact_distance_of(ulong node) { return metal_distance_bits(node); }
+inline float metal_ranked_distance_of(ulong node) {
+    uint const rank = uint(node >> 32);
+    return as_type<float>(rank ^ (((rank >> 31) - 1u) | 0x80000000u));
+}
 inline float metal_distance_of(ulong node) {
-    uint flipped = metal_distance_bits(node) << 1;
-    flipped ^= (flipped & 0x80000000u) ? 0x80000000u : ~0u;
-    return as_type<float>(flipped);
+    uint const bits = as_type<uint>(metal_ranked_distance_of(metal_walk_rank(node)));
+    // Clearing the expansion bit displaces negative infinity and negative zero by one bit.
+    uint const repair = uint(bits == 0xFF800001u) | uint(bits == 0x80000001u);
+    return as_type<float>(bits - repair);
 }
 inline uint metal_id_of(ulong node) { return uint(node); }
 inline bool metal_expanded(ulong node) { return (node & metal_expanded_bit_k) != 0; }
 
+enum class metal_order_t : uint { walk_k, attend_k };
+
+template <metal_order_t order_>
+inline bool metal_walk_nearer(ulong first, ulong second) {
+    return order_ == metal_order_t::attend_k ? metal_walk_rank(first) < metal_walk_rank(second) : first < second;
+}
+
+template <metal_order_t order_>
+inline bool metal_admits(ulong staged, ulong worst) {
+    return order_ == metal_order_t::attend_k ? metal_walk_rank(staged) < metal_walk_rank(worst)
+                                             : metal_distance_bits(staged) < metal_distance_bits(worst);
+}
+
 /** Full bitonic sort of one 32-lane vector of nodes, ascending by lane. */
+template <metal_order_t order_ = metal_order_t::walk_k>
 inline ulong metal_sort_lanes(ulong value, uint lane) {
 #pragma unroll metal_warp_t::width_log2_k
     for (uint stage_log2 = 0; stage_log2 != metal_warp_t::width_log2_k; ++stage_log2)
@@ -174,7 +200,8 @@ inline ulong metal_sort_lanes(ulong value, uint lane) {
             uint const stage = 2u << stage_log2, stride = 1u << (stage_log2 - step);
             ulong const partner = metal_warp_t::shuffle_xor(value, stride);
             bool const ascending = (lane & stage) == 0, lower = (lane & stride) == 0;
-            ulong const nearer = value < partner ? value : partner, further = value < partner ? partner : value;
+            bool const first = metal_walk_nearer<order_>(value, partner);
+            ulong const nearer = first ? value : partner, further = first ? partner : value;
             value = ascending == lower ? nearer : further;
         }
     return value;
@@ -182,7 +209,7 @@ inline ulong metal_sort_lanes(ulong value, uint lane) {
 
 /** The register candidates of @c 32 x @p slots_ nodes: rank r at slot r/32 of lane r%32, always
  *  ascending. */
-template <uint slots_>
+template <uint slots_, metal_order_t order_ = metal_order_t::walk_k>
 struct metal_sorted_candidates {
     ulong entries[slots_];
 
@@ -197,22 +224,26 @@ struct metal_sorted_candidates {
     /** The same fold, answering this lane's entry the fold displaced: sentinels while the
      *  candidates have room. */
     ulong insert_batch_spilling(ulong staged, uint lane) {
-        ulong const descending = metal_warp_t::shuffle_xor(metal_sort_lanes(staged, lane), metal_warp_t::width_k - 1);
+        ulong const descending = metal_warp_t::shuffle_xor(metal_sort_lanes<order_>(staged, lane),
+                                                           metal_warp_t::width_k - 1);
         ulong const last = entries[slots_ - 1];
-        ulong const displaced = last < descending ? descending : last;
-        entries[slots_ - 1] = last < descending ? last : descending;
+        bool const keep = metal_walk_nearer<order_>(last, descending);
+        ulong const displaced = keep ? descending : last;
+        entries[slots_ - 1] = keep ? last : descending;
         for (uint stride = slots_ / 2; stride >= 1; stride >>= 1)
             for (uint base = 0; base < slots_; ++base)
                 if ((base & stride) == 0 && (base | stride) < slots_) {
                     ulong const lower_entry = entries[base], upper_entry = entries[base | stride];
-                    entries[base] = lower_entry < upper_entry ? lower_entry : upper_entry;
-                    entries[base | stride] = lower_entry < upper_entry ? upper_entry : lower_entry;
+                    bool const first = metal_walk_nearer<order_>(lower_entry, upper_entry);
+                    entries[base] = first ? lower_entry : upper_entry;
+                    entries[base | stride] = first ? upper_entry : lower_entry;
                 }
         for (uint stride = metal_warp_t::width_k / 2; stride; stride >>= 1) {
             bool const lower = (lane & stride) == 0;
             for (uint slot = 0; slot < slots_; ++slot) {
                 ulong const partner = metal_warp_t::shuffle_xor(entries[slot], stride);
-                entries[slot] = lower == (entries[slot] < partner) ? entries[slot] : partner;
+                bool const first = metal_walk_nearer<order_>(entries[slot], partner);
+                entries[slot] = lower == first ? entries[slot] : partner;
             }
         }
         return displaced;
@@ -276,7 +307,8 @@ struct metal_sorted_candidates {
             ulong const value = metal_warp_t::shuffle(staged, ctz(admitted));
             admitted &= admitted - 1;
             uint rank = 0;
-            for (uint slot = 0; slot != slots_; ++slot) rank += popcount(metal_warp_t::ballot(entries[slot] < value));
+            for (uint slot = 0; slot != slots_; ++slot)
+                rank += popcount(metal_warp_t::ballot(metal_walk_nearer<order_>(entries[slot], value)));
             // An earlier entry already pushed the worst below it.
             if (rank == slots_ * metal_warp_t::width_k) continue;
             // Highest slot first, so each slot's old last lane moves up before anything
@@ -297,24 +329,26 @@ struct metal_sorted_candidates {
     }
 };
 
-/** Admits the entries of a staged batch strictly nearer than the worst of @p ranks, as the CUDA
- *  @c vram_admit_nearer does: a few take their ranks, a crowd takes the fold. */
-template <uint slots_>
-inline void metal_admit_nearer(thread metal_sorted_candidates<slots_>& ranks, ulong staged, uint lane) {
+/** Admits entries ahead of the last live rank. Only the group's last slot can be partial. */
+template <uint slots_, metal_order_t order_>
+inline void metal_admit_nearer(thread metal_sorted_candidates<slots_, order_>& ranks, ulong staged, uint lane,
+                               uint capacity = slots_ * metal_warp_t::width_k) {
     constexpr uint few_k = 3;
-    ulong const worst = metal_warp_t::shuffle(ranks.entries[slots_ - 1], metal_warp_t::width_k - 1);
-    bool const nearer = metal_distance_bits(staged) < metal_distance_bits(worst);
+    ulong const worst = ranks.rank_entry(capacity - 1);
+    bool const nearer = metal_admits<order_>(staged, worst);
     uint const admitted = metal_warp_t::ballot(nearer);
+    if (!admitted) return;
     if (popcount(admitted) <= few_k) ranks.insert_each(staged, admitted, lane);
     else ranks.insert_batch(nearer ? staged : metal_sentinel_k, lane);
+    if ((slots_ - 1) * metal_warp_t::width_k + lane >= capacity) ranks.entries[slots_ - 1] = metal_sentinel_k;
 }
 
 /** The register frontier, the CUDA and HIP @c vram_register_frontier: the traversal verbs over one
  *  set of register candidates, whose expanded bit plays frontier deletion and whose last rank plays
  *  the results radius. */
-template <uint slots_>
+template <uint slots_, metal_order_t order_ = metal_order_t::walk_k>
 struct metal_register_frontier {
-    metal_sorted_candidates<slots_> ranks;
+    metal_sorted_candidates<slots_, order_> ranks;
 
     /** Empties the ranks for a walk, which they read nothing of. */
     template <typename walk_type_>
@@ -402,8 +436,9 @@ inline uint metal_lanes_in_bin(uint own, thread uint const* high, uint high_bits
  *  the simdgroup's slice, refilled from the tail when the front drains, retiring after
  *  @c expansion_target expansions, and ranking everything it kept at the end, a front's width a
  *  round at a time. */
-struct metal_arena_frontier_t {
-    metal_sorted_candidates<2> front;
+template <metal_order_t order_>
+struct metal_arena_frontier {
+    metal_sorted_candidates<2, order_> front;
     device ulong* tail;
     uint tail_size, tail_capacity;
 
@@ -445,7 +480,9 @@ struct metal_arena_frontier_t {
     /** A batch at or past the front's radius goes straight to the tail, which only holds entries
      *  farther than the front's; otherwise the front's spill does. */
     void insert_batch(ulong staged, uint lane) {
-        ulong const spilled = front.full() && !metal_warp_t::ballot(metal_distance_bits(staged) < front.radius())
+        ulong const worst = front.rank_entry(2 * metal_warp_t::width_k - 1);
+        bool const nearer = metal_admits<order_>(staged, worst);
+        ulong const spilled = worst != metal_sentinel_k && !metal_warp_t::ballot(nearer)
                                   ? staged
                                   : front.insert_batch_spilling(staged, lane);
         spill(spilled, lane);
@@ -564,15 +601,15 @@ struct metal_arena_frontier_t {
         count = min(count, tail_capacity + round_ranks_k);
         if (count > round_ranks_k) keep_nearest(count, lane);
         ulong last = metal_sentinel_k;
-        metal_sorted_candidates<2> previous;
+        metal_sorted_candidates<2, order_> previous;
         previous.clear();
         for (uint base = 0; base < count; base += round_ranks_k) {
-            metal_sorted_candidates<2> round;
+            metal_sorted_candidates<2, order_> round;
             round.clear();
             // An ID re-scored past a visited-set saturation can sit in the tail twice, so a round
             // keeps one copy of it.
             auto const fold = [&](ulong entry) {
-                entry = base == 0 || last < entry ? entry : metal_sentinel_k;
+                entry = base == 0 || metal_walk_nearer<order_>(last, entry) ? entry : metal_sentinel_k;
                 round.insert_batch(round.deduplicate(previous.deduplicate(entry, lane), lane), lane);
             };
             // Once a round comes up short the walk saw nothing more, and every later rank is a
@@ -593,24 +630,26 @@ struct metal_arena_frontier_t {
     }
 };
 
+using metal_arena_frontier_t = metal_arena_frontier<metal_order_t::walk_k>;
+
+inline float metal_best_dot(float best, float candidate) {
+    return (as_type<uint>(best) & 0x7FFFFFFFu) > 0x7F800000u || candidate > best ? candidate : best;
+}
+
 /**
  *  @brief The register frontier of an attend walk on Metal, the CUDA and HIP
  *      @c vram_head_groups_frontier: one sorted list of memory keys per query-head group, over the
  *      walk's one visited set, so no head's region starves the others'.
  *
  *  Query head @b h belongs to group @b h mod @ref metal_attend_head_groups_k. Group @b g keeps its
- *  nearest @c slots_ / @ref metal_attend_head_groups_k lane-widths of keys at one less the best dot
- *  among heads @b g, @b g+groups, @b g+2*groups and on, read from the attend fold's dots of the
- *  latest batch, @b [heads,lanes]; groups past the token's heads stay empty. A key's expanded bit
- *  lives beside it in its group's list, so the unexpanded keys of a group are its frontier. Every
- *  verb works on the group in slot zero and rotates the groups one step, so one copy of the group
- *  code serves them all. Groups take turns handing out their nearest unexpanded key inside their
- *  own radius, a closed group reopens once a batch admits a key past its worst, and one expansion
- *  marks the key in every group holding it.
+ *  nearest @c ceil(expansion/groups) keys at one less the best dot among heads @b g, @b g+groups,
+ *  @b g+2*groups and on, read from the attend fold's dots of the latest batch, @b [heads,lanes].
+ *  Groups past the token's heads stay empty. Each rotation brings the next group to slot zero to
+ *  hand out its nearest unexpanded key. One expansion marks the key in every group holding it.
  */
 template <uint slots_>
 struct metal_head_groups_frontier {
-    using head_group_t = metal_sorted_candidates<slots_ / metal_attend_head_groups_k>;
+    using head_group_t = metal_sorted_candidates<slots_ / metal_attend_head_groups_k, metal_order_t::attend_k>;
     static_assert(slots_ % metal_attend_head_groups_k == 0, "Every query-head group takes whole slots of the rung");
     head_group_t groups[metal_attend_head_groups_k];
 
@@ -619,7 +658,7 @@ struct metal_head_groups_frontier {
     uint heads_count;
 
     /** The query-head group now in slot zero, which every rotation moves one step. */
-    uint group_at_zero;
+    uint group_at_zero, group_breadth;
 
     /** Points the groups at the dots the attend fold leaves for every batch of a walk over
      *  @p count heads. */
@@ -636,9 +675,10 @@ struct metal_head_groups_frontier {
     }
 
     template <typename walk_type_>
-    void clear(thread walk_type_&) {
+    void clear(thread walk_type_& walk) {
         for (uint group = 0; group != metal_attend_head_groups_k; ++group) groups[group].clear();
         group_at_zero = 0;
+        group_breadth = divide_round_up(walk.expansion, metal_attend_head_groups_k);
     }
     uint compactions() { return 0; }
     uint dropped() { return 0; }
@@ -665,7 +705,7 @@ struct metal_head_groups_frontier {
         float best = head_dots[group_at_zero * metal_warp_t::width_k + lane];
         for (uint member = group_at_zero + metal_attend_head_groups_k; member < heads_count;
              member += metal_attend_head_groups_k)
-            best = max(best, head_dots[member * metal_warp_t::width_k + lane]);
+            best = metal_best_dot(best, head_dots[member * metal_warp_t::width_k + lane]);
         return best;
     }
 
@@ -678,8 +718,8 @@ struct metal_head_groups_frontier {
 #pragma unroll 1
         for (uint step = 0; step != metal_attend_head_groups_k; ++step) {
             if (group_at_zero < heads_count)
-                metal_admit_nearer(groups[0], live ? metal_make(1 - best_dot(lane), metal_id_of(staged)) : staged,
-                                   lane);
+                metal_admit_nearer(groups[0], live ? metal_make(1 - best_dot(lane), metal_id_of(staged)) : staged, lane,
+                                   group_breadth);
             rotate();
         }
     }
@@ -691,10 +731,8 @@ struct metal_head_groups_frontier {
 #pragma unroll 1
         for (uint step = 0; step != metal_attend_head_groups_k; ++step) {
             ulong const open = group_at_zero < heads_count ? groups[0].nearest_unexpanded() : metal_sentinel_k;
-            bool const inside = open != metal_sentinel_k &&
-                                !(groups[0].full() && metal_distance_bits(open) > groups[0].radius());
             rotate();
-            if (!inside) continue;
+            if (open == metal_sentinel_k) continue;
             for (uint group = 0; group != metal_attend_head_groups_k; ++group)
                 groups[group].mark_expanded_id(metal_id_of(open));
             return open;
@@ -706,11 +744,12 @@ struct metal_head_groups_frontier {
     bool exhausted() {
         bool full = true;
         for (uint group = 0; group != metal_attend_head_groups_k; ++group)
-            full &= (group_at_zero + group) % metal_attend_head_groups_k >= heads_count || groups[group].full();
+            full &= (group_at_zero + group) % metal_attend_head_groups_k >= heads_count ||
+                    groups[group].rank_entry(group_breadth - 1) != metal_sentinel_k;
         return full;
     }
 
-    /** Each group's radius applies in @ref pop_nearest. */
+    /** Each group keeps only the keys inside its radius. */
     bool beyond_radius(ulong) { return false; }
 
     /** Whether a group past zero holds @p entry 's key, on any lane, nearer, or as near in a group
@@ -723,7 +762,9 @@ struct metal_head_groups_frontier {
                 bool const earlier = (group_at_zero + other) % groups_k < group_at_zero;
                 for (uint slot = 0; slot != group_slots_k; ++slot) {
                     ulong const copy = metal_warp_t::shuffle(groups[other].entries[slot], source);
-                    nearer |= metal_id_of(copy) == metal_id_of(entry) && (copy < entry || (earlier && copy == entry));
+                    nearer |= metal_id_of(copy) == metal_id_of(entry) &&
+                              (metal_distance_bits(copy) < metal_distance_bits(entry) ||
+                               (earlier && metal_distance_bits(copy) == metal_distance_bits(entry)));
                 }
             }
         return nearer;
@@ -740,8 +781,11 @@ struct metal_head_groups_frontier {
         // Rolled, as in insert_batch: one copy of the group code, every group reached by rotation.
 #pragma unroll 1
         for (uint step = 0; step != groups_k; ++step) {
-            for (uint slot = 0; slot != group_slots_k; ++slot)
-                if (copied_nearer(groups[0].entries[slot])) groups[0].entries[slot] = metal_sentinel_k;
+            for (uint slot = 0; slot != group_slots_k; ++slot) {
+                thread ulong& entry = groups[0].entries[slot];
+                if (copied_nearer(entry)) entry = metal_sentinel_k;
+                else if (entry != metal_sentinel_k) entry = metal_walk_rank(entry);
+            }
             rotate();
         }
         ulong last = metal_sentinel_k;
@@ -765,15 +809,14 @@ struct metal_head_groups_frontier {
     }
 };
 
-/** The frontier of a walk on the candidate ladder's rung of @p slots_ slots; slot zero is the arena
- *  frontier. */
-template <uint slots_>
+/** Slot zero spills to the arena. Only an attention rung with whole slots per group splits. */
+template <uint slots_, metal_order_t order_ = metal_order_t::walk_k>
 struct metal_frontier_of {
-    using type = metal_register_frontier<slots_>;
-};
-template <>
-struct metal_frontier_of<0> {
-    using type = metal_arena_frontier_t;
+    static constexpr constant bool grouped_k = order_ == metal_order_t::attend_k && slots_ != 0 &&
+                                               slots_ % metal_attend_head_groups_k == 0;
+    using registers_t =
+        conditional_t<grouped_k, metal_head_groups_frontier<slots_>, metal_register_frontier<slots_, order_>>;
+    using type = conditional_t<slots_ == 0, metal_arena_frontier<order_>, registers_t>;
 };
 
 #pragma endregion Frontiers

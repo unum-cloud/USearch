@@ -197,7 +197,7 @@ struct metal_attend_fold {
             walk.score_batch(heads + head * walk.fragments_per_row, norms_t(0), walk.ids, count);
             float const dot = live ? float(walk.dots[walk.lane]) : 0.0f;
             if (live) head_dots[head * warp_t::width_k + walk.lane] = dot;
-            best = max(best, dot);
+            best = metal_best_dot(best, dot);
         }
         if (live) staged = metal_make(1 - best, walk.ids[walk.lane]), walk.scored[walk.lane] = staged;
         warp_t::sync();
@@ -208,30 +208,6 @@ struct metal_attend_fold {
     walk_demand_t absorb(thread metal_walk_t& walk, uint count) {
         if (folding == metal_folds_final_ranks_k) return walk_demand_t::continue_k;
         return folded.absorb(walk.scored, count, head_dots, walk.lane);
-    }
-};
-
-/** The register frontier a walk folding through @p fold_ ranks into on a rung of @p slots_, the
- *  CUDA and HIP @c vram_walk_frontier: the query-head groups' frontier for an attend on a rung
- *  that splits into whole groups, as @c vram_rung_fits_head_groups asks, the rung's own frontier
- *  otherwise; @c watch hands the groups their dots. */
-template <uint slots_, typename fold_>
-struct metal_walk_frontier {
-    using type = typename metal_frontier_of<slots_>::type;
-    static void watch(thread type&, device float const*, uint) {}
-};
-template <typename sink_>
-struct metal_walk_frontier<8, metal_attend_fold<sink_>> {
-    using type = metal_head_groups_frontier<8>;
-    static void watch(thread type& frontier, device float const* head_dots, uint heads_count) {
-        frontier.watch(head_dots, heads_count);
-    }
-};
-template <typename sink_>
-struct metal_walk_frontier<16, metal_attend_fold<sink_>> {
-    using type = metal_head_groups_frontier<16>;
-    static void watch(thread type& frontier, device float const* head_dots, uint heads_count) {
-        frontier.watch(head_dots, heads_count);
     }
 };
 
@@ -841,6 +817,9 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
     device uchar* const scratch = metal_row(arena, slice + 1, arguments.slice_bytes) - arguments.attend_scratch_bytes;
     device float* const head_dots = (device float*)scratch;
     device uchar* const sink_scratch = scratch + arguments.heads_count * warp_t::width_k * sizeof(float);
+    using rung_t = metal_frontier_of<slots_, metal_order_t::attend_k>;
+    typename rung_t::type frontier;
+    if constexpr (rung_t::grouped_k) frontier.watch(head_dots, arguments.heads_count);
     while (true) {
         uint token = lane == 0 ? atomic_fetch_add_explicit(counters + metal_assigned_k, 1u, memory_order_relaxed) : 0;
         token = warp_t::shuffle(token, 0);
@@ -851,10 +830,7 @@ kernel void metal_attend_kernel(constant metal_arguments_t& arguments [[buffer(m
         walk.random = metal_lane_generator(token, lane);
         device uint4 const* const token_heads = metal_row(queries, token, arguments.queries_stride);
         norms_t const query_norms = metal_stage_query(walk, token_heads);
-        using walk_frontier_t = metal_walk_frontier<slots_, metal_attend_fold<sink_>>;
-        typename walk_frontier_t::type frontier;
         frontier.clear(walk);
-        walk_frontier_t::watch(frontier, head_dots, arguments.heads_count);
         metal_attend_fold<sink_> fold {caller.open(token, memory, sink_scratch, lane), token_heads, head_dots,
                                        arguments.heads_count, metal_attend_folding_t(arguments.folding),
                                        arguments.wanted};

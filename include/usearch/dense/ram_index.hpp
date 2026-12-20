@@ -583,7 +583,7 @@ struct attend_heads_rescoring {
                                                                                            head_norms, keys, norms);
             for (std::size_t lane = 0; lane != count; ++lane) {
                 head_dots[head, lane] = head_scores.dots[lane];
-                scores.dots[lane] = max_of(scores.dots[lane], head_scores.dots[lane]);
+                scores.dots[lane] = attend_best_dot(scores.dots[lane], head_scores.dots[lane]);
             }
         }
         for (std::size_t lane = 0; lane != count; ++lane)

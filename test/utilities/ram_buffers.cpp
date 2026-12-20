@@ -19,6 +19,7 @@
  *  candidates that cascading single-element inserts would reject.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
+#include <cmath>
 #include <cstdint>
 
 #include <algorithm>
@@ -33,10 +34,12 @@
 #include <forkunion/atomics.hpp>   // `fu::standard_atomic_ref` - the flags and counters threads share
 #include <forkunion/forkunion.hpp> // `fu::topology_t`, `fu::pool_t` - the threads a case races
 
+#include "usearch/dense/types.hpp" // `closer_scored_node_t` - the attend frontier's order, NaN last
 #include "usearch/utilities/ram_buffers.hpp"
 #include "usearch/utilities/ram_device.hpp" // `memory_domain_near_drives`, `no_memory_domain_k`
 #include "usearch/utilities/ram_sorts.hpp"
 #include "usearch/utilities/ram_tables.hpp"
+#include "usearch/utilities/ram_walks.hpp"
 #include "usearch/utilities/vram_walks.hpp" // `gpu_walk_visits`, `gpu_arena_shape` - the saturated slices
 
 #include "harness.hpp"
@@ -588,6 +591,107 @@ void test_saturating_sizes() noexcept {
     expect_equal(gpu_arena_shape(0u, 0u, largest_slice_k + 1u).slice_bytes<u32_t>(), max_k);
 }
 
+static_assert(closer_ranked(1.0, 1u, 0x1.0000000000001p0, 0u) && closer_ranked(16777216u, 1u, 16777217u, 0u),
+              "Narrowing distances to F32 would turn distinct scores into ID ties");
+
+/** The extra head folds into group zero and each key reaches the merged ranks once. */
+template <u32_t head_groups_>
+void test_ram_head_groups_frontier() noexcept {
+    struct queue_sizes_t {
+        std::size_t results, frontier;
+    };
+    using nearest_t = sorted_buffer<scored_node_t, usearch::dense::closer_scored_node_t>;
+    using unexpanded_t = max_heap_dary<8, scored_node_t, usearch::dense::further_scored_node_t>;
+    using frontier_t = ram_head_groups_frontier<nearest_t, unexpanded_t, growing_hash_set<u32_t>, head_groups_>;
+
+    constexpr std::size_t heads_k = head_groups_ + 1, expansion_k = 2 * head_groups_;
+    constexpr std::array<scored_node_t, 4> reversed {{{3, 0}, {2, 0}, {1, 0}, {0, 0}}};
+    constexpr std::size_t lanes_k = max_of(heads_k, reversed.size());
+    frontier_t frontier {global_allocator, global_allocator};
+    if (!expect_true(succeeded(frontier.reserve(queue_sizes_t {reversed.size(), lanes_k}, lanes_k)))) return;
+    typename frontier_t::head_group_t& first = frontier.groups[0];
+    std::vector<scored_node_t> emitted;
+    auto const emit = [&](scored_node_t key) noexcept { return emitted.push_back(key), true; };
+
+    std::array<scored_node_t, heads_k> scored {};
+    std::array<distance_t, heads_k * lanes_k> storage {};
+    nk::matrix_span<distance_t> dots {storage.data(), heads_k, lanes_k};
+    for (u32_t head = 0; head != heads_k; ++head) scored[head] = {head, 0}, dots[head, head] = 1;
+    dots[head_groups_, head_groups_] = 2;
+    frontier.clear(heads_k, expansion_k);
+    expect_equal(frontier.groups_count, std::size_t {head_groups_});
+    expect_equal(frontier.group_breadth, std::size_t {2});
+    if (!expect_true(succeeded(frontier.rank(scored, dots)))) return;
+    expect_equal(first.nearest_keys[0].node_id, head_groups_);
+    expect_equal(first.nearest_keys[1].node_id, 0u);
+    for (u32_t group = 1; group != head_groups_; ++group)
+        expect_equal(frontier.groups[group].nearest_keys[0].node_id, group);
+    frontier.for_each_rank(emit);
+    if (!expect_equal(emitted.size(), heads_k)) return;
+    expect_equal(emitted.front().node_id, head_groups_);
+    for (u32_t node = 0; node != head_groups_; ++node) expect_equal(emitted[node + 1].node_id, node);
+
+    // Adjacent distances beat ID order, while opposite-sign NaNs tie and rank by ID.
+    distance_t const nan = std::numeric_limits<distance_t>::quiet_NaN();
+    storage.fill(nan);
+    dots[head_groups_, 0] = 0, dots[0, 1] = -0x1p-23f, dots[head_groups_, 3] = -nan;
+    frontier.clear(heads_k, head_groups_ * reversed.size());
+    if (!expect_true(succeeded(frontier.rank(reversed, dots)))) return;
+    expect_equal(frontier.group_breadth, reversed.size());
+    emitted.clear();
+    frontier.for_each_rank(emit);
+    if (!expect_equal(emitted.size(), reversed.size())) return;
+    if (!expect_equal(first.unexpanded_keys.size(), reversed.size())) return;
+    for (std::size_t rank = 0; u32_t expected : {3u, 2u, 0u, 1u}) {
+        expect_equal(emitted[rank++].node_id, expected);
+        expect_equal(first.unexpanded_keys.top().node_id, expected);
+        if (!expect_true(succeeded(frontier.expand(first)))) return;
+    }
+    expect_true(frontier.next_open_group() == nullptr);
+
+    storage.fill(nan);
+    nk::matrix_span<distance_t> folded {storage.data(), heads_k, 2};
+    folded[head_groups_, 0] = 1;
+    for (unsigned order = 0; order != 2; ++order) {
+        frontier.clear(heads_k, expansion_k);
+        if (!expect_true(succeeded(frontier.rank(std::span(scored).first(2), folded)))) return;
+        emitted.clear();
+        frontier.for_each_rank(emit);
+        if (!expect_equal(emitted.size(), std::size_t {2})) return;
+        expect_equal(emitted[0].node_id, 0u);
+        expect_equal(emitted[0].distance, distance_t {0});
+        expect_equal(emitted[1].node_id, 1u);
+        expect_true(std::isnan(emitted[1].distance));
+        std::swap(folded[0, 0], folded[head_groups_, 0]);
+    }
+
+    distance_t const infinity = std::numeric_limits<distance_t>::infinity();
+    folded[head_groups_, 0] = -infinity;
+    expect_equal(attend_group_distance<head_groups_>(folded, 0, 0), infinity);
+    folded[0, 0] = infinity;
+    expect_equal(attend_group_distance<head_groups_>(folded, 0, 0), -infinity);
+
+    frontier.clear(1, 1);
+    if (!expect_true(first.nearest_keys.insert(scored_node_t {0, -0.0f}, frontier.group_breadth))) return;
+    if (!expect_true(succeeded(first.unexpanded_keys.insert(scored_node_t {1, nan})))) return;
+    expect_true(frontier.next_open_group() == nullptr);
+    if (!expect_true(succeeded(first.unexpanded_keys.insert(scored_node_t {1, 0.0f})))) return;
+    expect_true(frontier.next_open_group() == nullptr);
+    if (!expect_true(succeeded(first.unexpanded_keys.insert(scored_node_t {1, -0.0f})))) return;
+    expect_true(frontier.next_open_group() == &first);
+
+    frontier.clear(0, expansion_k);
+    expect_true(frontier.next_open_group() == nullptr);
+    expect_true(succeeded(frontier.rank({}, folded)));
+    expect_true(failed(frontier.rank(std::span(scored).first(1), folded)));
+    frontier.clear(heads_k, 0);
+    expect_true(failed(frontier.rank(std::span(scored).first(1), folded)));
+    frontier.clear(heads_k, expansion_k);
+    expect_true(failed(frontier.rank(reversed, folded)));
+    nk::matrix_span<distance_t> short_heads {storage.data(), head_groups_ - 1, 2};
+    expect_true(failed(frontier.rank(std::span(scored).first(1), short_heads)));
+}
+
 void run_ram_buffers_cases() {
     u64_t const seed = test_run.settings.seed;
     run_test_case("test_sorted_buffer_single_element", test_sorted_buffer_single_element);
@@ -652,6 +756,8 @@ void run_ram_buffers_cases() {
                   test_near_drives_skips_domains_without_allowed_cores);
     run_test_case("test_keep_first_failure_pairs", test_keep_first_failure_pairs);
     run_test_case("test_saturating_sizes", test_saturating_sizes);
+    run_test_case("test_ram_head_groups_frontier<8>", test_ram_head_groups_frontier<8>);
+    run_test_case("test_ram_head_groups_frontier<16>", test_ram_head_groups_frontier<16>);
 }
 
 } // namespace unum::usearch::test::utilities

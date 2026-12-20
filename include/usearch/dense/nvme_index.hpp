@@ -1443,7 +1443,7 @@ struct nvme_index {
                     dot_result_t best = final_dots[slot, 0];
                     for (std::size_t head = 0; head != inputs.heads_count; ++head) {
                         rescoring.head_dots[head, lane] = final_dots[slot, head];
-                        best = max_of(best, final_dots[slot, head]);
+                        best = attend_best_dot(best, final_dots[slot, head]);
                     }
                     scored_batch[lane] = scored_node_t(final_nodes[slot].node_id, 1 - static_cast<distance_t>(best));
                 }

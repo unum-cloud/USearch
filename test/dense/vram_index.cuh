@@ -473,6 +473,52 @@ struct dense_attend_record_t {
     u32_t absorbed;
 };
 
+/** Expansion 257 keeps 33 keys per group on both 32 and 64 lanes. The first and last heads
+ *  share a group, so either numeric head must win over NaNs, and all NaNs must tie by ID. */
+template <typename index_type_, typename walk_type_, typename final_ranks_sink_of_type_>
+void dense_expect_vram_folded_heads(index_type_& index, std::span<typename index_type_::key_t const> keys,
+                                    typename index_type_::traversal_context_t& context,
+                                    dense_attend_record_t const& record, walk_type_ const& walk,
+                                    final_ranks_sink_of_type_ const& final_ranks_sink_of) {
+    using scalar_t = typename index_type_::scalar_t;
+    constexpr std::size_t heads = attend_head_groups_k + 1, nodes = 40;
+    constexpr u32_t expansion = 257;
+    constexpr std::size_t breadth = attend_group_breadth(expansion);
+    typename index_type_::search_config_t grouped;
+    grouped.expansion_factor = expansion;
+    nk::matrix<scalar_t> edges = make_matrix<scalar_t>(nodes, index.dimensions());
+    edges[0, 0] = scalar_t::one();
+    edges[1, 0] = scalar_t::positive_infinity();
+    // The distances at IDs 2 and 3 differ by one bit, reserved in walks for expansion.
+    edges[2, 0] = scalar_t::from_bits(0xB400);
+    edges[3, 0] = scalar_t::zero();
+    edges[4, 0] = -scalar_t::zero();
+    for (std::size_t row = 5; row != breadth; ++row) edges[row, 0] = scalar_t::negative_infinity();
+    for (std::size_t row = breadth; row != nodes; ++row) edges[row, 0] = scalar_t::quiet_nan();
+    if (!expect_true(succeeded(index.reserve({nodes}).status)) ||
+        !expect_true(succeeded(index.insert(keys.first(nodes), edges.view(), {}, {}, context).status)))
+        return;
+
+    nk::matrix<scalar_t> queries = make_matrix<scalar_t>(heads, index.dimensions());
+    auto const sink = final_ranks_sink_of(nodes, heads);
+    for (std::size_t numeric : {std::size_t {0}, heads - 1, heads}) {
+        for (std::size_t head = 0; head != heads; ++head)
+            queries[head, 0] = head == numeric ? scalar_t::one() : scalar_t::quiet_nan();
+        if (!expect_true(walk(index, queries.view(), sink, completion_t::blocking_k, grouped) > 0)) return;
+        expect_equal(record.absorbed, breadth);
+        if (numeric == heads) expect_true(std::isnan(record.distances[1]));
+        else {
+            expect_equal(record.dots[heads + numeric], std::numeric_limits<f32_t>::infinity(), "head {}", numeric);
+            expect_equal(record.distances[1], -std::numeric_limits<f32_t>::infinity(), "head {}", numeric);
+            expect_equal(record.distances[5], std::numeric_limits<f32_t>::infinity(), "head {}", numeric);
+        }
+        for (std::size_t row = 0; row != nodes; ++row) {
+            std::size_t const rank = numeric != heads && row < 2 ? 1 - row : row;
+            expect_equal(record.orders[row], rank < breadth ? rank + 1 : 0, "head {}, row {}", numeric, row);
+        }
+    }
+}
+
 /**
  *  @brief One token per walk over a vendor's dot index: every scored node's dots equal each head's
  *      exact dot and its distance equals 1 − maxₕ within one ulp, so a ranking by a sum fails.
@@ -503,10 +549,7 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
     nk::matrix<scalar_t> const random = make_vectors<scalar_t>(heads_count, dimensions,
                                                                stream_key(seed, "vram_attend", 1));
     constexpr std::size_t records_count = dense_attend_clustered_nodes_k;
-    std::size_t const dots_bytes = records_count * heads_count * sizeof(f32_t),
-                      column_bytes = records_count * sizeof(u32_t);
-    byte_t* const distances = records + dots_bytes;
-    byte_t* const orders = distances + column_bytes;
+    constexpr std::size_t column_bytes = records_count * sizeof(u32_t);
     // A sink of fewer heads keeps fewer dots ahead of its orders.
     auto const orders_of = [&](std::size_t heads) noexcept {
         return records + records_count * heads * sizeof(f32_t) + column_bytes;
@@ -522,6 +565,9 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
     // A deferred walk reads its telemetry once the context drains.
     auto walk = [&](index_type_& index, nk::matrix_view<scalar_t> heads, auto const& sink, completion_t completion,
                     typename index_type_::search_config_t config) -> std::size_t {
+        byte_t* const orders = orders_of(heads.extent(0));
+        byte_t* const distances = orders - column_bytes;
+        std::size_t const dots_bytes = static_cast<std::size_t>(distances - records);
         if (!expect_true(copy(orders, unscored.data(), column_bytes + 3 * sizeof(u32_t)))) return 0;
         auto const [attended, status] = index.attend(heads, heads.extent(0), sink, config, context, completion);
         if (!expect_true(status == status_code_t::success_k)) return 0;
@@ -649,6 +695,8 @@ void dense_expect_vram_attend(make_index_type_ const& make_index, typename index
         std::unique_ptr<index_type_> const angular_ptr = make_index(ledger, nk_kernel_angular_k, geometry);
         expect_true(angular_ptr->attend(random.view(), heads_count, sink_of(0), {}, context).status ==
                     status_code_t::config_mismatch_k);
+
+        dense_expect_vram_folded_heads(*fresh_ptr, to_span(keys), context, record, walk, final_ranks_sink_of);
 
         // Heads over disjoint clusters, each cluster's keys 4x the next one's: at the clustered
         // breadth every group's leading head absorbs all of its own top 8 and the leaders three

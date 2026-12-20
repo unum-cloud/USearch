@@ -2855,6 +2855,38 @@ void dense_expect_clustered(nk::matrix<f32_t> const& keys, nk::matrix<f32_t> con
                 leaders * dense_attend_ranked_k);
 }
 
+/** The first and last heads share a group. A lone numeric head wins in either position, and
+ *  even when every dot is NaN, tied keys reach the final fold once each in node order. */
+template <typename index_type_>
+void dense_expect_folded_heads(index_type_& index, std::size_t nodes, std::size_t dimensions,
+                               typename index_type_::search_config_t config,
+                               typename index_type_::traversal_context_t& context) {
+    using scalar_t = typename index_type_::scalar_t;
+    using dot_result_t = typename index_type_::dot_result_t;
+    constexpr std::size_t heads = attend_head_groups_k + 1;
+    nk::matrix<scalar_t> queries = make_matrix<scalar_t>(heads, dimensions);
+    dense_attend_records_t ranked {nodes, heads};
+    for (std::size_t numeric : {std::size_t {0}, heads - 1, heads}) {
+        for (std::size_t head = 0; head != heads; ++head)
+            queries[head, 0] = head == numeric ? scalar_t::zero() : scalar_t::quiet_nan();
+        dense_final_ranks_sink<dot_result_t> const sink {ranked.sink<dot_result_t>(heads), 5};
+        if (!expect_true(succeeded(index.attend(queries.view(), sink, config, context).status))) return;
+        expect_equal(ranked.orders[nodes], sink.wanted());
+        u32_t distinct = 0;
+        for (std::size_t node = 0; node != nodes; ++node) {
+            if (!ranked.orders[node]) continue;
+            expect_equal(ranked.orders[node], ++distinct, "node {}, numeric head {}", node, numeric);
+            for (std::size_t head = 0; head != heads; ++head) {
+                f64_t const dot = ranked.dots[node * heads + head];
+                expect_true(head == numeric ? dot == 0 : std::isnan(dot), "node {}, head {}, dot {}", node, head, dot);
+            }
+            expect_true(numeric == heads ? std::isnan(ranked.distances[node]) : ranked.distances[node] == 1,
+                        "node {}, numeric head {}, distance {}", node, numeric, ranked.distances[node]);
+        }
+        expect_equal(distinct, sink.wanted());
+    }
+}
+
 /** A token's heads walk as one: every scored node reaches the sink with each head's exact dot,
  *  ranked by its best head, for one head and for four, in both forms, and a fold sated at its first
  *  batch ends the walk there, final-ranks sinks fold the query-head groups' keys, as
@@ -2935,6 +2967,8 @@ void dense_expect_attend(make_index_type_ const& make_index, allocation_ledger_t
         [&] { return expect_records(all_heads); }, {0, 6});
     // RAM scores every folded key again for its dots.
     expect_equal(computed, walked + members);
+
+    if constexpr (scalar_t::has_nan()) dense_expect_folded_heads(index, nodes_count, dimensions, exhaustive, context);
 
     typename index_type_::search_config_t scan = exhaustive;
     scan.traversal = traversal_t::scan_k;

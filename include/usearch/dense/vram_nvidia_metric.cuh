@@ -1664,26 +1664,32 @@ __device__ __forceinline__ vram_scored_node<node_id_t> cuda_score_tiles( //
                 storage.vector_span_for(gathered.ids[row < gathered_count ? row : 0]));
         }
         tile_t tiles[4] = {};
-#pragma unroll 1
-        for (u32_t first_piece = 0; first_piece < row_pieces; first_piece += lanes_per_row_) {
-            // A lane past the row's end re-reads the row's first piece against a zero query.
-            u32_t const index = first_piece + piece;
-            bool const in_row = index < row_pieces;
-            u32_t const loaded_index = in_row ? index : 0;
-            fragment_t const query_low = in_row ? query_span[2 * index] : fragment_t {};
-            fragment_t const query_high = in_row ? query_span[2 * index + 1] : fragment_t {};
+        // Zero both MMA operands in padded lanes to avoid zero times infinity.
+        auto const accumulate = [&](u32_t first_piece, u32_t pieces_count) {
+            fragment_t query_low {}, query_high {};
+            piece_t loaded[4] {};
+            if (piece < pieces_count) {
+                u32_t const index = first_piece + piece;
+                query_low = query_span[2 * index];
+                query_high = query_span[2 * index + 1];
+#pragma unroll 4
+                for (u32_t load = 0; load != 4; ++load) loaded[load] = rows[load][index];
+            }
             uint2 const pairs_low = odd_column ? uint2 {query_low.y, query_low.w} : uint2 {query_low.x, query_low.z};
             uint2 const pairs_high = odd_column ? uint2 {query_high.y, query_high.w}
                                                 : uint2 {query_high.x, query_high.z};
-            piece_t loaded[4];
-#pragma unroll 4
-            for (u32_t load = 0; load != 4; ++load) loaded[load] = rows[load][loaded_index];
 #pragma unroll 4
             for (u32_t load = 0; load != 4; ++load) {
                 tiles[load] = kit_::accumulate_tile(loaded[load].low, pairs_low, tiles[load]);
                 tiles[load] = kit_::accumulate_tile(loaded[load].high, pairs_high, tiles[load]);
             }
-        }
+        };
+        u32_t const tail_pieces = row_pieces % lanes_per_row_, full_pieces = row_pieces - tail_pieces;
+        // Keep only four row pieces in flight per lane.
+#pragma unroll 1
+        for (u32_t first_piece = 0; first_piece != full_pieces; first_piece += lanes_per_row_)
+            accumulate(first_piece, lanes_per_row_);
+        if (tail_pieces) accumulate(full_pieces, tail_pieces);
         if constexpr (lanes_per_row_ == 4) {
             // Lane (g, c) holds candidates 8t + g and keeps candidate 8c + g.
             dot_t sums[4];

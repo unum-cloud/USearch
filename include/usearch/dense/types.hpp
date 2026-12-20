@@ -167,8 +167,7 @@ constexpr dtype_t dtype_of(nk_dtype_t dtype) noexcept {
  *  their reads land in; the comparator of the sorted result candidates. */
 struct closer_scored_node_t {
     static bool operator()(scored_node_t first, scored_node_t second) noexcept {
-        return first.distance < second.distance ||
-               (first.distance == second.distance && first.node_id < second.node_id);
+        return closer_ranked(first.distance, first.node_id, second.distance, second.node_id);
     }
 };
 

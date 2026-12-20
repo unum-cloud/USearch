@@ -186,7 +186,7 @@ struct cursor_walk {
  *      @c vram_head_groups_frontier, shared by the RAM and NVMe walks.
  *
  *  An attend walks the query heads of one token over a graph of memory keys. Query head @b h
- *  belongs to group @b h mod @ref attend_head_groups_k, and each group ranks a key at
+ *  belongs to group @b h mod @p head_groups_, and each group ranks a key at
  *  @ref attend_group_distance, one less the best dot among its heads. Every group keeps two
  *  queues: its nearest keys, at most @ref attend_group_breadth of the walk's breadth, sorted
  *  nearest first, and its unexpanded keys, a heap with the nearest on top. The groups take turns
@@ -197,9 +197,12 @@ struct cursor_walk {
  *  @tparam nearest_keys_type_ A group's nearest keys, sorted nearest first.
  *  @tparam unexpanded_keys_type_ A group's unexpanded keys, a heap with the nearest on top.
  *  @tparam expanded_keys_type_ The set of keys some group already expanded.
+ *  @tparam head_groups_ Query-head groups, by default @ref attend_head_groups_k.
  */
-template <typename nearest_keys_type_, typename unexpanded_keys_type_, typename expanded_keys_type_>
+template <typename nearest_keys_type_, typename unexpanded_keys_type_, typename expanded_keys_type_,
+          u32_t head_groups_ = attend_head_groups_k>
 struct ram_head_groups_frontier {
+    static_assert(head_groups_ > 0, "Query head h joins group h mod the group count, so at least one group must exist");
     using scored_node_t = typename nearest_keys_type_::value_type;
     using closer_t = typename nearest_keys_type_::comparator_t;
 
@@ -209,12 +212,12 @@ struct ram_head_groups_frontier {
         unexpanded_keys_type_ unexpanded_keys;
     };
 
-    std::array<head_group_t, attend_head_groups_k> groups;
+    std::array<head_group_t, head_groups_> groups;
 
     /** Keys some group already expanded, so no other group expands one again. */
     expanded_keys_type_ expanded_keys;
 
-    /** Groups the current token ranks for, @ref attend_groups_count of its heads. */
+    /** Groups the current token ranks for: one per head, at most @p head_groups_. */
     std::size_t groups_count = 0;
 
     /** Keys each group keeps for the current walk. */
@@ -225,7 +228,7 @@ struct ram_head_groups_frontier {
 
     template <typename candidates_allocator_type_, typename visited_allocator_type_>
     ram_head_groups_frontier(candidates_allocator_type_ candidates, visited_allocator_type_ visited) noexcept
-        : ram_head_groups_frontier(candidates, visited, std::make_index_sequence<attend_head_groups_k> {}) {}
+        : ram_head_groups_frontier(candidates, visited, std::make_index_sequence<head_groups_> {}) {}
 
     /** Reserves every group for @p sizes, one group's queue sizes, and the expanded keys for
      *  @p expanded_count keys. */
@@ -244,7 +247,8 @@ struct ram_head_groups_frontier {
     void clear(std::size_t heads_count, std::size_t expansion) noexcept {
         for (head_group_t& group : groups) group.nearest_keys.clear(), group.unexpanded_keys.clear();
         expanded_keys.clear();
-        groups_count = attend_groups_count(heads_count), group_breadth = attend_group_breadth(expansion);
+        groups_count = attend_groups_count<head_groups_>(heads_count);
+        group_breadth = attend_group_breadth<head_groups_>(expansion);
         next_group = 0;
     }
 
@@ -253,13 +257,18 @@ struct ram_head_groups_frontier {
      *  sheds the unexpanded keys past its radius when the batch would not fit. */
     template <typename dots_type_>
     status_t rank(std::span<scored_node_t const> scored, dots_type_ const& dots) noexcept {
+        if (scored.empty()) return status_code_t::success_k;
+        if (!groups_count || !group_breadth || attend_groups_count<head_groups_>(dots.extent(0)) != groups_count ||
+            dots.extent(1) < scored.size())
+            return status_code_t::config_mismatch_k;
         for (std::size_t group_index = 0; group_index != groups_count; ++group_index) {
             head_group_t& group = groups[group_index];
             if (group.nearest_keys.size() == group_breadth &&
                 group.unexpanded_keys.capacity() - group.unexpanded_keys.size() < scored.size())
                 group.unexpanded_keys.erase_below(scored_node_t::furthest_at(group.nearest_keys.top().distance));
             for (std::size_t lane = 0; lane != scored.size(); ++lane) {
-                scored_node_t const key(scored[lane].node_id, attend_group_distance(dots, group_index, lane));
+                scored_node_t const key(scored[lane].node_id,
+                                        attend_group_distance<head_groups_>(dots, group_index, lane));
                 if (!group.nearest_keys.insert(scored_node_t(key), group_breadth)) continue;
                 if (status_t const queued = group.unexpanded_keys.insert(scored_node_t(key)); failed(queued))
                     return queued;
@@ -278,7 +287,7 @@ struct ram_head_groups_frontier {
                 group.unexpanded_keys.pop();
             if (group.unexpanded_keys.empty()) continue;
             if (group.nearest_keys.size() == group_breadth &&
-                group.nearest_keys.top().distance < group.unexpanded_keys.top().distance)
+                compare_distances(group.nearest_keys.top().distance, group.unexpanded_keys.top().distance) < 0)
                 continue;
             return &group;
         }
@@ -309,7 +318,7 @@ struct ram_head_groups_frontier {
      *  a group of a lower index, drops, as in @c vram_head_groups_frontier::for_each_rank. */
     template <typename emit_type_>
     void for_each_rank(emit_type_&& emit) const noexcept {
-        std::array<std::size_t, attend_head_groups_k> cursors {};
+        std::array<std::size_t, head_groups_> cursors {};
         while (true) {
             std::size_t nearest = groups_count;
             for (std::size_t group_index = 0; group_index != groups_count; ++group_index)
@@ -332,13 +341,13 @@ struct ram_head_groups_frontier {
                                 unexpanded_keys_type_(candidates)}...},
           expanded_keys(visited) {}
 
-    /** Whether another group than @p group_index holds @p key nearer, or as near at a lower one. */
+    /** Whether another group than @p group_index holds @p key nearer, or as near at a lower one, in
+     *  the nearest keys' own order, which ranks every NaN alike, so exactly one copy survives. */
     bool copied_nearer_(scored_node_t key, std::size_t group_index) const noexcept {
         for (std::size_t other = 0; other != groups_count; ++other) {
             if (other == group_index) continue;
             for (scored_node_t const& copy : groups[other].nearest_keys)
-                if (copy.node_id == key.node_id &&
-                    (copy.distance < key.distance || (copy.distance == key.distance && other < group_index)))
+                if (copy.node_id == key.node_id && closer_ranked(copy.distance, other, key.distance, group_index))
                     return true;
         }
         return false;

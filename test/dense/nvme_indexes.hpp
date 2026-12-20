@@ -1468,6 +1468,8 @@ void test_nvme_index_attend(u64_t seed) {
         },
         [&] { return expect_records(all_heads); }, {0, 6});
 
+    if constexpr (scalar_t::has_nan()) dense_expect_folded_heads(part, rows_count, dimensions, exhaustive, context);
+
     typename index_t::search_config_t scan = exhaustive;
     scan.traversal = traversal_t::scan_k;
     expect_equal(part.attend(all_heads, records.sink<dot_result_t>(heads_count), scan, context).status,

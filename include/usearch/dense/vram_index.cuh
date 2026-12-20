@@ -1753,7 +1753,8 @@ __device__ __forceinline__ void vram_walk_one( //
     context.walk_width = walk_width(view.concurrent_walks, view.queries_count - query_index, view.filling_nodes);
     typename sink_::fold_t fold = sink.open(query_index, context, lane);
     rescoring_ const rescoring = rescorings.for_query(query_index, context);
-    if constexpr (a_vram_watching_frontier<frontier_>) context.frontier.watch(rescoring.dots, rescoring.heads_count);
+    if constexpr (a_vram_watching_frontier<frontier_>)
+        context.frontier.watch(rescoring.dots, rescoring.heads_count, view.expansion);
     if constexpr (a_final_ranks_sink<sink_>) {
         vram_search_around<kit_, schedule_, resident_blocks_>( //
             view.storage, query_span, query_state, view.sampling_bound, view.sampling_bound, visited, gathered, context,
@@ -2414,6 +2415,17 @@ __device__ __forceinline__ vram_ranking_view_t vram_view(vram_ranking_t const& r
 
 #pragma endregion Views
 
+/** Slot zero spills to the arena. Only an attention rung with whole slots per group splits. */
+template <u32_t slots_, typename schedule_, vram_order_t order_ = vram_order_t::walk_k>
+struct vram_frontier_of {
+    using warp_t = typename schedule_::warp_t;
+    static constexpr bool grouped_k = order_ == vram_order_t::attend_k && vram_rung_fits_head_groups(slots_);
+    using registers_t = std::conditional_t<grouped_k, vram_head_groups_frontier<slots_, warp_t, node_id_t>,
+                                           vram_register_frontier<slots_, warp_t, node_id_t, distance_t, order_>>;
+    using arena_t = vram_arena_frontier<warp_t, typename schedule_::scan_t, node_id_t, distance_t, order_>;
+    using type = std::conditional_t<slots_ == 0, arena_t, registers_t>;
+};
+
 #pragma region Builders
 
 /**
@@ -2456,9 +2468,7 @@ __device__ __forceinline__ void vram_insert(vram_build_view<kit_> const& view) {
     typename kit_::norms_t* const candidate_norms = reinterpret_cast<typename kit_::norms_t*>(
         selection.end(selection_nodes));
     schedule_ schedule {schedule_states[warp], lane};
-    using frontier_t =
-        std::conditional_t<candidate_slots_ == 0, vram_arena_frontier<warp_t, typename schedule_::scan_t, node_id_t>,
-                           vram_register_frontier<candidate_slots_, warp_t, node_id_t>>;
+    using frontier_t = typename vram_frontier_of<candidate_slots_, schedule_>::type;
     while (true) {
         u32_t new_node_id = lane == 0 ? warp_t::fetch_add_relaxed(*view.assigned_nodes, 1u) : 0;
         new_node_id = view.first_id + warp_t::shuffle(new_node_id, 0);
@@ -2709,50 +2719,11 @@ struct vram_attend_sink {
     }
 };
 
-/** The register frontier a walk over @p sink_ ranks into on a rung of @p slots_: the query-head
- *  groups' frontier for an attend on a rung that splits into whole groups, and the rung's one
- *  shared ranking on any other. */
-template <u32_t slots_, typename warp_type_, typename sink_>
-struct vram_walk_frontier {
-    using type = vram_register_frontier<slots_, warp_type_, node_id_t>;
-};
-template <u32_t slots_, typename warp_type_, a_vram_quads_kit kit_, typename sink_type_>
-    requires(vram_rung_fits_head_groups(slots_))
-struct vram_walk_frontier<slots_, warp_type_, vram_attend_sink<kit_, warp_type_, sink_type_>> {
-    using type = vram_head_groups_frontier<slots_, warp_type_, node_id_t>;
-};
-
-/** One warp per query over the register frontier - expansions within the ladder - each walk
- *  scored through the schedule under @p rescorings and written out through @p sink; warps take
- *  queries from the batch counter, as builders take rows. */
-template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t candidate_slots_, u32_t resident_blocks_,
-          typename sink_, typename rescoring_>
-__device__ __forceinline__ void vram_walk(vram_search_view<kit_> const& view, sink_ const& sink,
-                                          rescoring_ const& rescorings) {
-    using warp_t = typename schedule_::warp_t;
-    extern __shared__ byte_t dynamic_scratch[];
-    __shared__ vram_gathered<kit_, warp_t> gathered[vram_warps_per_block_k];
-
-    vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_t>(view, dynamic_scratch);
-    typename vram_steps<kit_>::query_step_vec_t* const query_span =
-        reinterpret_cast<typename vram_steps<kit_>::query_step_vec_t*>(slice.scratch);
-    while (true) {
-        u32_t query_index = slice.lane == 0 ? warp_t::fetch_add_relaxed(*view.assigned_queries, 1u) : 0;
-        query_index = warp_t::shuffle(query_index, 0);
-        if (query_index >= view.queries_count) return;
-        vram_visited_set<warp_t, node_id_t> visited {slice.visited_slots, view.arena_shape.visited_hash_shift,
-                                                     view.epoch_base + query_index + 1};
-        vram_walk_one<kit_, schedule_, resident_blocks_>( //
-            view, sink, rescorings, query_index, query_span, visited,
-            typename vram_walk_frontier<candidate_slots_, warp_t, sink_>::type {}, gathered[slice.warp], slice.lane);
-    }
-}
-
-/** One warp per query past the register ladder's width: the same walk over the arena frontier,
- *  whose budget is the requested expansion itself, ranking everything it kept at the end. */
-template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t resident_blocks_, typename sink_,
+/** Runs one walk family on its rung, the arena frontier at slot zero, under @p resident_blocks_
+ *  blocks per multiprocessor. */
+template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t slots_, u32_t resident_blocks_, typename sink_,
           typename rescoring_>
-__device__ __forceinline__ void vram_walk_wide(vram_search_view<kit_> const& view, sink_ const& sink,
+__device__ __forceinline__ void vram_walk_rung(vram_search_view<kit_> const& view, sink_ const& sink,
                                                rescoring_ const& rescorings) {
     using warp_t = typename schedule_::warp_t;
     extern __shared__ byte_t dynamic_scratch[];
@@ -2761,10 +2732,15 @@ __device__ __forceinline__ void vram_walk_wide(vram_search_view<kit_> const& vie
     vram_warp_slice_t const slice = vram_carve_slice<warp_t, node_id_t>(view, dynamic_scratch);
     typename vram_steps<kit_>::query_step_vec_t* const query_span =
         reinterpret_cast<typename vram_steps<kit_>::query_step_vec_t*>(slice.scratch);
-    vram_arena_frontier<warp_t, typename schedule_::scan_t, node_id_t> frontier;
-    frontier.tail_.entries_ = view.arena_shape.template tail_span<node_id_t>(view.arena, slice.warp_index);
-    frontier.tail_.capacity_ = view.arena_shape.tail_entries;
-    frontier.expansion_target_ = view.expansion;
+    constexpr vram_order_t order_k = std::is_same_v<rescoring_, vram_attend_heads_rescoring<kit_, warp_t>>
+                                         ? vram_order_t::attend_k
+                                         : vram_order_t::walk_k;
+    typename vram_frontier_of<slots_, schedule_, order_k>::type frontier {};
+    if constexpr (slots_ == 0) {
+        frontier.tail_.entries_ = view.arena_shape.template tail_span<node_id_t>(view.arena, slice.warp_index);
+        frontier.tail_.capacity_ = view.arena_shape.tail_entries;
+        frontier.expansion_target_ = view.expansion;
+    }
     while (true) {
         u32_t query_index = slice.lane == 0 ? warp_t::fetch_add_relaxed(*view.assigned_queries, 1u) : 0;
         query_index = warp_t::shuffle(query_index, 0);
@@ -2774,16 +2750,6 @@ __device__ __forceinline__ void vram_walk_wide(vram_search_view<kit_> const& vie
         vram_walk_one<kit_, schedule_, resident_blocks_>(view, sink, rescorings, query_index, query_span, visited,
                                                          frontier, gathered[slice.warp], slice.lane);
     }
-}
-
-/** Runs one walk family on its rung, the arena frontier at slot zero, under @p resident_blocks_
- *  blocks per multiprocessor. */
-template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, u32_t slots_, u32_t resident_blocks_, typename sink_,
-          typename rescoring_>
-__device__ __forceinline__ void vram_walk_rung(vram_search_view<kit_> const& view, sink_ const& sink,
-                                               rescoring_ const& rescorings) {
-    if constexpr (slots_ == 0) vram_walk_wide<kit_, schedule_, resident_blocks_>(view, sink, rescorings);
-    else vram_walk<kit_, schedule_, slots_, resident_blocks_>(view, sink, rescorings);
 }
 
 #pragma endregion Walks
