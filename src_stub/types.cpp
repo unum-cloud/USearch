@@ -38,13 +38,13 @@ namespace stub {
 
 /** Every CPU class the C enum names, in value order, as @c src/lib.hpp lists them. */
 constexpr usearch_cpu_class_t cpu_classes_k[] {
-    usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,  usearch_cpu_class_intel_haswell_k,
-    usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,  usearch_cpu_class_intel_icelake_k,
-    usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k, usearch_cpu_class_intel_granite_k,
-    usearch_cpu_class_intel_diamond_k,   usearch_cpu_class_aws_g2_k,         usearch_cpu_class_apple_m2_k,
-    usearch_cpu_class_apple_m4_k,        usearch_cpu_class_aws_g5_k,         usearch_cpu_class_nvidia_vera_k,
-    usearch_cpu_class_alibaba_c930_k,    usearch_cpu_class_ibm_power10_k,    usearch_cpu_class_wasm32_v128_k,
-    usearch_cpu_class_wasm64_extended_k,
+    usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,   usearch_cpu_class_intel_haswell_k,
+    usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,   usearch_cpu_class_intel_icelake_k,
+    usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k,  usearch_cpu_class_intel_granite_k,
+    usearch_cpu_class_intel_diamond_k,   usearch_cpu_class_aws_g2_k,          usearch_cpu_class_apple_m2_k,
+    usearch_cpu_class_apple_m4_k,        usearch_cpu_class_aws_g5_k,          usearch_cpu_class_nvidia_vera_k,
+    usearch_cpu_class_alibaba_c930_k,    usearch_cpu_class_ibm_power10_k,     usearch_cpu_class_wasm32_v128_k,
+    usearch_cpu_class_wasm64_extended_k, usearch_cpu_class_loongson_3a6000_k,
 };
 
 /** Every GPU class the C enum names, in value order. */
@@ -553,6 +553,7 @@ char const* usearch_cpu_class_name(usearch_cpu_class_t cpu_class) {
     case usearch_cpu_class_nvidia_vera_k: return "nvidia-vera";
     case usearch_cpu_class_alibaba_c930_k: return "alibaba-c930";
     case usearch_cpu_class_ibm_power10_k: return "ibm-power10";
+    case usearch_cpu_class_loongson_3a6000_k: return "loongson-3a6000";
     case usearch_cpu_class_wasm32_v128_k: return "wasm32-v128";
     case usearch_cpu_class_wasm64_extended_k: return "wasm64-extended";
     case usearch_cpu_class_monoversioned_k: return "monoversioned";

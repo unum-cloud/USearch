@@ -122,7 +122,7 @@ Every call enters through `route<serve>`, and one call holds an executor at a ti
 
 A RAM handle walks `cpu_ladder_t` newest first, asking each compiled rung whose NumKong, StringZilla and ForkUnion capabilities the machine reports for its variant of the dtype, and ending on the serial floor.
 A monoversioned build's ladder holds its one `monoversioned` class, whose masks are the ones the libraries compiled.
-On x86 it reads `intel_diamond` → `intel_granite` → `intel_sapphire` → `amd_genoa` → `intel_icelake` → `intel_skylake` → `intel_sierra` → `intel_haswell`, on Arm `nvidia_vera` → `apple_m4` → `aws_g5` → `apple_m2` → `aws_g2`, then `alibaba_c930` on RISC-V, `ibm_power10` on Power, and `wasm64_extended` → `wasm32_v128` on WebAssembly.
+On x86 it reads `intel_diamond` → `intel_granite` → `intel_sapphire` → `amd_genoa` → `intel_icelake` → `intel_skylake` → `intel_sierra` → `intel_haswell`, on Arm `nvidia_vera` → `apple_m4` → `aws_g5` → `apple_m2` → `aws_g2`, then `alibaba_c930` on RISC-V, `loongson_3a6000` on LoongArch, `ibm_power10` on Power, and `wasm64_extended` → `wasm32_v128` on WebAssembly.
 A `cpu_class_ceiling` intersects its NumKong, StringZilla and ForkUnion masks with the machine's, so the walk takes the newest rung fitting both, and a class the machine lacks narrows the pick rather than refusing it.
 
 ## VRAM

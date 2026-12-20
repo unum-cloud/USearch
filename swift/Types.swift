@@ -878,6 +878,8 @@ public struct CPUClass: Hashable, Sendable, CustomStringConvertible {
     public static let wasm32V128 = CPUClass(raw: usearch_cpu_class_wasm32_v128_k)
     /// WebAssembly with relaxed SIMD, threads and 64-bit addressing.
     public static let wasm64Extended = CPUClass(raw: usearch_cpu_class_wasm64_extended_k)
+    /// Loongson 3A6000-class LoongArch: LSX and LASX vectors.
+    public static let loongson3A6000 = CPUClass(raw: usearch_cpu_class_loongson_3a6000_k)
     /// The one class of a monoversioned build.
     public static let monoversioned = CPUClass(raw: usearch_cpu_class_monoversioned_k)
 

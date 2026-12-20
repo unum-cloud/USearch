@@ -4040,6 +4040,76 @@ using i8_powermma_tiles_kit_t = uncompiled_kit_t;
 using u8_powermma_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_POWERMMA
 
+#if NUMKONG_TARGET_LOONGSONASX
+
+/** f16 tiles kit - LoongArch LASX. */
+struct f16_loongsonasx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_loongsonasx_k;
+    using scalar_t = nk::f16_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_f16_loongsonasx;
+    static constexpr auto pack = nk_dots_pack_f16_loongsonasx;
+    static constexpr auto dots_packed = nk_dots_packed_f16_loongsonasx;
+};
+
+/** e2m3 tiles kit - LoongArch LASX. */
+struct e2m3_loongsonasx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_loongsonasx_k;
+    using scalar_t = nk::e2m3_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_e2m3_loongsonasx;
+    static constexpr auto pack = nk_dots_pack_e2m3_loongsonasx;
+    static constexpr auto dots_packed = nk_dots_packed_e2m3_loongsonasx;
+};
+
+/** i8 tiles kit - LoongArch LASX. */
+struct i8_loongsonasx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_loongsonasx_k;
+    using scalar_t = nk::i8_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_i8_loongsonasx;
+    static constexpr auto pack = nk_dots_pack_i8_loongsonasx;
+    static constexpr auto dots_packed = nk_dots_packed_i8_loongsonasx;
+};
+
+/** u8 tiles kit - LoongArch LASX. */
+struct u8_loongsonasx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_loongsonasx_k;
+    using scalar_t = nk::u8_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_u8_loongsonasx;
+    static constexpr auto pack = nk_dots_pack_u8_loongsonasx;
+    static constexpr auto dots_packed = nk_dots_packed_u8_loongsonasx;
+};
+
+/** u1x8 tiles kit - LoongArch LASX. */
+struct u1x8_loongsonasx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_loongsonasx_k;
+    using scalar_t = nk::u1x8_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_u1_loongsonasx;
+    static constexpr auto pack = nk_dots_pack_u1_loongsonasx;
+    static constexpr auto dots_packed = nk_dots_packed_u1_loongsonasx;
+};
+
+#else
+using f16_loongsonasx_tiles_kit_t = uncompiled_kit_t;
+using e2m3_loongsonasx_tiles_kit_t = uncompiled_kit_t;
+using i8_loongsonasx_tiles_kit_t = uncompiled_kit_t;
+using u8_loongsonasx_tiles_kit_t = uncompiled_kit_t;
+using u1x8_loongsonasx_tiles_kit_t = uncompiled_kit_t;
+#endif // NUMKONG_TARGET_LOONGSONASX
+
 /** Matrix-engine capability cascade for every scalar, over the same @p caps_ bitmask as
  *  @c quads_ladder. The primary template resolves to @c no_tiles_kit_t, and only the scalars
  *  some engine multiplies specialize it. */
@@ -4068,7 +4138,8 @@ struct tiles_ladder<nk::u1x8_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         no_tiles_kit_t,                 //
-        u1x8_smebi32_tiles_kit_t        //
+        u1x8_smebi32_tiles_kit_t,       //
+        u1x8_loongsonasx_tiles_kit_t    //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };
@@ -4081,7 +4152,8 @@ struct tiles_ladder<nk::i8_t, caps_> {
         no_tiles_kit_t,                 //
         i8_sme_tiles_kit_t,             //
         i8_sapphireamx_tiles_kit_t,     //
-        i8_powermma_tiles_kit_t         //
+        i8_powermma_tiles_kit_t,        //
+        i8_loongsonasx_tiles_kit_t      //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };
@@ -4107,7 +4179,8 @@ struct tiles_ladder<nk::f16_t, caps_> {
         no_tiles_kit_t,                 //
         f16_sme_tiles_kit_t,            //
         f16_graniteamx_tiles_kit_t,     //
-        f16_powermma_tiles_kit_t        //
+        f16_powermma_tiles_kit_t,       //
+        f16_loongsonasx_tiles_kit_t     //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };
@@ -4120,7 +4193,8 @@ struct tiles_ladder<nk::u8_t, caps_> {
         no_tiles_kit_t,                 //
         u8_sme_tiles_kit_t,             //
         u8_sapphireamx_tiles_kit_t,     //
-        u8_powermma_tiles_kit_t         //
+        u8_powermma_tiles_kit_t,        //
+        u8_loongsonasx_tiles_kit_t      //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };
@@ -4180,7 +4254,8 @@ struct tiles_ladder<nk::e2m3_t, caps_> {
         caps_,                          //
         no_tiles_kit_t,                 //
         e2m3_sme_tiles_kit_t,           //
-        e2m3_sapphireamx_tiles_kit_t    //
+        e2m3_sapphireamx_tiles_kit_t,   //
+        e2m3_loongsonasx_tiles_kit_t    //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };

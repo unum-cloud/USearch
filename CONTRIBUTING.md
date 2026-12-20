@@ -86,7 +86,7 @@ ctest --preset release            # runs the suites
 Every preset writes into `build_<preset name>` and exports a `compile_commands.json` for the language server.
 The development ones build with LLVM through Ninja and link with `lld`; `tsan` uses GCC, and CI rows pick their compiler once, through `CC` and `CXX`.
 `check` compiles every suite at `-O0` with warnings as errors.
-The rest match CI: `library` for the C library alone, `linux_arm64`, `linux_riscv64`, `linux_ppc64le`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
+The rest match CI: `library` for the C library alone, `linux_arm64`, `linux_riscv64`, `linux_ppc64le`, `linux_loongarch64`, `android_arm64`, `android_armv7`, the three WASM toolchains, and `msvc2026_x64` / `msvc2026_x86` / `msvc2026_arm64`.
 The cross-compiling presets build through `cmake/toolchain-<target>.cmake`, each opening with the commands that install or locate its compiler, SDK and runner.
 Three of them are about GPUs: `cuda` compiles the CUDA suites for the host GPU alone, which is the fastest way to iterate and the tree the repo's `.clangd` reads, while `cuda_release` emits a fat binary spanning every architecture through both Blackwell lines; `rocm` and `metal` do the same for AMD and Apple.
 `xeon4_hopper`, `xeon6_blackwell`, `grace_hopper` and `vera_rubin` compile the C library for one machine alone: its CPU through `USEARCH_MARCH` in a monoversioned build, `USEARCH_MULTIVERSIONED=OFF`, and its one GPU code through `USEARCH_CUDA_ARCH`.
@@ -681,6 +681,7 @@ The `cpu_class_ceiling` and `gpu_class_ceiling` options name the newest class di
 |    18 | `ibm-power10`     | VSX and MMA kits, `pause_short` waits                                  |
 |    19 | `wasm32-v128`     | `simd128` kits                                                         |
 |    20 | `wasm64-extended` | relaxed SIMD, shared memory and 64-bit addressing                      |
+|    21 | `loongson-3a6000` | LASX kits                                                              |
 
 | Value | GPU class             | Unit codes in the release set              |
 | ----: | --------------------- | ------------------------------------------ |

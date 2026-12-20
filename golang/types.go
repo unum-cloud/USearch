@@ -916,6 +916,8 @@ const (
 	CPUClassWasm32V128 CPUClass = C.usearch_cpu_class_wasm32_v128_k
 	// CPUClassWasm64Extended is WebAssembly with relaxed SIMD, threads and 64-bit addressing.
 	CPUClassWasm64Extended CPUClass = C.usearch_cpu_class_wasm64_extended_k
+	// CPUClassLoongson3A6000 is Loongson 3A6000-class LoongArch: LSX and LASX vectors.
+	CPUClassLoongson3A6000 CPUClass = C.usearch_cpu_class_loongson_3a6000_k
 )
 
 // String renders the class as the library spells it.

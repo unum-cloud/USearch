@@ -743,6 +743,11 @@ typedef enum usearch_cpu_class_t {
     /** WebAssembly with relaxed SIMD, shared memory for real thread pools, and the 64-bit
      *  addressing that alone lets one module's memory pass 4 GB. */
     usearch_cpu_class_wasm64_extended_k = 20,
+
+    // LoongArch
+
+    /** Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors. */
+    usearch_cpu_class_loongson_3a6000_k = 21,
 } usearch_cpu_class_t;
 
 /** The GPU families USearch ships tuned variants for, the device twin of

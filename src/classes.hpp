@@ -110,6 +110,11 @@ enum class cpu_class_t : util::u32_t {
      *  @c pause_short waits. */
     ibm_power10_k = usearch_cpu_class_ibm_power10_k,
 
+    // LoongArch classes
+
+    /** Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors. */
+    loongson_3a6000_k = usearch_cpu_class_loongson_3a6000_k,
+
     // WebAssembly classes
 
     /** WebAssembly every engine loads: 32-bit, one caller-inclusive thread, the fixed-width
@@ -182,13 +187,13 @@ static_assert(usearch_cpu_class_serial_k == 1 && usearch_cpu_class_monoversioned
 /** Every CPU class the C enum names, in value order: the one table ceilings are checked against and
  *  names are read back from, so a value naming no class this build has is never one. */
 inline constexpr usearch_cpu_class_t cpu_classes_k[] {
-    usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,  usearch_cpu_class_intel_haswell_k,
-    usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,  usearch_cpu_class_intel_icelake_k,
-    usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k, usearch_cpu_class_intel_granite_k,
-    usearch_cpu_class_intel_diamond_k,   usearch_cpu_class_aws_g2_k,         usearch_cpu_class_apple_m2_k,
-    usearch_cpu_class_apple_m4_k,        usearch_cpu_class_aws_g5_k,         usearch_cpu_class_nvidia_vera_k,
-    usearch_cpu_class_alibaba_c930_k,    usearch_cpu_class_ibm_power10_k,    usearch_cpu_class_wasm32_v128_k,
-    usearch_cpu_class_wasm64_extended_k,
+    usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,   usearch_cpu_class_intel_haswell_k,
+    usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,   usearch_cpu_class_intel_icelake_k,
+    usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k,  usearch_cpu_class_intel_granite_k,
+    usearch_cpu_class_intel_diamond_k,   usearch_cpu_class_aws_g2_k,          usearch_cpu_class_apple_m2_k,
+    usearch_cpu_class_apple_m4_k,        usearch_cpu_class_aws_g5_k,          usearch_cpu_class_nvidia_vera_k,
+    usearch_cpu_class_alibaba_c930_k,    usearch_cpu_class_ibm_power10_k,     usearch_cpu_class_wasm32_v128_k,
+    usearch_cpu_class_wasm64_extended_k, usearch_cpu_class_loongson_3a6000_k,
 };
 
 /** Every GPU class the C enum names, in value order. */
@@ -242,6 +247,7 @@ constexpr nk_capability_t numkong_capabilities_of(cpu_class_t cpu_class) noexcep
     case cpu_class_t::monoversioned_k: return nk_capabilities_compiled_cpu_mask();
     case cpu_class_t::alibaba_c930_k: return nk_cap_serial_k | nk_cap_rvv_k | nk_cap_rvvbb_k;
     case cpu_class_t::ibm_power10_k: return nk_cap_serial_k | nk_cap_powervsx_k | nk_cap_powermma_k;
+    case cpu_class_t::loongson_3a6000_k: return nk_cap_serial_k | nk_cap_loongsonasx_k;
     case cpu_class_t::wasm32_v128_k: return nk_cap_serial_k | nk_cap_v128_k;
     case cpu_class_t::wasm64_extended_k:
         return numkong_capabilities_of(cpu_class_t::wasm32_v128_k) | nk_cap_v128relaxed_k;
@@ -286,6 +292,7 @@ constexpr sz_capability_t stringzilla_capabilities_of(cpu_class_t cpu_class) noe
     case cpu_class_t::apple_m2_k: return sz_cap_serial_k | sz_cap_neon_k | sz_cap_neonaes_k | sz_cap_neonsha_k;
     case cpu_class_t::alibaba_c930_k: return sz_cap_serial_k | sz_cap_rvv_k;
     case cpu_class_t::ibm_power10_k: return sz_cap_serial_k | sz_cap_powervsx_k;
+    case cpu_class_t::loongson_3a6000_k: return sz_cap_serial_k | sz_cap_loongsonasx_k;
     case cpu_class_t::monoversioned_k: return sz_capabilities_compiled_cpu_mask();
     default: return stringzilla_capabilities_of(parent_class_of(cpu_class));
     }
@@ -343,6 +350,9 @@ constexpr bool cpu_class_compiled(cpu_class_t cpu_class) noexcept {
 #if USEARCH_TARGET_IBM_POWER10
     case cpu_class_t::ibm_power10_k: return true;
 #endif
+#if USEARCH_TARGET_LOONGSON_3A6000
+    case cpu_class_t::loongson_3a6000_k: return true;
+#endif
 #if USEARCH_TARGET_WASM32_V128
     case cpu_class_t::wasm32_v128_k: return true;
 #endif
@@ -390,8 +400,8 @@ using cpu_ladder_t =
                cpu_class_t::amd_genoa_k, cpu_class_t::intel_icelake_k, cpu_class_t::intel_skylake_k,
                cpu_class_t::intel_sierra_k, cpu_class_t::intel_haswell_k, cpu_class_t::nvidia_vera_k,
                cpu_class_t::apple_m4_k, cpu_class_t::aws_g5_k, cpu_class_t::apple_m2_k, cpu_class_t::aws_g2_k,
-               cpu_class_t::alibaba_c930_k, cpu_class_t::ibm_power10_k, cpu_class_t::wasm64_extended_k,
-               cpu_class_t::wasm32_v128_k, cpu_class_t::serial_k>;
+               cpu_class_t::alibaba_c930_k, cpu_class_t::loongson_3a6000_k, cpu_class_t::ibm_power10_k,
+               cpu_class_t::wasm64_extended_k, cpu_class_t::wasm32_v128_k, cpu_class_t::serial_k>;
 inline constexpr cpu_class_t cpu_ladder_floor_k = cpu_class_t::serial_k;
 #endif
 
@@ -443,6 +453,9 @@ constexpr bool nvme_class_compiled(cpu_class_t cpu_class) noexcept {
 #endif
 #if USEARCH_TARGET_NVME_IBM_POWER10
     case cpu_class_t::ibm_power10_k: return true;
+#endif
+#if USEARCH_TARGET_NVME_LOONGSON_3A6000
+    case cpu_class_t::loongson_3a6000_k: return true;
 #endif
 #if USEARCH_TARGET_NVME_MONOVERSIONED
     case cpu_class_t::monoversioned_k: return true;

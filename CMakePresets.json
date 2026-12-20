@@ -628,6 +628,12 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain-ppc64le-gnu.cmake"
     },
     {
+      "name": "linux_loongarch64",
+      "inherits": "cross",
+      "displayName": "Linux LoongArch 64 under QEMU through GCC",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-loongarch64-gnu.cmake"
+    },
+    {
       "name": "linux_armv7",
       "inherits": "cross",
       "displayName": "Linux ARMv7 under QEMU",
@@ -893,6 +899,11 @@
       "jobs": 0
     },
     {
+      "name": "linux_loongarch64",
+      "configurePreset": "linux_loongarch64",
+      "jobs": 0
+    },
+    {
       "name": "linux_armv7",
       "configurePreset": "linux_armv7",
       "jobs": 0,
@@ -1034,6 +1045,11 @@
       "name": "linux_ppc64le",
       "inherits": "base",
       "configurePreset": "linux_ppc64le"
+    },
+    {
+      "name": "linux_loongarch64",
+      "inherits": "base",
+      "configurePreset": "linux_loongarch64"
     },
     {
       "name": "linux_armv7",

@@ -409,6 +409,8 @@ class CPUClass(IntEnum):
     """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
     WASM64_EXTENDED = 20
     """WebAssembly with relaxed SIMD, shared memory and 64-bit addressing."""
+    LOONGSON_3A6000 = 21
+    """Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors."""
 
 class GPUClass(IntEnum):
     """The GPU families dispatch picks from; a placement may cap dispatch at one."""

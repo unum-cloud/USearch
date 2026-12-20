@@ -1204,6 +1204,8 @@ public enum CPUClass : int
     Wasm32V128 = 19,
     /// <summary>WebAssembly with relaxed SIMD, threads and 64-bit addressing.</summary>
     Wasm64Extended = 20,
+    /// <summary>Loongson 3A6000-class LoongArch: LSX and LASX vectors.</summary>
+    Loongson3A6000 = 21,
 }
 
 /// <summary>A GPU family USearch ships tuned variants for, which a VRAM placement or executor may pin.</summary>

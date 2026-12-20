@@ -5672,6 +5672,7 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
         {usearch_cpu_class_ibm_power10_k, "ibm-power10"},
         {usearch_cpu_class_wasm32_v128_k, "wasm32-v128"},
         {usearch_cpu_class_wasm64_extended_k, "wasm64-extended"},
+        {usearch_cpu_class_loongson_3a6000_k, "loongson-3a6000"},
     };
     named_value_t const gpu_classes[] = {
         {usearch_gpu_class_unknown_k, "unknown"},
@@ -5983,7 +5984,7 @@ void test_ceilings_and_fill(void) {
         expect_at(picked == usearch_cpu_class_serial_k, __FILE__, __LINE__,
                   "A foreign ceiling narrows to the serial floor");
     }
-    usearch_cpu_class_t const past_every_class = (usearch_cpu_class_t)(usearch_cpu_class_wasm64_extended_k + 1);
+    usearch_cpu_class_t const past_every_class = (usearch_cpu_class_t)(usearch_cpu_class_loongson_3a6000_k + 1);
     expect_at(ceiling_picks(past_every_class, &picked) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
               "A ceiling no class takes is refused");
 

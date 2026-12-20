@@ -303,6 +303,7 @@ USEARCH_EXPORT char const* usearch_cpu_class_name(usearch_cpu_class_t cpu_class)
     case usearch_cpu_class_nvidia_vera_k: return "nvidia-vera";
     case usearch_cpu_class_alibaba_c930_k: return "alibaba-c930";
     case usearch_cpu_class_ibm_power10_k: return "ibm-power10";
+    case usearch_cpu_class_loongson_3a6000_k: return "loongson-3a6000";
     case usearch_cpu_class_wasm32_v128_k: return "wasm32-v128";
     case usearch_cpu_class_wasm64_extended_k: return "wasm64-extended";
     case usearch_cpu_class_monoversioned_k: return "monoversioned";

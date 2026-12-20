@@ -209,21 +209,22 @@ inline constexpr std::array<usearch_residency_t, 4> residencies_k {usearch_resid
 
 /** The names @c --cpu-class-ceiling takes, the library's own after "none", in the order of
  *  @c cpu_class_ceilings_k. */
-inline constexpr std::array<std::string_view, 20> cpu_class_ceiling_names_k {
-    "none",      "serial",         "monoversioned", "intel-haswell", "intel-sierra", "intel-skylake",   "intel-icelake",
-    "amd-genoa", "intel-sapphire", "intel-granite", "intel-diamond", "aws-g2",       "apple-m2",        "apple-m4",
-    "aws-g5",    "nvidia-vera",    "alibaba-c930",  "ibm-power10",   "wasm32-v128",  "wasm64-extended",
+inline constexpr std::array<std::string_view, 21> cpu_class_ceiling_names_k {
+    "none",          "serial",          "monoversioned",   "intel-haswell", "intel-sierra",  "intel-skylake",
+    "intel-icelake", "amd-genoa",       "intel-sapphire",  "intel-granite", "intel-diamond", "aws-g2",
+    "apple-m2",      "apple-m4",        "aws-g5",          "nvidia-vera",   "alibaba-c930",  "ibm-power10",
+    "wasm32-v128",   "wasm64-extended", "loongson-3a6000",
 };
 
 /** The ceiling each name of @c cpu_class_ceiling_names_k selects. */
-inline constexpr std::array<usearch_cpu_class_t, 20> cpu_class_ceilings_k {
+inline constexpr std::array<usearch_cpu_class_t, 21> cpu_class_ceilings_k {
     usearch_cpu_class_unknown_k,       usearch_cpu_class_serial_k,          usearch_cpu_class_monoversioned_k,
     usearch_cpu_class_intel_haswell_k, usearch_cpu_class_intel_sierra_k,    usearch_cpu_class_intel_skylake_k,
     usearch_cpu_class_intel_icelake_k, usearch_cpu_class_amd_genoa_k,       usearch_cpu_class_intel_sapphire_k,
     usearch_cpu_class_intel_granite_k, usearch_cpu_class_intel_diamond_k,   usearch_cpu_class_aws_g2_k,
     usearch_cpu_class_apple_m2_k,      usearch_cpu_class_apple_m4_k,        usearch_cpu_class_aws_g5_k,
     usearch_cpu_class_nvidia_vera_k,   usearch_cpu_class_alibaba_c930_k,    usearch_cpu_class_ibm_power10_k,
-    usearch_cpu_class_wasm32_v128_k,   usearch_cpu_class_wasm64_extended_k,
+    usearch_cpu_class_wasm32_v128_k,   usearch_cpu_class_wasm64_extended_k, usearch_cpu_class_loongson_3a6000_k,
 };
 
 /** The names @c --gpu-class-ceiling takes, the library's own after "none", in the order of
@@ -2674,7 +2675,7 @@ inline st::vector<usearch_scalar_t> compiled_scalars(usearch_residency_t residen
  *  one, so the sweep leaves it out. */
 inline st::vector<usearch_cpu_class_t> admitted_classes(usearch_executor_t executor) noexcept {
     st::vector<usearch_cpu_class_t> classes;
-    for (int code = usearch_cpu_class_serial_k; code <= usearch_cpu_class_wasm64_extended_k; ++code) {
+    for (int code = usearch_cpu_class_serial_k; code <= usearch_cpu_class_loongson_3a6000_k; ++code) {
         usearch_cpu_class_t const cpu_class = static_cast<usearch_cpu_class_t>(code);
         if (std::string_view(usearch_cpu_class_name(cpu_class)) != "unrecognized" &&
             picked_class(executor, cpu_class) == cpu_class &&

@@ -1607,6 +1607,8 @@ pub enum CPUClass {
     /// WebAssembly with relaxed SIMD, shared memory for real thread pools, and 64-bit
     /// addressing.
     Wasm64Extended = 20,
+    /// Loongson 3A6000-class LoongArch, LA664 cores: LSX and the 256-bit LASX vectors.
+    Loongson3A6000 = 21,
 }
 
 impl fmt::Display for CPUClass {

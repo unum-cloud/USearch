@@ -550,7 +550,9 @@ public final class Types {
         /** WebAssembly with fixed-width simd128. */
         WASM32_V128(19),
         /** WebAssembly with relaxed SIMD, threads and 64-bit addressing. */
-        WASM64_EXTENDED(20);
+        WASM64_EXTENDED(20),
+        /** Loongson 3A6000-class LoongArch: LSX and LASX vectors. */
+        LOONGSON_3A6000(21);
 
         private final int code;
 

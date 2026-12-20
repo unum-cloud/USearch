@@ -522,6 +522,8 @@ struct CPUClass(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """WebAssembly every engine loads: 32-bit, single-threaded, simd128."""
     comptime WASM64_EXTENDED = Self(20)
     """WebAssembly with relaxed SIMD, shared memory, and 64-bit addressing."""
+    comptime LOONGSON_3A6000 = Self(21)
+    """Loongson 3A6000-class LoongArch: LSX and LASX vectors."""
 
 
 @fieldwise_init

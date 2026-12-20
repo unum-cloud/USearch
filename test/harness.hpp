@@ -650,6 +650,7 @@ constexpr char const* constant_of(usearch_cpu_class_t value) noexcept {
     case usearch_cpu_class_ibm_power10_k: return "usearch_cpu_class_ibm_power10_k";
     case usearch_cpu_class_wasm32_v128_k: return "usearch_cpu_class_wasm32_v128_k";
     case usearch_cpu_class_wasm64_extended_k: return "usearch_cpu_class_wasm64_extended_k";
+    case usearch_cpu_class_loongson_3a6000_k: return "usearch_cpu_class_loongson_3a6000_k";
     default: return "usearch_cpu_class_t";
     }
 }

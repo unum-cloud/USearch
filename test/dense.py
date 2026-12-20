@@ -209,7 +209,7 @@ def test_class_enums_hold_the_library_spellings():
     spellings = {
         CPUClass: "serial monoversioned intel-haswell intel-sierra intel-skylake intel-icelake amd-genoa intel-sapphire"
         " intel-granite intel-diamond aws-g2 apple-m2 apple-m4 aws-g5 nvidia-vera alibaba-c930 ibm-power10 wasm32-v128"
-        " wasm64-extended",
+        " wasm64-extended loongson-3a6000",
         GPUClass: "nvidia-ampere nvidia-ada nvidia-hopper nvidia-blackwell nvidia-blackwellrtx nvidia-rubin amd-cdna3"
         " amd-cdna4 amd-cdna5 apple-metal7 apple-metal9 apple-metal10",
         NVMeClass: "posix linux-aio linux-uring linux-uring-passthrough linux-spdk windows-ioring",

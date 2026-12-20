@@ -143,6 +143,7 @@ usearch_cpu_class(apple_m4 APPLE_M4 OVER apple_m2 sme smebi32)
 usearch_cpu_class(nvidia_vera NVIDIA_VERA OVER apple_m2 neonfp8)
 usearch_cpu_class(alibaba_c930 ALIBABA_C930 OVER serial rvv rvvbb riscv64_wrs riscv64_zacas)
 usearch_cpu_class(ibm_power10 IBM_POWER10 OVER serial powervsx powermma ppc64_pause)
+usearch_cpu_class(loongson_3a6000 LOONGSON_3A6000 OVER serial loongsonasx)
 usearch_cpu_class(wasm32_v128 WASM32_V128 OVER serial v128)
 usearch_cpu_class(wasm64_extended WASM64_EXTENDED OVER wasm32_v128 v128relaxed)
 
@@ -720,6 +721,7 @@ set(usearch_dense_nvme_classes_
     apple_m4
     nvidia_vera
     ibm_power10
+    loongson_3a6000
 )
 set(usearch_basic_cpu_classes_
     serial
