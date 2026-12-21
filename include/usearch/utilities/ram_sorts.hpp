@@ -11,6 +11,7 @@
 #include <cstddef> // `std::size_t`, `std::byte`, `std::to_integer`
 
 #include <array>       // `std::array` - the bucket tables
+#include <concepts>    // `std::predicate` - the heaps' orders
 #include <functional>  // `std::less`
 #include <span>        // `std::span`, `std::as_bytes`
 #include <type_traits> // `std::is_trivially_copyable_v`
@@ -98,8 +99,9 @@ void partial_sort(std::span<value_type_> values, std::size_t count, comparator_t
     }
 }
 
-/** Replaces the farthest of the max-heap @p heap under @p further with @p entry. */
-template <typename entry_type_, typename further_type_>
+/** Replaces the farthest of the max-heap @p heap under @p further with @p entry - @c std::pop_heap
+ *  then @c std::push_heap in one sift down, as no header here includes @c <algorithm>. */
+template <typename entry_type_, std::predicate<entry_type_ const&, entry_type_ const&> further_type_>
 void replace_farthest(std::span<entry_type_> heap, entry_type_ entry, further_type_ const& further) noexcept {
     std::size_t parent = 0;
     for (std::size_t child = 1; child < heap.size(); parent = child, child = 2 * parent + 1) {
@@ -108,6 +110,21 @@ void replace_farthest(std::span<entry_type_> heap, entry_type_ entry, further_ty
         heap[parent] = heap[child];
     }
     heap[parent] = entry;
+}
+
+/** Joins the last entry of @p heap to the max-heap the entries before it form under @p further,
+ *  sifting it up while it is further than its parent - @c std::push_heap re-spelled for a span. */
+template <typename entry_type_, std::predicate<entry_type_ const&, entry_type_ const&> further_type_>
+void push_farthest(std::span<entry_type_> heap, further_type_ const& further) noexcept {
+    if (heap.empty()) return;
+    std::size_t child = heap.size() - 1;
+    entry_type_ const entry = heap[child];
+    while (child) {
+        std::size_t const parent = (child - 1) / 2;
+        if (!further(entry, heap[parent])) break;
+        heap[child] = heap[parent], child = parent;
+    }
+    heap[child] = entry;
 }
 
 /** Slots @ref split_wide_neighborhoods may write over @p entries entries drawing at most

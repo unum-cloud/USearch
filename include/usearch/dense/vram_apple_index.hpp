@@ -299,6 +299,7 @@ struct vram_apple_index {
     using vectors_allocator_t = vectors_allocator_type_;
     using neighbors_allocator_t = neighbors_allocator_type_;
     using traversals_allocator_t = traversals_allocator_type_;
+    using device_specs_t = metal_device_specs_t;
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
     using dot_result_t = typename scalar_t::dot_result_t;
     using dot_t = typename dot_result_t::raw_t;
@@ -418,7 +419,7 @@ struct vram_apple_index {
     }
 
     /** The device's identity and limits, queried at the first @c reserve. */
-    metal_device_specs_t const& device_specs() const noexcept { return device_; }
+    device_specs_t const& device_specs() const noexcept { return device_; }
     nk_kernel_kind_t kernel() const noexcept { return kernel_; }
     bool stores_norms() const noexcept { return kernel_ != nk_kernel_dot_k; }
 

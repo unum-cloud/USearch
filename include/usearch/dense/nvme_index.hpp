@@ -57,7 +57,7 @@
 #include "usearch/utilities/nvme_device.hpp"       // `nvme_executor`, `file_medium_t`, `io_request_t`
 #include "usearch/utilities/nvme_walks.hpp"        // `query_walker`, `nvme_begin_call`
 #include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer`, `sorted_buffer`, `arena_allocator`
-#include "usearch/utilities/ram_sorts.hpp"         // `network_sort`
+#include "usearch/utilities/ram_sorts.hpp"         // `network_sort`, `partial_sort`, `push_farthest`, `replace_farthest`
 #include "usearch/utilities/ram_tables.hpp"        // `growing_hash_set`
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_persisted_part`
 #include "usearch/dense/types.hpp"
@@ -1385,20 +1385,21 @@ struct nvme_index {
             std::size_t const breadth = inputs.group_breadth;
             std::size_t& count = final_counts[group];
             u32_t* const heap = final_slots.data() + group * breadth;
-            // Nearest first, so the heap's top is the furthest kept, which a nearer key evicts.
-            auto const nearer = [&](u32_t left, u32_t right) noexcept {
-                return closer_scored_node_t {}(final_nodes[left], final_nodes[right]);
+            // Furthest first, so the heap's top is the furthest kept, which a nearer key evicts.
+            auto const further = [&](u32_t left, u32_t right) noexcept {
+                return further_scored_node_t {}(final_nodes[left], final_nodes[right]);
             };
-            u32_t slot = static_cast<u32_t>(group * breadth + count);
-            if (count == breadth) {
-                if (!breadth || !closer_scored_node_t {}(entry, final_nodes[heap[0]])) return;
-                std::pop_heap(heap, heap + count, nearer);
-                slot = heap[--count];
-            }
+            bool const full = count == breadth;
+            if (full && (!breadth || !closer_scored_node_t {}(entry, final_nodes[heap[0]]))) return;
+            u32_t const slot = full ? heap[0] : static_cast<u32_t>(group * breadth + count);
             final_nodes[slot] = entry;
             for (std::size_t head = 0; head != dots.extent(0); ++head) final_dots[slot, head] = dots[head, lane];
+            if (full) {
+                replace_farthest(std::span<u32_t>(heap, count), slot, further);
+                return;
+            }
             heap[count++] = slot;
-            std::push_heap(heap, heap + count, nearer);
+            push_farthest(std::span<u32_t>(heap, count), further);
         }
         results_array_t const& stopping_candidates(walk_t const& walk) const noexcept { return walk.results; }
         std::size_t heads_count() const noexcept { return inputs.heads_count; }
@@ -1423,7 +1424,7 @@ struct nvme_index {
                 return closer_scored_node_t {}(final_nodes[left], final_nodes[right]);
             };
             // By key, nearest copy first, so each key keeps one slot; then nearest first.
-            std::sort(final_slots.data(), final_slots.data() + kept, [&](u32_t left, u32_t right) noexcept {
+            partial_sort(final_slots.first(kept), kept, [&](u32_t left, u32_t right) noexcept {
                 return final_nodes[left].node_id != final_nodes[right].node_id
                            ? final_nodes[left].node_id < final_nodes[right].node_id
                            : nearer(left, right);
@@ -1433,8 +1434,8 @@ struct nvme_index {
                 if (!distinct ||
                     final_nodes[final_slots[index]].node_id != final_nodes[final_slots[distinct - 1]].node_id)
                     final_slots[distinct++] = final_slots[index];
-            std::sort(final_slots.data(), final_slots.data() + distinct, nearer);
             std::size_t const folded = min_of<std::size_t>(distinct, inputs.sink.wanted());
+            partial_sort(final_slots.first(distinct), folded, nearer);
             for (std::size_t first = 0; first < folded; first += quad_lanes_k) {
                 std::size_t const count = min_of(folded - first, quad_lanes_k);
                 quad<scored_node_t> scored_batch;

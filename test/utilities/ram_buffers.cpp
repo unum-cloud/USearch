@@ -3,7 +3,7 @@
  *  @author Ash Vardanian
  *  @date April 24, 2026
  *  @brief Smoke tests for the @c ram_buffers.hpp & @c ram_tables.hpp containers - @c max_heap,
- *      @c sorted_buffer, and @c growing_hash_set - and the @c ram_sorts.hpp @c radix_group.
+ *      @c sorted_buffer, and @c growing_hash_set - and the @c ram_sorts.hpp orderings.
  *
  *  The containers' four-wide and larger-N batch overloads are covered, plus @c insert_many and @c pop_many
  *  on the heap. Eight threads race the first-failure latch of @c types.hpp, and its saturating
@@ -110,7 +110,7 @@ void test_sorted_buffer_batch_parity(u64_t seed) noexcept {
 
 #pragma endregion Sorted Buffer
 
-#pragma region Radix Group
+#pragma region Orderings
 
 /** One radix grouping of @p keys: every value survives with its own key, and every key forms one run. */
 template <typename key_type_>
@@ -146,7 +146,29 @@ void test_radix_groups(u64_t seed) noexcept {
     check_radix_group(uuids);
 }
 
-#pragma endregion Radix Group
+/** Keeps the eight nearest of a thousand values with @c push_farthest while short and then with
+ *  @c replace_farthest, as @c std::push_heap and @c std::pop_heap would, the farthest on top. */
+void test_farthest_heap(u64_t seed) noexcept {
+    split_mix_generator_t random_generator {seed};
+    std::vector<u32_t> values(1000);
+    for (u32_t& value : values) value = static_cast<u32_t>(random_generator() % 512);
+    auto const further = [](u32_t left, u32_t right) noexcept { return left > right; };
+    std::array<u32_t, 8> heap {};
+    std::size_t count = 0;
+    for (u32_t const value : values) {
+        if (count != heap.size()) heap[count++] = value, push_farthest(std::span<u32_t>(heap).first(count), further);
+        else if (further(heap[0], value)) replace_farthest(std::span<u32_t>(heap), value, further);
+        for (std::size_t child = 1; child < count; ++child) expect_true(!further(heap[child], heap[(child - 1) / 2]));
+    }
+    std::vector<u32_t> nearest = values;
+    std::sort(nearest.begin(), nearest.end());
+    std::array<u32_t, 8> kept = heap;
+    std::sort(kept.begin(), kept.end());
+    for (std::size_t rank = 0; rank != kept.size(); ++rank) expect_equal(kept[rank], nearest[rank]);
+    expect_equal(heap[0], nearest[kept.size() - 1]);
+}
+
+#pragma endregion Orderings
 
 #pragma region Growing Hash Set
 
@@ -700,6 +722,7 @@ void run_ram_buffers_cases() {
     run_test_case("test_sorted_buffer_batch_parity<16>", test_sorted_buffer_batch_parity<16>,
                   stream_key(seed, "sorted_buffer_batch_parity", 1));
     run_test_case("test_radix_groups", test_radix_groups, stream_key(seed, "radix_groups"));
+    run_test_case("test_farthest_heap", test_farthest_heap, stream_key(seed, "farthest_heap"));
 
     run_test_case("test_hash_set_single_element", test_hash_set_single_element);
     run_test_case("test_hash_set_growth_parity", test_hash_set_growth_parity,
