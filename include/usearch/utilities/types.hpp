@@ -2310,12 +2310,10 @@ inline constexpr u32_t vram_max_gathers_in_flight_k = 8;
  *  ramps its waves up from it. */
 inline constexpr u32_t vram_admission_ramp_floor_k = 32;
 
-/** Shares of the nodes already below it an insert wave admits, as negative powers of two, both
- *  measured: a dense wave as wide as those nodes, which its back-links splice in before the next
- *  wave walks, and a basic wave a quarter of them, the widest at which re-selected waves still
- *  reach the recall of entries inserted one at a time, since a basic wave's nodes link one another
- *  only through the walk after the merge. */
-inline constexpr u32_t vram_dense_admission_share_log2_k = 0;
+/** Share of the nodes already below it a basic insert wave admits, as a negative power of two,
+ *  measured: a quarter of them, the widest at which re-selected waves still reach the recall of
+ *  entries inserted one at a time, since a basic wave's nodes link one another only through the
+ *  walk after the merge. */
 inline constexpr u32_t vram_basic_admission_share_log2_k = 2;
 
 /** The end of the insert wave admitting from @p wave_first, its share @p share_log2 of the nodes

@@ -2036,12 +2036,12 @@ struct ram_indexes {
             return sample_greedy_walk(*this, from, toward, chain);
         }
 
-        std::span<f32_t const> values_of(shard_node_t located) const noexcept {
+        void project(shard_node_t located, u64_t seed, std::span<f32_t, 3> coordinates) const noexcept {
             rows_span_t const target {bytes_of(vector.data(), vector.size()).data(), 1, vector.size(),
                                       vector.size_bytes(), nk_f32_k};
             export_row<elementwise_kit_t, scalar_t>(
                 indexes.shards_[located.shard].index->vector(located.node).byte_data(), target, 0);
-            return vector;
+            sample_projection(vector, seed, coordinates);
         }
     };
 

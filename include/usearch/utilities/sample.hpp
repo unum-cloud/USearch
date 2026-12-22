@@ -17,14 +17,14 @@
  *
  *  The coordinates keep the shown points where the caller drew them. Every draw sits where its
  *  distances to its nearest shown points best match, by @c sample_gauss_newton. Without shown
- *  points, a dense source projects each entry's values through @c sample_projection, a source with
- *  fixed coordinates answers its own, and any other source scales its first draws classically and
- *  solves the rest among them. Both helpers are plain loops with contractions off, so a stand-in
- *  copying them verbatim reaches the same bits, even under a build's fast-math flags.
+ *  points, a source with fixed coordinates answers its own, a projecting source projects each
+ *  entry under the call's seed, and any other source scales its first draws classically and solves
+ *  the rest among them. @c sample_gauss_newton is a plain loop with contractions off, so a
+ *  stand-in copying it verbatim reaches the same bits, even under a build's fast-math flags.
  */
 #pragma once
 
-#include <cmath>   // `std::sqrt`, `std::log`, `std::cos`, `std::isfinite`
+#include <cmath>   // `std::sqrt`, `std::isfinite`
 #include <cstring> // `std::memset`
 
 #include <array>      // `std::array` - a solve's reference points, a walk's staged neighbors
@@ -32,7 +32,6 @@
 #include <concepts>   // `std::same_as`, `std::convertible_to`
 #include <functional> // `std::hash` - the keys' ranks and probes
 #include <limits>     // `std::numeric_limits`
-#include <numbers>    // `std::numbers::pi`
 #include <span>       // `std::span`
 
 #include "usearch/utilities/types.hpp"     // `seeded_bijection`, `mix_bits`, `shard_node`
@@ -132,32 +131,6 @@ constexpr u64_t splitmix64_at(u64_t seed, u64_t counter) noexcept {
 constexpr f64_t uniform_unit_f64(u64_t bits) noexcept { return static_cast<f64_t>((bits >> 11) + 1) * 0x1p-53; }
 
 #pragma float_control(precise, on, push)
-
-/**
- *  @brief Projects one entry's values to three coordinates through a dense Gaussian matrix no one
- *      stores: coordinates[c] = Σ_d values[d] · G[d][c] / sqrt(dimensions).
- *
- *  G[d][c], with n = 3d + c, is the Box-Muller cosine sqrt(−2 ln u₁) · cos(2π u₂) in f64. Its u₁ is
- *  @c uniform_unit_f64 of @c splitmix64_at (seed, 2n) and u₂ the same at 2n + 1. The sums run in
- *  f64, d ascending then c, each adding (value · sqrt(−2 ln u₁)) · cos(2π u₂); each divides by
- *  sqrt(dimensions) in f64 and rounds to f32 once. Values of no dimensions project to the origin.
- */
-inline void sample_projection(f32_t const* values, std::size_t dimensions, u64_t seed, f32_t* coordinates) noexcept {
-#pragma clang fp contract(off)
-    std::array<f64_t, 3> sums {0, 0, 0};
-    for (std::size_t dimension = 0; dimension != dimensions; ++dimension) {
-        f64_t const value = values[dimension];
-        for (std::size_t column = 0; column != 3; ++column) {
-            u64_t const counter = 2 * (3 * static_cast<u64_t>(dimension) + column);
-            f64_t const radius = std::sqrt(-2.0 * std::log(uniform_unit_f64(splitmix64_at(seed, counter))));
-            f64_t const angle = 2.0 * std::numbers::pi * uniform_unit_f64(splitmix64_at(seed, counter + 1));
-            sums[column] += value * radius * std::cos(angle);
-        }
-    }
-    f64_t const root = std::sqrt(static_cast<f64_t>(dimensions));
-    for (std::size_t column = 0; column != 3; ++column)
-        coordinates[column] = dimensions ? static_cast<f32_t>(sums[column] / root) : 0.0f;
-}
 
 /**
  *  @brief Solves one entry's coordinates where its distances to @p references_count reference
@@ -273,8 +246,8 @@ struct ignore_nodes_t {
  *  plan then calls @c nodes_of only for the shown and focus keys.
  *
  *  Two optional members choose the coordinates without shown points:
- *  <tt>coordinates_of(node, coordinates)</tt> writes fixed coordinates, and <tt>values_of(node)</tt>
- *  answers a dense entry's values as f32 for the projection to read.
+ *  <tt>coordinates_of(node, coordinates)</tt> writes fixed coordinates, and
+ *  <tt>project(node, seed, coordinates)</tt> projects an entry under the call's seed.
  */
 template <typename source_type_>
 concept a_sample_source = requires(
@@ -348,12 +321,20 @@ struct sample_plan {
     using sample_inputs_t = sample_inputs<key_t>;
     using sample_outputs_t = sample_outputs<key_t>;
 
+    /** Whether the source writes every draw's coordinates itself. */
+    static constexpr bool fixes_coordinates_k = requires(source_t const& source, std::span<f32_t, 3> coordinates) {
+        source.coordinates_of(shard_node_t {}, coordinates);
+    };
+
+    /** Whether the source projects a draw's values when nothing is shown. */
+    static constexpr bool projects_coordinates_k = requires(source_t const& source, std::span<f32_t, 3> coordinates) {
+        source.project(shard_node_t {}, u64_t {}, coordinates);
+    };
+
     /** Whether the source solves coordinates by classical scaling when nothing is shown: it fixes
      *  no coordinates and projects no values.
      *  @hideinitializer */
-    static constexpr bool scales_classically_k = !requires(source_t const& source, std::span<f32_t, 3> coordinates) {
-        source.coordinates_of(shard_node_t {}, coordinates);
-    } && !requires(source_t const& source) { source.values_of(shard_node_t {}); };
+    static constexpr bool scales_classically_k = !fixes_coordinates_k && !projects_coordinates_k;
 
     /** Scratch bytes a call of @p wanted draws around @p shown_count shown points takes. */
     static std::size_t scratch_bytes(std::size_t wanted, std::size_t shown_count, sample_config_t config) noexcept {
@@ -471,23 +452,17 @@ struct sample_plan {
     /** Writes every draw's coordinates: its fixed ones, or those solved among its nearest shown
      *  points, or without any its projection or its solve in a classical scaling. */
     status_t assign_coordinates() noexcept {
-        if constexpr (requires(std::span<f32_t, 3> coordinates) {
-                          source_->coordinates_of(shard_node_t {}, coordinates);
-                      })
+        if constexpr (fixes_coordinates_k)
             for (std::size_t draw = 0; draw != written_; ++draw)
                 source_->coordinates_of(drawn_[draw], coordinates_(draw));
-        else {
-            if (nearest_shown_count_) {
-                f32_t const scale = shown_scale_();
-                for (std::size_t draw = 0; draw != written_; ++draw) place_among_shown_(draw, scale);
-            }
-            else if constexpr (requires { source_->values_of(shard_node_t {}); })
-                for (std::size_t draw = 0; draw != written_; ++draw) {
-                    std::span<f32_t const> const values = source_->values_of(drawn_[draw]);
-                    sample_projection(values.data(), values.size(), config_.seed, coordinates_(draw).data());
-                }
-            else scale_classically_();
+        else if (nearest_shown_count_) {
+            f32_t const scale = shown_scale_();
+            for (std::size_t draw = 0; draw != written_; ++draw) place_among_shown_(draw, scale);
         }
+        else if constexpr (projects_coordinates_k)
+            for (std::size_t draw = 0; draw != written_; ++draw)
+                source_->project(drawn_[draw], config_.seed, coordinates_(draw));
+        else scale_classically_();
         return status_code_t::success_k;
     }
 

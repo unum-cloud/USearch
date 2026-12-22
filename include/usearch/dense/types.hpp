@@ -437,6 +437,11 @@ std::span<key_type_ const> hints_of(ranked_hints_view<key_type_> const& hints, s
     return to_span(hints.keys.row(query).as_vector()).first(hints.counts[query]);
 }
 
+/** Share of the nodes already below it a dense insert wave admits, as a negative power of two,
+ *  measured: a wave as wide as those nodes, which its back-links splice in before the next wave
+ *  walks, against @c vram_basic_admission_share_log2_k's quarter for a basic wave. */
+inline constexpr u32_t vram_dense_admission_share_log2_k = 0;
+
 /** Bytes of the sink an @c attend passes to its GPU kernels. */
 inline constexpr std::size_t vram_attend_sink_capacity_k = 64;
 

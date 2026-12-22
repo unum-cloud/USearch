@@ -93,10 +93,12 @@
 #pragma once
 
 #include <cassert> // `assert` - the status every kit call must succeed with
+#include <cmath>   // `std::sqrt`, `std::log`, `std::cos` - the projection's Box-Muller draws
 #include <cstring> // `std::memcpy` - rows that already hold the target scalar move as bytes
 
 #include <array>       // `std::array` - a fan-out's lanes and an elementwise tile
 #include <limits>      // `std::numeric_limits` - the unit-RMS cast's epsilon
+#include <numbers>     // `std::numbers::pi` - the projection's Box-Muller angle
 #include <span>        // `std::span` - the tile an elementwise loop raises in place
 #include <type_traits> // `std::is_same_v` - which scalar a kit takes
 #include <utility>     // `std::forward` - the trampolines' arguments
@@ -107,6 +109,7 @@
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/ram_tables.hpp"
+#include "usearch/utilities/sample.hpp" // `uniform_unit_f64` - the projection's draws
 #include "usearch/dense/types.hpp"
 
 namespace unum::usearch::dense {
@@ -2938,6 +2941,35 @@ void export_row(void const* native, rows_span_t target, std::size_t row) noexcep
     [[maybe_unused]] nk_status_t const status = cast_from<elementwise_kit_type_>(source, target.row(row), target.dtype);
     assert(status == nk_success_k && "Every kit casts every plain dtype pair");
 }
+
+#pragma float_control(precise, on, push)
+
+/**
+ *  @brief Projects one entry's values to three coordinates through a dense Gaussian matrix no one
+ *      stores: coordinates[c] = Σ_d values[d] · G[d][c] / sqrt(dimensions).
+ *
+ *  G[d][c], with n = 3d + c, is the Box-Muller cosine sqrt(−2 ln u₁) · cos(2π u₂) in f64. Its u₁ is
+ *  @c uniform_unit_f64 of @c splitmix64_at (seed, 2n), which a @c splitmix64_t from the seed draws
+ *  in that order, and u₂ the same at 2n + 1. The sums run in f64, d ascending then c, each adding
+ *  (value · sqrt(−2 ln u₁)) · cos(2π u₂); each divides by sqrt(dimensions) in f64 and rounds to f32
+ *  once. Values of no dimensions project to the origin.
+ */
+inline void sample_projection(std::span<f32_t const> values, u64_t seed, std::span<f32_t, 3> coordinates) noexcept {
+#pragma clang fp contract(off)
+    splitmix64_t random {seed};
+    std::array<f64_t, 3> sums {0, 0, 0};
+    for (f64_t const value : values)
+        for (std::size_t column = 0; column != 3; ++column) {
+            f64_t const radius = std::sqrt(-2.0 * std::log(uniform_unit_f64(random())));
+            f64_t const angle = 2.0 * std::numbers::pi * uniform_unit_f64(random());
+            sums[column] += value * radius * std::cos(angle);
+        }
+    f64_t const root = std::sqrt(static_cast<f64_t>(values.size()));
+    for (std::size_t column = 0; column != 3; ++column)
+        coordinates[column] = values.empty() ? 0.0f : static_cast<f32_t>(sums[column] / root);
+}
+
+#pragma float_control(pop)
 
 /** One finalize read two ways: the native dots, and the distances derived from them. */
 template <typename dot_result_type_, std::size_t fan_out_ = quad_lanes_k>

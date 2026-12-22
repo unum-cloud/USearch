@@ -2669,17 +2669,17 @@ struct nvme_indexes {
             return sample_greedy_walk(*this, from, toward, chain);
         }
 
-        std::span<f32_t const> values_of(shard_node_t node) const noexcept {
+        void project(shard_node_t node, u64_t seed, std::span<f32_t, 3> coordinates) const noexcept {
             bytes_view_t const row = rows.read_row(
                 extent_of_(node, &nvme_part_t::values_begin, indexes.parts_[node.shard].value_row_bytes));
             if (row.empty()) {
-                std::memset(projected.data(), 0, projected.size_bytes());
-                return projected;
+                sample_projection({}, seed, coordinates);
+                return;
             }
             rows_span_t const target {bytes_of(projected.data(), projected.size()).data(), 1, projected.size(),
                                       projected.size_bytes(), nk_f32_k};
             export_row<elementwise_kit_t, scalar_t>(row.data(), target, 0);
-            return projected;
+            sample_projection(projected, seed, coordinates);
         }
 
         /** Counts, for every draw, its key's entries before it in @ref get order, in one scan. */
