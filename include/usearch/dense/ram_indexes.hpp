@@ -2841,7 +2841,7 @@ struct ram_indexes {
             counts[query] = merge_search_results(std::span<scored_node_t const>(&candidate, 1), shard.index->keys(),
                                                  to_span(keys.row(query).as_vector()), distances_row, counts[query]);
             return counts[query] == distances_row.size() ? static_cast<distance_t>(distances_row.back())
-                                                         : (std::numeric_limits<distance_t>::max)();
+                                                         : open_threshold_k;
         }
 
         status_t close_shard(std::size_t, rows_view_t, shard_t const&, traversal_context_t&, byte_t*) const noexcept {
@@ -2896,7 +2896,9 @@ struct ram_indexes {
             std::span<node_id_t> const ids = kept_ids_(column, staged);
             std::span<f32_t> const distances = kept_distances_(column, staged);
             std::size_t position = fill;
-            while (position && candidate.distance < distances[position - 1]) --position;
+            while (position &&
+                   closer_ranked(candidate.distance, candidate.node_id, distances[position - 1], ids[position - 1]))
+                --position;
             if (position != wanted) {
                 std::size_t const shifted = min_of<std::size_t>(fill, wanted - 1) - position;
                 std::memmove(ids.data() + position + 1, ids.data() + position, shifted * sizeof(node_id_t));
@@ -2904,7 +2906,7 @@ struct ram_indexes {
                 ids[position] = candidate.node_id, distances[position] = candidate.distance;
                 fill += fill != wanted;
             }
-            return fill == wanted ? distances.back() : (std::numeric_limits<distance_t>::max)();
+            return fill == wanted ? distances.back() : open_threshold_k;
         }
 
         /** Scores every query's kept rows of @p shard exactly and merges them into its row, ranked
@@ -2938,7 +2940,9 @@ struct ram_indexes {
                                           std::span<product_type_> products_row, std::size_t kept) noexcept {
             std::size_t const width = keys_row.size();
             std::size_t position = kept;
-            while (position && products_row[position - 1] < product) --position;
+            while (position && product == product &&
+                   (products_row[position - 1] != products_row[position - 1] || products_row[position - 1] < product))
+                --position;
             if (position == width) return kept;
             std::size_t const shifted = min_of<std::size_t>(kept, width - 1) - position;
             std::memmove(keys_row.data() + position + 1, keys_row.data() + position, shifted * sizeof(key_t));

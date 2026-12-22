@@ -28,6 +28,7 @@
  */
 #pragma once
 
+#include <cmath>       // `std::fma`, `std::fmax`, `std::sqrt` - typed by their arguments in device code
 #include <bit>         // `std::bit_cast`, `std::popcount`, `std::countr_zero` - pairs and lane masks
 #include <type_traits> // `std::conditional_t` - a mask as wide as the wavefront
 
@@ -55,13 +56,17 @@ using hip_bf16x2_t = short __attribute__((ext_vector_type(2)));
 #pragma region Metrics
 
 /** Angular distance from a dot and both sides' squared norms, finalized exactly like the CPU's
- *  @c nk_angular_through_f32_from_dot: clamped at zero, and a zero-norm side scores zero against a
- *  vanishing dot and one otherwise. */
+ *  @c nk_angular_through_f32_from_dot: a NaN kept, the rest clamped at zero, and a zero-norm side
+ *  scores zero against a vanishing dot and one otherwise. */
 __device__ __forceinline__ distance_t hip_angular_through_dot(f32_t dot, f32_t query_sumsq,
                                                               f32_t target_sumsq) noexcept {
-    if (query_sumsq > 0.0f && target_sumsq > 0.0f)
-        return fmaxf(1.0f - dot * (rsqrtf(query_sumsq) * rsqrtf(target_sumsq)), 0.0f);
-    return dot == 0.0f ? 0.0f : 1.0f;
+    f32_t const ranked = 1.0f - dot * (rsqrt(query_sumsq) * rsqrt(target_sumsq));
+    bool const positive = (query_sumsq > 0.0f) & (target_sumsq > 0.0f);
+    // Any NaN input makes `ranked` NaN, so both outcomes are computed and one is selected.
+    bool const unordered = (dot != dot) | (query_sumsq != query_sumsq) | (target_sumsq != target_sumsq) |
+                           (positive & (ranked != ranked));
+    f32_t const angular = positive ? std::fmax(ranked, 0.0f) : (dot == 0.0f ? 0.0f : 1.0f);
+    return unordered ? ranked : angular;
 }
 
 /** A numeric kit's distance for @p kernel "through the dot": @b 1-dot for the inner product, the
@@ -82,7 +87,7 @@ __device__ __forceinline__ distance_t hip_distance(nk_kernel_kind_t kernel, dot_
 /** Output-boundary finalize: identity unless a metric owes a monotone transform, like Euclidean's
  *  square root. */
 __device__ __forceinline__ distance_t hip_convert_to_distance(nk_kernel_kind_t kernel, distance_t ranked) noexcept {
-    return kernel == nk_kernel_euclidean_k ? sqrtf(fmaxf(ranked, 0.0f)) : ranked;
+    return kernel == nk_kernel_euclidean_k && ranked == ranked ? std::sqrt(std::fmax(ranked, 0.0f)) : ranked;
 }
 
 #pragma endregion Metrics
@@ -107,8 +112,8 @@ __device__ __forceinline__ f32_t hip_dot_f16x8_rocm(uint4 a, uint4 b, f32_t sum)
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values_a = hip_f16x2_to_f32x2_rocm(words_a[word]);
         float2 const values_b = hip_f16x2_to_f32x2_rocm(words_b[word]);
-        sum = fmaf(values_a.x, values_b.x, sum);
-        sum = fmaf(values_a.y, values_b.y, sum);
+        sum = std::fma(values_a.x, values_b.x, sum);
+        sum = std::fma(values_a.y, values_b.y, sum);
     }
     return sum;
 }
@@ -132,8 +137,8 @@ __device__ __forceinline__ f32_t hip_dot_bf16x8_rocm(uint4 a, uint4 b, f32_t sum
     for (u32_t word = 0; word != 4; ++word) {
         float2 const values_a = hip_bf16x2_to_f32x2_rocm(words_a[word]);
         float2 const values_b = hip_bf16x2_to_f32x2_rocm(words_b[word]);
-        sum = fmaf(values_a.x, values_b.x, sum);
-        sum = fmaf(values_a.y, values_b.y, sum);
+        sum = std::fma(values_a.x, values_b.x, sum);
+        sum = std::fma(values_a.y, values_b.y, sum);
     }
     return sum;
 }
@@ -554,8 +559,8 @@ __device__ __forceinline__ f32_t hip_dot_e5m2x16_rocm(uint4 a, uint4 b, f32_t su
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e5m2x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e5m2x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -583,8 +588,8 @@ __device__ __forceinline__ f32_t hip_dot_e4m3x16_rocm(uint4 a, uint4 b, f32_t su
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e4m3x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e4m3x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -612,8 +617,8 @@ __device__ __forceinline__ f32_t hip_dot_e3m2x16_rocm(uint4 a, uint4 b, f32_t su
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e3m2x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e3m2x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -641,8 +646,8 @@ __device__ __forceinline__ f32_t hip_dot_e2m3x16_rocm(uint4 a, uint4 b, f32_t su
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e2m3x2_to_f32x2_rocm(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e2m3x2_to_f32x2_rocm(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -795,8 +800,8 @@ __device__ __forceinline__ f32_t hip_dot_e5m2x16_cdna4(uint4 a, uint4 b, f32_t s
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e5m2x2_to_f32x2_cdna4(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e5m2x2_to_f32x2_cdna4(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -824,8 +829,8 @@ __device__ __forceinline__ f32_t hip_dot_e4m3x16_cdna4(uint4 a, uint4 b, f32_t s
         for (u32_t pair = 0; pair != 2; ++pair) {
             float2 const values_a = hip_e4m3x2_to_f32x2_cdna4(words_a[word] >> (16 * pair));
             float2 const values_b = hip_e4m3x2_to_f32x2_cdna4(words_b[word] >> (16 * pair));
-            sum = fmaf(values_a.x, values_b.x, sum);
-            sum = fmaf(values_a.y, values_b.y, sum);
+            sum = std::fma(values_a.x, values_b.x, sum);
+            sum = std::fma(values_a.y, values_b.y, sum);
         }
     return sum;
 }
@@ -1235,7 +1240,7 @@ struct nvfp4_half_pairs_t {
                 for (u32_t pair = 0; pair != 4; ++pair)
                     partial = dot_(pairs[pair], query.pairs[block * 8 + half * 4 + pair], partial);
             }
-            sum = fmaf(partial, vram_ue4m3_to_f32(row.scales, block), sum);
+            sum = std::fma(partial, vram_ue4m3_to_f32(row.scales, block), sum);
         }
         return sum;
     }
@@ -1258,8 +1263,8 @@ struct nvfp4_half_pairs_t {
                 }
             }
             f32_t const scale = vram_ue4m3_to_f32(a.scales, block);
-            moments.x = fmaf(block_moments.x, scale, moments.x);
-            moments.y = fmaf(block_moments.y, scale * scale, moments.y);
+            moments.x = std::fma(block_moments.x, scale, moments.x);
+            moments.y = std::fma(block_moments.y, scale * scale, moments.y);
         }
         return moments;
     }
@@ -1438,11 +1443,11 @@ struct nvfp4_cdna5_quads_kit_t {
                 f32_t const* const values = query.values + block * 16 + half * 8;
 #pragma unroll 4
                 for (u32_t pair = 0; pair != 4; ++pair) {
-                    even = fmaf(codes[2 * pair], values[2 * pair], even);
-                    odd = fmaf(codes[2 * pair + 1], values[2 * pair + 1], odd);
+                    even = std::fma(codes[2 * pair], values[2 * pair], even);
+                    odd = std::fma(codes[2 * pair + 1], values[2 * pair + 1], odd);
                 }
             }
-            sum = fmaf(even + odd, vram_ue4m3_to_f32(row.scales, block), sum);
+            sum = std::fma(even + odd, vram_ue4m3_to_f32(row.scales, block), sum);
         }
         return sum;
     }
@@ -1461,12 +1466,12 @@ struct nvfp4_cdna5_quads_kit_t {
 #pragma unroll 8
                 for (u32_t value = 0; value != 8; ++value) {
                     block_moments.x += codes[value];
-                    block_moments.y = fmaf(codes[value], codes[value], block_moments.y);
+                    block_moments.y = std::fma(codes[value], codes[value], block_moments.y);
                 }
             }
             f32_t const scale = vram_ue4m3_to_f32(a.scales, block);
-            moments.x = fmaf(block_moments.x, scale, moments.x);
-            moments.y = fmaf(block_moments.y, scale * scale, moments.y);
+            moments.x = std::fma(block_moments.x, scale, moments.x);
+            moments.y = std::fma(block_moments.y, scale * scale, moments.y);
         }
         return moments;
     }

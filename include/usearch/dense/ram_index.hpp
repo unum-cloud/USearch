@@ -388,14 +388,24 @@ struct scan_scorer<no_tiles_kit_t, quads_kit_type_> {
     using scorer_t = quads_scorer<quads_kit_type_>;
 };
 
+/** A query's threshold while its ranking has room: a NaN, which every distance reaches. */
+inline constexpr f32_t open_threshold_k = std::numeric_limits<f32_t>::quiet_NaN();
+
+/** Whether a row at @p distance may enter a ranking whose farthest kept is @p threshold: no
+ *  farther, so a tie still reaches the ranking, which orders it by its node, and a NaN reaches
+ *  only a NaN. */
+inline bool reaches_threshold(f32_t distance, f32_t threshold) noexcept {
+    return (distance <= threshold) | (threshold != threshold);
+}
+
 /**
  *  @brief Scores every row of @p rows, the first being node @p first, against the block of
- *      queries @p scorer holds, keeping each row that beats some query's threshold and that
+ *      queries @p scorer holds, keeping each row that reaches some query's threshold and that
  *      @p admits lets in.
  *
  *  Rows go through @p scorer a task at a time into @p step_distances, @b [rows,queries], beside
  *  their @p row_norms, empty when the rows keep none. @p keep takes a query's column and the scored
- *  node, and answers that query's new threshold. @p admits hears each row beating some threshold
+ *  node, and answers that query's new threshold. @p admits hears each row reaching some threshold
  *  once, a quad of them at a time, or gathered until the task's end when it aggregates, while
  *  @p step_distances still hold the task's distances.
  */
@@ -415,7 +425,7 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
             std::span<f32_t const> const distances = distances_of(row);
             node_id_t const node = static_cast<node_id_t>(first + row);
             for (std::size_t column = 0; column != columns; ++column)
-                if (distances[column] < thresholds[column])
+                if (reaches_threshold(distances[column], thresholds[column]))
                     thresholds[column] = keep(column, scored_node_t {node, distances[column]});
         };
         quad<node_id_t> nodes;
@@ -424,7 +434,8 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
         for (std::size_t row = offset; row != offset + step_rows; ++row) {
             std::span<f32_t const> const distances = distances_of(row);
             bool closer = false;
-            for (std::size_t column = 0; column != columns; ++column) closer |= distances[column] < thresholds[column];
+            for (std::size_t column = 0; column != columns; ++column)
+                closer |= reaches_threshold(distances[column], thresholds[column]);
             if (!closer) continue;
             nodes[filled] = static_cast<node_id_t>(first + row), payloads[filled] = static_cast<scan_payload_t>(row);
             if (++filled != quad_lanes_k) continue;
@@ -6308,8 +6319,7 @@ struct ram_index {
         std::size_t const computed_distances_before = context.computed_distances;
         auto keep = [&](std::size_t, scored_node_t candidate) noexcept {
             [[maybe_unused]] bool const kept = context.results.insert(std::move(candidate), expansion_factor);
-            return context.results.size() == expansion_factor ? context.results.top().distance
-                                                              : (std::numeric_limits<distance_t>::max)();
+            return context.results.size() == expansion_factor ? context.results.top().distance : open_threshold_k;
         };
         if (status_t const scanned = scan_(query, admits, keep, context, config, first_invisible_id); failed(scanned))
             return {{}, scanned};
@@ -6455,8 +6465,7 @@ struct ram_index {
         std::span<vector_norms_t> const query_norms {context.query_norms.data(), columns};
         std::span<distance_t> const thresholds {context.thresholds.data(), columns};
         for (std::size_t column = 0; column != columns; ++column)
-            query_norms[column] = norms(queries.row(column).as_vector()),
-            thresholds[column] = (std::numeric_limits<distance_t>::max)();
+            query_norms[column] = norms(queries.row(column).as_vector()), thresholds[column] = open_threshold_k;
         pack_queries_(queries, packs, cache_bytes);
         scan_rows_({0, first_invisible_id}, queries, query_norms, packs, thresholds, admits, keep, context,
                    cache_bytes);

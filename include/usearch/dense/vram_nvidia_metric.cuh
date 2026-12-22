@@ -39,6 +39,7 @@
  */
 #pragma once
 
+#include <cmath> // `std::fma`, `std::fmax`, `std::sqrt` - typed by their arguments in device code
 #include <array> // `std::array` - a tile's accumulators
 
 #include <cuda/atomic>     // `cuda::atomic_ref` - the device twin of `std::atomic_ref`
@@ -67,14 +68,18 @@ __device__ __forceinline__ u32_t cuda_shared_address(void const* pointer) noexce
 #pragma region Metrics
 
 /** Angular distance from a dot and both sides' squared norms, finalized exactly like the CPU's
- *  @c nk_angular_through_f32_from_dot: clamped at zero, and a zero-norm side scores zero against a
- *  vanishing dot and one otherwise.
+ *  @c nk_angular_through_f32_from_dot: a NaN kept, the rest clamped at zero, and a zero-norm side
+ *  scores zero against a vanishing dot and one otherwise.
  *  The query's root is loop-invariant, so the compiler hoists it. */
 __device__ __forceinline__ distance_t cuda_angular_through_dot(f32_t dot, f32_t query_sumsq,
                                                                f32_t target_sumsq) noexcept {
-    if (query_sumsq > 0.0f && target_sumsq > 0.0f)
-        return fmaxf(1.0f - dot * (rsqrtf(query_sumsq) * rsqrtf(target_sumsq)), 0.0f);
-    return dot == 0.0f ? 0.0f : 1.0f;
+    f32_t const ranked = 1.0f - dot * (rsqrt(query_sumsq) * rsqrt(target_sumsq));
+    bool const positive = (query_sumsq > 0.0f) & (target_sumsq > 0.0f);
+    // Any NaN input makes `ranked` NaN, so both outcomes are computed and one is selected.
+    bool const unordered = (dot != dot) | (query_sumsq != query_sumsq) | (target_sumsq != target_sumsq) |
+                           (positive & (ranked != ranked));
+    f32_t const angular = positive ? std::fmax(ranked, 0.0f) : (dot == 0.0f ? 0.0f : 1.0f);
+    return unordered ? ranked : angular;
 }
 
 /** A numeric kit's distance for @p kernel "through the dot": @b 1-dot for the inner product,
@@ -98,7 +103,7 @@ __device__ __forceinline__ distance_t cuda_distance(nk_kernel_kind_t kernel, dot
  *  ranks on raw @c distance values end to end, and only the matches a caller receives pass through
  *  here - identity unless a metric owes a monotone transform, like Euclidean's square root. */
 __device__ __forceinline__ distance_t cuda_convert_to_distance(nk_kernel_kind_t kernel, distance_t ranked) noexcept {
-    return kernel == nk_kernel_euclidean_k ? sqrtf(fmaxf(ranked, 0.0f)) : ranked;
+    return kernel == nk_kernel_euclidean_k && ranked == ranked ? std::sqrt(std::fmax(ranked, 0.0f)) : ranked;
 }
 
 #pragma endregion Metrics
@@ -1440,7 +1445,8 @@ struct nvfp4_ampere_quads_kit_t {
                 products = __dp4a(static_cast<int>(nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_(flipped >> 16)),
                                   static_cast<int>(query.negated[query_word + 1]), products);
             }
-            sum = fmaf(static_cast<f32_t>(products), vram_ue4m3_to_f32(row.scales, block) * query.scales[block], sum);
+            sum = std::fma(static_cast<f32_t>(products), vram_ue4m3_to_f32(row.scales, block) * query.scales[block],
+                           sum);
         }
         return sum;
     }
@@ -1459,7 +1465,7 @@ struct nvfp4_ampere_quads_kit_t {
                 products = __dp4a(static_cast<int>(first_high), static_cast<int>(second_high), products);
             }
             f32_t const scales = vram_ue4m3_to_f32(first.scales, block) * vram_ue4m3_to_f32(second.scales, block);
-            sum = fmaf(static_cast<f32_t>(products), scales * 0.25f, sum);
+            sum = std::fma(static_cast<f32_t>(products), scales * 0.25f, sum);
         }
         return sum;
     }
@@ -1479,8 +1485,8 @@ struct nvfp4_ampere_quads_kit_t {
                                  __dp4a(static_cast<int>(high), static_cast<int>(high), squares));
             }
             f32_t const half_scale = vram_ue4m3_to_f32(a.scales, block) * 0.5f;
-            moments.x = fmaf(static_cast<f32_t>(codes), half_scale, moments.x);
-            moments.y = fmaf(static_cast<f32_t>(squares), half_scale * half_scale, moments.y);
+            moments.x = std::fma(static_cast<f32_t>(codes), half_scale, moments.x);
+            moments.y = std::fma(static_cast<f32_t>(squares), half_scale * half_scale, moments.y);
         }
         return moments;
     }
@@ -1558,7 +1564,7 @@ struct nvfp4_blackwell_quads_kit_t {
             for (u32_t pair = 0; pair != 8; ++pair)
                 products = __hfma2(pairs[pair], query.halves[block * 8 + pair], products);
             float2 const halves = __half22float2(products);
-            sum = fmaf(halves.x + halves.y, scales[block] * query.scales[block], sum);
+            sum = std::fma(halves.x + halves.y, scales[block] * query.scales[block], sum);
         }
         return sum;
     }
@@ -1577,7 +1583,7 @@ struct nvfp4_blackwell_quads_kit_t {
 #pragma unroll 8
             for (u32_t pair = 0; pair != 8; ++pair) products = __hfma2(first_pairs[pair], second_pairs[pair], products);
             float2 const halves = __half22float2(products);
-            sum = fmaf(halves.x + halves.y, scales[block], sum);
+            sum = std::fma(halves.x + halves.y, scales[block], sum);
         }
         return sum;
     }
@@ -1595,8 +1601,8 @@ struct nvfp4_blackwell_quads_kit_t {
                 block_moments.x += values.x + values.y;
                 block_moments.y += values.x * values.x + values.y * values.y;
             }
-            moments.x = fmaf(block_moments.x, scales[block], moments.x);
-            moments.y = fmaf(block_moments.y, scales[block] * scales[block], moments.y);
+            moments.x = std::fma(block_moments.x, scales[block], moments.x);
+            moments.y = std::fma(block_moments.y, scales[block] * scales[block], moments.y);
         }
         return moments;
     }

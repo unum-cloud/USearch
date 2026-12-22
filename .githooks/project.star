@@ -826,23 +826,42 @@ LIBC_MATH_NAMES = ("sqrt|cbrt|pow|exp|exp2|expm1|log|log2|log10|log1p|sin|cos|ta
                    "hypot|fabs|fmod|remainder|floor|ceil|trunc|lround|llround|nearbyint|rint|fma|fmin|fmax|fdim|copysign|ldexp|frexp|" +
                    "modf|scalbn|ilogb|logb|erf|erfc|tgamma|lgamma")
 
+# The CUDA and HIP math API's names beyond C's, overloaded by type in C++ and spelled with a suffix in C.
+VENDOR_MATH_NAMES = "rsqrt|rcbrt|rhypot|exp10|sincos|sinpi|cospi|sincospi|norm3d|rnorm3d|norm4d|rnorm4d|erfinv|erfcinv|normcdf|normcdfinv"
+
 def _bare_libc_math(c):
-    bare = []
+    bare, typed = [], []
     for hit in c.hits("call"):
         code = re.sub("//.*$", "", hit.text, 1)
-        if (not c.has("note", hit.line) and re.search(r"(^|[^A-Za-z0-9_:.>]|(^|[^A-Za-z0-9_])::)(" + LIBC_MATH_NAMES + r")\s*\(", code) and
-            not re.search(r"\b(void|auto|bool|float|double|[a-z0-9_]+_t)\s+(" + LIBC_MATH_NAMES + r")\s*\(", code)):
+        if c.has("note", hit.line):
+            continue
+        if re.search(r"(^|[^A-Za-z0-9_])((" + LIBC_MATH_NAMES + "|" + VENDOR_MATH_NAMES + r")[fl])\s*\(", code):
+            typed.append(hit)
+        elif (re.search(r"(^|[^A-Za-z0-9_:.>]|(^|[^A-Za-z0-9_])::)(" + LIBC_MATH_NAMES + r")\s*\(", code) and
+              not re.search(r"\b(void|auto|bool|float|double|[a-z0-9_]+_t)\s+(" + LIBC_MATH_NAMES + r")\s*\(", code)):
             bare.append(hit)
-    if not bare:
-        return []
-    return [c.deny(bare, "%s calls a C math function bare; spell it std::sqrt(x) or std::atan2(y, x):" % c.path())]
+    denials = []
+    if bare:
+        denials.append(c.deny(bare, "%s calls a C math function bare; spell it std::sqrt(x) or std::atan2(y, x):" % c.path()))
+    if typed:
+        denials.append(c.deny(typed, "%s spells a math function by its float or long double name, which narrows a wider argument;\n" % c.path() +
+                                     "            write std::fmax(x, 0.0f), or a vendor's overloaded rsqrt(x), whose overload follows the argument:"))
+    return denials
 
 check("bare_libc_math", _bare_libc_math, paths = CPP_SOURCES, view = "prose", unless = ["note"],
-      patterns = {"call": "(" + LIBC_MATH_NAMES + r")\s*\(", "note": NOTE_OR_DIRECTIVE_LINE})
+      patterns = {"call": "(" + LIBC_MATH_NAMES + "|" + VENDOR_MATH_NAMES + r")[fl]?\s*\(", "note": NOTE_OR_DIRECTIVE_LINE})
 example(rejects = "bare_libc_math", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline float probe(float value) { return sqrt(value); }\n"))
+example(rejects = "bare_libc_math", path = "include/usearch/probe.cuh",
+        text = source_file("include/usearch/probe.cuh", "__device__ inline float probe(float value) { return fmaxf(value, 0.0f); }\n"))
+example(rejects = "bare_libc_math", path = "include/usearch/probe.cuh",
+        text = source_file("include/usearch/probe.cuh", "__device__ inline float probe(float value) { return rsqrtf(value); }\n"))
+example(rejects = "bare_libc_math", path = "include/usearch/probe.hpp",
+        text = source_file("include/usearch/probe.hpp", "inline float probe(float value) { return std::sqrtf(value); }\n"))
 example(accepts = "bare_libc_math", path = "include/usearch/probe.hpp",
         text = source_file("include/usearch/probe.hpp", "inline float probe(float value) { return std::sqrt(value) + kernel.exp(value); }\n"))
+example(accepts = "bare_libc_math", path = "include/usearch/probe.cuh",
+        text = source_file("include/usearch/probe.cuh", "__device__ inline float probe(float value) { return std::fmax(rsqrt(value), 0.0f); }\n"))
 
 check("preferred_aliases", paths = LIBRARY_SURFACE + ["verification/*.cpp"], view = "raw", unless = ["note"],
       patterns = {"alias": r"\bfu::preferred_(yield_t|atomic_ref)\b", "note": NOTE_LINE},

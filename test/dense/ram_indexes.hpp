@@ -899,6 +899,80 @@ static void test_ram_indexes_maxsim_spanning(u64_t seed) {
     }
 }
 
+/** One shard's exact scan ranks ties by node, then the farther row, then the NaN one, which the
+ *  ranking takes while it has room. */
+template <typename indexes_type_>
+static void test_ram_scan_order() {
+    using scalar_t = typename indexes_type_::scalar_t;
+    using key_t = typename indexes_type_::key_t;
+    dense_indexes_executor<indexes_type_> driver;
+    if (!expect_true(succeeded(driver.status))) return;
+    indexes_type_ indexes {nk_kernel_dot_k, {2, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    std::array<key_t, 4> const keys {dense_key<key_t>(0), dense_key<key_t>(1), dense_key<key_t>(2),
+                                     dense_key<key_t>(3)};
+    expect_true(succeeded(indexes.emplace(no_memory_domain_k)));
+    expect_true(succeeded(indexes.reserve({keys.size()}).status));
+    nk::matrix<scalar_t> rows = make_matrix<scalar_t>(keys.size(), 2);
+    rows[0, 0] = scalar_t::quiet_nan();
+    rows[1, 0] = rows[3, 0] = narrowed_value<scalar_t>(1);
+    expect_true(succeeded(indexes.insert(std::span {keys}, rows.view(), {}, driver.executor).status));
+
+    nk::matrix<scalar_t> query = make_matrix<scalar_t>(1, 2);
+    query[0, 0] = narrowed_value<scalar_t>(1);
+    nk::matrix<key_t> found = make_matrix<key_t>(1, keys.size());
+    nk::matrix<distance_t> distances = make_matrix<distance_t>(1, keys.size());
+    std::array<std::size_t, 1> counts {};
+    typename indexes_type_::search_config_t const scan {.traversal = traversal_t::scan_k};
+    expect_true(succeeded(
+        indexes
+            .search(query.view(),
+                    ranked_matches_span<key_t, distance_t> {found.span(), distances.span(), std::span {counts}}, scan,
+                    driver.executor, driver.traversals())
+            .status));
+    if (!expect_equal(counts[0], keys.size())) return;
+    expect_true(found[0, 0] == keys[1] && found[0, 1] == keys[3] && found[0, 2] == keys[2] && found[0, 3] == keys[0]);
+    expect_true(distances[0, 0] == 0 && distances[0, 1] == 0 && distances[0, 2] == 1 && std::isnan(distances[0, 3]));
+}
+
+/** The same two infinite coordinates give one NaN and one infinite dot in either arrival order. */
+template <typename indexes_type_>
+static void test_ram_product_order() {
+    using scalar_t = typename indexes_type_::scalar_t;
+    using key_t = typename indexes_type_::key_t;
+    using product_t = typename indexes_type_::dot_result_t;
+    dense_indexes_executor<indexes_type_> driver;
+    if (!expect_true(succeeded(driver.status))) return;
+    indexes_type_ indexes {nk_kernel_dot_k, {2, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    std::array<key_t, 3> const keys {dense_key<key_t>(0), dense_key<key_t>(1), dense_key<key_t>(2)};
+    expect_true(succeeded(place_shards(indexes)));
+    expect_true(succeeded(indexes.reserve({keys.size()}).status));
+    nk::matrix<scalar_t> rows = make_matrix<scalar_t>(keys.size(), 2);
+    typename product_t::raw_t const infinity = std::numeric_limits<typename product_t::raw_t>::infinity();
+    rows[0, 0] = rows[1, 1] = narrowed_value<scalar_t>(infinity);
+    rows[0, 1] = rows[1, 0] = rows[2, 0] = rows[2, 1] = narrowed_value<scalar_t>(1);
+    expect_true(succeeded(indexes.insert(std::span {keys}, rows.view(), {}, driver.executor).status));
+
+    constexpr std::size_t queries_count = 3;
+    nk::matrix<scalar_t> queries = make_matrix<scalar_t>(queries_count, 2);
+    queries[0, 0] = narrowed_value<scalar_t>(1);
+    queries[1, 1] = narrowed_value<scalar_t>(-1);
+    queries[2, 0] = scalar_t::quiet_nan();
+    std::array<key_t, queries_count * keys.size()> found {};
+    std::array<product_t, queries_count * keys.size()> products {};
+    std::array<std::size_t, queries_count + 1> offsets {};
+    std::array<std::size_t, queries_count> scored {};
+    products_tape<key_t, product_t> const pairs {found, products, offsets, keys.size()};
+    typename indexes_type_::search_config_t const scan {.traversal = traversal_t::scan_k};
+    expect_true(
+        succeeded(indexes.multiply(queries.view(), pairs, scored, scan, driver.executor, driver.traversals()).status));
+    for (std::size_t count : scored) expect_equal(count, keys.size());
+    expect_true(found[0] == keys[0] && found[1] == keys[2] && found[2] == keys[1]);
+    expect_true(found[3] == keys[2] && found[4] == keys[1] && found[5] == keys[0]);
+    expect_true(products[0].raw_ == infinity && products[1].raw_ == 1 && products[3].raw_ == -1 &&
+                products[4].raw_ == -infinity);
+    for (std::size_t rank : {2, 5, 6, 7, 8}) expect_true(std::isnan(products[rank].raw_));
+}
+
 /** Exact scans of the algebra verbs against brute force: a scan's products keep the widest dots,
  *  each exactly the native dot of a distinct stored row, largest first, and a scan's attention
  *  matches exact full attention, every query row its own head; only the dot kernel offers both. */

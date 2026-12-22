@@ -18,6 +18,7 @@
  */
 #pragma once
 
+#include <cmath>   // `std::fmax` - a head's best dot and a fold's clamp
 #include <cstddef> // `std::size_t`
 #include <cstdint> // `std::uintptr_t` - a lane's row start crosses the warp as an integer
 
@@ -723,7 +724,7 @@ struct vram_indexer_rescoring {
             vram_score_batch<kit_, schedule_, resident_blocks_, 1>(storage, heads + head * fragments_per_row,
                                                                    typename kit_::norms_t {}, gathered.ids,
                                                                    gathered_count, gathered, lane);
-            if (live) indexed += weights[head] * fmaxf(static_cast<f32_t>(gathered.dots[lane]), 0.f);
+            if (live) indexed += weights[head] * std::fmax(static_cast<f32_t>(gathered.dots[lane]), 0.f);
             // The next head's scoring overwrites the dots, so every lane reads its own first.
             warp_t::sync();
         }
@@ -1906,7 +1907,8 @@ struct vram_ranking_view_t {
 enum class vram_ties_t : bool { excluded_k, included_k };
 
 /** How many of the ascending @p count values @p value_of yields lie below @p value, or at most at
- *  it when @p ties are included: one binary search. */
+ *  it when @p ties are included: one binary search, with NaNs after every number and tied with each
+ *  other, as @c compare_distances orders them. */
 template <typename value_type_, typename value_of_type_>
 __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value, vram_ties_t ties,
                                                  value_of_type_&& value_of) noexcept {
@@ -1914,7 +1916,10 @@ __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value,
     while (count) {
         u32_t const half = count / 2;
         value_type_ const probe = value_of(first + half);
-        if (ties == vram_ties_t::included_k ? probe <= value : probe < value) first += half + 1, count -= half + 1;
+        bool below = ties == vram_ties_t::included_k ? probe <= value : probe < value;
+        if constexpr (std::is_floating_point_v<value_type_>)
+            below |= (value != value) & ((ties == vram_ties_t::included_k) | (probe == probe));
+        if (below) first += half + 1, count -= half + 1;
         else count = half;
     }
     return first;
@@ -1926,9 +1931,8 @@ __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value,
  *      query's count.
  *
  *  A query's matches, @p walked per row at @p ids and @p distances, end at its first sentinel ID.
- *  Ranks follow @c merge_search_results filling an empty ranking, which places each match before
- *  the equal ones already held, so a run of equal distances writes reversed; ranks past the width
- *  drop.
+ *  Ranks follow @c merge_search_results filling an empty ranking, which places each match after
+ *  the equal ones already held, so every match keeps its walked rank; ranks past the width drop.
  */
 template <typename warp_type_>
 __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, distance_t const* distances, u32_t walked,
@@ -1948,21 +1952,17 @@ __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, dista
                 break;
             }
         }
-        auto const distance_of = [&](u32_t position) noexcept { return f64_t {query_distances[position]}; };
-        for (u32_t position = warp.lane; position < live; position += warp_type_::width_k) {
-            f64_t const distance = query_distances[position];
-            u32_t const rank = vram_rank_below(live, distance, vram_ties_t::excluded_k, distance_of) +
-                               vram_rank_below(live, distance, vram_ties_t::included_k, distance_of) - 1 - position;
-            if (rank < ranking.width)
-                ranking.store(query, rank, keys + std::size_t {query_ids[position]} * ranking.key_bytes, distance);
-        }
-        if (warp.lane == 0) ranking.counts[query] = min_of(live, ranking.width);
+        u32_t const kept = min_of(live, ranking.width);
+        for (u32_t position = warp.lane; position < kept; position += warp_type_::width_k)
+            ranking.store(query, position, keys + std::size_t {query_ids[position]} * ranking.key_bytes,
+                          f64_t {query_distances[position]});
+        if (warp.lane == 0) ranking.counts[query] = kept;
     }
 }
 
 /** The rank an entry of @p shard scoring @p score at @p rank in its own shard takes among every
- *  shard's entries for @p query, counting another shard's below it, or at most at it from a
- *  later shard, and stopping once the rank passes @p width. */
+ *  shard's entries for @p query, counting another shard's below it, or at most at it from an
+ *  earlier shard, and stopping once the rank passes @p width. */
 template <typename score_type_>
 __device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                   u32_t shards, u32_t shard, u32_t query, score_type_ score, u32_t rank,
@@ -1970,7 +1970,7 @@ __device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gat
     for (u32_t other = 0; other != shards && rank < width; ++other) {
         if (other == shard) continue;
         vram_ranking_view_t const theirs = gathered.shifted(other * block_bytes);
-        vram_ties_t const ties = other > shard ? vram_ties_t::included_k : vram_ties_t::excluded_k;
+        vram_ties_t const ties = other < shard ? vram_ties_t::included_k : vram_ties_t::excluded_k;
         rank += vram_rank_below(static_cast<u32_t>(theirs.counts[query]), score, ties,
                                 [&](u32_t rank_there) noexcept { return theirs.score(query, rank_there); });
     }
@@ -1983,8 +1983,8 @@ __device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gat
  *      order, without sorting.
  *
  *  An entry's merged rank is its own plus the entries every other shard ranks ahead of it: an
- *  earlier shard's below its score, and a later shard's at most at it, since a later fold places
- *  its entries before the equal ones already held. Ranks past the width drop. The host gather folds
+ *  earlier shard's at most at its score, and a later shard's below it, since a later fold places
+ *  its entries after the equal ones already held. Ranks past the width drop. The host gather folds
  *  shards as they finish rather than in shard order, so where distances tie across shards the two
  *  paths may order, and at the width keep, different keys over the same distances.
  */
@@ -2664,7 +2664,7 @@ struct vram_attend_heads_rescoring {
         warp_t::sync();
         if (!live) return scored;
         f32_t best = dots[lane];
-        for (u32_t head = 1; head != heads_count; ++head) best = fmaxf(best, dots[head * lanes_k + lane]);
+        for (u32_t head = 1; head != heads_count; ++head) best = std::fmax(best, dots[head * lanes_k + lane]);
         scored = vram_scored_node<node_id_t>::make(1 - best, gathered.ids[lane]);
         gathered.scored[lane] = scored;
         return scored;

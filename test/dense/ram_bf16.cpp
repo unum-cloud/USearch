@@ -33,8 +33,14 @@ static void run_ram_bf16_cases(gpu_device_t const&) {
                   test_ram_indexes_configuration<nk_bf16_k, nk_kernel_angular_k>, seed);
     run_test_case("test_ram_indexes_configuration<nk_bf16_k, nk_kernel_angular_k, flaky_waiter_t>",
                   test_ram_indexes_configuration<nk_bf16_k, nk_kernel_angular_k, flaky_waiter_t>, seed);
+    run_test_case("test_ram_scan_order<nk_bf16_k>",
+                  test_ram_scan_order<ram_indexes_for<nk_bf16_k, cpu_class_t::serial_k>>);
+    run_test_case("test_ram_product_order<nk_bf16_k>",
+                  test_ram_product_order<ram_indexes_for<nk_bf16_k, cpu_class_t::serial_k>>);
     run_test_case("test_ram_recut_spread_configuration<nk_bf16_k, nk_kernel_dot_k>",
                   test_ram_recut_spread_configuration<nk_bf16_k, nk_kernel_dot_k>, seed);
+    run_test_case("test_ram_scan_configuration<nk_bf16_k, nk_kernel_angular_k, cpu_class_t::intel_icelake_k>",
+                  test_ram_scan_configuration<nk_bf16_k, nk_kernel_angular_k, cpu_class_t::intel_icelake_k>, seed);
     // The tiled scans: Arm SME, Intel AMX and IBM MMA, each skipped where build or host lacks it.
     run_test_case("test_ram_scan_configuration<nk_bf16_k, nk_kernel_angular_k, cpu_class_t::apple_m4_k>",
                   test_ram_scan_configuration<nk_bf16_k, nk_kernel_angular_k, cpu_class_t::apple_m4_k>, seed);

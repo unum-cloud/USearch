@@ -26,6 +26,8 @@
  */
 #pragma once
 
+#include <cmath> // `std::fmax` - a head group's best dot
+
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/vram_walks.hpp" // `gpu_arena_shape_t`, the host twin of the arena shape
 
@@ -792,7 +794,7 @@ struct vram_head_groups_frontier {
     __device__ __forceinline__ f32_t best_dot_(u32_t lane) const noexcept {
         f32_t best = head_dots_[group_at_zero_ * warp_t::width_k + lane];
         for (u32_t member = group_at_zero_ + groups_k; member < heads_count_; member += groups_k)
-            best = fmaxf(best, head_dots_[member * warp_t::width_k + lane]);
+            best = std::fmax(best, head_dots_[member * warp_t::width_k + lane]);
         return best;
     }
 

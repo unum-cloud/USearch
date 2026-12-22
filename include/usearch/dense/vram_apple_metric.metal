@@ -83,16 +83,20 @@ inline float metal_distance(uint metric, dot_type_ dot, norms_type_ query, norms
     if (metric == metal_dot_k) return 1.0f - dot_value;
     if (metric == metal_angular_k) {
         float const query_sumsq = float(query.y), target_sumsq = float(target.y);
-        if (query_sumsq > 0.0f && target_sumsq > 0.0f)
-            return max(1.0f - dot_value * (rsqrt(query_sumsq) * rsqrt(target_sumsq)), 0.0f);
-        return dot_value == 0.0f ? 0.0f : 1.0f;
+        float const ranked = 1.0f - dot_value * (rsqrt(query_sumsq) * rsqrt(target_sumsq));
+        bool const positive = (query_sumsq > 0.0f) & (target_sumsq > 0.0f);
+        // Any NaN input makes `ranked` NaN, so both outcomes are computed and one is selected.
+        bool const unordered = (dot_value != dot_value) | (query_sumsq != query_sumsq) |
+                               (target_sumsq != target_sumsq) | (positive & (ranked != ranked));
+        float const angular = positive ? max(ranked, 0.0f) : (dot_value == 0.0f ? 0.0f : 1.0f);
+        return unordered ? ranked : angular;
     }
     return float(query.y) + float(target.y) - 2.0f * dot_value;
 }
 
 /** The output-boundary finalize: identity unless a metric owes a monotone transform. */
 inline float metal_convert_to_distance(uint metric, float ranked) {
-    return metric == metal_euclidean_k ? sqrt(max(ranked, 0.0f)) : ranked;
+    return metric == metal_euclidean_k && ranked == ranked ? metal::sqrt(max(ranked, 0.0f)) : ranked;
 }
 
 #pragma region Half Precision Floats

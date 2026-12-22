@@ -142,6 +142,11 @@ struct uuid128_t {
     bool operator==(uuid128_t const& other) const noexcept {
         return std::memcmp(bytes, other.bytes, sizeof(bytes)) == 0;
     }
+
+    /** Byte-wise order, so ranked ties break the same way on every shard and residency. */
+    std::strong_ordering operator<=>(uuid128_t const& other) const noexcept {
+        return std::memcmp(bytes, other.bytes, sizeof(bytes)) <=> 0;
+    }
 };
 static_assert(std::is_trivially_copyable_v<uuid128_t> && sizeof(uuid128_t) == 16,
               "Keys cross the C interface and index files as sixteen raw bytes");
@@ -1539,7 +1544,7 @@ constexpr bool closer_ranked(distance_type_ distance, locator_type_ const& locat
 
 /**
  *  @brief Merges the ascending @p results of one search into the caller's bounded ranking,
- *      keeping it ascending by distance.
+ *      keeping it ascending by distance, each tie after the hits already ranked.
  *
  *  Indexes store no keys, so IDs are translated into the caller's key space on the way in -
  *  letting several sub-indexes with colliding ID spaces, like one per memory domain, gather
@@ -1564,7 +1569,11 @@ std::size_t merge_search_results(std::span<entry_type_ const> results, keys_of_i
     for (std::size_t hit = 0; hit != results.size(); ++hit) {
         entry_type_ const& scored = results[hit];
         distance_type_ const distance = static_cast<distance_type_>(scored.distance);
-        std::size_t const offset = lower_bound(distances.subspan(0, merged_count), distance) - distances.data();
+        auto const not_after = [](distance_type_ ranked, distance_type_ arriving) noexcept {
+            return compare_distances(ranked, arriving) <= 0;
+        };
+        std::size_t const offset = lower_bound(distances.subspan(0, merged_count), distance, not_after) -
+                                   distances.data();
         if (offset == max_count) break; // Results are ascending - every later hit is worse.
 
         std::size_t const count_worse = merged_count - offset - (max_count == merged_count);
@@ -1579,11 +1588,12 @@ std::size_t merge_search_results(std::span<entry_type_ const> results, keys_of_i
 
 /**
  *  @brief Keeps @p locator at @p distance in a ranking held as a max-heap of the @p kept leading
- *      pairs of @p locators and @p ranked, replacing the farthest once full, and moves
- *      @p threshold to the farthest kept once full.
+ *      pairs of @p locators and @p ranked under @ref closer_ranked, replacing the farthest once
+ *      full, and moves @p threshold to the farthest kept once full.
  *
- *  The spans' common length is the ranking's capacity. A caller keeps only what beats
- *  @p threshold, so a ranking filling up under a starting reach leaves the reach in place.
+ *  The spans' common length is the ranking's capacity. A caller hands it only what reaches
+ *  @p threshold, so a ranking filling up under a starting reach leaves the reach in place; a full
+ *  one drops a tie with its farthest that does not rank before it.
  */
 template <typename locator_type_, typename distance_type_>
 void keep_ranked(std::span<locator_type_> locators, std::span<distance_type_> ranked, u32_t& kept,
@@ -1593,31 +1603,35 @@ void keep_ranked(std::span<locator_type_> locators, std::span<distance_type_> ra
     if (kept != wanted)
         for (slot = kept++; slot;) {
             std::size_t const parent = (slot - 1) / 2;
-            if (!(ranked[parent] < distance)) break;
+            if (!closer_ranked(ranked[parent], locators[parent], distance, locator)) break;
             locators[slot] = locators[parent], ranked[slot] = ranked[parent];
             slot = parent;
         }
-    else
+    else if (closer_ranked(distance, locator, ranked[0], locators[0]))
         for (std::size_t child = 1; child < wanted; child = slot * 2 + 1) {
-            if (child + 1 < wanted && ranked[child + 1] > ranked[child]) ++child;
-            if (!(ranked[child] > distance)) break;
+            if (child + 1 < wanted &&
+                closer_ranked(ranked[child], locators[child], ranked[child + 1], locators[child + 1]))
+                ++child;
+            if (!closer_ranked(distance, locator, ranked[child], locators[child])) break;
             locators[slot] = locators[child], ranked[slot] = ranked[child];
             slot = child;
         }
+    else return;
     locators[slot] = locator, ranked[slot] = distance;
     if (kept == wanted) threshold = ranked[0];
 }
 
-/** Inserts @p locator at @p distance into an ascending ranking of the @p merged leading pairs of
- *  @p locators and @p distances, dropping the farthest of a full one, as rankings kept by
- *  @ref keep_ranked merge; answers the pairs merged after. */
+/** Inserts @p locator at @p distance into a ranking of the @p merged leading pairs of @p locators
+ *  and @p distances, ascending under @ref closer_ranked, dropping the farthest of a full one, as
+ *  rankings kept by @ref keep_ranked merge; answers the pairs merged after. */
 template <typename locator_type_, typename distance_type_>
 std::size_t merge_ranked(std::span<locator_type_> locators, std::span<distance_type_> distances, std::size_t merged,
                          locator_type_ const& locator, distance_type_ distance) noexcept {
     std::size_t const wanted = distances.size();
-    if (merged == wanted && !(distance < distances[wanted - 1])) return merged;
+    if (merged == wanted && !closer_ranked(distance, locator, distances[wanted - 1], locators[wanted - 1]))
+        return merged;
     std::size_t position = merged == wanted ? wanted - 1 : merged++;
-    for (; position && distance < distances[position - 1]; --position)
+    for (; position && closer_ranked(distance, locator, distances[position - 1], locators[position - 1]); --position)
         locators[position] = locators[position - 1], distances[position] = distances[position - 1];
     locators[position] = locator, distances[position] = distance;
     return merged;

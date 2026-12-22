@@ -2159,8 +2159,7 @@ struct nvme_indexes {
                                                 {dots, step_rows, dots_columns},
                                                 {step_distances, step_rows, block_columns}};
             std::memset(kept, 0, queries_count * sizeof(u32_t));
-            for (std::size_t query = 0; query != queries_count; ++query)
-                thresholds[query] = (std::numeric_limits<distance_t>::max)();
+            for (std::size_t query = 0; query != queries_count; ++query) thresholds[query] = open_threshold_k;
             if (status_t const reserved = reserve_predicate(thread_predicate(predicate, thread), step_rows);
                 failed(reserved))
                 return {{}, reserved};

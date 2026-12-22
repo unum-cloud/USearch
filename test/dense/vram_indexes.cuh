@@ -206,6 +206,75 @@ void test_dense_vram_indexes_indexer_search(u64_t seed, typename indexes_type_::
     }
 }
 
+/** A scan over two shards, one holding a row with a NaN component and the other a finite row,
+ *  ranks the finite row first and the NaN one after it, into host outputs and, where the device
+ *  merges the shards, into device outputs alike, under @p kernel. */
+template <typename indexes_type_>
+void test_dense_vram_indexes_scan_nans(typename indexes_type_::executor_t& placement, nk_kernel_kind_t kernel) {
+    using scalar_t = typename indexes_type_::scalar_t;
+    using key_t = typename indexes_type_::key_t;
+    constexpr std::size_t rows_count = 2;
+    std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+
+    dense_indexes_executor<indexes_type_> driver {placement};
+    if (failed(driver.status)) return void(expect_true(false));
+    indexes_type_ indexes {kernel, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
+    expect_true(succeeded(driver.place_on(indexes, driver.executor.stream(0))));
+    expect_true(succeeded(driver.place_on(indexes, driver.executor.stream(0))));
+    expect_true(succeeded(indexes.reserve({rows_count}).status));
+    nk::matrix<scalar_t> rows = make_matrix<scalar_t>(rows_count, dimensions);
+    rows[0, 0] = narrowed_value<scalar_t>(std::numeric_limits<f64_t>::quiet_NaN());
+    rows[1, 0] = narrowed_value<scalar_t>(1.0);
+    nk::vector<key_t> keys = make_vector<key_t>(rows_count);
+    for (std::size_t row = 0; row != rows_count; ++row) keys[row] = dense_key<key_t>(1 + row);
+    expect_true(succeeded(indexes.insert(to_span(keys), rows.view(), {}, driver.executor).status));
+    expect_true(indexes.shard(0).size() && indexes.shard(1).size());
+
+    auto const query = rows[nk::range(std::size_t {1}, rows_count), nk::slice];
+    typename indexes_type_::search_config_t const scan {.traversal = traversal_t::scan_k};
+    nk::matrix<key_t> found_keys = make_matrix<key_t>(1, rows_count);
+    nk::matrix<distance_t> found_distances = make_matrix<distance_t>(1, rows_count);
+    std::array<std::size_t, 1> counts {};
+    auto const expect_ranked = [&] {
+        if (!expect_equal(counts[0], rows_count)) return;
+        expect_equal(found_keys[0, 0], keys[1]);
+        expect_true(std::abs(static_cast<f64_t>(found_distances[0, 0])) <= 1e-3);
+        expect_equal(found_keys[0, 1], keys[0]);
+        expect_true(std::isnan(static_cast<f64_t>(found_distances[0, 1])));
+    };
+    expect_true(succeeded(indexes
+                              .search(query,
+                                      ranked_matches_span<key_t, distance_t> {found_keys.span(), found_distances.span(),
+                                                                              std::span {counts}},
+                                      scan, driver.executor, driver.traversals())
+                              .status));
+    expect_ranked();
+
+    // Apple merges every ranking on the host, so its two merges are one path.
+    if constexpr (indexes_type_::vendor_k != gpu_vendor_t::apple_k) {
+        typename gpu_device_arena_of<typename indexes_type_::executor_t>::type arena {driver.executor.stream(0)};
+        key_t* const device_keys = arena.template allocate<key_t>(rows_count);
+        distance_t* const device_distances = arena.template allocate<distance_t>(rows_count);
+        std::size_t* const device_counts = arena.template allocate<std::size_t>(1);
+        if (!expect_true(device_keys && device_distances && device_counts)) return;
+        expect_true(succeeded(indexes
+                                  .search(query,
+                                          ranked_matches_span<key_t, distance_t> {
+                                              nk::matrix_span<key_t> {device_keys, 1, rows_count},
+                                              nk::matrix_span<distance_t> {device_distances, 1, rows_count},
+                                              std::span {device_counts, 1}},
+                                          scan, driver.executor, driver.traversals())
+                                  .status));
+        if (!expect_true(
+                dense_download<indexes_type_::vendor_k>(found_keys.data(), device_keys, rows_count * sizeof(key_t)) &&
+                dense_download<indexes_type_::vendor_k>(found_distances.data(), device_distances,
+                                                        rows_count * sizeof(distance_t)) &&
+                dense_download<indexes_type_::vendor_k>(counts.data(), device_counts, sizeof(std::size_t))))
+            return;
+        expect_ranked();
+    }
+}
+
 /** The device outputs of the sharded verbs, over two shards on the device under test, agree with
  *  their host forms. The same queries ranked into host spans, merged on the host, and into spans on
  *  the first shard's device, merged there, agree on every count, on every distance, and on the keys
@@ -961,8 +1030,12 @@ void test_vram_indexes_configuration(u64_t seed, executor_type_& executor) {
     test_dense_indexes_cancelled_load<indexes_t, kernel_>(seed, executor);
     test_dense_indexes_concurrent_add<indexes_t, kernel_>(seed, executor);
     test_dense_vram_indexes_search_race<indexes_t, kernel_>(seed, executor);
-    if constexpr (executor_type_::vendor_k == gpu_vendor_t::nvidia_k)
+    if constexpr (executor_type_::vendor_k == gpu_vendor_t::nvidia_k) {
         test_dense_indexes_scan<indexes_t, kernel_>(seed, executor);
+        if constexpr (dtype_ == nk_bf16_k && kernel_ == nk_kernel_angular_k)
+            for (nk_kernel_kind_t const kernel : {nk_kernel_angular_k, nk_kernel_euclidean_k})
+                test_dense_vram_indexes_scan_nans<indexes_t>(executor, kernel);
+    }
     test_dense_indexes_planned_insert<indexes_t, kernel_>(seed, executor);
     // Apple's tower opens no generations of shards.
     if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)
