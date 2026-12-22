@@ -4270,8 +4270,7 @@ __device__ __forceinline__ void vram_split_nodes(u32_t const* vectors, u32_t vec
 
 /** Whether @p kernel partitions or scatters a split, which @ref vram_split_pass runs. */
 constexpr bool vram_split_kernel(vram_kernel_t kernel) noexcept {
-    return kernel >= vram_kernel_t::partition_roots_k && kernel <= vram_kernel_t::split_nodes_k &&
-           kernel != vram_kernel_t::split_tape_k;
+    return kernel >= vram_kernel_t::partition_roots_k && kernel <= vram_kernel_t::split_links_k;
 }
 
 /** Runs the dense split's pass @p kernel_ over @p graph, as every vendor's dense kernel dispatches
@@ -4301,14 +4300,19 @@ __device__ __forceinline__ void vram_split_pass(vram_graph_t const& graph) noexc
     else if constexpr (kernel_ == vram_kernel_t::partition_picked_k)
         vram_partition_picked<warp_type_>(graph.storage.neighbors, graph.rows_count, graph.storage.connectivity,
                                           graph.node_parts, graph.picked);
-    else if constexpr (kernel_ == vram_kernel_t::split_links_k)
+    else
         vram_split_links<warp_type_>(graph.storage.neighbors, graph.rows_count, graph.storage.connectivity,
                                      graph.node_parts, graph.part_capacity, graph.part_columns);
-    else
-        vram_split_nodes<warp_type_>(reinterpret_cast<u32_t const*>(graph.storage.vectors), graph.vector_words,
-                                     reinterpret_cast<u32_t const*>(graph.storage.norms), graph.norm_words, graph.keys,
-                                     graph.key_words, graph.rows_count, graph.node_parts, graph.part_capacity,
-                                     graph.parts_count, graph.part_columns + graph.parts_count);
+}
+
+/** Runs the dense split's last pass over @p graph, moving every node's vector, norms and key, which
+ *  each vendor's dense kernel dispatches as @c vram_dense_kernel_t::split_nodes_k. */
+template <typename warp_type_>
+__device__ __forceinline__ void vram_split_nodes_pass(vram_graph_t const& graph) noexcept {
+    vram_split_nodes<warp_type_>(reinterpret_cast<u32_t const*>(graph.storage.vectors), graph.vector_words,
+                                 reinterpret_cast<u32_t const*>(graph.storage.norms), graph.norm_words, graph.keys,
+                                 graph.key_words, graph.rows_count, graph.node_parts, graph.part_capacity,
+                                 graph.parts_count, graph.part_columns + graph.parts_count);
 }
 
 #pragma endregion Splits

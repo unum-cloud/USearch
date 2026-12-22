@@ -210,8 +210,6 @@ inline constexpr metal_rung<vram_kernel_t> metal_rungs[] = {
     {vram_kernel_t::partition_count_k, 0},
     {vram_kernel_t::partition_accept_k, 0},
     {vram_kernel_t::partition_fill_k, 0},
-    {vram_kernel_t::gather_vectors_k, 0},
-    {vram_kernel_t::sum_counts_k, 0},
     {vram_kernel_t::gather_neighborhoods_k, 0},
     {vram_kernel_t::restitch_k, 0},
     {vram_kernel_t::health_expand_k, 0},
@@ -222,12 +220,14 @@ inline constexpr metal_rung<vram_kernel_t> metal_rungs[] = {
     {vram_kernel_t::health_count_links_k, 0},
     {vram_kernel_t::label_islands_k, 0},
     {vram_kernel_t::heal_islands_k, 0},
+    {vram_kernel_t::sum_counts_k, 0},
 };
 
 /** Every dense-only instantiation @c vram_apple_index.metal exports, built beside the shared
  *  ones. */
 inline constexpr metal_rung<vram_dense_kernel_t> metal_dense_rungs[] = {
     {vram_dense_kernel_t::derive_norms_k, 0},
+    {vram_dense_kernel_t::gather_vectors_k, 0},
 };
 
 /** Spells the @c host_name @c vram_apple_index.metal exports @p rung under: the kernel's name, then
@@ -242,8 +242,6 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_ke
     case vram_kernel_t::partition_count_k: symbol.append("metal_partition_count_kernel"); return;
     case vram_kernel_t::partition_accept_k: symbol.append("metal_partition_accept_kernel"); return;
     case vram_kernel_t::partition_fill_k: symbol.append("metal_partition_fill_kernel"); return;
-    case vram_kernel_t::gather_vectors_k: symbol.append("metal_gather_vectors_kernel"); return;
-    case vram_kernel_t::sum_counts_k: symbol.append("metal_sum_counts_kernel"); return;
     case vram_kernel_t::gather_neighborhoods_k: symbol.append("metal_gather_neighborhoods_kernel"); return;
     case vram_kernel_t::restitch_k: symbol.append("metal_restitch_kernel"); return;
     case vram_kernel_t::health_expand_k: symbol.append("metal_health_expand_kernel"); return;
@@ -254,6 +252,7 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_ke
     case vram_kernel_t::health_count_links_k: symbol.append("metal_health_count_links_kernel"); return;
     case vram_kernel_t::label_islands_k: symbol.append("metal_label_islands_kernel"); return;
     case vram_kernel_t::heal_islands_k: symbol.append("metal_heal_islands_kernel"); return;
+    case vram_kernel_t::sum_counts_k: symbol.append("metal_sum_counts_kernel"); return;
     default: return;
     }
     symbol.append_value(rung.slots);
@@ -262,6 +261,7 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_de
     symbol = {};
     switch (rung.kernel) {
     case vram_dense_kernel_t::derive_norms_k: symbol.append("metal_derive_norms_kernel"); return;
+    case vram_dense_kernel_t::gather_vectors_k: symbol.append("metal_gather_vectors_kernel"); return;
     case vram_dense_kernel_t::attend_k: symbol.append("metal_attend_kernel_"); break;
     default: return;
     }
@@ -3687,14 +3687,14 @@ struct vram_apple_index {
         arguments.packed_row_bytes = static_cast<u32_t>(packed_row_bytes());
         shared_lock_t storage {storage_};
         metal_launch_t launch {context.api(), context.commands(),
-                               pipeline_(vram_kernel_t::gather_vectors_k, 0).pipeline};
+                               pipeline_(vram_dense_kernel_t::gather_vectors_k, 0).pipeline};
         if (!launch) return {nullptr, status_code_t::device_k};
         launch.bind_bytes(&arguments, sizeof(arguments), metal_arguments_buffer_k);
         launch.bind(vectors_matrix_, metal_vectors_buffer_k);
         launch.bind(context.staging_, metal_gathered_rows_buffer_k);
         launch.bind(context.staging_, metal_gathered_outputs_buffer_k, outputs_offset);
         status_t const submitted = launch.submit(
-            walk_blocks_(rows.size(), max_of(resident_blocks_(vram_kernel_t::gather_vectors_k, 0), 1u)),
+            walk_blocks_(rows.size(), max_of(resident_blocks_(vram_dense_kernel_t::gather_vectors_k, 0), 1u)),
             threadgroup_threads_());
         return {failed(submitted) ? nullptr : context.staging_.host + outputs_offset, submitted};
     }

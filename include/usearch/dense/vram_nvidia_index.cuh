@@ -926,44 +926,13 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
     else if constexpr (vram_health_kernel(kernel_))
         vram_health_pass<kernel_, cuda_warp_t, ampere_scan_t>(arguments.health);
     else if constexpr (vram_split_kernel(kernel_)) vram_split_pass<kernel_, cuda_warp_t>(graph);
-    else if constexpr (kernel_ == vram_kernel_t::gather_vectors_k) vram_gather_vectors<cuda_warp_t>(arguments.gather);
     else if constexpr (kernel_ == vram_kernel_t::sum_counts_k)
         vram_sum_counts<cuda_warp_t>(arguments.counts.counts, arguments.counts.queries_count, arguments.counts.total);
-    else if constexpr (kernel_ == vram_kernel_t::resolve_products_k) {
-        vram_multiply_t const& products = arguments.products;
-        vram_resolve_products<cuda_warp_t>(
-            products.ids, reinterpret_cast<typename kit_t::dot_t const*>(products.products), products.scored,
-            products.keys, products.ids_stride, products.queries_count, vram_view(products.ranking));
-    }
     else if constexpr (kernel_ == vram_kernel_t::compact_products_k) {
-        vram_multiply_t const& products = arguments.products;
-        vram_compact_products<cuda_warp_t, ampere_scan_t>(vram_view(products.ranking), products.block_bytes,
-                                                          products.shards_count, products.queries_count, products.tape,
-                                                          products.totals);
-    }
-    else if constexpr (kernel_ == vram_kernel_t::nominate_keys_k) {
-        vram_maxsim_t const& maxsim = arguments.maxsim;
-        vram_nominate_keys<cuda_warp_t>(vram_view(maxsim.gathered), maxsim.block_bytes, maxsim.shards_count,
-                                        maxsim.query_offsets, maxsim.queries_count, vram_view(maxsim.nominees));
-    }
-    else if constexpr (kernel_ == vram_kernel_t::maxsim_rescore_k) {
-        vram_maxsim_t const& maxsim = arguments.maxsim;
-        vram_maxsim_rescore<kit_t, cuda_warp_t>(
-            vram_view<kit_t>(maxsim.storage), reinterpret_cast<typename kit_t::fragment_t const*>(maxsim.queries),
-            maxsim.query_offsets, maxsim.queries_count, maxsim.nominee_offsets, maxsim.nominees_count, maxsim.entries,
-            maxsim.entries_count, reinterpret_cast<typename kit_t::dot_t*>(maxsim.partials), maxsim.rows_stride);
-    }
-    else if constexpr (kernel_ == vram_kernel_t::maxsim_fold_k) {
-        vram_maxsim_t const& maxsim = arguments.maxsim;
-        vram_maxsim_fold<kit_t, cuda_warp_t>(reinterpret_cast<typename kit_t::dot_t const*>(maxsim.partials),
-                                             maxsim.block_bytes, maxsim.shards_count, maxsim.rows_stride,
-                                             maxsim.query_offsets, maxsim.queries_count, maxsim.nominee_offsets,
-                                             maxsim.nominees_count, maxsim.totals);
-    }
-    else if constexpr (kernel_ == vram_kernel_t::top_k_k) {
-        vram_maxsim_t const& maxsim = arguments.maxsim;
-        vram_top_k<cuda_warp_t>(maxsim.totals, maxsim.nominated, maxsim.queries_count, maxsim.wanted, maxsim.key_bytes,
-                                maxsim.tape, maxsim.scored);
+        vram_multiply_t const& multiply = arguments.products;
+        vram_compact_products<cuda_warp_t, ampere_scan_t>(vram_view(multiply.ranking), multiply.block_bytes,
+                                                          multiply.shards_count, multiply.queries_count, multiply.tape,
+                                                          multiply.totals);
     }
 }
 
@@ -1038,6 +1007,39 @@ __global__ void __launch_bounds__(vram_warps_per_block_k * 32,
         vram_merge_matches<cuda_warp_t>(vram_view(arguments.matches.gathered), arguments.matches.block_bytes,
                                         arguments.matches.shards, arguments.matches.queries_count,
                                         vram_view(arguments.matches.ranking));
+    else if constexpr (kernel_ == vram_dense_kernel_t::split_nodes_k) vram_split_nodes_pass<cuda_warp_t>(graph);
+    else if constexpr (kernel_ == vram_dense_kernel_t::gather_vectors_k)
+        vram_gather_vectors<cuda_warp_t>(arguments.gather);
+    else if constexpr (kernel_ == vram_dense_kernel_t::resolve_products_k) {
+        vram_multiply_t const& multiply = arguments.products;
+        vram_resolve_products<cuda_warp_t>(
+            multiply.ids, reinterpret_cast<typename kit_t::dot_t const*>(multiply.products), multiply.scored,
+            multiply.keys, multiply.ids_stride, multiply.queries_count, vram_view(multiply.ranking));
+    }
+    else if constexpr (kernel_ == vram_dense_kernel_t::nominate_keys_k) {
+        vram_maxsim_t const& maxsim = arguments.maxsim;
+        vram_nominate_keys<cuda_warp_t>(vram_view(maxsim.gathered), maxsim.block_bytes, maxsim.shards_count,
+                                        maxsim.query_offsets, maxsim.queries_count, vram_view(maxsim.nominees));
+    }
+    else if constexpr (kernel_ == vram_dense_kernel_t::maxsim_rescore_k) {
+        vram_maxsim_t const& maxsim = arguments.maxsim;
+        vram_maxsim_rescore<kit_t, cuda_warp_t>(
+            vram_view<kit_t>(maxsim.storage), reinterpret_cast<typename kit_t::fragment_t const*>(maxsim.queries),
+            maxsim.query_offsets, maxsim.queries_count, maxsim.nominee_offsets, maxsim.nominees_count, maxsim.entries,
+            maxsim.entries_count, reinterpret_cast<typename kit_t::dot_t*>(maxsim.partials), maxsim.rows_stride);
+    }
+    else if constexpr (kernel_ == vram_dense_kernel_t::maxsim_fold_k) {
+        vram_maxsim_t const& maxsim = arguments.maxsim;
+        vram_maxsim_fold<kit_t, cuda_warp_t>(reinterpret_cast<typename kit_t::dot_t const*>(maxsim.partials),
+                                             maxsim.block_bytes, maxsim.shards_count, maxsim.rows_stride,
+                                             maxsim.query_offsets, maxsim.queries_count, maxsim.nominee_offsets,
+                                             maxsim.nominees_count, maxsim.totals);
+    }
+    else if constexpr (kernel_ == vram_dense_kernel_t::top_k_k) {
+        vram_maxsim_t const& maxsim = arguments.maxsim;
+        vram_top_k<cuda_warp_t>(maxsim.totals, maxsim.nominated, maxsim.queries_count, maxsim.wanted, maxsim.key_bytes,
+                                maxsim.tape, maxsim.scored);
+    }
 }
 
 template <nk_capability_t capability_, nk_dtype_t dtype_, std::size_t... rungs_>

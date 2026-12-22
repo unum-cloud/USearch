@@ -91,6 +91,27 @@ enum class vram_dense_kernel_t : u32_t {
     /** Casts rows into the stored scalar, scaled to unit RMS. */
     rmscast_k,
 
+    /** Moves every node's vector, norms and key into its part's target, a split's last pass. */
+    split_nodes_k,
+
+    /** Copies listed nodes' rows into a caller's matrix, cast into its scalar. */
+    gather_vectors_k,
+
+    /** Resolves one shard's walked products into keys through its device key column. */
+    resolve_products_k,
+
+    /** Collects every query's distinct keys across its token rows and the shards. */
+    nominate_keys_k,
+
+    /** Takes one shard's best dot of every nominee per token row of its query. */
+    maxsim_rescore_k,
+
+    /** Takes the best of every shard's dots per token row, summed over the rows. */
+    maxsim_fold_k,
+
+    /** Appends every query's best-scoring nominees to a tape. */
+    top_k_k,
+
     /** The number of kernels, sizing the tables of loaded kernels. */
     count_k,
 };

@@ -439,15 +439,8 @@ inline constexpr vram_rung<vram_kernel_t> vram_rungs[] = {
     {vram_kernel_t::partition_fill_k, 0},
     {vram_kernel_t::partition_islands_k, 0},
     {vram_kernel_t::split_links_k, 0},
-    {vram_kernel_t::split_nodes_k, 0},
-    {vram_kernel_t::gather_vectors_k, 0},
     {vram_kernel_t::sum_counts_k, 0},
-    {vram_kernel_t::resolve_products_k, 0},
     {vram_kernel_t::compact_products_k, 0},
-    {vram_kernel_t::nominate_keys_k, 0},
-    {vram_kernel_t::maxsim_rescore_k, 0},
-    {vram_kernel_t::maxsim_fold_k, 0},
-    {vram_kernel_t::top_k_k, 0},
 };
 
 #pragma endregion Kernel Records
@@ -4001,7 +3994,8 @@ struct vram_shard_core {
     }
 
     /** Blocks of a split pass striding the rows, as many as stay resident. */
-    u32_t split_blocks_(vram_kernel_t kernel) const noexcept {
+    template <typename kernel_enum_type_>
+    u32_t split_blocks_(kernel_enum_type_ kernel) const noexcept {
         return device_.multiprocessor_count * kernels_type_::resident_blocks_(kernel, 0);
     }
 
@@ -4099,11 +4093,12 @@ struct vram_shard_core {
                                             static_cast<u32_t>(split.parts[index].entries), 1, stream)))
                 return status_code_t::device_k;
         vram_arguments_t const arguments = split_arguments_(split);
-        for (vram_kernel_t const pass : {vram_kernel_t::split_links_k, vram_kernel_t::split_nodes_k})
-            if (status_t const launched = kernels_.launch_(kernels, pass, 0, split_blocks_(pass), 0, stream, arguments);
-                failed(launched))
-                return launched;
-        return status_code_t::success_k;
+        if (status_t const linked = kernels_.launch_(kernels, vram_kernel_t::split_links_k, 0,
+                                                     split_blocks_(vram_kernel_t::split_links_k), 0, stream, arguments);
+            failed(linked))
+            return linked;
+        return kernels_.launch_(kernels, vram_dense_kernel_t::split_nodes_k, 0,
+                                split_blocks_(vram_dense_kernel_t::split_nodes_k), 0, stream, arguments);
     }
 
 #pragma endregion Refinement
@@ -4520,7 +4515,7 @@ struct vram_shard_core {
             launched.chunks_count = divide_round_up<u32_t>(launched.dimensions, launched.chunk_dimensions);
         }
         else return status_code_t::unsupported_k;
-        return kernels_.launch_(kernels, vram_kernel_t::gather_vectors_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::gather_vectors_k, 0,
                                 divide_round_up<u32_t>(gather.count, vram_warps_per_block_k), 0, stream, arguments);
     }
 
@@ -4567,7 +4562,7 @@ struct vram_shard_core {
         resolving.ranking = ranking;
         resolving.ids_stride = static_cast<u32_t>(ids.stride_bytes(0) / sizeof(node_id_t));
         resolving.queries_count = static_cast<u32_t>(scored.size());
-        return kernels_.launch_(kernels, vram_kernel_t::resolve_products_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::resolve_products_k, 0,
                                 divide_round_up<u32_t>(resolving.queries_count, vram_warps_per_block_k), 0, stream,
                                 arguments);
     }
@@ -4616,7 +4611,7 @@ struct vram_shard_core {
         maxsim.shards_count = shards;
         maxsim.query_offsets = query_offsets.data();
         maxsim.queries_count = static_cast<u32_t>(query_offsets.size() - 1);
-        return kernels_.launch_(kernels, vram_kernel_t::nominate_keys_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::nominate_keys_k, 0,
                                 divide_round_up<u32_t>(maxsim.queries_count, vram_warps_per_block_k), 0, stream,
                                 arguments);
     }
@@ -4659,7 +4654,7 @@ struct vram_shard_core {
         maxsim.rows_stride = static_cast<u32_t>(partials.stride_bytes(0) / sizeof(dot_result_t));
         if (partials.extent(1) > maxsim.rows_stride)
             return {status_code_t::config_mismatch_k, "Partials wider than the stride"};
-        return kernels_.launch_(kernels, vram_kernel_t::maxsim_rescore_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::maxsim_rescore_k, 0,
                                 divide_round_up<u32_t>(maxsim.nominees_count, vram_warps_per_block_k), 0, stream,
                                 arguments);
     }
@@ -4688,7 +4683,7 @@ struct vram_shard_core {
         maxsim.nominee_offsets = nominee_offsets.data();
         maxsim.nominees_count = static_cast<u32_t>(sums.size());
         maxsim.totals = sums.data();
-        return kernels_.launch_(kernels, vram_kernel_t::maxsim_fold_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::maxsim_fold_k, 0,
                                 divide_round_up<u32_t>(maxsim.nominees_count, vram_warps_per_block_k), 0, stream,
                                 arguments);
     }
@@ -4709,7 +4704,7 @@ struct vram_shard_core {
         maxsim.wanted = wanted;
         maxsim.queries_count = static_cast<u32_t>(scored.size());
         maxsim.key_bytes = sizeof(key_t);
-        return kernels_.launch_(kernels, vram_kernel_t::top_k_k, 0,
+        return kernels_.launch_(kernels, vram_dense_kernel_t::top_k_k, 0,
                                 divide_round_up<u32_t>(maxsim.queries_count, vram_warps_per_block_k), 0, stream,
                                 arguments);
     }

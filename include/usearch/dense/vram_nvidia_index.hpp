@@ -92,8 +92,7 @@ constexpr u32_t cuda_resident_blocks(vram_kernel_t kernel, u32_t slots) noexcept
     case vram_kernel_t::partition_count_k:
     case vram_kernel_t::partition_accept_k:
     case vram_kernel_t::partition_picked_k:
-    case vram_kernel_t::split_links_k:
-    case vram_kernel_t::split_nodes_k: return 8;
+    case vram_kernel_t::split_links_k: return 8;
     default: return 1;
     }
 }
@@ -109,7 +108,8 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
     // An attend's sink keeps per-head state, which spills at 8 slots under four blocks' budget.
     case vram_dense_kernel_t::attend_k: return slots <= 4 ? 4 : 3;
     case vram_dense_kernel_t::derive_norms_k:
-    case vram_dense_kernel_t::rmscast_k: return 8;
+    case vram_dense_kernel_t::rmscast_k:
+    case vram_dense_kernel_t::split_nodes_k: return 8;
     default: return 1;
     }
 }
@@ -117,14 +117,29 @@ constexpr u32_t cuda_resident_blocks(vram_dense_kernel_t kernel, u32_t slots) no
 /** Every instantiation of @c cuda_dense_kernel one dtype exports bar the attends, which the device
  *  pass instantiates and the host looks up as it loads the fatbin. */
 inline constexpr vram_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
-    {vram_dense_kernel_t::search_indexer_k, 0},  {vram_dense_kernel_t::search_indexer_k, 2},
-    {vram_dense_kernel_t::search_indexer_k, 4},  {vram_dense_kernel_t::search_indexer_k, 8},
-    {vram_dense_kernel_t::search_indexer_k, 16}, {vram_dense_kernel_t::scan_k, 0},
-    {vram_dense_kernel_t::multiply_k, 0},        {vram_dense_kernel_t::multiply_k, 2},
-    {vram_dense_kernel_t::multiply_k, 4},        {vram_dense_kernel_t::multiply_k, 8},
-    {vram_dense_kernel_t::multiply_k, 16},       {vram_dense_kernel_t::fold_k, 0},
-    {vram_dense_kernel_t::derive_norms_k, 0},    {vram_dense_kernel_t::resolve_matches_k, 0},
-    {vram_dense_kernel_t::merge_matches_k, 0},   {vram_dense_kernel_t::rmscast_k, 0},
+    {vram_dense_kernel_t::search_indexer_k, 0},
+    {vram_dense_kernel_t::search_indexer_k, 2},
+    {vram_dense_kernel_t::search_indexer_k, 4},
+    {vram_dense_kernel_t::search_indexer_k, 8},
+    {vram_dense_kernel_t::search_indexer_k, 16},
+    {vram_dense_kernel_t::scan_k, 0},
+    {vram_dense_kernel_t::multiply_k, 0},
+    {vram_dense_kernel_t::multiply_k, 2},
+    {vram_dense_kernel_t::multiply_k, 4},
+    {vram_dense_kernel_t::multiply_k, 8},
+    {vram_dense_kernel_t::multiply_k, 16},
+    {vram_dense_kernel_t::fold_k, 0},
+    {vram_dense_kernel_t::derive_norms_k, 0},
+    {vram_dense_kernel_t::resolve_matches_k, 0},
+    {vram_dense_kernel_t::merge_matches_k, 0},
+    {vram_dense_kernel_t::rmscast_k, 0},
+    {vram_dense_kernel_t::split_nodes_k, 0},
+    {vram_dense_kernel_t::gather_vectors_k, 0},
+    {vram_dense_kernel_t::resolve_products_k, 0},
+    {vram_dense_kernel_t::nominate_keys_k, 0},
+    {vram_dense_kernel_t::maxsim_rescore_k, 0},
+    {vram_dense_kernel_t::maxsim_fold_k, 0},
+    {vram_dense_kernel_t::top_k_k, 0},
 };
 
 /** The rungs every walk family, attends included, is instantiated over. */

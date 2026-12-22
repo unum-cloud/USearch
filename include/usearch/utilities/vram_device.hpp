@@ -419,39 +419,16 @@ enum class vram_kernel_t : u32_t {
     /** Moves every node's ragged value into its part's target. */
     split_tape_k,
 
-    /** Moves every node's vector, norms and key into its part's target. */
-    split_nodes_k,
-
     // Gathers and Products
-
-    /** Copies listed nodes' rows into a caller's matrix, cast into its scalar. */
-    gather_vectors_k,
 
     /** Sums a batch's per-query counts into one word. */
     sum_counts_k,
-
-    /** Resolves one shard's walked products into keys through its device key column. */
-    resolve_products_k,
 
     /** Packs every query's kept products back to back from its offset. */
     compact_products_k,
 
     /** Copies listed nodes' ragged values back to back into a caller's tape. */
     gather_tape_k,
-
-    // Exact MaxSim
-
-    /** Collects every query's distinct keys across its token rows and the shards. */
-    nominate_keys_k,
-
-    /** Takes one shard's best dot of every nominee per token row of its query. */
-    maxsim_rescore_k,
-
-    /** Takes the best of every shard's dots per token row, summed over the rows. */
-    maxsim_fold_k,
-
-    /** Appends every query's best-scoring nominees to a tape. */
-    top_k_k,
 
     // Radius Walks
 
