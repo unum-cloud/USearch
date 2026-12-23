@@ -15,7 +15,7 @@
  *  2. For each supported tuple and three dimensions, computes @c distance_reference from the
  *     values the vectors hold, then calls @c distance (1-to-1) and @c distances (1-to-4) and
  *     compares with a relative tolerance.
- *  3. For tuples with a matrix engine, @c check_tiles packs one tile of queries plus a ragged tail,
+ *  3. For tuples with packed dots, @c check_tiles packs one tile of queries plus a ragged tail,
  *     streams stored rows against the pack, finalizes the raw dots through the quads kit, and
  *     compares every cell against @c distance, skipping where the machine lacks the engine.
  *  4. Each check counts into the run, so a dtype unit's case reports every tuple that strayed.
@@ -224,43 +224,50 @@ static void check_tiles() noexcept {
     using tiles_kit_t = typename tiles_ladder<scalar_, caps_>::kit_t;
     using quads_kit_t = typename quads_ladder<scalar_, caps_>::kit_t;
     using raw_dot_t = typename scalar_::dot_result_t::raw_t;
-    constexpr std::size_t queries_k = tiles_kit_t::tile_columns_k + 3, rows_k = 37, dimensions_k = 128;
-
-    nk::matrix<scalar_> storage = make_matrix<scalar_>(queries_k + rows_k, dimensions_k);
-    for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
-    nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
-    nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
-    std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
-    nk::vector<typename scalar_::dot_result_t> query_sumsqs = make_vector<typename scalar_::dot_result_t>(queries_k);
-    for (std::size_t query = 0; query != queries_k; ++query)
-        query_sumsqs[query] = norms<quads_kit_t>(queries.row(query).as_vector()).sumsq;
-
-    nk_size_t packed_bytes = 0;
-    expect_true(tiles_kit_t::pack_size(queries_k, dimensions_k, &packed_bytes) == nk_success_k);
-    nk::vector<nk::u8_t> packed = make_vector<nk::u8_t>(packed_bytes);
-    expect_true(tiles_kit_t::pack(queries.raw_values_data(), queries_k, dimensions_k, stride, packed.data(), 0,
-                                  queries_k, nullptr) == nk_success_k);
-    nk::matrix<raw_dot_t> dots = make_matrix<raw_dot_t>(rows_k, queries_k);
-    expect_true(tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.data(), rows_k, queries_k,
-                                         dimensions_k, stride, queries_k * sizeof(raw_dot_t), nullptr, 0,
-                                         nullptr) == nk_success_k);
+    constexpr std::size_t queries_k = tiles_kit_t::tile_columns_k + 3, rows_k = 37;
 
     error_stats_t tile_errors;
-    for (std::size_t row = 0; row != rows_k; ++row) {
-        auto const row_vector = rows.row(row).as_vector();
-        auto const row_norms = norms<quads_kit_t>(row_vector);
-        std::span<raw_dot_t const> const row_dots = to_span(dots.row(row).as_vector());
-        for (std::size_t first = 0; first < queries_k; first += 4) {
-            std::size_t const lanes = min_of<std::size_t>(4, queries_k - first);
-            typename quads_kit_t::finalized_vec_t lane_dots {}, lane_sumsqs {};
-            std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(raw_dot_t));
-            std::memcpy(&lane_sumsqs, to_span(query_sumsqs).subspan(first, lanes).data(), lanes * sizeof(raw_dot_t));
-            std::array<f32_t, 4> const tiled = convert_to_distances<quads_kit_t>(kernel_, lane_dots, row_norms.sumsq,
-                                                                                 lane_sumsqs);
-            for (std::size_t lane = 0; lane != lanes; ++lane) {
-                auto const query_vector = queries.row(first + lane).as_vector();
-                tile_errors.add(tiled[lane], distance<quads_kit_t>(kernel_, row_vector, row_norms, query_vector,
-                                                                   norms<quads_kit_t>(query_vector)));
+    // Ragged depths reach the packed kernels' partial loads, as the quads checks do.
+    for (std::size_t const requested : dimensions_to_test) {
+        std::size_t const dimensions = round_up_to_multiple<std::size_t>(requested,
+                                                                         nk::dimensions_per_value<scalar_>());
+        nk::matrix<scalar_> storage = make_matrix<scalar_>(queries_k + rows_k, dimensions);
+        for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
+        nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
+        nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
+        std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
+        nk::vector<typename scalar_::dot_result_t> query_sumsqs = make_vector<typename scalar_::dot_result_t>(
+            queries_k);
+        for (std::size_t query = 0; query != queries_k; ++query)
+            query_sumsqs[query] = norms<quads_kit_t>(queries.row(query).as_vector()).sumsq;
+
+        nk_size_t packed_bytes = 0;
+        expect_true(tiles_kit_t::pack_size(queries_k, dimensions, &packed_bytes) == nk_success_k);
+        nk::vector<nk::u8_t> packed = make_vector<nk::u8_t>(packed_bytes);
+        expect_true(tiles_kit_t::pack(queries.raw_values_data(), queries_k, dimensions, stride, packed.data(), 0,
+                                      queries_k, nullptr) == nk_success_k);
+        nk::matrix<raw_dot_t> dots = make_matrix<raw_dot_t>(rows_k, queries_k);
+        expect_true(tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.data(), rows_k, queries_k,
+                                             dimensions, stride, queries_k * sizeof(raw_dot_t), nullptr, 0,
+                                             nullptr) == nk_success_k);
+
+        for (std::size_t row = 0; row != rows_k; ++row) {
+            auto const row_vector = rows.row(row).as_vector();
+            auto const row_norms = norms<quads_kit_t>(row_vector);
+            std::span<raw_dot_t const> const row_dots = to_span(dots.row(row).as_vector());
+            for (std::size_t first = 0; first < queries_k; first += 4) {
+                std::size_t const lanes = min_of<std::size_t>(4, queries_k - first);
+                typename quads_kit_t::finalized_vec_t lane_dots {}, lane_sumsqs {};
+                std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(raw_dot_t));
+                std::memcpy(&lane_sumsqs, to_span(query_sumsqs).subspan(first, lanes).data(),
+                            lanes * sizeof(raw_dot_t));
+                std::array<f32_t, 4> const tiled = convert_to_distances<quads_kit_t>(kernel_, lane_dots,
+                                                                                     row_norms.sumsq, lane_sumsqs);
+                for (std::size_t lane = 0; lane != lanes; ++lane) {
+                    auto const query_vector = queries.row(first + lane).as_vector();
+                    tile_errors.add(tiled[lane], distance<quads_kit_t>(kernel_, row_vector, row_norms, query_vector,
+                                                                       norms<quads_kit_t>(query_vector)));
+                }
             }
         }
     }
@@ -295,7 +302,23 @@ static void check_kernel() noexcept {
     check_tiles<kernel_, scalar_, nk_cap_smebi32_k>();
     check_tiles<kernel_, scalar_, nk_cap_sme_k>();
     check_tiles<kernel_, scalar_, nk_cap_powermma_k>();
+    check_tiles<kernel_, scalar_, nk_cap_diamond_k>();
+    check_tiles<kernel_, scalar_, nk_cap_sierra_k>();
+    check_tiles<kernel_, scalar_, nk_cap_genoa_k>();
+    check_tiles<kernel_, scalar_, nk_cap_alder_k>();
+    check_tiles<kernel_, scalar_, nk_cap_icelake_k>();
+    check_tiles<kernel_, scalar_, nk_cap_skylake_k>();
+    check_tiles<kernel_, scalar_, nk_cap_haswell_k>();
+    check_tiles<kernel_, scalar_, nk_cap_neonfp8_k>();
+    check_tiles<kernel_, scalar_, nk_cap_neonbfdot_k>();
+    check_tiles<kernel_, scalar_, nk_cap_neonfhm_k>();
+    check_tiles<kernel_, scalar_, nk_cap_neonsdot_k>();
+    check_tiles<kernel_, scalar_, nk_cap_neon_k>();
+    check_tiles<kernel_, scalar_, nk_cap_v128relaxed_k>();
+    check_tiles<kernel_, scalar_, nk_cap_v128_k>();
+    check_tiles<kernel_, scalar_, nk_cap_powervsx_k>();
     check_tiles<kernel_, scalar_, nk_cap_loongsonasx_k>();
+    check_tiles<kernel_, scalar_, nk_cap_rvv_k>();
 }
 
 /** Every kernel of the stored @p scalar_ at every rung, against @c distance_reference. */

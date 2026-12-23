@@ -1433,7 +1433,7 @@ struct ram_indexes {
         auto capacity_of = [&](std::size_t rows) noexcept {
             return wanted ? wanted : nominating == traversal_t::walk_k ? rows * walks.expansion_factor : visible;
         };
-        // A scan with a matrix engine reads the shards once per block of queries, a block a thread.
+        // A scan with packed dots reads the shards once per block of queries, a block a thread.
         std::size_t const threads = max_of<std::size_t>(traversals.size(), 1);
         std::size_t const block_queries = index_t::has_tiles_k && nominating == traversal_t::scan_k
                                               ? divide_round_up(queries_count, threads)
@@ -2101,7 +2101,7 @@ struct ram_indexes {
                     pack_rows.raw_values_data(), width, owner.dimensions(),
                     static_cast<std::size_t>(pack_rows.stride_bytes(0)),
                     packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, 0, width, nullptr);
-                assert(packing == nk_success_k && "A matrix engine packs any block");
+                assert(packing == nk_success_k && "A packed kernel packs any block");
             }
         }
 

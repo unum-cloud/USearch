@@ -244,7 +244,7 @@ void ask_contenders(admits_type_& admits, quad<node_id_t> const& nodes, quad<sca
     });
 }
 
-/** The scorer of an exact scan's blocks where no matrix engine multiplies the scalar: a block of
+/** The scorer of an exact scan's blocks where NumKong packs no dots for the scalar: a block of
  *  queries stays resident in cache while each stored row of a task scores against four of them a
  *  call, through @c score_step_loop_t under the kit's target. */
 template <a_quads_kit quads_kit_type_>
@@ -293,10 +293,11 @@ struct quads_scorer {
     }
 };
 
-/** The scorer of an exact scan's blocks where a matrix engine multiplies the scalar: a block of
+/** The scorer of an exact scan's blocks where NumKong packs dots for the scalar: a block of
  *  queries is packed once, stored rows stream against the pack a task at a time, and every quad
  *  of a row's dots finalizes through @p quads_kit_type_, so the distances match a walk's. */
-template <typename tiles_kit_type_, a_quads_kit quads_kit_type_>
+template <a_tiles_kit tiles_kit_type_, a_quads_kit quads_kit_type_>
+    requires std::same_as<typename tiles_kit_type_::scalar_t, typename quads_kit_type_::scalar_t>
 struct tiles_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
@@ -334,7 +335,7 @@ struct tiles_scorer {
     static std::size_t packs_bytes(std::size_t columns, std::size_t dimensions) noexcept {
         nk_size_t pack_bytes = 0;
         [[maybe_unused]] nk_status_t const sized = tiles_kit_type_::pack_size(dots_columns_k, dimensions, &pack_bytes);
-        assert(sized == nk_success_k && "A matrix engine sizes any pack");
+        assert(sized == nk_success_k && "A packed kernel sizes any pack");
         return divide_round_up(columns, dots_columns_k) *
                round_up_to_multiple<std::size_t>(pack_bytes, default_alignment_k);
     }
@@ -345,7 +346,7 @@ struct tiles_scorer {
         [[maybe_unused]] nk_status_t const packing = tiles_kit_type_::pack(
             queries.raw_values_data(), columns, queries.extent(1), static_cast<std::size_t>(queries.stride_bytes(0)),
             packed, 0, columns, nullptr);
-        assert(packing == nk_success_k && "A matrix engine packs any block");
+        assert(packing == nk_success_k && "A packed kernel packs any block");
     }
 
     /** Scores @p task against the pack into @p step_distances, @b [rows,queries]: one engine call,
@@ -357,7 +358,7 @@ struct tiles_scorer {
             task.raw_values_data(), packed, dots.data(), rows, columns, task.extent(1),
             static_cast<std::size_t>(task.stride_bytes(0)), static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0,
             nullptr);
-        assert(scored == nk_success_k && "A matrix engine scores any call");
+        assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != rows; ++row) {
             raw_dot_t const* const row_dots = &dots[row, 0];
             dot_result_t const row_sumsq = row_norms.empty() ? dot_result_t {} : row_norms[row].sumsq;
@@ -376,7 +377,7 @@ struct tiles_scorer {
     }
 };
 
-/** The scorer of an exact scan's blocks: the matrix engine's where the class has one for the
+/** The scorer of an exact scan's blocks: the packed kernel's where the class has one for the
  *  scalar, the walk's quads kit otherwise. */
 template <typename tiles_kit_type_, a_quads_kit quads_kit_type_>
 struct scan_scorer {
@@ -452,11 +453,12 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
  *      dots of each segment's rows, those below @p segment_ends[s] and at or past the previous end,
  *      raise segment s's row of @p maxima, one column per packed query row.
  *
- *  Rows stream through the matrix engine @c stream_rows_k at a time into @p dots, as a
- *  @c tiles_scorer streams them; a matrix engine answers inner products, which MaxSim takes
+ *  Rows stream through the packed kernel @c stream_rows_k at a time into @p dots, as a
+ *  @c tiles_scorer streams them; a packed kernel answers inner products, which MaxSim takes
  *  as they are.
  */
-template <typename tiles_kit_type_, typename scalar_type_>
+template <a_tiles_kit tiles_kit_type_, nk::a_numeric_dtype scalar_type_>
+    requires std::same_as<typename tiles_kit_type_::scalar_t, scalar_type_>
 void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::span<std::size_t const> segment_ends,
                 nk::matrix_span<typename scalar_type_::dot_result_t> maxima,
                 nk::matrix_span<typename scalar_type_::dot_result_t::raw_t> dots) noexcept {
@@ -471,7 +473,7 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
             task.raw_values_data(), packed, dots.data(), step_rows, columns, dimensions,
             static_cast<std::size_t>(task.stride_bytes(0)), static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0,
             nullptr);
-        assert(scored == nk_success_k && "A matrix engine scores any call");
+        assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != step_rows; ++row) {
             while (segment_ends[segment] <= offset + row) ++segment;
             std::span<raw_dot_t const> const row_dots = to_span(dots.row(row).as_vector());
@@ -930,7 +932,7 @@ struct traversal_context {
         return status_code_t::success_k;
     }
 
-    /** Sizes the @p rows by @p columns dots tile a matrix engine answers; geometry is fixed at
+    /** Sizes the @p rows by @p columns dots tile a packed kernel answers; geometry is fixed at
      *  construction, so the tile allocates once per context. */
     status_t reserve_tiles(std::size_t rows, std::size_t columns) noexcept {
         if (step_dots.numel() >= rows * columns) return status_code_t::success_k;
@@ -942,7 +944,7 @@ struct traversal_context {
 
     /** Sizes an exact scan's query norms and thresholds for @p columns queries, the distances one
      *  task of @p step_rows rows scores against them, and the dots tile of @p dots_columns a row
-     *  a matrix engine answers; each grows to the widest group the context scans. */
+     *  a packed kernel answers; each grows to the widest group the context scans. */
     status_t reserve_scan(std::size_t columns, std::size_t step_rows, std::size_t dots_columns) noexcept {
         if (failed(reserve_tiles(step_rows, dots_columns))) return status_code_t::out_of_memory_k;
         if (step_distances.extent(0) < step_rows || step_distances.extent(1) < columns) {
@@ -1059,11 +1061,11 @@ struct ram_index {
     /** The distance kit @c src/ picked; its task is the row pitch the chunks round to. */
     using quads_kit_t = quads_kit_type_;
 
-    /** The matrix-engine kit an exact scan streams through, @c no_tiles_kit_t where no engine
-     *  multiplies the scalar. */
+    /** The packed-dots kit an exact scan streams through, @c no_tiles_kit_t where NumKong packs no
+     *  dots for the scalar. */
     using tiles_kit_t = tiles_kit_type_;
 
-    /** Whether a matrix engine multiplies the scalar, so many queries scan through it at once. */
+    /** Whether NumKong packs dots for the scalar, so many queries scan through it at once. */
     inline static constexpr bool has_tiles_k = !std::is_same_v<tiles_kit_t, no_tiles_kit_t>;
 
     /** The scorer every exact-scan block takes, from the kits the class picked. */
