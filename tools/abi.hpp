@@ -2255,9 +2255,13 @@ struct copied_matches_t {
     st::vector<std::size_t> counts;
 };
 
-/** Whether @p first and @p second hold the same keys at the same scores, as many per query. */
+/** Whether @p first and @p second hold the same keys at the same scores, as many per query, a NaN
+ *  score matching a NaN one. */
 inline bool same_matches(copied_matches_t const& first, copied_matches_t const& second) noexcept {
-    return std::ranges::equal(first.keys, second.keys) && std::ranges::equal(first.scores, second.scores) &&
+    auto const same_score = [](usearch_distance_t one, usearch_distance_t other) noexcept {
+        return one == other || (one != one && other != other);
+    };
+    return std::ranges::equal(first.keys, second.keys) && std::ranges::equal(first.scores, second.scores, same_score) &&
            std::ranges::equal(first.counts, second.counts);
 }
 

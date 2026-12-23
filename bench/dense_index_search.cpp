@@ -32,6 +32,7 @@
  *  --max-base-vectors  the whole file               Cap on ingested rows
  *  --self-search       off                          Query every stored row for itself
  *  --oracle-queries    256                          Queries the exact scan judges without ground truth
+ *  --scan-passes       0                            Timed exact scans of every query after one warm-up
  *  --batch             65536                        Rows per insert or search call
  *  @endverbatim
  */
@@ -63,11 +64,12 @@ struct search_settings_t {
     count_t max_base_vectors {.minimum = 0};
     switch_t self_search = switch_t::absent_k;
     count_t oracle_queries {.value = 256};
+    count_t scan_passes {.minimum = 0};
     count_t batch {.value = 65536};
 };
 
 /** The flags @ref search_settings_t holds. */
-inline std::array<flag_t, 16> search_flags(search_settings_t& search) noexcept {
+inline std::array<flag_t, 17> search_flags(search_settings_t& search) noexcept {
     return {{
         {"--base-vectors", "path", "base vectors, a RetriEval file or a glob of its parts", &search.base_vectors},
         {"--query-vectors", "path", "query vectors; the first 1000 base vectors by default", &search.query_vectors},
@@ -89,6 +91,8 @@ inline std::array<flag_t, 16> search_flags(search_settings_t& search) noexcept {
         {"--self-search", "", "query every stored row for itself", &search.self_search},
         {"--oracle-queries", "count", "queries the exact scan judges without ground truth; 256 by default",
          &search.oracle_queries},
+        {"--scan-passes", "count", "timed exact scans of every query after one warm-up; none by default",
+         &search.scan_passes},
         {"--batch", "rows", "rows per insert or search call; 65536 by default", &search.batch},
     }};
 }
@@ -136,7 +140,7 @@ inline bool reshard_in_place(handle<dense_verbs_t>& index, std::size_t capacity)
 /** Runs the dense search benchmark over the flags in @p argv. */
 int bench_dense_index_search(int argc, char const* const* argv) {
     search_settings_t search;
-    std::array<flag_t, 16> const flags = search_flags(search);
+    std::array<flag_t, 17> const flags = search_flags(search);
     settings_t const settings = read_settings(argc, argv,
                                               "usearch_bench_dense_index_search --base-vectors <path> [flags]", flags);
     print(settings);
@@ -288,6 +292,26 @@ int bench_dense_index_search(int argc, char const* const* argv) {
         if (report_failure(scan_reference(index, queries, judged, top_k, search.batch.value, oracle), "Scanning"))
             return 1;
         fmt::println("- Exact scan: {} queries in {:.2f} s", judged, seconds_since(scan_start));
+    }
+    if (search.scan_passes.value) {
+        copied_matches_t warmed;
+        if (report_failure(scan_reference(index, queries, queries_count, top_k, search.batch.value, warmed),
+                           "Scanning"))
+            return 1;
+        double seconds = 0;
+        for (std::size_t pass = 0; pass != search.scan_passes.value; ++pass) {
+            copied_matches_t scanned;
+            std::chrono::steady_clock::time_point const pass_start = std::chrono::steady_clock::now();
+            usearch_outcome_t const outcome = scan_reference(index, queries, queries_count, top_k, search.batch.value,
+                                                             scanned);
+            seconds += seconds_since(pass_start);
+            if (report_failure(outcome, "Scanning")) return 1;
+            if (!same_matches(scanned, warmed))
+                return fmt::println(stderr, "Exact scan pass {} ranked differently from its warm-up", pass + 1), 1;
+        }
+        std::size_t const scanned_queries = queries_count * search.scan_passes.value;
+        fmt::println("- Exact scan: {} passes of {} queries in {:.2f} s · {:.0f} QPS", search.scan_passes.value,
+                     queries_count, seconds, static_cast<double>(scanned_queries) / seconds);
     }
     usearch_outcome_t const swept = sweep_recall(index, queries, queries_count, oracle, search.expansion_search.view(),
                                                  top_k, search.batch.value);
