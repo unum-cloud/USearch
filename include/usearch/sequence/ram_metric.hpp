@@ -89,6 +89,30 @@
 namespace unum::usearch::sequence {
 using namespace unum::usearch::utilities;
 
+/**
+ *  @brief USearch's reading of a StringZilla status, the one crossing between the two vocabularies.
+ *
+ *  @par Statuses:
+ *  - @c overflow_k StringZilla risked an overflow.
+ *  - @c shape_mismatch_k StringZilla found unexpected dimensions.
+ *  - @c device_k StringZilla found no device, or code or memory the device cannot use.
+ *  - @c unsupported_k StringZilla has no kernel for the capabilities asked.
+ */
+inline status_t status_of(sz::status_t status) noexcept {
+    switch (status) {
+    case sz::status_t::success_k: return status_code_t::success_k;
+    case sz::status_t::bad_alloc_k: return status_code_t::out_of_memory_k;
+    case sz::status_t::overflow_risk_k: return status_code_t::overflow_k;
+    case sz::status_t::unexpected_dimensions_k: return status_code_t::shape_mismatch_k;
+    case sz::status_t::missing_gpu_k:
+    case sz::status_t::device_code_mismatch_k:
+    case sz::status_t::device_memory_mismatch_k: return status_code_t::device_k;
+    case sz::status_t::missing_kernel_k:
+    case sz::status_t::unsupported_k: return status_code_t::unsupported_k;
+    default: return status_code_t::internal_k;
+    }
+}
+
 /** StringZilla's allocator over @p arena: a block bumps inside it on a cache line and a free does
  *  nothing, the arena's rewind being the release, so an engine rebuilt every round reuses the bytes
  *  of the widest one before it. */
@@ -213,6 +237,7 @@ struct utf8_serial_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_serial_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_serial;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_serial_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_serial;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_serial;
@@ -233,9 +258,12 @@ struct utf8_serial_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -249,6 +277,7 @@ struct utf8_haswell_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_haswell_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_haswell;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_haswell_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_haswell;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_haswell;
@@ -269,9 +298,12 @@ struct utf8_haswell_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -289,6 +321,7 @@ struct utf8_skylake_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_skylake_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_skylake;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_skylake_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_skylake;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_haswell;
@@ -309,9 +342,12 @@ struct utf8_skylake_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -328,6 +364,7 @@ struct utf8_icelake_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_icelake_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_skylake;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_skylake_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_skylake;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_icelake;
@@ -348,9 +385,12 @@ struct utf8_icelake_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -367,6 +407,7 @@ struct utf8_neon_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_neon_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_neon;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_neon_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_neon;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_neon;
@@ -387,9 +428,12 @@ struct utf8_neon_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -406,6 +450,7 @@ struct utf8_powervsx_containment_kit_t {
     static constexpr sz_capability_t capability_k = sz_cap_powervsx_k;
     static constexpr auto canonical_engine_init = sz_ngrams_engine_init_powervsx;
     static constexpr auto canonical_overlaps = sz_ngrams_overlap_counts_powervsx_;
+    static constexpr auto canonical_overlaps_workspace = sz_ngrams_overlaps_workspace_powervsx;
 
     /** Folds the case of a text before it is stored or scored. */
     static constexpr auto canonical_fold = sz_utf8_uncased_fold_powervsx;
@@ -426,9 +471,12 @@ struct utf8_powervsx_containment_kit_t {
      *  windows in @p scratch. */
     static void sketch_write(sketch_tables_t const&, bytes_view_t sequence, bytes_span_t sketch,
                              bytes_span_t scratch) noexcept {
-        sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
-                    std::size(containment_window_widths_k), elements_of<sz_u32_t>(scratch).data(), sketch.size(),
-                    elements_of<u8_t>(sketch).data());
+        sz_status_t const status = sketch_text(chars_of(sequence).data(), sequence.size(), containment_window_widths_k,
+                                               std::size(containment_window_widths_k),
+                                               elements_of<sz_u32_t>(scratch).data(), sketch.size(),
+                                               elements_of<u8_t>(sketch).data());
+        // Only a sketch size its index refuses at configuration fails here, leaving zeros.
+        if (status != sz_success_k && !sketch.empty()) std::memset(sketch.data(), 0, sketch.size());
     }
 
     /** Slots two hash sketches differ in. */
@@ -541,12 +589,14 @@ class containment_metric {
   private:
 
     /** The query's engine, one query's table of its distinct windows at every width, a query
-     *  without windows as a table of none, and nothing before the first @ref reset or after a move.
-     *  Its blocks live in @c arena_, and its chains grow there to the longest seen. */
+     *  without windows as a table of none, and nothing before the first @ref reset. */
     sz_ngrams_engine_t engine_ {};
 
     /** Where the engine's blocks bump, rewound whenever @ref reset prepares a new query. */
     growing_arena<allocator_t> arena_;
+
+    /** Overlap scratch rewound on each drain while the prepared tables remain live. */
+    growing_arena<allocator_t> round_arena_;
 
     /** The round's candidates in push order. */
     growing_buffer<sz_string_view_t, allocator_t> staged_;
@@ -564,15 +614,18 @@ class containment_metric {
 
   public:
     containment_metric(allocator_t const& allocator = {}) noexcept
-        : arena_(allocator), staged_(allocator), prepared_(allocator), matches_(allocator) {}
+        : arena_(allocator), round_arena_(allocator), staged_(allocator), prepared_(allocator), matches_(allocator) {}
     containment_metric(containment_metric const&) = delete;
     containment_metric& operator=(containment_metric const&) = delete;
 
-    /** Takes the buffers of @p other but not its engine, whose allocator names the arena it left,
-     *  so the next @ref reset prepares the query again. */
     containment_metric(containment_metric&& other) noexcept
-        : arena_(std::move(other.arena_)), staged_(std::move(other.staged_)), prepared_(std::move(other.prepared_)),
-          matches_(std::move(other.matches_)), last_status_(other.last_status_) {}
+        : engine_(other.engine_), arena_(std::move(other.arena_)), round_arena_(std::move(other.round_arena_)),
+          staged_(std::move(other.staged_)), prepared_(std::move(other.prepared_)), matches_(std::move(other.matches_)),
+          last_status_(other.last_status_) {
+        engine_.allocator.handle = &arena_;
+        other.engine_ = {};
+        other.last_status_ = status_code_t::uninitialized_k;
+    }
     containment_metric& operator=(containment_metric&&) = delete;
 
     /**
@@ -584,11 +637,19 @@ class containment_metric {
      *
      *  @par Statuses:
      *  - @c config_mismatch_k @p staging_limit is zero.
+     *  - @c overflow_k @p staging_limit candidates, or their match counts, no size can hold.
      */
     status_t init(std::size_t staging_limit) noexcept {
-        if (!staging_limit) return status_code_t::config_mismatch_k;
-        if (status_t const staged = staged_.reserve_exactly(staging_limit); failed(staged)) return staged;
-        last_status_ = matches_.resize_uninitialized(staged_.capacity() * std::size(containment_window_widths_k));
+        // A query an earlier reset prepared sized the matches for its own count, so it goes too.
+        staged_.clear(), prepared_.clear(), arena_.clear();
+        engine_ = sz_ngrams_engine_t {};
+        if (!staging_limit) return last_status_ = status_code_t::config_mismatch_k;
+        std::size_t const widths = std::size(containment_window_widths_k);
+        if (wraps_on_multiply(staging_limit, sizeof(sz_string_view_t)) || wraps_on_multiply(staging_limit, widths) ||
+            wraps_on_multiply(staging_limit * widths, sizeof(sz_u32_t)))
+            return last_status_ = status_code_t::overflow_k;
+        last_status_ = staged_.reserve_exactly(staging_limit);
+        if (succeeded(last_status_)) last_status_ = resize_matches_(1);
         return last_status_;
     }
 
@@ -627,9 +688,10 @@ class containment_metric {
         engine_ = sz_ngrams_engine_t {};
         arena_.clear();
         prepared_.clear();
-        last_status_ = matches_.resize_uninitialized(queries.size() * staged_.capacity() *
-                                                     std::size(containment_window_widths_k));
-        if (failed(last_status_)) return;
+        if (queries.empty()) {
+            last_status_ = status_code_t::success_k;
+            return;
+        }
         prepare_(as_strings_view(queries));
     }
 
@@ -656,14 +718,9 @@ class containment_metric {
      */
     void drain(std::span<u32_t> distances, u32_t radius) noexcept {
         std::size_t const count = staged_.size(), widths = std::size(containment_window_widths_k);
-        sz_f32_t const share = share_of_(radius);
-        sz_strings_view_t candidates;
-        sz_strings_from_string_views(staged_.data(), count, &candidates);
-        bool const scored = succeeded(last_status_) && distances.size() == engine_.count * count &&
-                            kit_t::canonical_overlaps(&engine_, &candidates, share, matches_.data(),
-                                                      count * widths * sizeof(sz_u32_t),
-                                                      widths * sizeof(sz_u32_t)) == sz_success_k;
-        if (!scored && succeeded(last_status_)) last_status_ = status_code_t::out_of_memory_k;
+        round_arena_.clear();
+        if (succeeded(last_status_)) last_status_ = score_(distances.size(), radius);
+        bool const scored = succeeded(last_status_);
         for (std::size_t slot = 0; slot != distances.size(); ++slot)
             distances[slot] = scored ? distance_(slot / count, matches_.data() + slot * widths,
                                                  staged_[slot % count].length)
@@ -673,8 +730,48 @@ class containment_metric {
 
   private:
 
+    status_t resize_matches_(std::size_t queries) noexcept {
+        std::size_t const count = staged_.capacity(), widths = std::size(containment_window_widths_k);
+        if (wraps_on_multiply(queries, count) || wraps_on_multiply(queries * count, widths) ||
+            wraps_on_multiply(queries * count * widths, sizeof(sz_u32_t)))
+            return status_code_t::overflow_k;
+        return matches_.resize_uninitialized(queries * count * widths);
+    }
+
+    status_t score_(std::size_t slots, u32_t radius) noexcept {
+        std::size_t const count = staged_.size(), widths = std::size(containment_window_widths_k);
+        if (wraps_on_multiply(engine_.count, count) || wraps_on_multiply(count, widths) ||
+            wraps_on_multiply(count * widths, sizeof(sz_u32_t)))
+            return status_code_t::overflow_k;
+        if (slots != engine_.count * count) return status_code_t::shape_mismatch_k;
+        if (!slots) return status_code_t::success_k;
+
+        sz_size_t candidates_bytes = 0;
+        for (sz_string_view_t const& candidate : to_span(staged_)) {
+            if (candidate.length > (std::numeric_limits<sz_size_t>::max)() - candidates_bytes)
+                return status_code_t::overflow_k;
+            candidates_bytes += candidate.length;
+        }
+        sz_workspace_t workspace {};
+        sz_status_t const sized = kit_t::canonical_overlaps_workspace(&engine_, count, candidates_bytes, &workspace,
+                                                                      nullptr);
+        // The sizing query reports bytes no workspace can address as unexpected dimensions.
+        if (sized == sz_unexpected_dimensions_k) return status_code_t::overflow_k;
+        if (sized != sz_success_k) return status_of(static_cast<sz::status_t>(sized));
+        sz_size_t const bytes = workspace.device.fastest_bytes;
+        void* const scratch = bytes ? round_arena_.allocate(bytes, sz_default_alignment_k) : nullptr;
+        if (bytes && !scratch) return status_code_t::out_of_memory_k;
+        sz_strings_view_t candidates;
+        sz_strings_from_string_views(staged_.data(), count, &candidates);
+        return status_of(static_cast<sz::status_t>(
+            kit_t::canonical_overlaps(&engine_, &candidates, share_of_(radius), matches_.data(),
+                                      count * widths * sizeof(sz_u32_t), widths * sizeof(sz_u32_t), scratch, bytes)));
+    }
+
     /** Hashes @p queries into the engine, leaving it empty and the status failed on a refusal. */
     void prepare_(sz_strings_view_t const& queries) noexcept {
+        last_status_ = resize_matches_(queries.count);
+        if (failed(last_status_)) return;
         sz_allocator_t allocator = engine_allocator(arena_);
         sz_status_t const prepared = kit_t::canonical_engine_init(&engine_, &queries, containment_window_widths_k,
                                                                   std::size(containment_window_widths_k), 0, &allocator,
@@ -682,7 +779,7 @@ class containment_metric {
         if (prepared == sz_success_k) return;
         engine_ = sz_ngrams_engine_t {};
         prepared_.clear();
-        last_status_ = prepared == sz_bad_alloc_k ? status_code_t::out_of_memory_k : status_code_t::shape_mismatch_k;
+        last_status_ = status_of(static_cast<sz::status_t>(prepared));
     }
 
     /** Starts the misses on every line of @p value, which the drain reads. */
@@ -3235,7 +3332,7 @@ class banded_overlap_metric {
         if (filed == sz_success_k) return;
         engine_ = sz_ngrams_engine_t {};
         prepared_.clear();
-        last_status_ = filed == sz_bad_alloc_k ? status_code_t::out_of_memory_k : status_code_t::shape_mismatch_k;
+        last_status_ = status_of(static_cast<sz::status_t>(filed));
     }
 
     /** Starts the misses on every line of @p value, which the drain reads. */

@@ -65,7 +65,7 @@ usearch_sibling(
 )
 usearch_sibling(
     stringzilla FETCHCONTENT_SOURCE_DIR_STRINGZILLA https://github.com/ashvardanian/StringZilla
-    b5bc7824a3d7bc997c4aaf16930657fea5d06918 # 6.0.0-rc.1
+    79c52b5d760f7124d06998ed1e73cffa89bc16e3 # 6.0.0-rc.1
 )
 usearch_sibling(
     smashtable FETCHCONTENT_SOURCE_DIR_SMASHTABLE https://github.com/ashvardanian/SmashTable

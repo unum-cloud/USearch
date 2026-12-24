@@ -374,7 +374,10 @@ void test_containment_kit(u64_t seed) {
         candidates.push_back(make_value("ACGT", allocator));
         candidates.push_back(make_value("", allocator));
 
-        containment_metric<typename containment_ladder<capability_>::kit_t> metric;
+        using metric_t = containment_metric<typename containment_ladder<capability_>::kit_t, counting_allocator_t>;
+        metric_t metric(allocator);
+        expect_equal(metric.init((std::numeric_limits<std::size_t>::max)()), status_code_t::overflow_k);
+        expect_equal(metric.status(), status_code_t::overflow_k);
         expect_equal(metric.init(candidates_k), status_code_t::success_k);
         for (u32_t const radius : {unbounded_radius<u32_t>(), static_cast<u32_t>(share_resolution_k / 2)}) {
             // A batch scores every query as that query alone would, and the empty query
@@ -404,6 +407,57 @@ void test_containment_kit(u64_t seed) {
                 }
             }
         }
+
+        u32_t const radius = unbounded_radius<u32_t>();
+        std::array<u32_t, 1> distance;
+        metric.reset(std::span<std::string_view const> {});
+        metric.drain({}, radius);
+        expect_equal(metric.status(), status_code_t::success_k);
+        metric.drain(distance, radius);
+        expect_equal(metric.status(), status_code_t::shape_mismatch_k);
+        expect_equal(distance[0], (std::numeric_limits<u32_t>::max)());
+
+        std::string_view const query = "abcdefghijklmno";
+        metric.reset(query);
+        metric.drain({}, radius);
+        expect_equal(metric.status(), status_code_t::success_k);
+        metric_t moved(std::move(metric));
+        expect_true(moved.push(query) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::success_k);
+        expect_equal(distance[0], containment_reference(query, query));
+
+        std::string const large(4096, 'z');
+        ledger.byte_budget = ledger.live_bytes;
+        expect_true(moved.push(std::string_view {large}) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::out_of_memory_k);
+        expect_equal(distance[0], (std::numeric_limits<u32_t>::max)());
+        expect_true(moved.push(query) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::out_of_memory_k);
+
+        std::array<std::string_view, 3> const larger_batch {query, query, query};
+        moved.reset(std::span<std::string_view const>(larger_batch));
+        expect_equal(moved.status(), status_code_t::out_of_memory_k);
+        ledger.byte_budget = (std::numeric_limits<std::ptrdiff_t>::max)();
+        moved.reset(query);
+        expect_true(moved.push(std::string_view {large}) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::success_k);
+        expect_equal(distance[0], containment_reference(query, large));
+        std::size_t const warmed = ledger.allocations;
+        // Another drain of the same prepared query reuses its scratch, as one after a reset does.
+        expect_true(moved.push(query) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::success_k);
+        expect_equal(distance[0], containment_reference(query, query));
+        moved.reset(query);
+        expect_true(moved.push(query) == metric_staging_t::staged_k);
+        moved.drain(distance, radius);
+        expect_equal(moved.status(), status_code_t::success_k);
+        expect_equal(distance[0], containment_reference(query, query));
+        expect_equal(ledger.allocations, warmed);
     }
     expect_equal(ledger.live_bytes, 0);
 }

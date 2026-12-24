@@ -55,23 +55,6 @@ namespace unum::usearch::sequence {
 
 #pragma region Serialization
 
-/**
- *  @brief USearch's reading of a StringZilla status, the one crossing between the two vocabularies.
- *
- *  @par Statuses:
- *  - @c overflow_k StringZilla risked an overflow.
- *  - @c shape_mismatch_k StringZilla found unexpected dimensions.
- */
-inline status_t status_of(sz::status_t status) noexcept {
-    switch (status) {
-    case sz::status_t::success_k: return status_code_t::success_k;
-    case sz::status_t::bad_alloc_k: return status_code_t::out_of_memory_k;
-    case sz::status_t::overflow_risk_k: return status_code_t::overflow_k;
-    case sz::status_t::unexpected_dimensions_k: return status_code_t::shape_mismatch_k;
-    default: return status_code_t::internal_k;
-    }
-}
-
 /** Bytes out as they are, bytes in to the record's own string through its own allocator. */
 struct codec_t {
 
