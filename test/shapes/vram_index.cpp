@@ -145,6 +145,7 @@ static f64_t shapes_error_bound(nk_kernel_kind_t kernel, std::size_t points, f64
  *  from the executor's run. */
 struct nvidia_cells_t {
     using executor_t = cuda_executor_t;
+    using traversal_context_t = cuda_scratch_t::traversal_context_t;
 
     static cuda_virtual_memory_allocator<byte_t> storage(executor_t& executor, int device) noexcept {
         return cuda_virtual_memory_allocator<byte_t> {executor.stream(0).handle.api(),
@@ -165,6 +166,7 @@ using cell_vendor_t = nvidia_cells_t;
  *  the executor's run. */
 struct amd_cells_t {
     using executor_t = hip_executor_t;
+    using traversal_context_t = hip_scratch_t::traversal_context_t;
 
     static hip_virtual_memory_allocator<byte_t> storage(executor_t& executor, int device) noexcept {
         return hip_virtual_memory_allocator<byte_t> {executor.stream(0).handle.api(),
@@ -721,6 +723,25 @@ static case_result_t test_shapes_vram_family_extremes(u64_t seed, cell_vendor_t:
     });
 }
 
+/** Growing a context's arena, or lending it to a launch's scratch, leaves stamps in the visited
+ *  sets, so the next walks must start from epoch zero over a zeroed arena. */
+static void test_shapes_vram_arena_epochs(cell_vendor_t::executor_t& executor) {
+    expect_equal(reserve_scratch(executor.stream(0), std::size_t {1} << 20), status_code_t::success_k);
+    cell_vendor_t::traversal_context_t context {cell_vendor_t::arena(executor)};
+    auto const expect_epoch = [&](u32_t expected_epoch) {
+        auto const [epoch, status] = context.take_epochs(8, 256, 64);
+        expect_true(succeeded(status));
+        expect_equal(epoch, expected_epoch);
+    };
+    expect_true(succeeded(context.reserve_arena(4096)));
+    expect_epoch(0u);
+    expect_epoch(8u);
+    expect_true(succeeded(context.reserve_arena(8192)));
+    expect_epoch(0u);
+    expect_true(succeeded(context.reserve_arena_scratch(4096)));
+    expect_epoch(0u);
+}
+
 /** Every collection under the kits of @p gpu_class_: the F16 ones and, where the class builds F32
  *  packs, the F32 ones, then every kind at the edges of the range. Only NVIDIA's and AMD's F32
  *  classes walk kinds but Chamfer and Hausdorff, the transports over fewer clouds, as their serial
@@ -804,6 +825,7 @@ void run_shapes_vram_cases<cell_vendor_t::executor_t>(gpu_device_t const& device
           spawn_status] = spawn_harness_executor<cell_vendor_t::executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "{} device #{} opens no stream", cell_vendor_t::runtime_k, ordinal))
         return;
+    run_test_case("test_shapes_vram_arena_epochs", test_shapes_vram_arena_epochs, executor);
 #if USEARCH_ARCH_CUDA_
     // A build without the Ampere floor is monoversioned, and compiles its one class's kits alone.
     if constexpr (gpu_class_compiled(gpu_class_t::nvidia_ampere_k))

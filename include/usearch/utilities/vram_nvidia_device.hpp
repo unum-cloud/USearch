@@ -1989,20 +1989,29 @@ struct cuda_traversal_context {
     /** Grows the traversal arena to @p bytes where it holds less: the exact visited sets and spill
      *  tails of every resident warp, and a builder's scratch when shared memory cannot fit it,
      *  kept across calls; @c out_of_memory_k on exhaustion. */
-    status_t reserve_arena(std::size_t bytes) noexcept { return reserve_(arena_, arena_bytes_, bytes); }
+    status_t reserve_arena(std::size_t bytes) noexcept {
+        // Recycled bytes may still hold another context's visited stamps.
+        if (bytes > arena_bytes_) slice_bytes_ = 0;
+        return reserve_(arena_, arena_bytes_, bytes);
+    }
+
+    /** Reserves @p bytes of the arena as @ref reserve_arena does, for a launch laying its scratch
+     *  over the visited sets, so the next walks' epochs zero them. */
+    status_t reserve_arena_scratch(std::size_t bytes) noexcept {
+        if (bytes) slice_bytes_ = 0;
+        return reserve_(arena_, arena_bytes_, bytes);
+    }
 
     /**
      *  @brief Takes @p count epochs off the floor for one launch's walks, answering the first.
      *
-     *  Zeroes the arena first when it grew past the @p before bytes it held, when its slices of
-     *  @p slice_bytes lead with a visited set of @p visited_bytes laid out unlike the last zeroed
-     *  ones, whose old tails could read as visited, or when the 32-bit epoch space would wrap,
-     *  never per launch; a refused zeroing spends the arena, so a retry zeroes it again.
+     *  Zeroes the arena first when it grew or held a launch's scratch since the last zeroing, when
+     *  its slices of @p slice_bytes lead with a visited set of @p visited_bytes laid out unlike the
+     *  last zeroed ones, whose old tails could read as visited, or when the 32-bit epoch space
+     *  would wrap, never per launch; a refused zeroing spends the arena, so a retry zeroes it.
      */
-    expected<u32_t> take_epochs(std::size_t count, std::size_t before, u32_t slice_bytes,
-                                u32_t visited_bytes) noexcept {
-        if (arena_bytes_ != before || slice_bytes != slice_bytes_ || visited_bytes != visited_bytes_ ||
-            epoch_floor_ + count > 0xFFFFFFFEull) {
+    expected<u32_t> take_epochs(std::size_t count, u32_t slice_bytes, u32_t visited_bytes) noexcept {
+        if (slice_bytes != slice_bytes_ || visited_bytes != visited_bytes_ || epoch_floor_ + count > 0xFFFFFFFEull) {
             if (cuda_fill_async(api(), arena_.get(), 0, arena_bytes_, stream()) != cuda_success_k) {
                 arena_bytes_ = 0;
                 return {0, status_code_t::device_k};

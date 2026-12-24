@@ -3220,14 +3220,13 @@ struct vram_shard_core {
             failed(imported))
             return {{}, imported};
 
-        std::size_t const arena_bytes_before = context.arena_bytes_;
         if (failed(context.reserve_arena(insert_arena_bytes_(config))))
             return {{}, {status_code_t::out_of_memory_k, "No room for the insert arena"}};
         byte_t* const arena = context.arena_.get();
 
         // Monotone, so an un-claim below only forfeits epoch space.
-        auto const [epoch_base, epochs_status] = context.take_epochs(
-            rows, arena_bytes_before, arena_shape.slice_bytes<node_id_t>(), arena_shape.visited_bytes<node_id_t>());
+        auto const [epoch_base, epochs_status] = context.take_epochs(rows, arena_shape.slice_bytes<node_id_t>(),
+                                                                     arena_shape.visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         vram_build_t const build {storage(),
                                   staging,
@@ -3728,7 +3727,7 @@ struct vram_shard_core {
         plan.gather_staged_bytes_ = kernels_.round_scratch_fits(*this, gather_staged)
                                         ? static_cast<u32_t>(gather_staged)
                                         : 0u;
-        if (!scratch_shared && failed(context.reserve_arena(restitch_arena_bytes_())))
+        if (!scratch_shared && failed(context.reserve_arena_scratch(restitch_arena_bytes_())))
             return status_code_t::out_of_memory_k;
         return failed(
                    vendor_t::fill(api(), context.telemetry_.get(), 0, sizeof(vram_telemetry_block_t), context.stream()))
@@ -3931,7 +3930,7 @@ struct vram_shard_core {
             failed(vendor_t::fill(api(), &scratch.health.counters->claimed, 0, sizeof(u32_t), stream)))
             return status_code_t::device_k;
         gpu_arena_shape_t const arena_shape = plan.restitch_arena_shape_;
-        if (arena_shape.scratch_bytes && failed(context.reserve_arena(restitch_arena_bytes_())))
+        if (arena_shape.scratch_bytes && failed(context.reserve_arena_scratch(restitch_arena_bytes_())))
             return status_code_t::out_of_memory_k;
         byte_t* const arena = arena_shape.scratch_bytes ? context.arena_.get() : nullptr;
         u32_t const selection_nodes = reselection_nodes_();

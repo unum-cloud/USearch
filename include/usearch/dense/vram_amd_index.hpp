@@ -389,7 +389,6 @@ struct vram_amd_kernels {
         u32_t const filling = filling_nodes<u32_t>(expansion, static_cast<u32_t>(core.connectivity()));
         std::size_t const arena_warps = std::size_t {core.walk_blocks_(queries_count, resident_blocks)} *
                                         vram_warps_per_block_k;
-        std::size_t const arena_bytes_before = context.arena_bytes_;
         if (walks && failed(context.reserve_arena(arena_warps * arena_shape.slice_bytes<node_id_t>())))
             return {{}, status_code_t::out_of_memory_k};
         byte_t* const arena = walks ? context.arena_.get() : nullptr;
@@ -407,9 +406,8 @@ struct vram_amd_kernels {
         byte_t* const window = staging + rows_bytes;
         u32_t epoch_base = 0;
         if (walks) {
-            auto const [first_epoch, epochs_status] = context.take_epochs(queries_count, arena_bytes_before,
-                                                                          arena_shape.slice_bytes<node_id_t>(),
-                                                                          arena_shape.visited_bytes<node_id_t>());
+            auto const [first_epoch, epochs_status] = context.take_epochs(
+                queries_count, arena_shape.slice_bytes<node_id_t>(), arena_shape.visited_bytes<node_id_t>());
             if (failed(epochs_status)) return {{}, epochs_status};
             epoch_base = first_epoch;
         }
@@ -746,8 +744,8 @@ struct vram_amd_kernels {
         if (fold.arena_shape.slice_bytes<node_id_t>() == (std::numeric_limits<u32_t>::max)())
             return status_code_t::overflow_k;
         fold.scratch_bytes_per_warp = shared ? scratch_bytes : 0u;
-        if (failed(context.reserve_arena(std::size_t {blocks} * vram_warps_per_block_k *
-                                         fold.arena_shape.slice_bytes<node_id_t>())))
+        if (failed(context.reserve_arena_scratch(std::size_t {blocks} * vram_warps_per_block_k *
+                                                 fold.arena_shape.slice_bytes<node_id_t>())))
             return status_code_t::out_of_memory_k;
         fold.arena = context.arena_.get();
         fold.telemetry = context.telemetry_.get();

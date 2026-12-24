@@ -1028,7 +1028,6 @@ struct vram_amd_ragged_graph {
         build_shape_t const shape = build_shape_(config.expansion_factor, static_cast<u32_t>(span_bytes),
                                                  canonical_scratch_bytes_(score_role_t::build_k, longest), rung,
                                                  entries);
-        std::size_t const arena_bytes_before = context.arena_bytes_;
         if (failed(context.reserve_arena(build_arena_bytes_(shape, min_of(total_nodes, entries * connectivity())))) ||
             failed(context.reserve_staging(build_staging_bytes_(entries, total_nodes))))
             return refuse(status_code_t::out_of_memory_k);
@@ -1057,7 +1056,7 @@ struct vram_amd_ragged_graph {
             if (status_t const queued = kits_.queue_sketches_(step); failed(queued)) return refuse(queued);
         // Every node walks twice, to insert and to re-select, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
-            2 * entries, arena_bytes_before, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
+            2 * entries, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             shape.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return refuse(epochs_status);
 
@@ -1250,7 +1249,6 @@ struct vram_amd_ragged_graph {
         walk_launch_t seeding;
         if constexpr (sketching_k)
             if (!scanning) seeding = walk_launch_(vram_kernel_t::seed_k, 0, 0, 0, queries_count, config);
-        std::size_t const arena_bytes_before = context.arena_bytes_;
         if (failed(context.reserve_arena(max_of(searching.arena_bytes(), seeding.arena_bytes()))) ||
             failed(context.reserve_staging(search_staging_bytes_(queries_count, batch_bytes, config, ranges))))
             return {{}, status_code_t::out_of_memory_k};
@@ -1270,8 +1268,7 @@ struct vram_amd_ragged_graph {
             range_matches + queries_count * ranges * config.count * gpu_scored_node_bytes<node_id_t, distance_t>);
         // A seeded query walks twice, to seed and to search, each walk under an epoch of its own.
         auto const [epoch_base, epochs_status] = context.take_epochs(
-            (seeds_count ? 2 : 1) * queries_count, arena_bytes_before,
-            searching.arena_shape.template slice_bytes<node_id_t, distance_t>(),
+            (seeds_count ? 2 : 1) * queries_count, searching.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             searching.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return {{}, epochs_status};
         if ((scanning &&
@@ -4172,7 +4169,7 @@ struct vram_amd_ragged_graph {
      *
      *  The waves walk @p plan 's island nodes, straight from the closing check's columns, valid
      *  until the next gather, and thread their chains over the rest of the round's region, dead
-     *  until the next check. The restitch's scratch and the growth at planning leave the arena
+     *  until the next check. The restitch's scratch and the growth at planning may leave the arena
      *  holding stamps no epoch wrote, so the reach's epochs zero it first. Only the telemetry
      *  counts the rows the reach changed: no re-selection writes the changed bits or the round's
      *  counters, which the round's close reads.
@@ -4198,7 +4195,7 @@ struct vram_amd_ragged_graph {
         lay_out_reach_(plan.shape_.entries, plan.health.columns_.bytes.get() + lay_out_round_(plan.shape_, 0).reach,
                        &build);
         auto const [epoch_base, epochs_status] = context.take_epochs(
-            rows, 0, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
+            rows, shape.arena_shape.template slice_bytes<node_id_t, distance_t>(),
             shape.arena_shape.template visited_bytes<node_id_t>());
         if (failed(epochs_status)) return epochs_status;
         build.epoch_base = epoch_base;
@@ -4266,7 +4263,7 @@ struct vram_amd_ragged_graph {
     /** The arena a round's @p launch carves its warps' scratch from, grown at planning; null where
      *  shared memory holds it, and on a refused growth. */
     byte_t* round_arena_(traversal_context_t& context, round_launch_t const& launch) const noexcept {
-        return launch.arena_shape.scratch_bytes && succeeded(context.reserve_arena(round_arena_bytes_(launch)))
+        return launch.arena_shape.scratch_bytes && succeeded(context.reserve_arena_scratch(round_arena_bytes_(launch)))
                    ? context.arena_.get()
                    : nullptr;
     }
