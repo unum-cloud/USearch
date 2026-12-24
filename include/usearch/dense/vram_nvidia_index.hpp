@@ -227,7 +227,7 @@ struct vram_nvidia_kernels {
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
     using dot_result_t = typename scalar_t::dot_result_t;
     using dot_t = typename dot_result_t::raw_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using traversal_context_t = cuda_vendor_t::traversal_context<traversals_allocator_type_>;
     using frontier_kind_t = vram_frontier_kind_t;
     using search_result_t = dense::search_result_t;

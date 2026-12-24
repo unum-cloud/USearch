@@ -310,7 +310,7 @@ struct vram_apple_index {
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
     using dot_result_t = typename scalar_t::dot_result_t;
     using dot_t = typename dot_result_t::raw_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
     using vector_view_t = nk::vector_view<scalar_t>;
     using node_id_t = dense::node_id_t;

@@ -4614,7 +4614,7 @@ void dense_indexes_expect_norms(std::vector<std::byte> const& monolith, executor
                                 typename indexes_type_::geometry_t geometry, placement_types_&... placement) {
     using index_t = typename indexes_type_::index_t;
     using dot_result_t = typename indexes_type_::dot_result_t;
-    using norms_t = vector_norms<dot_result_t>;
+    using norms_t = vector_norms<typename indexes_type_::scalar_t>;
     constexpr bool keeps_norms_k = kernel_ != nk_kernel_dot_k || dense_dot_keeps_norms<index_t>();
     dtype_t const norms_dtype = dtype_of(dot_result_t::dtype());
     growing_buffer<safegraphs_named_column_t, std::allocator<byte_t>> extra_columns {std::allocator<byte_t> {}};

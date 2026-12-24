@@ -75,7 +75,7 @@ struct metal_walk_t {
     uint hops, scored_count, restarts, lock_attempts, lock_skips, reselections, locked_drops, tail_compactions;
     uint tail_dropped;
 
-    norms_t norm_for(uint node_id) { return has_norms ? norms[node_id] : norms_t(0); }
+    norms_t norm_for(uint node_id) { return has_norms ? norms[node_id] : norms_t {}; }
     device uint* neighbors_for(uint node_id) { return metal_row(neighbors, node_id, connectivity); }
     device uint4* vector_for(uint node_id) { return metal_row(vectors, node_id, fragments_per_row); }
     device uint4* cache_row(uint row) { return cache + row * fragments_per_row; }
@@ -111,7 +111,7 @@ struct metal_walk_t {
         uint const subgroup = lane >> lanes_log2;
         bool const live = lane < count;
         // Requested before the rows, so the two round trips overlap.
-        norms_t const target_norms = live ? norm_for(batch_ids[lane]) : norms_t(0);
+        norms_t const target_norms = live ? norm_for(batch_ids[lane]) : norms_t {};
         // Simdgroup-uniform, so the reduction's shuffles stay legal: rounds past the batch own no row.
         for (uint round = 0; round != lanes_per_row && round * rows_per_round < count; ++round) {
             uint const row = round * rows_per_round + subgroup;
@@ -151,7 +151,7 @@ struct metal_fold_t {
         bool const live = walk.lane < count;
         float indexed = 0;
         for (uint head = 0; head != heads_count; ++head) {
-            walk.score_batch(heads + head * walk.fragments_per_row, norms_t(0), walk.ids, count);
+            walk.score_batch(heads + head * walk.fragments_per_row, norms_t {}, walk.ids, count);
             if (live) indexed += weights[head] * max(float(walk.dots[walk.lane]), 0.0f);
             warp_t::sync();
         }
@@ -210,7 +210,7 @@ struct metal_attend_fold {
         if (live) head_dots[walk.lane] = best;
         for (uint head = 1; head != heads_count; ++head) {
             warp_t::sync();
-            walk.score_batch(heads + head * walk.fragments_per_row, norms_t(0), walk.ids, count);
+            walk.score_batch(heads + head * walk.fragments_per_row, norms_t {}, walk.ids, count);
             float const dot = live ? float(walk.dots[walk.lane]) : 0.0f;
             if (live) head_dots[head * warp_t::width_k + walk.lane] = dot;
             best = metal_best_dot(best, dot);
@@ -990,7 +990,7 @@ inline void metal_scan(constant metal_arguments_t& arguments, device uint4 const
             tile_t::multiply(query_at, row_at, arguments, slice, lane, sums);
             auto const stage = [&](uint query, uint row, dot_t dot) {
                 uint const local = warp_queries + query, node = base + warp_rows + row;
-                norms_t const row_norms = has_norms ? norms[node] : norms_t(0);
+                norms_t const row_norms = has_norms ? norms[node] : norms_t {};
                 ulong const candidate = metal_make_ranked(
                     kit_t::distance(arguments.metric, dot, shared.query_norms[local], row_norms), node);
                 if (!(candidate < shared.worst[local])) return;
@@ -2100,12 +2100,12 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
             staged[at] = hub_row[at % fragments];
         }
         for (uint hub = thread_index; staging && hub < run.w; hub += group_threads)
-            hub_norms[hub] = has_norms ? norms[hub_nodes[run.z + hub]] : norms_t(0);
+            hub_norms[hub] = has_norms ? norms[hub_nodes[run.z + hub]] : norms_t {};
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint position = first + simdgroup; position < bound; position += metal_simdgroups_k) {
             uint const node = arguments.pass ? neighborhood_entries[run.x + position] : run.x + position;
             device uint4 const* const entry = metal_row(vectors, node, fragments);
-            norms_t const entry_norms = has_norms ? norms[node] : norms_t(0);
+            norms_t const entry_norms = has_norms ? norms[node] : norms_t {};
             ulong nearest = metal_sentinel_k;
             for (uint hub = lane; hub < run.w; hub += warp_t::width_k) {
                 uint const hub_node = hub_nodes[run.z + hub];
@@ -2116,7 +2116,7 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
                             : kit_t::distance(arguments.metric,
                                               metal_rows_dot(entry, metal_row(vectors, hub_node, fragments), operands,
                                                              scales_offset),
-                                              entry_norms, has_norms ? norms[hub_node] : norms_t(0));
+                                              entry_norms, has_norms ? norms[hub_node] : norms_t {});
                 ulong const scored = isnan(distance) ? metal_sentinel_k : metal_make(distance, hub);
                 nearest = scored < nearest ? scored : nearest;
             }
@@ -2258,9 +2258,9 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
             staged[at] = member_row[at % fragments];
         }
         for (uint member = thread_index; staging && member < count; member += group_threads)
-            staged_norms[member] = has_norms ? norms[entries[member]] : norms_t(0);
+            staged_norms[member] = has_norms ? norms[entries[member]] : norms_t {};
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        auto norm_of = [&](uint id) { return has_norms ? norms[id] : norms_t(0); };
+        auto norm_of = [&](uint id) { return has_norms ? norms[id] : norms_t {}; };
         auto member_norms = [&](uint member) { return staging ? staged_norms[member] : norm_of(entries[member]); };
         auto mate_distance = [&](uint position, uint member) {
             dot_t const dot = staging ? metal_rows_dot(staged + position * fragments, staged + member * fragments,

@@ -8,6 +8,7 @@
 
 #include <cstring> // `std::memcmp` - keys compare by their bytes, whatever their type
 
+#include <bit>         // `std::bit_cast` - the sign of an integer `1 - dot`
 #include <concepts>    // `std::same_as` - the attend sinks' and the sharded indexes' verb shapes
 #include <limits>      // `std::numeric_limits` - the reducer's hit ceiling & unscored rows
 #include <memory>      // `std::allocator_traits` - a block-scaled scalar's scales table
@@ -638,13 +639,27 @@ struct indexer_heads {
     }
 };
 
-/** A stored vector's sum and sum of squares in the dot product's dtype, which the compensated
- *  finalizes subtract and the norms column persists. */
-template <typename dot_result_type_>
+/** A stored vector's sum and sum of squares, in the raw values of the scalar's dot and squared-norm
+ *  types, which the compensated finalizes subtract and the norms column persists; trivial, so
+ *  device kernels keep it in shared memory. */
+template <nk::a_numeric_dtype scalar_type_>
 struct vector_norms {
-    dot_result_type_ sum;
-    dot_result_type_ sumsq;
+    typename scalar_type_::dot_result_t::raw_t sum;
+    typename scalar_type_::squared_norm_t::raw_t sumsq;
 };
+
+/** One less @p dot, rounded once: the 32-bit magnitude of 1 - dot, negated by the sign bit when the
+ *  dot passes one, which holds 1 - dot exactly for every U32 and I32 dot. */
+template <std::integral dot_type_>
+    requires(sizeof(dot_type_) == sizeof(u32_t))
+constexpr distance_t inner_product_distance(dot_type_ dot) noexcept {
+    u32_t const above = dot > dot_type_ {1}, mask = above - 1u;
+    u32_t const magnitude = ((static_cast<u32_t>(dot) - 1u) ^ mask) - mask;
+    return std::bit_cast<f32_t>(std::bit_cast<u32_t>(static_cast<f32_t>(magnitude)) | above << 31);
+}
+
+/** One less a floating @p dot, which needs no widening. */
+constexpr distance_t inner_product_distance(f32_t dot) noexcept { return 1.0f - dot; }
 
 /** The table a block-scaled scalar's scales are copied into for one block of rows, through
  *  @p allocator_type_; nothing for other scalars. */

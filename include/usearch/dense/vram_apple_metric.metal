@@ -76,13 +76,30 @@ inline ushort4 metal_bytes(uint word) {
     return ushort4(word & 0xFFu, (word >> 8) & 0xFFu, (word >> 16) & 0xFFu, word >> 24);
 }
 
+/** A stored vector's sum and sum of squares, laid out as the host's @c vector_norms. */
+template <typename scalar_type_>
+struct metal_vector_norms {
+    typename scalar_type_::dot_result_t sum;
+    typename scalar_type_::squared_norm_t sumsq;
+};
+
+/** One less @p dot, rounded once, branch-free, as the host's @c inner_product_distance. */
+template <typename dot_type_>
+inline float metal_inner_product_distance(dot_type_ dot) {
+    uint const above = dot > dot_type_(1), mask = above - 1u;
+    uint const magnitude = ((uint(dot) - 1u) ^ mask) - mask;
+    return as_type<float>(as_type<uint>(float(magnitude)) | above << 31);
+}
+
+inline float metal_inner_product_distance(float dot) { return 1.0f - dot; }
+
 /** A numeric kit's distance "through the dot", the CUDA kits' formulas line for line. */
 template <typename dot_type_, typename norms_type_>
 inline float metal_distance(uint metric, dot_type_ dot, norms_type_ query, norms_type_ target) {
+    if (metric == metal_dot_k) return metal_inner_product_distance(dot);
     float const dot_value = float(dot);
-    if (metric == metal_dot_k) return 1.0f - dot_value;
     if (metric == metal_angular_k) {
-        float const query_sumsq = float(query.y), target_sumsq = float(target.y);
+        float const query_sumsq = float(query.sumsq), target_sumsq = float(target.sumsq);
         float const ranked = 1.0f - dot_value * (rsqrt(query_sumsq) * rsqrt(target_sumsq));
         bool const positive = (query_sumsq > 0.0f) & (target_sumsq > 0.0f);
         // Any NaN input makes `ranked` NaN, so both outcomes are computed and one is selected.
@@ -91,7 +108,7 @@ inline float metal_distance(uint metric, dot_type_ dot, norms_type_ query, norms
         float const angular = positive ? max(ranked, 0.0f) : (dot_value == 0.0f ? 0.0f : 1.0f);
         return unordered ? ranked : angular;
     }
-    return float(query.y) + float(target.y) - 2.0f * dot_value;
+    return float(query.sumsq) + float(target.sumsq) - 2.0f * dot_value;
 }
 
 /** The output-boundary finalize: identity unless a metric owes a monotone transform. */
@@ -114,7 +131,7 @@ struct bf16_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::bf16_t>;
     using norms_accumulator_t = float2;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
@@ -129,8 +146,8 @@ struct bf16_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -142,7 +159,7 @@ struct bf16_apple9_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_apple9_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::bf16_t>;
     using norms_accumulator_t = float2;
     using matrix_scalar_t = bfloat;
 
@@ -152,8 +169,8 @@ struct bf16_apple9_quads_kit_t {
     static float2 accumulate_norms(uint4 a, float2 moments) {
         return bf16_metal_quads_kit_t::accumulate_norms(a, moments);
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -164,7 +181,7 @@ struct f16_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::f16_t>;
     using norms_accumulator_t = float2;
     using matrix_scalar_t = half;
 
@@ -180,8 +197,8 @@ struct f16_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -196,8 +213,8 @@ struct i8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = int2;
-    using norms_accumulator_t = int2;
+    using norms_t = metal_vector_norms<nk::i8_t>;
+    using norms_accumulator_t = uint2;
 
     static int accumulate_dot(uint4 a, uint4 b, int sum) {
         for (uint word = 0; word != 4; ++word) {
@@ -206,16 +223,17 @@ struct i8_metal_quads_kit_t {
         }
         return sum;
     }
-    static int2 accumulate_norms(uint4 a, int2 moments) {
+    static uint2 accumulate_norms(uint4 a, uint2 moments) {
         for (uint word = 0; word != 4; ++word) {
             int4 const values = int4(as_type<char4>(a[word]));
-            moments += int2(values.x + values.y + values.z + values.w,
-                            values.x * values.x + values.y * values.y + values.z * values.z + values.w * values.w);
+            moments += uint2(
+                uint(values.x + values.y + values.z + values.w),
+                uint(values.x * values.x + values.y * values.y + values.z * values.z + values.w * values.w));
         }
         return moments;
     }
-    static int2 partials_to_norms(int2 moments) { return moments; }
-    static float distance(uint metric, int dot, int2 query, int2 target) {
+    static norms_t partials_to_norms(uint2 moments) { return {int(moments.x), moments.y}; }
+    static float distance(uint metric, int dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -226,7 +244,7 @@ struct u8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using norms_t = uint2;
+    using norms_t = metal_vector_norms<nk::u8_t>;
     using norms_accumulator_t = uint2;
 
     static uint accumulate_dot(uint4 a, uint4 b, uint sum) {
@@ -244,8 +262,8 @@ struct u8_metal_quads_kit_t {
         }
         return moments;
     }
-    static uint2 partials_to_norms(uint2 moments) { return moments; }
-    static float distance(uint metric, uint dot, uint2 query, uint2 target) {
+    static norms_t partials_to_norms(uint2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, uint dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -285,7 +303,7 @@ struct e5m2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::e5m2_t>;
     using norms_accumulator_t = float2;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
@@ -300,8 +318,8 @@ struct e5m2_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -312,7 +330,7 @@ struct e4m3_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::e4m3_t>;
     using norms_accumulator_t = float2;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
@@ -327,8 +345,8 @@ struct e4m3_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -339,7 +357,7 @@ struct e3m2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::e3m2_t>;
     using norms_accumulator_t = float2;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
@@ -354,8 +372,8 @@ struct e3m2_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -366,7 +384,7 @@ struct e2m3_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::e2m3_t>;
     using norms_accumulator_t = float2;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
@@ -381,8 +399,8 @@ struct e2m3_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -398,8 +416,8 @@ struct i4x2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = int2;
-    using norms_accumulator_t = int2;
+    using norms_t = metal_vector_norms<nk::i4x2_t>;
+    using norms_accumulator_t = uint2;
 
     static int nibble(uint word, uint index) { return (int((word >> (4 * index)) & 15u) ^ 8) - 8; }
     static int accumulate_dot(uint4 a, uint4 b, int sum) {
@@ -407,16 +425,16 @@ struct i4x2_metal_quads_kit_t {
             for (uint index = 0; index != 8; ++index) sum += nibble(a[word], index) * nibble(b[word], index);
         return sum;
     }
-    static int2 accumulate_norms(uint4 a, int2 moments) {
+    static uint2 accumulate_norms(uint4 a, uint2 moments) {
         for (uint word = 0; word != 4; ++word)
             for (uint index = 0; index != 8; ++index) {
                 int const value = nibble(a[word], index);
-                moments += int2(value, value * value);
+                moments += uint2(uint(value), uint(value * value));
             }
         return moments;
     }
-    static int2 partials_to_norms(int2 moments) { return moments; }
-    static float distance(uint metric, int dot, int2 query, int2 target) {
+    static norms_t partials_to_norms(uint2 moments) { return {int(moments.x), moments.y}; }
+    static float distance(uint metric, int dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -427,7 +445,7 @@ struct u4x2_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using norms_t = uint2;
+    using norms_t = metal_vector_norms<nk::u4x2_t>;
     using norms_accumulator_t = uint2;
 
     static uint nibble(uint word, uint index) { return (word >> (4 * index)) & 15u; }
@@ -444,8 +462,8 @@ struct u4x2_metal_quads_kit_t {
             }
         return moments;
     }
-    static uint2 partials_to_norms(uint2 moments) { return moments; }
-    static float distance(uint metric, uint dot, uint2 query, uint2 target) {
+    static norms_t partials_to_norms(uint2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, uint dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
@@ -457,7 +475,7 @@ struct u1x8_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = uint;
-    using norms_t = uint2;
+    using norms_t = metal_vector_norms<nk::u1x8_t>;
     using norms_accumulator_t = uint2;
 
     static uint accumulate_dot(uint4 a, uint4 b, uint sum) {
@@ -469,11 +487,11 @@ struct u1x8_metal_quads_kit_t {
         moments.x += set.x + set.y + set.z + set.w;
         return moments;
     }
-    static uint2 partials_to_norms(uint2 moments) { return uint2(moments.x, moments.x); }
-    static float distance(uint metric, uint dot, uint2 query, uint2 target) {
-        if (metric == metal_dot_k) return 1.0f - float(dot);
-        if (metric == metal_hamming_k) return float(query.x + target.x - 2 * dot);
-        uint const unions = query.x + target.x - dot;
+    static norms_t partials_to_norms(uint2 moments) { return {moments.x, moments.x}; }
+    static float distance(uint metric, uint dot, norms_t query, norms_t target) {
+        if (metric == metal_dot_k) return metal_inner_product_distance(dot);
+        if (metric == metal_hamming_k) return float(query.sum + target.sum - 2 * dot);
+        uint const unions = query.sum + target.sum - dot;
         return unions ? 1.0f - float(dot) / float(unions) : 0.0f;
     }
     static float convert_to_distance(uint, float ranked) { return ranked; }
@@ -515,7 +533,7 @@ struct nvfp4_metal_quads_kit_t {
         half4 values[8];
     };
     using dot_t = float;
-    using norms_t = float2;
+    using norms_t = metal_vector_norms<nk::nvfp4_t>;
     using norms_accumulator_t = float2;
 
     /** Operand @p index of a planar row whose scales start @p scales_offset bytes in, read through
@@ -570,8 +588,8 @@ struct nvfp4_metal_quads_kit_t {
         }
         return moments;
     }
-    static float2 partials_to_norms(float2 moments) { return moments; }
-    static float distance(uint metric, float dot, float2 query, float2 target) {
+    static norms_t partials_to_norms(float2 moments) { return {moments.x, moments.y}; }
+    static float distance(uint metric, float dot, norms_t query, norms_t target) {
         return metal_distance(metric, dot, query, target);
     }
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }

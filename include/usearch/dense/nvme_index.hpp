@@ -172,7 +172,7 @@ struct nvme_index {
 
     using vector_view_t = nk::vector_view<scalar_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
-    using vector_norms_t = vector_norms<dot_result_t>;
+    using vector_norms_t = vector_norms<scalar_t>;
 
     /** The kits @c src/ picked: distances, and the casts importing rows of another scalar. */
     using quads_kit_t = quads_kit_type_;

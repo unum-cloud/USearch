@@ -302,7 +302,7 @@ struct adjacency_simulator_t {
 template <typename scalar_>
 struct candidate_pool {
     nk::tensor<scalar_, nk::aligned_allocator<scalar_, 64>, 2> matrix;
-    std::vector<vector_norms<typename scalar_::dot_result_t>> norms;
+    std::vector<vector_norms<scalar_>> norms;
 };
 
 /** Allocates a candidate matrix sized to overflow L3 and precomputes per-row norms.
@@ -394,8 +394,8 @@ static void measure_distances_quad(loop_t& loop, environment_t const& env, std::
         std::array<nk::vector_view<scalar_>, 4> const candidate_views {
             pool.matrix.view().row(row0).as_vector(), pool.matrix.view().row(row1).as_vector(),
             pool.matrix.view().row(row2).as_vector(), pool.matrix.view().row(row3).as_vector()};
-        std::array<vector_norms<typename scalar_::dot_result_t>, 4> const candidate_norms {
-            pool.norms[row0], pool.norms[row1], pool.norms[row2], pool.norms[row3]};
+        std::array<vector_norms<scalar_>, 4> const candidate_norms {pool.norms[row0], pool.norms[row1],
+                                                                    pool.norms[row2], pool.norms[row3]};
         auto distance_values = distances<quads_kit_t>(kernel_, query_view, query_norms, candidate_views,
                                                       candidate_norms);
         do_not_optimize(distance_values);

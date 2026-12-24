@@ -251,7 +251,7 @@ template <a_quads_kit quads_kit_type_>
 struct quads_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
-    using norms_t = vector_norms<dot_result_t>;
+    using norms_t = vector_norms<scalar_t>;
 
     /** A quad of rows a task: the most an aggregating predicate gathers between settles. */
     static constexpr std::size_t step_rows_k = quad_lanes_k;
@@ -308,7 +308,8 @@ template <a_tiles_kit tiles_kit_type_, a_quads_kit quads_kit_type_>
 struct tiles_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
-    using norms_t = vector_norms<dot_result_t>;
+    using squared_norm_t = typename scalar_t::squared_norm_t;
+    using norms_t = vector_norms<scalar_t>;
     using finalized_vec_t = typename quads_kit_type_::finalized_vec_t;
     static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(dot_result_t), "A finalizer takes four dot lanes");
 
@@ -391,16 +392,17 @@ struct tiles_scorer {
         assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != rows; ++row) {
             dot_result_t const* const row_dots = &dots[row, 0];
-            dot_result_t const row_sumsq = row_norms.empty() ? dot_result_t {} : row_norms[row].sumsq;
+            squared_norm_t const row_sumsq = row_norms.empty() ? squared_norm_t {}
+                                                               : squared_norm_t {row_norms[row].sumsq};
             f32_t* const distances = &step_distances[row, 0];
             for (std::size_t first = 0; first < columns; first += quad_lanes_k) {
                 std::size_t const lanes = min_of(quad_lanes_k, columns - first);
-                alignas(16) quad<dot_result_t> sumsqs;
+                quad<typename squared_norm_t::raw_t> sumsqs;
                 for (std::size_t lane = 0; lane != quad_lanes_k; ++lane)
                     sumsqs[lane] = query_norms[first + min_of(lane, lanes - 1)].sumsq;
                 quad<f32_t> const lane_distances = convert_to_distances<quads_kit_type_>(
                     kernel, *reinterpret_cast<finalized_vec_t const*>(row_dots + first), row_sumsq,
-                    *reinterpret_cast<finalized_vec_t const*>(sumsqs.data()));
+                    std::bit_cast<finalized_vec_t>(sumsqs));
                 std::memcpy(distances + first, lane_distances.data(), lanes * sizeof(f32_t));
             }
         }
@@ -548,15 +550,15 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
  *  @p maxima beside its dot; the 4-way sibling of @ref fold_tiles. */
 template <a_quads_kit quads_kit_type_, nk::a_numeric_dtype scalar_type_, typename update_type_>
     requires std::same_as<typename quads_kit_type_::scalar_t, scalar_type_>
-void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename scalar_type_::dot_result_t> row_norms,
+void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename quads_kit_type_::scalar_t> row_norms,
                 nk::matrix_view<scalar_type_> query_rows,
-                std::span<vector_norms<typename scalar_type_::dot_result_t> const> query_norms,
+                std::span<vector_norms<typename quads_kit_type_::scalar_t> const> query_norms,
                 std::span<typename scalar_type_::dot_result_t> maxima, update_type_&& update) noexcept {
     using dot_result_t = typename scalar_type_::dot_result_t;
     for (std::size_t first = 0; first < maxima.size(); first += quad_lanes_k) {
         std::size_t const lanes = min_of(quad_lanes_k, maxima.size() - first);
         quad<nk::vector_view<scalar_type_>> lane_rows;
-        quad<vector_norms<dot_result_t>> lane_norms;
+        quad<vector_norms<scalar_type_>> lane_norms;
         for (std::size_t lane = 0; lane != quad_lanes_k; ++lane) {
             std::size_t const source = first + min_of(lane, lanes - 1);
             lane_rows[lane] = query_rows.row(source).as_vector();
@@ -601,7 +603,7 @@ struct indexer_rescoring {
 
     template <typename dot_type_, std::size_t fan_out_>
     void operator()(std::array<node_id_t, fan_out_> const&, std::array<nk::vector_view<scalar_t>, fan_out_> const& keys,
-                    std::array<vector_norms<dot_type_>, fan_out_> const& norms,
+                    std::array<vector_norms<scalar_t>, fan_out_> const& norms,
                     scores_result<dot_type_, fan_out_>& scores, std::size_t count) const noexcept {
         static_assert(!nk::is_integral_dtype<scalar_t>(), "Indexer scoring needs floating-point keys");
         std::array<dot_type_, fan_out_> indexed {};
@@ -627,7 +629,7 @@ struct attend_heads_rescoring {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using vector_view_t = nk::vector_view<scalar_t>;
     using dot_result_t = typename scalar_t::dot_result_t;
-    using vector_norms_t = vector_norms<dot_result_t>;
+    using vector_norms_t = vector_norms<scalar_t>;
 
     /** The token's heads, one row each. */
     nk::matrix_view<scalar_t> heads;
@@ -801,7 +803,7 @@ struct traversal_context {
 
     using scalar_t = typename quads_kit_type_::scalar_t;
     using vector_view_t = nk::vector_view<scalar_t>;
-    using vector_norms_t = vector_norms<typename scalar_t::dot_result_t>;
+    using vector_norms_t = vector_norms<scalar_t>;
 
     using allocator_t = allocator_type_;
     using candidates_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<scored_node_t>;
@@ -1111,7 +1113,7 @@ struct ram_index {
     using vector_span_t = nk::vector_span<scalar_t>;
 
     /** What the norms chunks store per row, for the metrics whose finalize reads them. */
-    using vector_norms_t = vector_norms<dot_result_t>;
+    using vector_norms_t = vector_norms<scalar_t>;
 
     using vectors_view_t = nk::matrix_view<scalar_t>;
     using node_ids_span_t = nk::vector_span<node_id_t>;

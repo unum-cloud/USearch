@@ -623,12 +623,12 @@ struct vram_shard_core {
     using scalar_t = typename nk::type_for<vector_dtype_>::type;
     using dot_result_t = typename scalar_t::dot_result_t;
 
-    /** Every kit accumulates the scalar's own dot type, which the norms column stores; the device
-     *  writes that plain accumulator into these bytes, so the two must share a representation. */
+    /** Every kit accumulates the scalar's own dot type and writes the host's norms record into the
+     *  norms column, so the wrappers and the raw values must share a representation. */
     using dot_t = typename dot_result_t::raw_t;
     static_assert(sizeof(dot_result_t) == sizeof(dot_t),
                   "The device writes the raw accumulator into the norms column, so the wrapper must add no bytes");
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using vectors_view_t = nk::matrix_view<scalar_t>;
     using vector_view_t = nk::vector_view<scalar_t>;
     using node_id_t = dense::node_id_t;

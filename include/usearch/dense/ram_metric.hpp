@@ -114,40 +114,6 @@
 
 namespace unum::usearch::dense {
 
-/** Per-lane @c 1 - dot in NumKong vec form. Exists to match the
- *  @c nk_*_through_*_from_dot_* signature so the trampoline routes every metric uniformly. */
-template <typename norm_type_, typename finalized_inners_type_>
-inline void inner_product_distance_(finalized_inners_type_ const* dots_vec, norm_type_ /*query_sumsq_unused*/,
-                                    finalized_inners_type_ const* /*target_sumsqs_unused*/,
-                                    finalized_inners_type_* result_vec) noexcept {
-    if constexpr (nk::is_integral_dtype<norm_type_>()) {
-        if constexpr (!nk::is_signed_dtype<norm_type_>()) {
-            result_vec->i32s[0] = 1 - static_cast<nk_i32_t>(dots_vec->u32s[0]);
-            result_vec->i32s[1] = 1 - static_cast<nk_i32_t>(dots_vec->u32s[1]);
-            result_vec->i32s[2] = 1 - static_cast<nk_i32_t>(dots_vec->u32s[2]);
-            result_vec->i32s[3] = 1 - static_cast<nk_i32_t>(dots_vec->u32s[3]);
-        }
-        else {
-            result_vec->i32s[0] = 1 - dots_vec->i32s[0];
-            result_vec->i32s[1] = 1 - dots_vec->i32s[1];
-            result_vec->i32s[2] = 1 - dots_vec->i32s[2];
-            result_vec->i32s[3] = 1 - dots_vec->i32s[3];
-        }
-    }
-    else if constexpr (sizeof(norm_type_) == 4) {
-        result_vec->f32s[0] = 1.0f - dots_vec->f32s[0];
-        result_vec->f32s[1] = 1.0f - dots_vec->f32s[1];
-        result_vec->f32s[2] = 1.0f - dots_vec->f32s[2];
-        result_vec->f32s[3] = 1.0f - dots_vec->f32s[3];
-    }
-    else {
-        result_vec->f64s[0] = 1.0 - dots_vec->f64s[0];
-        result_vec->f64s[1] = 1.0 - dots_vec->f64s[1];
-        result_vec->f64s[2] = 1.0 - dots_vec->f64s[2];
-        result_vec->f64s[3] = 1.0 - dots_vec->f64s[3];
-    }
-}
-
 /** Whether @p kit_ finalizes the bit metrics, hamming & jaccard, instead of angular & euclidean. */
 template <typename kit_>
 concept a_bits_kit = requires {
@@ -1800,8 +1766,8 @@ struct u8_serial_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_serial_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_serial;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_serial_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_serial_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_serial_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_serial;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -1820,8 +1786,8 @@ struct u8_haswell_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x16_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_haswell;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_haswell;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -1843,8 +1809,8 @@ struct u8_icelake_quads_kit_t {
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b8x64_skylake_;
     static constexpr auto reduce_accumulators = nk_dot_u8x64_finalize_icelake;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_icelake;
     static constexpr std::size_t step_dimensions = 64;
 };
@@ -1866,8 +1832,8 @@ struct u8_alder_quads_kit_t {
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_alder;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_alder;
     static constexpr std::size_t step_dimensions = 32;
 };
@@ -1889,8 +1855,8 @@ struct u8_sierra_quads_kit_t {
     static constexpr auto load_step = nk_load_b256_haswell_;
     static constexpr auto load_tail = nk_partial_load_b8x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u8x32_finalize_sierra;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_sierra;
     static constexpr std::size_t step_dimensions = 32;
 };
@@ -1912,8 +1878,8 @@ struct u8_neonsdot_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b8x16_neon_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_neonsdot;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_neon_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_neonsdot;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -1935,8 +1901,8 @@ struct u8_v128_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_v128;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_v128;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -1958,8 +1924,8 @@ struct u8_v128relaxed_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b8x16_serial_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_v128relaxed;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_v128;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -1981,8 +1947,8 @@ struct u8_powervsx_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_powervsx_;
     static constexpr auto load_tail = nk_partial_load_b8x16_powervsx_;
     static constexpr auto reduce_accumulators = nk_dot_u8x16_finalize_powervsx;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_powervsx_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_powervsx_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_powervsx_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_powervsx_;
     static constexpr auto compute_norms = nk_reduce_moments_u8_serial;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -2004,8 +1970,8 @@ struct u4x2_serial_quads_kit_t {
     static constexpr auto load_step = nk_load_b64_serial_;
     static constexpr auto load_tail = nk_partial_load_b4x16_serial_;
     static constexpr auto reduce_accumulators = nk_dot_u4x16_finalize_serial;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_serial_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_serial_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_serial_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_serial_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_serial;
     static constexpr std::size_t step_dimensions = 16;
 };
@@ -2024,8 +1990,8 @@ struct u4x2_haswell_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_haswell_;
     static constexpr auto load_tail = nk_partial_load_b4x32_haswell_;
     static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_haswell;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_haswell;
     static constexpr std::size_t step_dimensions = 32;
 };
@@ -2047,8 +2013,8 @@ struct u4x2_icelake_quads_kit_t {
     static constexpr auto load_step = nk_load_b512_skylake_;
     static constexpr auto load_tail = nk_partial_load_b4x128_skylake_;
     static constexpr auto reduce_accumulators = nk_dot_u4x128_finalize_icelake;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_haswell_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_haswell_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_haswell_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_haswell_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_skylake;
     static constexpr std::size_t step_dimensions = 128;
 };
@@ -2070,8 +2036,8 @@ struct u4x2_neonsdot_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_neon_;
     static constexpr auto load_tail = nk_partial_load_b4x32_neon_;
     static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_neonsdot;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_neon_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_neon_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_neon_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_neon_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_neonsdot;
     static constexpr std::size_t step_dimensions = 32;
 };
@@ -2093,8 +2059,8 @@ struct u4x2_v128relaxed_quads_kit_t {
     static constexpr auto load_step = nk_load_b128_v128_;
     static constexpr auto load_tail = nk_partial_load_b4x32_serial_;
     static constexpr auto reduce_accumulators = nk_dot_u4x32_finalize_v128relaxed;
-    static constexpr auto angular_from_dot = nk_angular_through_i32_from_dot_v128_;
-    static constexpr auto euclidean_from_dot = nk_euclidean_through_i32_from_dot_v128_;
+    static constexpr auto angular_from_dot = nk_angular_through_u32_from_dot_v128_;
+    static constexpr auto euclidean_from_dot = nk_euclidean_through_u32_from_dot_v128_;
     static constexpr auto compute_norms = nk_reduce_moments_u4_serial;
     static constexpr std::size_t step_dimensions = 32;
 };
@@ -3426,20 +3392,29 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 
 #pragma endregion Targeted Entries
 
+/** Per-lane @c 1 - dot of four native dots, each through @ref inner_product_distance. */
+template <a_quads_kit kit_>
+[[gnu::always_inline]] inline quad<f32_t> inner_product_distance_(typename kit_::finalized_vec_t const& dots) noexcept {
+    using raw_t = typename kit_::scalar_t::dot_result_t::raw_t;
+    static_assert(sizeof(dots) == sizeof(quad<raw_t>), "Every dense kit finalizes four 32-bit dots");
+    quad<raw_t> const lanes = std::bit_cast<quad<raw_t>>(dots);
+    return {inner_product_distance(lanes[0]), inner_product_distance(lanes[1]), inner_product_distance(lanes[2]),
+            inner_product_distance(lanes[3])};
+}
+
 /**
  *  @brief The metric's epilogue over one finalize: four @p dots, the query's squared norm and the
  *      candidates' @p sumsqs become four distances under the runtime @p kernel.
  *
  *  The one place the metric reaches, so one kit serves them all; a walk takes the same branch every
- *  quad. Each through writes its own lane type - the dot one the dots' width, Hamming @c u32, the
- *  rest @c f32.
+ *  quad. Each through writes its own lane type, Hamming @c u32 and the rest @c f32, and the dot
+ *  takes its four lanes straight from the dots.
  */
 template <a_quads_kit kit_>
 [[gnu::always_inline]] inline quad<f32_t> convert_to_distances(nk_kernel_kind_t kernel,
                                                                typename kit_::finalized_vec_t const& dots,
-                                                               typename kit_::scalar_t::dot_result_t query_sumsq,
+                                                               typename kit_::scalar_t::squared_norm_t query_sumsq,
                                                                typename kit_::finalized_vec_t const& sumsqs) noexcept {
-    using dot_result_t = typename kit_::scalar_t::dot_result_t;
     alignas(16) typename kit_::finalized_vec_t distances;
     if constexpr (a_bits_kit<kit_>) switch (kernel) {
         case nk_kernel_hamming_k:
@@ -3459,8 +3434,7 @@ template <a_quads_kit kit_>
             return distances_of_<nk_f32_t>(distances);
         default: break;
         }
-    inner_product_distance_<dot_result_t>(&dots, query_sumsq, &sumsqs, &distances);
-    return distances_of_<std::conditional_t<nk::is_integral_dtype<dot_result_t>(), nk_i32_t, nk_f32_t>>(distances);
+    return inner_product_distance_<kit_>(dots);
 }
 
 /**
@@ -3473,9 +3447,9 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
 [[gnu::always_inline]] inline scores_result<typename kit_::scalar_t::dot_result_t, fan_out_> invoke_scores_( //
     nk_kernel_kind_t kernel,                                                                                 //
     nk::vector_view<typename kit_::scalar_t> query,                                                          //
-    vector_norms<typename kit_::scalar_t::dot_result_t> query_norms,                                         //
+    vector_norms<typename kit_::scalar_t> query_norms,                                                       //
     std::array<nk::vector_view<typename kit_::scalar_t>, fan_out_> candidates,                               //
-    std::array<vector_norms<typename kit_::scalar_t::dot_result_t>, fan_out_> candidates_norms,              //
+    std::array<vector_norms<typename kit_::scalar_t>, fan_out_> candidates_norms,                            //
     [[maybe_unused]] std::array<nk::vector_view<typename kit_::scalar_t>, fan_out_> next_candidates,         //
     [[maybe_unused]] prefetcher_type_ const& prefetcher) noexcept {
 
@@ -3544,11 +3518,11 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     using finalized_vec_t = typename kit_::finalized_vec_t;
     alignas(64) finalized_vec_t dot_products_vec;
     if constexpr (quads_compensated<kit_>) {
-        alignas(16) quad<dot_result_t> candidates_sums_array {};
-        for (std::size_t lane = 0; lane != fan_out_; ++lane) candidates_sums_array[lane] = candidates_norms[lane].sum;
-        kit_::reduce_accumulators(
-            &accumulators[0], &accumulators[1], &accumulators[2], &accumulators[3], total_dimensions, query_norms.sum,
-            reinterpret_cast<finalized_vec_t const*>(candidates_sums_array.data()), &dot_products_vec);
+        quad<typename dot_result_t::raw_t> sums {};
+        for (std::size_t lane = 0; lane != fan_out_; ++lane) sums[lane] = candidates_norms[lane].sum;
+        finalized_vec_t const candidate_sums = std::bit_cast<finalized_vec_t>(sums);
+        kit_::reduce_accumulators(&accumulators[0], &accumulators[1], &accumulators[2], &accumulators[3],
+                                  total_dimensions, query_norms.sum, &candidate_sums, &dot_products_vec);
     }
     else {
         kit_::reduce_accumulators(&accumulators[0], &accumulators[1], &accumulators[2], &accumulators[3],
@@ -3556,14 +3530,11 @@ template <std::size_t fan_out_, a_quads_kit kit_, typename prefetcher_type_>
     }
 
     // Now infer the metric's distance from the inner product, in vec form.
-    alignas(16) quad<dot_result_t> candidates_sumsqs_array {};
-    for (std::size_t lane = 0; lane != fan_out_; ++lane) candidates_sumsqs_array[lane] = candidates_norms[lane].sumsq;
-    quad<f32_t> const distances_array = convert_to_distances<kit_>(
-        kernel, dot_products_vec, query_norms.sumsq,
-        *reinterpret_cast<finalized_vec_t const*>(candidates_sumsqs_array.data()));
-
-    static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(dot_result_t), "A finalize holds four dot lanes");
-    quad<dot_result_t> const& dots_array = *reinterpret_cast<quad<dot_result_t> const*>(&dot_products_vec);
+    quad<typename scalar_t::squared_norm_t::raw_t> sumsqs {};
+    for (std::size_t lane = 0; lane != fan_out_; ++lane) sumsqs[lane] = candidates_norms[lane].sumsq;
+    quad<f32_t> const distances_array = convert_to_distances<kit_>(kernel, dot_products_vec, query_norms.sumsq,
+                                                                   std::bit_cast<finalized_vec_t>(sumsqs));
+    quad<dot_result_t> const dots_array = std::bit_cast<quad<dot_result_t>>(dot_products_vec);
     scores_result<dot_result_t, fan_out_> scores;
     for (std::size_t lane = 0; lane != fan_out_; ++lane) {
         scores.dots[lane] = dots_array[lane];
@@ -3584,7 +3555,7 @@ struct scores_loop_ {
 /** Compute @c (sum,sumsq) of @p vec via the kit's @c compute_norms - one source of truth, the
  *  kit. */
 template <a_quads_kit kit_>
-[[gnu::always_inline]] inline vector_norms<typename kit_::scalar_t::dot_result_t> norms(
+[[gnu::always_inline]] inline vector_norms<typename kit_::scalar_t> norms(
     nk::vector_view<typename kit_::scalar_t> vec) noexcept {
     using scalar_t = typename kit_::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
@@ -3602,7 +3573,7 @@ template <a_quads_kit kit_>
         status = kit_::compute_norms(vec.raw_values_data(), vec.size(), sizeof(scalar_t), &sum.raw_, &sumsq.raw_,
                                      nullptr);
     assert(status == nk_success_k && "A CPU tier reduces any vector, given no stream");
-    return {static_cast<dot_result_t>(sum), static_cast<dot_result_t>(sumsq)};
+    return {static_cast<dot_result_t>(sum), static_cast<typename scalar_t::squared_norm_t>(sumsq)};
 }
 
 /**
@@ -3611,12 +3582,12 @@ template <a_quads_kit kit_>
  *  Free function template - the quads kit passed explicitly, the metric at runtime.
  */
 template <a_quads_kit kit_>
-inline f32_t distance(                                               //
-    nk_kernel_kind_t kernel,                                         //
-    nk::vector_view<typename kit_::scalar_t> query,                  //
-    vector_norms<typename kit_::scalar_t::dot_result_t> query_norms, //
-    nk::vector_view<typename kit_::scalar_t> candidate,              //
-    vector_norms<typename kit_::scalar_t::dot_result_t> candidate_norms) noexcept {
+inline f32_t distance(                                  //
+    nk_kernel_kind_t kernel,                            //
+    nk::vector_view<typename kit_::scalar_t> query,     //
+    vector_norms<typename kit_::scalar_t> query_norms,  //
+    nk::vector_view<typename kit_::scalar_t> candidate, //
+    vector_norms<typename kit_::scalar_t> candidate_norms) noexcept {
     using vector_view_t = nk::vector_view<typename kit_::scalar_t>;
     return invoke_under_target_<scores_loop_<1>, kit_>( //
                kernel, query, query_norms, std::array<vector_view_t, 1> {candidate}, std::array {candidate_norms},
@@ -3626,12 +3597,12 @@ inline f32_t distance(                                               //
 
 /** 1-to-4 distances from @c query to four @c candidates under @p kernel. */
 template <a_quads_kit kit_>
-inline quad<f32_t> distances(                                        //
-    nk_kernel_kind_t kernel,                                         //
-    nk::vector_view<typename kit_::scalar_t> query,                  //
-    vector_norms<typename kit_::scalar_t::dot_result_t> query_norms, //
-    quad<nk::vector_view<typename kit_::scalar_t>> candidates,       //
-    quad<vector_norms<typename kit_::scalar_t::dot_result_t>> candidates_norms) noexcept {
+inline quad<f32_t> distances(                                  //
+    nk_kernel_kind_t kernel,                                   //
+    nk::vector_view<typename kit_::scalar_t> query,            //
+    vector_norms<typename kit_::scalar_t> query_norms,         //
+    quad<nk::vector_view<typename kit_::scalar_t>> candidates, //
+    quad<vector_norms<typename kit_::scalar_t>> candidates_norms) noexcept {
     return invoke_under_target_<scores_loop_<quad_lanes_k>, kit_>(kernel, query, query_norms, candidates,
                                                                   candidates_norms, candidates,
                                                                   object_prefetcher<dummy_cache_hints_t> {})
@@ -3640,12 +3611,12 @@ inline quad<f32_t> distances(                                        //
 
 /** 1-to-4 native dots and the distances derived from them, from one finalize, under @p kernel. */
 template <a_quads_kit kit_>
-inline scores_result<typename kit_::scalar_t::dot_result_t> scores(  //
-    nk_kernel_kind_t kernel,                                         //
-    nk::vector_view<typename kit_::scalar_t> query,                  //
-    vector_norms<typename kit_::scalar_t::dot_result_t> query_norms, //
-    quad<nk::vector_view<typename kit_::scalar_t>> candidates,       //
-    quad<vector_norms<typename kit_::scalar_t::dot_result_t>> candidates_norms) noexcept {
+inline scores_result<typename kit_::scalar_t::dot_result_t> scores( //
+    nk_kernel_kind_t kernel,                                        //
+    nk::vector_view<typename kit_::scalar_t> query,                 //
+    vector_norms<typename kit_::scalar_t> query_norms,              //
+    quad<nk::vector_view<typename kit_::scalar_t>> candidates,      //
+    quad<vector_norms<typename kit_::scalar_t>> candidates_norms) noexcept {
     return invoke_under_target_<scores_loop_<quad_lanes_k>, kit_>(kernel, query, query_norms, candidates,
                                                                   candidates_norms, candidates,
                                                                   object_prefetcher<dummy_cache_hints_t> {});
@@ -3654,13 +3625,13 @@ inline scores_result<typename kit_::scalar_t::dot_result_t> scores(  //
 /** As @c scores, while streaming @p next_candidates toward L2 one line per line scored, so the walk's next quad
  *  arrives as this one finishes. */
 template <a_quads_kit kit_, typename prefetcher_type_>
-inline scores_result<typename kit_::scalar_t::dot_result_t> scores(             //
-    nk_kernel_kind_t kernel,                                                    //
-    nk::vector_view<typename kit_::scalar_t> query,                             //
-    vector_norms<typename kit_::scalar_t::dot_result_t> query_norms,            //
-    quad<nk::vector_view<typename kit_::scalar_t>> candidates,                  //
-    quad<vector_norms<typename kit_::scalar_t::dot_result_t>> candidates_norms, //
-    quad<nk::vector_view<typename kit_::scalar_t>> next_candidates,             //
+inline scores_result<typename kit_::scalar_t::dot_result_t> scores( //
+    nk_kernel_kind_t kernel,                                        //
+    nk::vector_view<typename kit_::scalar_t> query,                 //
+    vector_norms<typename kit_::scalar_t> query_norms,              //
+    quad<nk::vector_view<typename kit_::scalar_t>> candidates,      //
+    quad<vector_norms<typename kit_::scalar_t>> candidates_norms,   //
+    quad<nk::vector_view<typename kit_::scalar_t>> next_candidates, //
     prefetcher_type_ const& prefetcher) noexcept {
     return invoke_under_target_<scores_loop_<quad_lanes_k>, kit_>(kernel, query, query_norms, candidates,
                                                                   candidates_norms, next_candidates, prefetcher);
@@ -3677,14 +3648,13 @@ inline scores_result<typename kit_::scalar_t::dot_result_t> scores(             
  */
 struct score_step_loop_t {
     template <a_quads_kit kit_>
-    [[gnu::always_inline]] static void invoke(
-        nk_kernel_kind_t kernel, nk::matrix_view<typename kit_::scalar_t> step,
-        std::span<vector_norms<typename kit_::scalar_t::dot_result_t> const> row_norms,
-        nk::matrix_view<typename kit_::scalar_t> queries,
-        std::span<vector_norms<typename kit_::scalar_t::dot_result_t> const> query_norms,
-        nk::matrix_span<f32_t> step_distances) noexcept {
+    [[gnu::always_inline]] static void invoke(nk_kernel_kind_t kernel, nk::matrix_view<typename kit_::scalar_t> step,
+                                              std::span<vector_norms<typename kit_::scalar_t> const> row_norms,
+                                              nk::matrix_view<typename kit_::scalar_t> queries,
+                                              std::span<vector_norms<typename kit_::scalar_t> const> query_norms,
+                                              nk::matrix_span<f32_t> step_distances) noexcept {
         using vector_view_t = nk::vector_view<typename kit_::scalar_t>;
-        using norms_t = vector_norms<typename kit_::scalar_t::dot_result_t>;
+        using norms_t = vector_norms<typename kit_::scalar_t>;
         std::size_t const rows = step.extent(0), columns = queries.extent(0);
         for (std::size_t row = 0; row != rows; ++row) {
             vector_view_t const row_vector = step.row(row).as_vector();

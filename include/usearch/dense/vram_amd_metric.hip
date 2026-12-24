@@ -77,16 +77,17 @@ __device__ __forceinline__ distance_t hip_angular_through_dot(f32_t dot, f32_t q
 
 /** A numeric kit's distance for @p kernel "through the dot": @b 1-dot for the inner product, the
  *  clamped angular, and the squared Euclidean the walk ranks by. */
-template <typename dot_type_>
-__device__ __forceinline__ distance_t hip_distance(nk_kernel_kind_t kernel, dot_type_ dot,
-                                                   vector_norms<dot_type_> query,
-                                                   vector_norms<dot_type_> target) noexcept {
-    f32_t const dot_value = static_cast<f32_t>(dot);
+template <nk::a_numeric_dtype scalar_type_>
+__device__ __forceinline__ distance_t hip_distance(nk_kernel_kind_t kernel,
+                                                   typename scalar_type_::dot_result_t::raw_t dot,
+                                                   vector_norms<scalar_type_> query,
+                                                   vector_norms<scalar_type_> target) noexcept {
     switch (kernel) {
-    case nk_kernel_dot_k: return 1.0f - dot_value;
+    case nk_kernel_dot_k: return inner_product_distance(dot);
     case nk_kernel_angular_k:
-        return hip_angular_through_dot(dot_value, static_cast<f32_t>(query.sumsq), static_cast<f32_t>(target.sumsq));
-    default: return static_cast<f32_t>(query.sumsq) + static_cast<f32_t>(target.sumsq) - 2.0f * dot_value;
+        return hip_angular_through_dot(static_cast<f32_t>(dot), static_cast<f32_t>(query.sumsq),
+                                       static_cast<f32_t>(target.sumsq));
+    default: return static_cast<f32_t>(query.sumsq) + static_cast<f32_t>(target.sumsq) - 2.0f * static_cast<f32_t>(dot);
     }
 }
 
@@ -195,7 +196,7 @@ struct f16_rocm_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -223,7 +224,7 @@ struct bf16_rocm_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -253,7 +254,7 @@ struct bf16_cdna3_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -298,7 +299,7 @@ struct f16_cdna3_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -342,7 +343,7 @@ struct bf16_cdna4_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -410,15 +411,16 @@ __device__ __forceinline__ int hip_dot_i8x16_rocm(uint4 a, uint4 b, int sum) noe
 }
 
 /** An @c i8 fragment's sum & sum of squares, through @ref hip_dot_i8x4_rocm against splat-one and
- *  self. */
-__device__ __forceinline__ int2 hip_moments_i8x16_rocm(uint4 a, int2 moments) noexcept {
+ *  self, kept as unsigned words: the sum's bits are the signed sum's, and squares stay positive. */
+__device__ __forceinline__ uint2 hip_moments_i8x16_rocm(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
-        moments.x = hip_dot_i8x4_rocm(words[word], 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_rocm(words[word], words[word], moments.y);
+        sum = hip_dot_i8x4_rocm(words[word], 0x01010101u, sum);
+        squares = hip_dot_i8x4_rocm(words[word], words[word], squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i8 kit - every ROCm device, NumKong's portable byte dot. */
@@ -427,17 +429,17 @@ struct i8_rocm_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i8x16_rocm(a, b, sum);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i8x16_rocm(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -464,14 +466,15 @@ __device__ __forceinline__ int hip_dot_i8x16_cdna3(uint4 a, uint4 b, int sum) no
 
 /** An @c i8 fragment's sum & sum of squares, through @c v_dot4_i32_i8 against splat-one and
  *  self. */
-__device__ __forceinline__ int2 hip_moments_i8x16_cdna3(uint4 a, int2 moments) noexcept {
+__device__ __forceinline__ uint2 hip_moments_i8x16_cdna3(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
-        moments.x = hip_dot_i8x4_cdna3(words[word], 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_cdna3(words[word], words[word], moments.y);
+        sum = hip_dot_i8x4_cdna3(words[word], 0x01010101u, sum);
+        squares = hip_dot_i8x4_cdna3(words[word], words[word], squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i8 kit - CDNA3 and CDNA4, @c v_dot4_i32_i8 and the @c v_mfma_i32_16x16x32_i8 tile step. */
@@ -481,8 +484,8 @@ struct i8_cdna3_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i8x16_cdna3(a, b, sum);
@@ -492,11 +495,11 @@ struct i8_cdna3_quads_kit_t {
                                                                            std::array<dot_t, 4> tile) noexcept {
         return hip_tile_steps<nk_mfma_i8_cdna3_, tile_step_words_k>(a, b, tile);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i8x16_cdna3(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -523,14 +526,15 @@ __device__ __forceinline__ int hip_dot_i8x16_cdna5(uint4 a, uint4 b, int sum) no
 
 /** An @c i8 fragment's sum & sum of squares, through @c v_dot4_i32_iu8 against splat-one and
  *  self. */
-__device__ __forceinline__ int2 hip_moments_i8x16_cdna5(uint4 a, int2 moments) noexcept {
+__device__ __forceinline__ uint2 hip_moments_i8x16_cdna5(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
-        moments.x = hip_dot_i8x4_cdna5(words[word], 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_cdna5(words[word], words[word], moments.y);
+        sum = hip_dot_i8x4_cdna5(words[word], 0x01010101u, sum);
+        squares = hip_dot_i8x4_cdna5(words[word], words[word], squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i8 kit - CDNA5, @c v_dot4_i32_iu8 and the @c v_wmma_i32_16x16x64_iu8 tile step. */
@@ -540,8 +544,8 @@ struct i8_cdna5_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i8x16_cdna5(a, b, sum);
@@ -551,11 +555,11 @@ struct i8_cdna5_quads_kit_t {
                                                                            std::array<dot_t, 8> tile) noexcept {
         return hip_tile_steps<nk_wmma_i8_cdna5_, tile_step_words_k>(a, b, tile);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i8x16_cdna5(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -573,7 +577,7 @@ struct u8_rocm_quads_kit_t {
     using scalar_t = nk::u8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -766,7 +770,7 @@ struct e5m2_rocm_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -794,7 +798,7 @@ struct e4m3_rocm_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -822,7 +826,7 @@ struct e3m2_rocm_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -850,7 +854,7 @@ struct e2m3_rocm_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -951,7 +955,7 @@ struct e5m2_cdna4_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -984,7 +988,7 @@ struct e5m2_cdna5_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1014,7 +1018,7 @@ struct e4m3_cdna4_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1047,7 +1051,7 @@ struct e4m3_cdna5_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1128,17 +1132,18 @@ __device__ __forceinline__ int hip_dot_i4x32_rocm(uint4 a, uint4 b, int sum) noe
 }
 
 /** An @c i4 fragment's sum & sum of squares, through @ref hip_dot_i8x4_rocm. */
-__device__ __forceinline__ int2 hip_moments_i4x32_rocm(uint4 a, int2 moments) noexcept {
+__device__ __forceinline__ uint2 hip_moments_i4x32_rocm(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
-        moments.x = hip_dot_i8x4_rocm(unpacked.x, 0x01010101u, moments.x);
-        moments.x = hip_dot_i8x4_rocm(unpacked.y, 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_rocm(unpacked.x, unpacked.x, moments.y);
-        moments.y = hip_dot_i8x4_rocm(unpacked.y, unpacked.y, moments.y);
+        sum = hip_dot_i8x4_rocm(unpacked.x, 0x01010101u, sum);
+        sum = hip_dot_i8x4_rocm(unpacked.y, 0x01010101u, sum);
+        squares = hip_dot_i8x4_rocm(unpacked.x, unpacked.x, squares);
+        squares = hip_dot_i8x4_rocm(unpacked.y, unpacked.y, squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i4x2 kit - every ROCm device, NumKong's portable byte dot over unpacked nibbles. */
@@ -1147,17 +1152,17 @@ struct i4x2_rocm_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i4x32_rocm(a, b, sum);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i4x32_rocm(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -1183,17 +1188,18 @@ __device__ __forceinline__ int hip_dot_i4x32_cdna3(uint4 a, uint4 b, int sum) no
 }
 
 /** An @c i4 fragment's sum & sum of squares, through @c v_dot4_i32_i8. */
-__device__ __forceinline__ int2 hip_moments_i4x32_cdna3(uint4 a, int2 moments) noexcept {
+__device__ __forceinline__ uint2 hip_moments_i4x32_cdna3(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
-        moments.x = hip_dot_i8x4_cdna3(unpacked.x, 0x01010101u, moments.x);
-        moments.x = hip_dot_i8x4_cdna3(unpacked.y, 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_cdna3(unpacked.x, unpacked.x, moments.y);
-        moments.y = hip_dot_i8x4_cdna3(unpacked.y, unpacked.y, moments.y);
+        sum = hip_dot_i8x4_cdna3(unpacked.x, 0x01010101u, sum);
+        sum = hip_dot_i8x4_cdna3(unpacked.y, 0x01010101u, sum);
+        squares = hip_dot_i8x4_cdna3(unpacked.x, unpacked.x, squares);
+        squares = hip_dot_i8x4_cdna3(unpacked.y, unpacked.y, squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i4x2 kit - CDNA3 and CDNA4, the byte engine over unpacked nibbles. */
@@ -1202,17 +1208,17 @@ struct i4x2_cdna3_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i4x32_cdna3(a, b, sum);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i4x32_cdna3(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -1238,17 +1244,18 @@ __device__ __forceinline__ int hip_dot_i4x32_cdna5(uint4 a, uint4 b, int sum) no
 }
 
 /** An @c i4 fragment's sum & sum of squares, through @c v_dot4_i32_iu8. */
-__device__ __forceinline__ int2 hip_moments_i4x32_cdna5(uint4 a, int2 moments) noexcept {
+__device__ __forceinline__ uint2 hip_moments_i4x32_cdna5(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = hip_unpack_i4x8_rocm(words[word]);
-        moments.x = hip_dot_i8x4_cdna5(unpacked.x, 0x01010101u, moments.x);
-        moments.x = hip_dot_i8x4_cdna5(unpacked.y, 0x01010101u, moments.x);
-        moments.y = hip_dot_i8x4_cdna5(unpacked.x, unpacked.x, moments.y);
-        moments.y = hip_dot_i8x4_cdna5(unpacked.y, unpacked.y, moments.y);
+        sum = hip_dot_i8x4_cdna5(unpacked.x, 0x01010101u, sum);
+        sum = hip_dot_i8x4_cdna5(unpacked.y, 0x01010101u, sum);
+        squares = hip_dot_i8x4_cdna5(unpacked.x, unpacked.x, squares);
+        squares = hip_dot_i8x4_cdna5(unpacked.y, unpacked.y, squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** i4x2 kit - CDNA5, the byte engine over unpacked nibbles. */
@@ -1257,17 +1264,17 @@ struct i4x2_cdna5_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i4x32_cdna5(a, b, sum);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return hip_moments_i4x32_cdna5(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -1285,7 +1292,7 @@ struct u4x2_rocm_quads_kit_t {
     using scalar_t = nk::u4x2_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1325,7 +1332,7 @@ struct u1x8_rocm_quads_kit_t {
     using scalar_t = nk::u1x8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1344,7 +1351,7 @@ struct u1x8_rocm_quads_kit_t {
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
         switch (kernel) {
-        case nk_kernel_dot_k: return 1.0f - static_cast<f32_t>(dot);
+        case nk_kernel_dot_k: return inner_product_distance(dot);
         case nk_kernel_hamming_k: return static_cast<f32_t>(query.sum + target.sum - 2 * dot);
         default: {
             u32_t const unions = query.sum + target.sum - dot;
@@ -1443,7 +1450,7 @@ struct nvfp4_rocm_quads_kit_t {
     using step_vec_t = nvfp4_step_vec_t;
     using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
@@ -1485,7 +1492,7 @@ struct nvfp4_cdna3_quads_kit_t {
     using step_vec_t = nvfp4_step_vec_t;
     using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
@@ -1527,7 +1534,7 @@ struct nvfp4_cdna4_quads_kit_t {
     using step_vec_t = nvfp4_step_vec_t;
     using query_step_vec_t = nvfp4_half_pairs_t::query_step_vec_t;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
@@ -1575,7 +1582,7 @@ struct nvfp4_cdna5_quads_kit_t {
         f32_t values[32];
     };
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,

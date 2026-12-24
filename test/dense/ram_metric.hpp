@@ -127,6 +127,62 @@ static f32_t distance_reference(nk::vector_view<scalar_> first_vector,
     return distance_reference<kernel_>(first.view(), second.view());
 }
 
+/** @c 1 - dot of @p dot_type_ 's boundary dots, each against the dot widened to @c f64 first. */
+template <std::integral dot_type_>
+static void check_dot_finalizer_boundaries() noexcept {
+    using limits_t = std::numeric_limits<dot_type_>;
+    for (dot_type_ const dot :
+         {(limits_t::min)(), static_cast<dot_type_>((limits_t::min)() + 1), dot_type_ {0}, dot_type_ {1}, dot_type_ {2},
+          dot_type_ {16'777'217}, static_cast<dot_type_>(-16'777'217), (limits_t::max)()})
+        expect_equal(inner_product_distance(dot), static_cast<f32_t>(1.0 - static_cast<f64_t>(dot)), "dot {}", dot);
+    if constexpr (!limits_t::is_signed)
+        expect_equal(inner_product_distance(dot_type_ {2'147'515'650}), -2'147'515'648.0f);
+}
+
+/** No-op sibling for kits of floating or single-bit dots, which cannot pass the signed range. */
+template <nk_kernel_kind_t kernel_, typename quads_kit_type_>
+static void check_large_self_product() noexcept {}
+
+/** A row of the scalar's widest component, its minimum when signed, sized so its self-dot or
+ *  squared norm first passes the signed 32-bit range: the squared norm stays exact, and the row
+ *  scores one-to-one and one-to-four as the reference does, against itself when unsigned. */
+template <nk_kernel_kind_t kernel_, a_quads_kit quads_kit_type_>
+    requires(nk::is_integral_dtype<typename quads_kit_type_::scalar_t::dot_result_t>() &&
+             quads_kit_type_::scalar_t::bits_per_dimension() > 1)
+static void check_large_self_product() noexcept {
+    using scalar_t = typename quads_kit_type_::scalar_t;
+    constexpr unsigned bits_k = scalar_t::bits_per_dimension();
+    constexpr u64_t widest_k = scalar_t::is_signed() ? u64_t {1} << (bits_k - 1) : (u64_t {1} << bits_k) - 1;
+    constexpr u64_t dimensions_k = static_cast<u64_t>((std::numeric_limits<i32_t>::max)()) / (widest_k * widest_k) + 1;
+    check_dot_finalizer_boundaries<typename scalar_t::dot_result_t::raw_t>();
+
+    f64_t const widest = scalar_t::is_signed() ? -static_cast<f64_t>(widest_k) : static_cast<f64_t>(widest_k);
+    auto const fill = [&](nk::vector_span<scalar_t> components, f64_t last) noexcept {
+        for (std::size_t dimension = 0; dimension != dimensions_k; ++dimension) {
+            f64_t const value = dimension + 1 == dimensions_k ? last : widest;
+            if constexpr (nk::dimensions_per_value<scalar_t>() > 1) components[dimension] = static_cast<i8_t>(value);
+            else components[dimension] = narrowed_value<scalar_t>(value);
+        }
+    };
+    nk::vector<scalar_t> row = make_vector<scalar_t>(dimensions_k), partner = make_vector<scalar_t>(dimensions_k);
+    fill(row.span(), widest);
+    // A signed row's self-dot wraps as NumKong defines, so it meets a partner one component short,
+    // whose dot with it stays in range while the row's squared norm passes it.
+    fill(partner.span(), scalar_t::is_signed() ? 0.0 : widest);
+    auto const row_view = row.view(), partner_view = partner.view();
+    auto const row_norms = norms<quads_kit_type_>(row_view), partner_norms = norms<quads_kit_type_>(partner_view);
+    expect_equal(static_cast<u64_t>(row_norms.sumsq), dimensions_k * widest_k * widest_k);
+    f32_t const reference = distance_reference<kernel_>(row_view, partner_view);
+    error_stats_t errors;
+    errors.add(distance<quads_kit_type_>(kernel_, row_view, row_norms, partner_view, partner_norms), reference);
+    for (f32_t const measured :
+         distances<quads_kit_type_>(kernel_, partner_view, partner_norms, {row_view, row_view, row_view, row_view},
+                                    {row_norms, row_norms, row_norms, row_norms}))
+        errors.add(measured, reference);
+    expect_errors("distances past the signed range", dense_comparison_family<kernel_>(), comparison_verdict_t::assert_k,
+                  errors, 0);
+}
+
 /** No-op overload picked when the (kernel, scalar, caps) tuple isn't wired up - lets the caller
  *  enumerate the full capability list without if-constexpr gates inline. */
 template <nk_kernel_kind_t kernel_, typename scalar_, nk_capability_t caps_>
@@ -204,6 +260,8 @@ static void check_quads(std::size_t dim) noexcept {
                   single_errors, 0);
     expect_errors("one-to-four distances", dense_comparison_family<kernel_>(), comparison_verdict_t::assert_k,
                   quad_errors, 0);
+    // The widest rows cross the signed range at their own size, so one requested size runs them.
+    if (dim == dimensions_to_test.front()) check_large_self_product<kernel_, quads_kit_t>();
 }
 
 /** No-op sibling picked when no tile engine exists for the tuple. */
@@ -241,7 +299,7 @@ static void check_tiles() noexcept {
         for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
         nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
         nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
-        nk::vector<typename scalar_::dot_result_t> query_sumsqs = make_vector<typename scalar_::dot_result_t>(
+        nk::vector<typename scalar_::squared_norm_t> query_sumsqs = make_vector<typename scalar_::squared_norm_t>(
             queries_k);
         for (std::size_t query = 0; query != queries_k; ++query)
             query_sumsqs[query] = norms<quads_kit_t>(queries.row(query).as_vector()).sumsq;
@@ -278,7 +336,7 @@ static void check_tiles() noexcept {
                 typename quads_kit_t::finalized_vec_t lane_dots {}, lane_sumsqs {};
                 std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(dot_result_t));
                 std::memcpy(&lane_sumsqs, to_span(query_sumsqs).subspan(first, lanes).data(),
-                            lanes * sizeof(dot_result_t));
+                            lanes * sizeof(typename scalar_::squared_norm_t));
                 std::array<f32_t, 4> const tiled = convert_to_distances<quads_kit_t>(kernel_, lane_dots,
                                                                                      row_norms.sumsq, lane_sumsqs);
                 for (std::size_t lane = 0; lane != lanes; ++lane) {

@@ -86,16 +86,17 @@ __device__ __forceinline__ distance_t cuda_angular_through_dot(f32_t dot, f32_t 
  *  monotone decreasing and negative-safe, the clamped angular, and the squared Euclidean the walk
  *  ranks by. The index validates @p kernel at compile time, so the fallback only ever sees the
  *  Euclidean pair. */
-template <typename dot_type_>
-__device__ __forceinline__ distance_t cuda_distance(nk_kernel_kind_t kernel, dot_type_ dot,
-                                                    vector_norms<dot_type_> query,
-                                                    vector_norms<dot_type_> target) noexcept {
-    f32_t const dot_value = static_cast<f32_t>(dot);
+template <nk::a_numeric_dtype scalar_type_>
+__device__ __forceinline__ distance_t cuda_distance(nk_kernel_kind_t kernel,
+                                                    typename scalar_type_::dot_result_t::raw_t dot,
+                                                    vector_norms<scalar_type_> query,
+                                                    vector_norms<scalar_type_> target) noexcept {
     switch (kernel) {
-    case nk_kernel_dot_k: return 1.0f - dot_value;
+    case nk_kernel_dot_k: return inner_product_distance(dot);
     case nk_kernel_angular_k:
-        return cuda_angular_through_dot(dot_value, static_cast<f32_t>(query.sumsq), static_cast<f32_t>(target.sumsq));
-    default: return static_cast<f32_t>(query.sumsq) + static_cast<f32_t>(target.sumsq) - 2.0f * dot_value;
+        return cuda_angular_through_dot(static_cast<f32_t>(dot), static_cast<f32_t>(query.sumsq),
+                                        static_cast<f32_t>(target.sumsq));
+    default: return static_cast<f32_t>(query.sumsq) + static_cast<f32_t>(target.sumsq) - 2.0f * static_cast<f32_t>(dot);
     }
 }
 
@@ -199,7 +200,7 @@ struct f16_ampere_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -231,7 +232,7 @@ struct bf16_ampere_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -304,7 +305,7 @@ struct f16_blackwell_quads_kit_t {
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -336,7 +337,7 @@ struct bf16_blackwell_quads_kit_t {
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -375,17 +376,18 @@ __device__ __forceinline__ int cuda_dot_i8x16_ampere(uint4 a, uint4 b, int sum) 
 }
 
 /** An @c i8 fragment's sum & sum of squares, through the same instruction against splat-one and
- *  self. */
-__device__ __forceinline__ int2 cuda_moments_i8x16_ampere(uint4 a, int2 moments) noexcept {
-    moments.x = __dp4a(static_cast<int>(a.x), 0x01010101, moments.x);
-    moments.x = __dp4a(static_cast<int>(a.y), 0x01010101, moments.x);
-    moments.x = __dp4a(static_cast<int>(a.z), 0x01010101, moments.x);
-    moments.x = __dp4a(static_cast<int>(a.w), 0x01010101, moments.x);
-    moments.y = __dp4a(static_cast<int>(a.x), static_cast<int>(a.x), moments.y);
-    moments.y = __dp4a(static_cast<int>(a.y), static_cast<int>(a.y), moments.y);
-    moments.y = __dp4a(static_cast<int>(a.z), static_cast<int>(a.z), moments.y);
-    moments.y = __dp4a(static_cast<int>(a.w), static_cast<int>(a.w), moments.y);
-    return moments;
+ *  self, kept as unsigned words: the sum's bits are the signed sum's, and squares stay positive. */
+__device__ __forceinline__ uint2 cuda_moments_i8x16_ampere(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
+    sum = __dp4a(static_cast<int>(a.x), 0x01010101, sum);
+    sum = __dp4a(static_cast<int>(a.y), 0x01010101, sum);
+    sum = __dp4a(static_cast<int>(a.z), 0x01010101, sum);
+    sum = __dp4a(static_cast<int>(a.w), 0x01010101, sum);
+    squares = __dp4a(static_cast<int>(a.x), static_cast<int>(a.x), squares);
+    squares = __dp4a(static_cast<int>(a.y), static_cast<int>(a.y), squares);
+    squares = __dp4a(static_cast<int>(a.z), static_cast<int>(a.z), squares);
+    squares = __dp4a(static_cast<int>(a.w), static_cast<int>(a.w), squares);
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** Sixteen unsigned @c u8 products of a fragment pair - the unsigned @c dp4a form, whose native
@@ -436,8 +438,8 @@ struct i8_ampere_quads_kit_t {
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return cuda_dot_i8x16_ampere(a, b, sum);
@@ -446,11 +448,11 @@ struct i8_ampere_quads_kit_t {
                                                                            std::array<dot_t, 4> tile) noexcept {
         return cuda_mma_i8_ampere(a, b, tile);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_i8x16_ampere(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -468,7 +470,7 @@ struct u8_ampere_quads_kit_t {
     using scalar_t = nk::u8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -671,7 +673,7 @@ struct e5m2_ampere_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -699,7 +701,7 @@ struct e4m3_ampere_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -727,7 +729,7 @@ struct e3m2_ampere_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -755,7 +757,7 @@ struct e2m3_ampere_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -894,7 +896,7 @@ struct e5m2_ada_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -926,7 +928,7 @@ struct e4m3_ada_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1076,7 +1078,7 @@ struct e5m2_blackwell_quads_kit_t {
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1108,7 +1110,7 @@ struct e4m3_blackwell_quads_kit_t {
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1140,7 +1142,7 @@ struct e3m2_blackwell_quads_kit_t {
     using scalar_t = nk::e3m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1168,7 +1170,7 @@ struct e2m3_blackwell_quads_kit_t {
     using scalar_t = nk::e2m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1215,18 +1217,19 @@ __device__ __forceinline__ int cuda_dot_i4x32_ampere(uint4 a, uint4 b, int sum) 
     return sum;
 }
 
-/** An @c i4 fragment's sum & sum of squares. */
-__device__ __forceinline__ int2 cuda_moments_i4x32_ampere(uint4 a, int2 moments) noexcept {
+/** An @c i4 fragment's sum & sum of squares, kept as unsigned words as the @c i8 ones are. */
+__device__ __forceinline__ uint2 cuda_moments_i4x32_ampere(uint4 a, uint2 moments) noexcept {
+    int sum = static_cast<int>(moments.x), squares = static_cast<int>(moments.y);
     u32_t const words[4] = {a.x, a.y, a.z, a.w};
 #pragma unroll 4
     for (u32_t word = 0; word != 4; ++word) {
         uint2 const unpacked = cuda_unpack_i4x8_ampere(words[word]);
-        moments.x = __dp4a(static_cast<int>(unpacked.x), 0x01010101, moments.x);
-        moments.x = __dp4a(static_cast<int>(unpacked.y), 0x01010101, moments.x);
-        moments.y = __dp4a(static_cast<int>(unpacked.x), static_cast<int>(unpacked.x), moments.y);
-        moments.y = __dp4a(static_cast<int>(unpacked.y), static_cast<int>(unpacked.y), moments.y);
+        sum = __dp4a(static_cast<int>(unpacked.x), 0x01010101, sum);
+        sum = __dp4a(static_cast<int>(unpacked.y), 0x01010101, sum);
+        squares = __dp4a(static_cast<int>(unpacked.x), static_cast<int>(unpacked.x), squares);
+        squares = __dp4a(static_cast<int>(unpacked.y), static_cast<int>(unpacked.y), squares);
     }
-    return moments;
+    return {static_cast<u32_t>(sum), static_cast<u32_t>(squares)};
 }
 
 /** Unpacks a word of eight unsigned nibbles into two byte-lane words. */
@@ -1267,17 +1270,17 @@ struct i4x2_ampere_quads_kit_t {
     using scalar_t = nk::i4x2_t;
     using fragment_t = uint4;
     using dot_t = int;
-    using norms_t = vector_norms<dot_t>;
-    using norms_accumulator_t = int2;
+    using norms_t = vector_norms<scalar_t>;
+    using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return cuda_dot_i4x32_ampere(a, b, sum);
     }
-    static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
+    static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_i4x32_ampere(a, moments);
     }
-    static __device__ __forceinline__ norms_t partials_to_norms(int2 moments) noexcept {
-        return {moments.x, moments.y};
+    static __device__ __forceinline__ norms_t partials_to_norms(uint2 moments) noexcept {
+        return {static_cast<i32_t>(moments.x), moments.y};
     }
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
@@ -1295,7 +1298,7 @@ struct u4x2_ampere_quads_kit_t {
     using scalar_t = nk::u4x2_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1347,7 +1350,7 @@ struct u1x8_ampere_quads_kit_t {
     using scalar_t = nk::u1x8_t;
     using fragment_t = uint4;
     using dot_t = u32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = uint2;
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
@@ -1371,7 +1374,7 @@ struct u1x8_ampere_quads_kit_t {
     static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
                                                           norms_t target) noexcept {
         switch (kernel) {
-        case nk_kernel_dot_k: return 1.0f - static_cast<f32_t>(dot);
+        case nk_kernel_dot_k: return inner_product_distance(dot);
         case nk_kernel_hamming_k: return static_cast<f32_t>(query.sum + target.sum - 2 * dot);
         default: {
             u32_t const unions = query.sum + target.sum - dot;
@@ -1406,7 +1409,7 @@ struct nvfp4_ampere_quads_kit_t {
         f32_t scales[2];
     };
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     static __device__ __forceinline__ step_vec_t load_step(fragment_t const* row, u32_t scales_offset,
@@ -1520,7 +1523,7 @@ struct nvfp4_blackwell_quads_kit_t {
         f32_t scales[2];
     };
     using dot_t = f32_t;
-    using norms_t = vector_norms<dot_t>;
+    using norms_t = vector_norms<scalar_t>;
     using norms_accumulator_t = float2;
 
     /** The eight code pairs of @p block of @p operand as half pairs, pair @b k from byte @b k. */
