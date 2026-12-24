@@ -21,8 +21,6 @@ using utilities::bytes_view_t;
 template <typename scalar_type_>
 nk::status_t numkong_distance_of(nk_kernel_kind_t kernel, bytes_view_t first_bytes, bytes_view_t second_bytes,
                                  std::size_t dimensions) noexcept {
-    // NumKong's C++ distances take no block-scaled rows yet, though its C kernels do
-    if constexpr (nk::a_block_scaled_dtype<scalar_type_>) return nk::status_t::missing_kernel_k;
     nk::vector_view<scalar_type_> const first {reinterpret_cast<scalar_type_ const*>(first_bytes.data()), dimensions};
     nk::vector_view<scalar_type_> const second {reinterpret_cast<scalar_type_ const*>(second_bytes.data()), dimensions};
     if constexpr (requires { nk::hamming<scalar_type_>(first, second); })
@@ -34,6 +32,12 @@ nk::status_t numkong_distance_of(nk_kernel_kind_t kernel, bytes_view_t first_byt
         if (kernel == nk_kernel_euclidean_k) return nk::euclidean<scalar_type_>(first, second).status;
     }
     if (kernel == nk_kernel_dot_k) return nk::dot<scalar_type_>(first, second).status;
+    return nk::status_t::missing_kernel_k;
+}
+
+/** Block-scaled rows, which NumKong's C++ distances don't take yet, though its C kernels do. */
+template <nk::a_block_scaled_dtype scalar_type_>
+nk::status_t numkong_distance_of(nk_kernel_kind_t, bytes_view_t, bytes_view_t, std::size_t) noexcept {
     return nk::status_t::missing_kernel_k;
 }
 

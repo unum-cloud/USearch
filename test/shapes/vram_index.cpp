@@ -213,7 +213,7 @@ static nk_status_t score_serially(nk_kernel_kind_t kernel, void const* first, vo
     auto const sized_by = [&](auto workspace_of) {
         nk_workspace_t needs {};
         nk_status_t const sized = workspace_of(points_k, points_k, &needs, nullptr);
-        if (sized == nk_success_k) workspace.resize(needs.fastest_bytes);
+        if (sized == nk_success_k) workspace.resize(needs.device.fastest_bytes);
         return sized;
     };
     auto const scored_by = [&](auto score, nk_status_t sized) {
@@ -273,9 +273,9 @@ static void test_shapes_vram_collection(u64_t seed, cell_vendor_t::executor_t& e
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
         for (std::size_t coordinate = 0; coordinate != points[entry] * 3; ++coordinate)
             stored[entry, coordinate] = narrowed_value<scalar_type_>(clouds[entry, coordinate]);
-        nk_size_t pack_bytes = 0;
-        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
-        offsets.push_back(offsets.back() + pack_bytes);
+        nk_workspace_t pack {};
+        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack) == nk_success_k)) return;
+        offsets.push_back(offsets.back() + pack.device.fastest_bytes);
     }
     auto stored_cloud = [&](std::size_t entry) noexcept {
         return to_span(stored.view().row(entry).as_vector()).first(points[entry] * 3);
@@ -490,9 +490,9 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
 
     std::vector<std::size_t> offsets {nk_default_alignment_k};
     for (std::size_t entry = 0; entry != clouds_count; ++entry) {
-        nk_size_t pack_bytes = 0;
-        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack_bytes) == nk_success_k)) return;
-        offsets.push_back(offsets.back() + pack_bytes);
+        nk_workspace_t pack {};
+        if (!expect_true(serial_kit_t::pack_size(points[entry], &pack) == nk_success_k)) return;
+        offsets.push_back(offsets.back() + pack.device.fastest_bytes);
     }
     std::vector<byte_t, nk::aligned_allocator<byte_t>> tape(offsets.back());
     nk::vector<scalar_type_> stored = make_vector<scalar_type_>(shapes_max_points_k * 3);
@@ -596,8 +596,9 @@ static void test_shapes_vram_extremes(u64_t seed, cell_vendor_t::executor_t& exe
 
     if (kernel != nk_kernel_gromovwassersteins_packed_k || !held()) return;
     constexpr std::size_t vast_points_k = 12000;
-    nk_size_t vast_bytes = 0;
-    if (!expect_true(serial_kit_t::pack_size(vast_points_k, &vast_bytes) == nk_success_k)) return;
+    nk_workspace_t vast_pack {};
+    if (!expect_true(serial_kit_t::pack_size(vast_points_k, &vast_pack) == nk_success_k)) return;
+    std::size_t const vast_bytes = vast_pack.device.fastest_bytes;
     nk::vector<scalar_type_> vast = make_vector<scalar_type_>(vast_points_k * 3);
     for (std::size_t coordinate = 0; coordinate != vast_points_k * 3; ++coordinate)
         vast[coordinate] = narrowed_value<scalar_type_>(static_cast<f64_t>(coordinate % 97) / 8);

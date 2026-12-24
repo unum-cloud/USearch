@@ -239,8 +239,8 @@ template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_
 util::expected<traversal_stats_t> shapes_ram_variant<metric_, scalar_type_, cpu_class_>::search(
     counted_tape_t queries, usearch_matches_view_t const* hints, matches_outputs_t& outputs, search_config_t config,
     predicate_t const& predicate, executor_t& executor, progress_ticks_t& ticks) noexcept {
-    using query_t = nk::shapes_packed<scalar_type_,
-                                      typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
+    using query_t = us::shapes::shapes_packed_matrix<
+        scalar_type_, typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
     auto query_of = [&](std::size_t query_index, std::size_t thread, auto&& answer) noexcept {
         thread_allocator_t const scratch {executor.arena(thread)};
         query_t query {scratch};
@@ -409,8 +409,8 @@ template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_
 util::expected<traversal_stats_t> shapes_nvme_variant<metric_, scalar_type_, cpu_class_>::search(
     counted_tape_t queries, matches_outputs_t& outputs, search_config_t config, predicate_t const& predicate,
     executor_t& executor, progress_ticks_t& ticks) noexcept {
-    using query_t = nk::shapes_packed<scalar_type_,
-                                      typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
+    using query_t = us::shapes::shapes_packed_matrix<
+        scalar_type_, typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
     auto query_of = [&](std::size_t query_index, thread_allocator_t const& scratch) noexcept {
         query_t query {scratch};
         util::status_t const packed = pack_entry<scalar_type_, kit_t>(queries, query_index, geometry.points, query,
@@ -427,8 +427,8 @@ template <usearch_shapes_metric_t metric_, nk::a_shapes_dtype scalar_type_, cpu_
 util::expected<util::sample_result_t> shapes_nvme_variant<metric_, scalar_type_, cpu_class_>::sample(
     basic_sample_inputs_t inputs, basic_sample_outputs_t outputs, util::sample_config_t config,
     executor_t& executor) noexcept {
-    using query_t = nk::shapes_packed<scalar_type_,
-                                      typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
+    using query_t = us::shapes::shapes_packed_matrix<
+        scalar_type_, typename std::allocator_traits<thread_allocator_t>::template rebind_alloc<char>>;
     auto query_of = [&](typename codec_t::view_t stored, thread_allocator_t const& scratch) noexcept {
         std::array<std::size_t, 2> const offsets {0, stored.extent(0)};
         counted_tape_t const cloud {stored.data(), offsets, usearch_scalar_of(dtype_k)};
@@ -514,10 +514,10 @@ struct shapes_vram_nvidia_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_size_t header = 0;
+        nk_workspace_t header {};
         if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_nvidia_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -588,10 +588,10 @@ shapes_vram_nvidia_variant<metric_, scalar_type_, gpu_class_>::pack_(
         std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
         if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
         largest = util::max_of(largest, cloud);
-        nk_size_t bytes = 0;
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &bytes)); failed(sized))
+        nk_workspace_t pack {};
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
             return {{}, sized};
-        offsets[offset + 1] = offsets[offset] + bytes;
+        offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
     }
     util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
     raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);
@@ -727,10 +727,10 @@ struct shapes_vram_apple_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_size_t header = 0;
+        nk_workspace_t header {};
         if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_apple_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -827,10 +827,10 @@ struct shapes_vram_apple_variant {
             std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
             if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
             largest = util::max_of(largest, cloud);
-            nk_size_t bytes = 0;
-            if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &bytes)); failed(sized))
+            nk_workspace_t pack {};
+            if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
                 return {{}, sized};
-            offsets[offset + 1] = offsets[offset] + bytes;
+            offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
         }
         util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
         raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);
@@ -917,10 +917,10 @@ struct shapes_vram_amd_variant {
     /** Reserves the entries and points @p capacity names, a pack taking a header and a partial
      *  alignment line per axis past its points. */
     util::status_t reserve(reserve_capacity_t capacity) noexcept {
-        nk_size_t header = 0;
+        nk_workspace_t header {};
         if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(0, &header)); failed(sized))
             return sized;
-        std::size_t const pack_overhead = header + 3 * nk_default_alignment_k;
+        std::size_t const pack_overhead = header.device.fastest_bytes + 3 * nk_default_alignment_k;
         std::size_t const bytes = capacity.entries * pack_overhead +
                                   capacity.points * 3 * sizeof(typename scalar_type_::raw_t);
         return vram_amd_reserve(index, capacity.entries, geometry.connectivity, bytes);
@@ -990,10 +990,10 @@ util::expected<util::tape_view<util::byte_t const>> shapes_vram_amd_variant<metr
         std::size_t const cloud = tape.offsets[offset + 1] - tape.offsets[offset];
         if (geometry.points && cloud != geometry.points) return {{}, util::status_code_t::shape_mismatch_k};
         largest = util::max_of(largest, cloud);
-        nk_size_t bytes = 0;
-        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &bytes)); failed(sized))
+        nk_workspace_t pack {};
+        if (util::status_t const sized = us::shapes::status_of(pack_kit_t::pack_size(cloud, &pack)); failed(sized))
             return {{}, sized};
-        offsets[offset + 1] = offsets[offset] + bytes;
+        offsets[offset + 1] = offsets[offset] + pack.device.fastest_bytes;
     }
     util::byte_t* const packed = carve<util::byte_t>(pages, offsets[count]);
     raw_t* const converted = from == dtype_k ? nullptr : carve<raw_t>(pages, largest * 3);

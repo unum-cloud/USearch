@@ -2928,7 +2928,8 @@ void export_row(void const* native, rows_span_t target, std::size_t row) noexcep
         std::memcpy(target.row(row), native, packed_bytes(target.dtype, target.columns));
         return;
     }
-    nk::vector_view<scalar_type_> const source {static_cast<char const*>(native), target.columns, sizeof(scalar_type_)};
+    nk::vector_view<scalar_type_> const source {static_cast<nk::byte_t const*>(native), target.columns,
+                                                sizeof(scalar_type_)};
     [[maybe_unused]] nk_status_t const status = cast_from<elementwise_kit_type_>(source, target.row(row), target.dtype);
     assert(status == nk_success_k && "Every kit casts every plain dtype pair");
 }

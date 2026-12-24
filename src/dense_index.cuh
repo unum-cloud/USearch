@@ -1014,7 +1014,7 @@ inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& argumen
         if (vectors.stride && vectors.stride < us::dense::packed_bytes(source_dtype, vectors.columns))
             return propagate_error(usearch_status_unsupported_layout_k, outcome, "The stride is shorter than one row"),
                    void();
-        nk::vector_view<key_t> const uuids {reinterpret_cast<char const*>(keys.data), count, keys.stride};
+        nk::vector_view<key_t> const uuids {reinterpret_cast<nk::byte_t const*>(keys.data), count, keys.stride};
         progress_ticks_t ticks {arguments.progress, count};
         insert_config_t const config {static_cast<candidates_count_t>(arguments.expansion_factor)};
         if (crossed(punned.verbs.insert(punned.index, uuids, rows_of(vectors, count), config, *executor, ticks), stats,

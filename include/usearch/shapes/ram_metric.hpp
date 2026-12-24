@@ -48,13 +48,13 @@
 #include <numkong/cast.h>       // `nk_cast_serial` & kin - the kits' scalar casts
 #include <numkong/shapes.h>     // `nk_shapes_pack_f16_neon` & kin - the per-backend kernels
 #include <numkong/alignments.h> // `nk_superposition_f32_serial` & kin - the ordered kinds' rigid fits
-#include <numkong/packed.hpp>   // `nk::shapes_packed`
 #include <numkong/tensor.hpp>   // `nk::matrix_view` - the staged clouds a round packs
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/ram_buffers.hpp"
 #include "usearch/utilities/ram_device.hpp" // `forkunion_allocator_t`
 #include "usearch/basic/ram_index.hpp"      // `basic::metric_staging_t`
+#include "usearch/shapes/types.hpp"         // `shapes_packed_matrix`
 
 namespace unum::usearch::shapes {
 using namespace unum::usearch::utilities;
@@ -1211,7 +1211,7 @@ class shapes_metric {
     /** The flat form a batched round hands @ref reset for each stored value: its one pack. */
     using query_view_t = pack_view_t;
     template <typename value_allocator_type_>
-    static query_view_t query_view(nk::shapes_packed<scalar_t, value_allocator_type_> const& value) noexcept {
+    static query_view_t query_view(shapes_packed_matrix<scalar_t, value_allocator_type_> const& value) noexcept {
         return {value.size() == 1 ? value[0] : nullptr, value.max_points()};
     }
 
@@ -1248,7 +1248,7 @@ class shapes_metric {
 
     /** Opens a quad for @p query, which must hold exactly one cloud. */
     template <typename query_allocator_type_>
-    void reset(nk::shapes_packed<scalar_t, query_allocator_type_> const& query) noexcept {
+    void reset(shapes_packed_matrix<scalar_t, query_allocator_type_> const& query) noexcept {
         query_view_t const view = query_view(query);
         open_batch_(std::span<query_view_t const> {&view, 1});
     }
@@ -1256,7 +1256,7 @@ class shapes_metric {
     /** Opens rounds scoring every query of @p queries at once, each holding exactly one cloud, so
      *  each @ref drain writes @b [queries,candidates]. */
     template <typename query_allocator_type_>
-    void reset(std::span<nk::shapes_packed<scalar_t, query_allocator_type_> const> queries) noexcept {
+    void reset(std::span<shapes_packed_matrix<scalar_t, query_allocator_type_> const> queries) noexcept {
         open_batch_(queries);
     }
 
@@ -1265,7 +1265,7 @@ class shapes_metric {
 
     /** Stages one candidate's pack, or refuses once the quad is full. */
     template <typename value_allocator_type_>
-    basic::metric_staging_t push(nk::shapes_packed<scalar_t, value_allocator_type_> const& candidate) noexcept {
+    basic::metric_staging_t push(shapes_packed_matrix<scalar_t, value_allocator_type_> const& candidate) noexcept {
         if (staged_count_ == staged_packs_.size()) return basic::metric_staging_t::refused_k;
         staged_packs_[staged_count_++] = candidate[0];
         widest_points_ = max_of(widest_points_, candidate.max_points());
@@ -1277,10 +1277,10 @@ class shapes_metric {
     basic::metric_staging_t push(nk::matrix_view<scalar_t> cloud) noexcept {
         if (staged_count_ == staged_packs_.size()) return basic::metric_staging_t::refused_k;
         std::size_t const points = cloud.extent(0);
-        nk_size_t pack_bytes = 0;
-        if (nk_status_t const sized = kit_t::pack_size(points, &pack_bytes); sized != nk_success_k)
+        nk_workspace_t pack_shape {};
+        if (nk_status_t const sized = kit_t::pack_size(points, &pack_shape); sized != nk_success_k)
             return last_status_ = status_of(sized), basic::metric_staging_t::refused_k;
-        void* const pack = round_arena_.allocate(pack_bytes, nk_default_alignment_k);
+        void* const pack = round_arena_.allocate(pack_shape.device.fastest_bytes, nk_default_alignment_k);
         if (!pack) return last_status_ = status_code_t::out_of_memory_k, basic::metric_staging_t::refused_k;
         if (status_t const packed = status_of(kit_t::pack(cloud.raw_values_data(), points, pack, nullptr));
             failed(packed))
@@ -1321,7 +1321,7 @@ class shapes_metric {
 
     /** Files the one cloud of @p query in the batch's table, within its reservation. */
     template <typename query_allocator_type_>
-    void add_query_(nk::shapes_packed<scalar_t, query_allocator_type_> const& query) noexcept {
+    void add_query_(shapes_packed_matrix<scalar_t, query_allocator_type_> const& query) noexcept {
         add_query_(query_view(query));
     }
     void add_query_(query_view_t query) noexcept {
@@ -1382,12 +1382,13 @@ class shapes_metric {
             for (std::size_t candidate = 0; candidate != count; ++candidate) {
                 void const *first = queries_[query], *second = staged_packs_[candidate];
                 std::size_t const first_points = pair.points(first), second_points = pair.points(second);
-                nk_size_t bytes = 0;
-                nk_status_t const sized = first_points == second_points ? kit_t::pack_size(first_points, &bytes)
+                nk_workspace_t pack {};
+                nk_status_t const sized = first_points == second_points ? kit_t::pack_size(first_points, &pack)
                                                                         : nk_success_k;
                 if (sized != nk_success_k) return status_of(sized);
                 bool const swapped = second_points < first_points ||
-                                     (first_points == second_points && std::memcmp(second, first, bytes) < 0);
+                                     (first_points == second_points &&
+                                      std::memcmp(second, first, pack.device.fastest_bytes) < 0);
                 results[query * count + candidate] = pair.distance(swapped ? second : first, swapped ? first : second,
                                                                    scale_);
             }
@@ -1405,7 +1406,7 @@ class shapes_metric {
         std::size_t const stride = count * sizeof(distance_t);
         nk_workspace_t needs {};
         if (nk_status_t const sized = workspace_(&needs); sized != nk_success_k) return status_of(sized);
-        nk_size_t const bytes = needs.fastest_bytes;
+        nk_size_t const bytes = needs.device.fastest_bytes;
         void* const workspace = round_arena_.allocate(bytes, nk_default_alignment_k);
         if (!workspace) return status_code_t::out_of_memory_k;
         nk_size_t const widest = widest_points_;

@@ -5731,7 +5731,7 @@ void test_dense_nvfp4(u64_t seed, placement_types_&... placement) {
                               (std::numeric_limits<f32_t>::min)(), nullptr),
                           nk_success_k))
             return;
-        char* const decoded_row = decoded.row(row).byte_data();
+        nk::byte_t* const decoded_row = decoded.row(row).byte_data();
         if (!expect_equal(elementwise_ladder<nk_cap_any_k>::kit_t::cast(&expected_input, nk_nvfp4_k, decoded_row,
                                                                         nk_f32_k, dimensions, nullptr),
                           nk_success_k))

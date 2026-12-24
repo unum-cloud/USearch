@@ -540,20 +540,22 @@ struct [[nodiscard]] vram_nvidia_reshard_plan {
             return status_code_t::device_k;
 
         vram_flat_storage_t const storage = index.core().storage();
-        std::size_t const rows = index.size(), row_bytes = index.row_bytes();
+        std::size_t const rows = index.size();
+        rows_view_t const vectors {storage.vectors, rows, index.dimensions(), index.row_bytes(),
+                                   vram_indexes_t::vector_dtype_k};
+        nk::matrix_span<node_id_t> const picks {own.picks, rows, connectivity};
         for (std::size_t other = 0; other != bin.count; ++other) {
             if (other == place) continue;
             vram_index_t& searched = *shard_at_(members_[bin.first + other]).index;
             walk_context_t& searching = walks_[bin.state + other];
             std::size_t const block = other - (other > place);
             if (failed(cuda_vendor_t::select(searching.api(), searching.device()))) return status_code_t::device_k;
+            std::size_t const column = block * search.count;
             for (std::size_t first = 0; first < rows; first += vram_indexes_t::window_rows_k) {
                 std::size_t const window = min_of(vram_indexes_t::window_rows_k, rows - first);
-                rows_view_t const queries {storage.vectors + first * row_bytes, window, index.dimensions(), row_bytes,
-                                           vram_indexes_t::vector_dtype_k};
-                nk::matrix_span<node_id_t> const found {
-                    reinterpret_cast<char*>(own.picks + first * connectivity + block * search.count),
-                    rows_shape_of<node_id_t>(window, connectivity * sizeof(node_id_t), search.count)};
+                rows_view_t const queries = vectors.slice(first, window);
+                nk::matrix_span<node_id_t> const found =
+                    picks[nk::range(first, first + window), nk::range(column, column + search.count), nk::slice];
                 if (status_t const searched_status = searched
                                                          .search(queries, found, {}, {},
                                                                  {.expansion_factor = search.expansion_factor},

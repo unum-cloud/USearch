@@ -2188,7 +2188,7 @@ struct nvme_indexes {
                 {run_rows, dimensions},
                 {static_cast<std::ptrdiff_t>(part.value_row_bytes), queries.stride_bytes(1)},
                 2};
-            vectors_view_t const rows {reinterpret_cast<char const*>(fetched[1]), logical};
+            vectors_view_t const rows {reinterpret_cast<nk::byte_t const*>(fetched[1]), logical};
             // A run's norms are derived once, into the thread's share.
             std::span<vector_norms_t> const row_norms = share.row_norms.first(run_rows);
             for (std::size_t row = 0; row != run_rows; ++row)

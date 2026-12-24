@@ -104,9 +104,9 @@ struct hills_t {
             for (std::size_t column = 0; column != columns_k; ++column)
                 heights[row, column] = static_cast<f32_t>(30 + 25 * std::sin(row * 0.11) * std::cos(column * 0.07));
         grid.heights = heights.data();
-        nk_size_t bytes = 0;
-        [[maybe_unused]] nk_status_t const sized = kit_t::terrain_pack_size(rows_k, columns_k, &bytes);
-        pack.resize(bytes);
+        nk_workspace_t pack_shape {};
+        [[maybe_unused]] nk_status_t const sized = kit_t::terrain_pack_size(rows_k, columns_k, &pack_shape);
+        pack.resize(pack_shape.device.fastest_bytes);
         std::array<f64_t, 2> const steps = grid.step_metres();
         [[maybe_unused]] nk_status_t const packed = kit_t::terrain_pack(
             heights.data(), rows_k, columns_k, grid.heights_stride, steps[0], steps[1], pack.data(), nullptr);

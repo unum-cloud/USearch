@@ -928,6 +928,37 @@ void test_shapes_codec(u64_t seed) {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** A counting allocator no container may assign, as a GPU arena's, which holds a reference. */
+template <typename value_type_>
+struct unassignable_allocator : counting_allocator<value_type_> {
+    using propagate_on_container_move_assignment = std::false_type;
+    using counting_allocator<value_type_>::counting_allocator;
+    unassignable_allocator(unassignable_allocator const&) noexcept = default;
+    unassignable_allocator& operator=(unassignable_allocator const&) = delete;
+};
+
+/** A pack moved over another frees each block through the allocator that made it. */
+template <typename fixture_type_>
+void test_shapes_moved_packs(u64_t seed) {
+    using scalar_t = typename fixture_type_::scalar_t;
+    using kit_t = typename fixture_type_::kit_t;
+    using allocator_t = unassignable_allocator<char>;
+    using packed_t = shapes_packed_matrix<scalar_t, allocator_t>;
+    allocation_ledger_t kept, replaced;
+    {
+        std::vector<std::vector<scalar_t>> const drawn = make_clouds<scalar_t>(2, stream_key(seed, "moved_packs"));
+        std::array<std::span<scalar_t const>, 1> const first {drawn[0]}, second {drawn[1]};
+        auto [target, target_status] = packed_t::make(first, allocator_t {replaced}, kit_t::pack_size, kit_t::pack);
+        auto [source, source_status] = packed_t::make(second, allocator_t {kept}, kit_t::pack_size, kit_t::pack);
+        expect_true(succeeded(target_status) && succeeded(source_status));
+        target = std::move(source);
+        expect_true(source.empty() && !target.empty());
+        expect_equal(replaced.live_bytes, 0);
+    }
+    expect_equal(kept.live_bytes, 0);
+    expect_equal(replaced.live_bytes, 0);
+}
+
 /** What the index relies on, as inserts, queries and loads all pack through the kit's own
  *  kernels: one cloud packs into the same bytes every time, and a stored shape scores zero
  *  against a query packed from the same coordinates, exactly under every kind but
@@ -948,9 +979,10 @@ void test_shapes_packing(u64_t seed) {
             value_t first(allocator), second(allocator);
             expect_equal(shapes_codec.load(std::as_bytes(std::span {cloud}), first), status_code_t::success_k);
             expect_equal(shapes_codec.load(std::as_bytes(std::span {cloud}), second), status_code_t::success_k);
-            nk_size_t bytes = 0;
-            nk_status_t const pack_size_status = fixture_type_::kit_t::pack_size(cloud.size() / 3, &bytes);
-            expect_true(pack_size_status == nk_success_k && std::memcmp(first[0], second[0], bytes) == 0);
+            nk_workspace_t pack {};
+            nk_status_t const pack_size_status = fixture_type_::kit_t::pack_size(cloud.size() / 3, &pack);
+            expect_true(pack_size_status == nk_success_k &&
+                        std::memcmp(first[0], second[0], pack.device.fastest_bytes) == 0);
 
             // The query comes from another allocator, as a call builds one in its arena.
             std::array<std::span<scalar_t const>, 1> const clouds {cloud};
@@ -1076,7 +1108,7 @@ struct chamfer_nvme_fixture_t {
     using nvme_t = us::basic::nvme_indexes<codec<kit_t>, uuid128_t, node_id_type_, ram_fixture_t::distance_t,
                                            engine_type_, fu::pool_t>;
     using scratch_metric_t = shapes_metric<kit_t, ram_fixture_t::kernel_k, basic_nvme_scratch_t>;
-    using query_t = nk::shapes_packed<scalar_t, std::allocator_traits<basic_nvme_scratch_t>::rebind_alloc<char>>;
+    using query_t = shapes_packed_matrix<scalar_t, std::allocator_traits<basic_nvme_scratch_t>::rebind_alloc<char>>;
     using coordinates_t = no_fixed_coordinates_t;
     static constexpr std::string_view metric_token_k = "chamfer";
 
@@ -1132,6 +1164,7 @@ void run_shapes_cases() {
     run_test_case("test_shapes_superposition<nk::f16_t>", test_shapes_superposition<nk::f16_t>, seed);
     run_test_case("test_shapes_codec<chamfer_fixture_t>", test_shapes_codec<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_codec<procrustes_fixture_t>", test_shapes_codec<procrustes_fixture_t>, seed);
+    run_test_case("test_shapes_moved_packs<chamfer_fixture_t>", test_shapes_moved_packs<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_packing<chamfer_fixture_t>", test_shapes_packing<chamfer_fixture_t>, seed);
     run_test_case("test_shapes_packing<procrustes_fixture_t>", test_shapes_packing<procrustes_fixture_t>, seed);
     run_test_case("test_shapes_warping_procrustes<warping_procrustes_f32_fixture_t>",

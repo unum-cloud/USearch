@@ -25,11 +25,12 @@
  *  USEARCH_TIME_LIMIT  --time-limit  10s   Timed run of each row
  *  @endverbatim
  */
-#include <cstring> // `std::strcmp`, `std::memcpy` - the dot lanes a finalizer takes
+#include <cstring> // `std::strcmp`
 
 #include <array>       // `std::array`
 #include <bit>         // `std::bit_ceil`
 #include <chrono>      // `std::chrono::steady_clock`, `std::chrono::milliseconds`
+#include <span>        // `std::span`
 #include <string>      // `std::string`
 #include <string_view> // `std::string_view`
 #include <type_traits> // `std::is_same_v`
@@ -41,7 +42,8 @@
 #include <numkong/tensor.hpp>
 #include <numkong/vector.hpp>
 
-#include "usearch/types.h" // `USEARCH_VERSION_MAJOR`
+#include "usearch/types.h"             // `USEARCH_VERSION_MAJOR`
+#include "usearch/dense/ram_index.hpp" // `tiles_scorer` - the exact scan's packed scoring
 #include "usearch/dense/ram_metric.hpp"
 
 #include "harness.hpp"    // `bench_settings_t`, `stream_key`, `split_mix_generator_t`
@@ -434,9 +436,8 @@ static void measure_baseline(loop_t& loop, environment_t const& env, std::size_t
     rate_distances(loop, dim, 1, row_bytes_of<scalar_>(dim));
 }
 
-/** One tile of queries, packed once, against 256 stored rows per call - the stream through the
- *  matrix engine, then the quads kit's finalizer - comparable against as many quads-path
- *  distances. */
+/** One tile of queries, packed once, against 256 stored rows per call through the exact scan's own
+ *  @c tiles_scorer, comparable against as many quads-path distances. */
 template <nk_kernel_kind_t kernel_, typename scalar_, nk_capability_t caps_>
     requires a_tiles_supported_kernel<kernel_, scalar_, caps_>
 static void measure_distances_tile(loop_t& loop, environment_t const& env, std::size_t dim) {
@@ -444,51 +445,45 @@ static void measure_distances_tile(loop_t& loop, environment_t const& env, std::
     nk_capability_t available = 0;
     if (nk_capabilities_enabled_cpu(&available) != nk_success_k || nk_configure_thread_cpu(available) != nk_success_k)
         return loop.skip("the thread cannot run these capabilities");
-    using tiles_kit_t = typename tiles_ladder<scalar_, caps_>::kit_t;
     using quads_kit_t = typename quads_ladder<scalar_, caps_>::kit_t;
-    using raw_dot_t = typename scalar_::dot_result_t::raw_t;
-    constexpr std::size_t queries_k = tiles_kit_t::tile_columns_k, rows_k = 256;
+    using scorer_t = tiles_scorer<typename tiles_ladder<scalar_, caps_>::kit_t, quads_kit_t>;
+    constexpr std::size_t queries_k = scorer_t::step_columns_k, rows_k = 256;
 
-    using lanes_t = std::array<typename quads_kit_t::finalized_vec_t, queries_k / 4>;
     auto [storage, storage_status] = nk::matrix<scalar_>::zeros({queries_k + rows_k, dim});
     if (nk::failed(storage_status)) return loop.skip("storage allocation failed");
-    for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
+    std::vector<typename scorer_t::norms_t> all_norms(queries_k + rows_k);
+    for (std::size_t row = 0; row != queries_k + rows_k; ++row) {
+        fill_cyclic(storage.row(row).as_vector(), row);
+        all_norms[row] = norms<quads_kit_t>(storage.view().row(row).as_vector());
+    }
     nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
     nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
-    std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
-    nk_size_t packed_bytes = 0;
-    if (tiles_kit_t::pack_size(queries_k, dim, &packed_bytes) != nk_success_k) return loop.skip("pack size failed");
+    std::span<typename scorer_t::norms_t const> const query_norms = std::span {all_norms}.first(queries_k);
+    std::span<typename scorer_t::norms_t const> const row_norms = std::span {all_norms}.subspan(queries_k);
+
+    typename block_scales_of<scalar_>::tensor_t scales_table;
+    block_scales_span<scalar_> scales {};
+    if constexpr (nk::a_block_scaled_dtype<scalar_>) {
+        std::size_t const row_bytes = static_cast<std::size_t>(rows.stride_bytes(0));
+        auto [table, table_status] = block_scales_of<scalar_>::tensor_t::zeros(
+            {max_of(queries_k, rows_k), row_bytes / nk::scaled_matrix_view<scalar_>::block_bytes});
+        if (nk::failed(table_status)) return loop.skip("scales allocation failed");
+        scales_table = std::move(table), scales = scales_table.span();
+    }
+    auto const [packed_bytes, sizing_status] = scorer_t::packs_bytes(queries_k, dim);
+    if (failed(sizing_status)) return loop.skip("pack size failed");
     auto [packed, packed_status] = nk::vector<nk::u8_t>::zeros(packed_bytes);
     if (nk::failed(packed_status)) return loop.skip("packed allocation failed");
-    if (tiles_kit_t::pack(queries.raw_values_data(), queries_k, dim, stride, packed.data(), 0, queries_k, nullptr) !=
-        nk_success_k)
-        return loop.skip("pack failed");
-
-    // The finalizer takes queries four lanes at a time, so the per-query sums regroup into lanes.
-    std::array<typename scalar_::dot_result_t, queries_k> query_sumsqs;
-    for (std::size_t query = 0; query != queries_k; ++query)
-        query_sumsqs[query] = norms<quads_kit_t>(queries.row(query).as_vector()).sumsq;
-    lanes_t query_lanes;
-    static_assert(sizeof(query_lanes) == sizeof(query_sumsqs), "four sums fill one finalizer lane group");
-    std::memcpy(query_lanes.data(), query_sumsqs.data(), sizeof(query_lanes));
-    std::array<typename scalar_::dot_result_t, rows_k> row_sumsqs;
-    for (std::size_t row = 0; row != rows_k; ++row)
-        row_sumsqs[row] = norms<quads_kit_t>(rows.row(row).as_vector()).sumsq;
-    auto [dots, dots_status] = nk::matrix<raw_dot_t>::zeros({rows_k, queries_k});
+    byte_t* const pack = reinterpret_cast<byte_t*>(packed.data());
+    if (failed(scorer_t::pack(queries, pack, scales))) return loop.skip("pack failed");
+    auto [dots, dots_status] = nk::matrix<typename scalar_::dot_result_t>::zeros({rows_k, scorer_t::dots_columns_k});
     if (nk::failed(dots_status)) return loop.skip("dots allocation failed");
-    std::array<std::array<std::array<f32_t, 4>, queries_k / 4>, rows_k> distances;
+    auto [distances, distances_status] = nk::matrix<f32_t>::zeros({rows_k, queries_k});
+    if (nk::failed(distances_status)) return loop.skip("distances allocation failed");
 
+    scorer_t const scorer {kernel_, queries, query_norms, pack, dots.span(), scales};
     for ([[maybe_unused]] std::size_t call : loop) {
-        if (tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.data(), rows_k, queries_k, dim, stride,
-                                     queries_k * sizeof(raw_dot_t), nullptr, 0, nullptr) != nk_success_k)
-            return loop.skip("streaming failed");
-        for (std::size_t row = 0; row != rows_k; ++row) {
-            lanes_t row_lanes;
-            std::memcpy(row_lanes.data(), dots.row(row).data(), sizeof(row_lanes));
-            for (std::size_t group = 0; group != queries_k / 4; ++group)
-                distances[row][group] = convert_to_distances<quads_kit_t>(kernel_, row_lanes[group], row_sumsqs[row],
-                                                                          query_lanes[group]);
-        }
+        scorer.score(rows, row_norms, distances.span());
         do_not_optimize(distances);
     }
     rate_distances(loop, dim, rows_k * queries_k, rows_k * row_bytes_of<scalar_>(dim));

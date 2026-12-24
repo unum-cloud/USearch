@@ -374,10 +374,10 @@ __device__ __forceinline__ void hip_grid_point(hip_admit_arguments<node_id_type_
  *  tests it: a negative clearance is an obstruction, and NaN leaves the grid, where no terrain
  *  blocks the line. */
 template <typename node_id_type_>
-__device__ __forceinline__ bool hip_clears(nk_terrain_grid_rocm_t const& grid,
+__device__ __forceinline__ bool hip_clears(nk_terrain_grid_simt_t const& grid,
                                            hip_admit_arguments<node_id_type_> const& arguments, f32_t const* viewpoint,
                                            f32_t const* target) noexcept {
-    nk_clearances_arguments_rocm_t sight {};
+    nk_clearances_arguments_simt_t sight {};
     sight.packed = arguments.terrain_pack;
     sight.viewpoints = viewpoint, sight.targets = target;
     sight.drop_scale = arguments.drop_scale;
@@ -393,7 +393,7 @@ enum class line_of_sight_t : bool { chord_alone_k, over_terrain_k };
  *  the terrain of @p grid. */
 template <typename node_id_type_>
 __device__ __forceinline__ bool hip_admits_over_terrain(hip_admit_arguments<node_id_type_> const& arguments,
-                                                        nk_terrain_grid_rocm_t const& grid,
+                                                        nk_terrain_grid_simt_t const& grid,
                                                         line_of_sight_t line_of_sight, earth_observation_t const& query,
                                                         f32_t const* query_point, node_id_type_ node_id,
                                                         i64_t& chord) noexcept {
@@ -421,12 +421,12 @@ __device__ __forceinline__ bool hip_admits_over_terrain(hip_admit_arguments<node
 template <typename warp_type_, typename node_id_type_, typename on_query_type_>
 __device__ __forceinline__ void hip_judge_walks(hip_admit_arguments<node_id_type_> const& arguments,
                                                 on_query_type_&& on_query) noexcept {
-    __shared__ nk_terrain_grid_rocm_t grid;
+    __shared__ nk_terrain_grid_simt_t grid;
     line_of_sight_t const line_of_sight = arguments.terrain_heights && arguments.relation != relation_t::near_k
                                               ? line_of_sight_t::over_terrain_k
                                               : line_of_sight_t::chord_alone_k;
     if (line_of_sight == line_of_sight_t::over_terrain_k && threadIdx.x == 0)
-        nk_terrain_grid_f32_rocm_(arguments.terrain_heights, arguments.terrain_pack, &grid);
+        nk_terrain_grid_f32_simt_(arguments.terrain_heights, arguments.terrain_pack, &grid);
     __syncthreads();
     u32_t const lane = threadIdx.x % warp_type_::width_k;
     u32_t const warps = gridDim.x * vram_warps_per_block_k;

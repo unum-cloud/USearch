@@ -142,7 +142,7 @@ The NVMe class units score with the same kits as the RAM ones, since the transpo
 
 ## Other Modalities
 
-A sequence or shapes handle holds one `basic::ram_indexes`, one shard per memory domain on the heap, with every value owned by its node record: a `sz::string` of a fixed-size sketch, where the metric has one, followed by the sequence's bytes, or an `nk::shapes_packed` of the shape's points in `f16` or `f32`.
+A sequence or shapes handle holds one `basic::ram_indexes`, one shard per memory domain on the heap, with every value owned by its node record: a `sz::string` of a fixed-size sketch, where the metric has one, followed by the sequence's bytes, or a `shapes::shapes_packed_matrix` of the shape's points in `f16` or `f32`.
 Their ladders are shorter than dense's, over the classes where StringZilla's overlap and minhash kits, the spectrum kits or NumKong's shapes and geospatial kits advance on their parent's.
 Sequence, shapes and geospatial compile the same classes, each into a RAM and an NVMe unit, and a modality whose kits do not advance at a class falls back through its kit chain to the next lower generation.
 

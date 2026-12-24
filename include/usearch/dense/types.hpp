@@ -778,7 +778,7 @@ struct rows_view_t {
     /** The rows as @p scalar_type_, which they must @ref holds. */
     template <a_row_scalar scalar_type_>
     nk::matrix_view<scalar_type_> as() const noexcept {
-        return {reinterpret_cast<char const*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
+        return {reinterpret_cast<nk::byte_t const*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
     }
 };
 
@@ -815,7 +815,7 @@ struct rows_span_t {
     /** The rows as @p scalar_type_, which they must @ref holds. */
     template <a_row_scalar scalar_type_>
     nk::matrix_span<scalar_type_> as() const noexcept {
-        return {reinterpret_cast<char*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
+        return {reinterpret_cast<nk::byte_t*>(start), rows_shape_of<scalar_type_>(rows, stride, columns)};
     }
 };
 

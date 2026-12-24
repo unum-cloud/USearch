@@ -33,20 +33,20 @@
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the default reference
 
-#include <numkong/packed.hpp> // `nk::shapes_packed`
 #include <numkong/tensor.hpp> // `nk::matrix_view` - the points of a stored entry
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/utilities/ram_device.hpp"        // `forkunion_allocator` - the default placement
 #include "usearch/utilities/safegraphs_format.hpp" // `matrix_shape_t` - the value column's shape
 #include "usearch/basic/ram_index.hpp"
+#include "usearch/shapes/types.hpp" // `shapes_packed_matrix` - a stored cloud
 #include "usearch/shapes/ram_metric.hpp"
 
 namespace unum::usearch::shapes {
 
 /** One stored cloud: a pack of exactly one, owning its block through @p allocator_type_. */
 template <typename scalar_type_, typename allocator_type_ = forkunion_allocator<char>>
-using value = nk::shapes_packed<scalar_type_, allocator_type_>;
+using value = shapes_packed_matrix<scalar_type_, allocator_type_>;
 
 static_assert(default_alignment_k >= nk_default_alignment_k, "Values would start packs off NumKong's boundary");
 
@@ -109,10 +109,10 @@ struct codec {
         std::size_t const pose_bytes = storage_requirements(value);
         if (output.size() < pose_bytes) return status_code_t::overflow_k;
         if (value.empty()) return status_code_t::success_k;
-        nk_size_t pack_bytes = 0;
-        if (status_t const sized = status_of(kit_type_::pack_size(value.max_points(), &pack_bytes)); failed(sized))
+        nk_workspace_t pack {};
+        if (status_t const sized = status_of(kit_type_::pack_size(value.max_points(), &pack)); failed(sized))
             return sized;
-        return save_pack({static_cast<byte_t const*>(value[0]), pack_bytes}, output.first(pose_bytes));
+        return save_pack({static_cast<byte_t const*>(value[0]), pack.device.fastest_bytes}, output.first(pose_bytes));
     }
 
     /**

@@ -334,10 +334,11 @@ util::status_t geospatial_terrain<cpu_class_>::adopt_terrain(us::geospatial::ter
     grid = adopted;
     if (!grid.heights_stride) grid.heights_stride = grid.columns * sizeof(util::f32_t);
     if (!grid.heights) return util::status_code_t::success_k;
-    nk_size_t bytes = 0;
-    if (nk_status_t const sized = kit_t::terrain_pack_size(grid.rows, grid.columns, &bytes); sized != nk_success_k)
+    nk_workspace_t pack {};
+    if (nk_status_t const sized = kit_t::terrain_pack_size(grid.rows, grid.columns, &pack); sized != nk_success_k)
         return us::shapes::status_of(sized);
-    if (util::status_t const reserved = terrain_pack.resize_uninitialized(bytes); failed(reserved)) return reserved;
+    if (util::status_t const reserved = terrain_pack.resize_uninitialized(pack.device.fastest_bytes); failed(reserved))
+        return reserved;
     std::array<util::f64_t, 2> const steps = grid.step_metres();
     return us::shapes::status_of(kit_t::terrain_pack(grid.heights, grid.rows, grid.columns, grid.heights_stride,
                                                      steps[0], steps[1], terrain_pack.data(), nullptr));
@@ -377,10 +378,10 @@ util::f64_t geospatial_terrain<cpu_class_>::ground_metres(usearch_geospatial_obs
                                                    grid.rows > 1 ? grid.rows - 2 : 0);
         std::size_t const window_rows = util::min_of<std::size_t>(2, grid.rows),
                           window_columns = util::min_of<std::size_t>(2, grid.columns);
-        nk_size_t bytes = 0;
+        nk_workspace_t window_shape {};
         if (failed(sight.window_heights.resize_uninitialized(window_rows * window_columns)) ||
-            kit_t::terrain_pack_size(window_rows, window_columns, &bytes) != nk_success_k ||
-            failed(sight.window_pack.resize_uninitialized(bytes)))
+            kit_t::terrain_pack_size(window_rows, window_columns, &window_shape) != nk_success_k ||
+            failed(sight.window_pack.resize_uninitialized(window_shape.device.fastest_bytes)))
             return 0;
         grid.callback(first_row, first_column, window_rows, window_columns, sight.window_heights.data(),
                       window_columns * sizeof(util::f32_t), grid.state);
@@ -435,10 +436,10 @@ void geospatial_terrain<cpu_class_>::clear_sight_(relation_t relation, value_t c
         std::size_t const window_columns = util::min_of<std::size_t>(
                                                static_cast<std::size_t>(std::ceil(high_column)) + 1, grid.columns) -
                                            static_cast<std::size_t>(first_column);
-        nk_size_t bytes = 0;
+        nk_workspace_t window_shape {};
         if (failed(sight.window_heights.resize_uninitialized(window_rows * window_columns)) ||
-            kit_t::terrain_pack_size(window_rows, window_columns, &bytes) != nk_success_k ||
-            failed(sight.window_pack.resize_uninitialized(bytes)))
+            kit_t::terrain_pack_size(window_rows, window_columns, &window_shape) != nk_success_k ||
+            failed(sight.window_pack.resize_uninitialized(window_shape.device.fastest_bytes)))
             return;
         grid.callback(static_cast<std::size_t>(first_row), static_cast<std::size_t>(first_column), window_rows,
                       window_columns, sight.window_heights.data(), window_columns * sizeof(util::f32_t), grid.state);

@@ -342,10 +342,11 @@ struct tiles_scorer {
 
     /** Bytes the packs of @p columns queries of @p dimensions take, each pack on its own line. */
     static expected<std::size_t> packs_bytes(std::size_t columns, std::size_t dimensions) noexcept {
-        nk_size_t pack_bytes = 0;
-        if (tiles_kit_type_::pack_size(dots_columns_k, dimensions, &pack_bytes) != nk_success_k || !pack_bytes)
+        nk_workspace_t pack {};
+        if (tiles_kit_type_::pack_size(dots_columns_k, dimensions, &pack) != nk_success_k || !pack.device.fastest_bytes)
             return {{}, status_code_t::shape_mismatch_k};
-        auto const [stride, align_status] = checked_round_up_to_multiple<std::size_t>(pack_bytes, default_alignment_k);
+        auto const [stride, align_status] = checked_round_up_to_multiple<std::size_t>(pack.device.fastest_bytes,
+                                                                                      default_alignment_k);
         if (failed(align_status)) return {{}, align_status};
         std::size_t const blocks = divide_round_up(columns, dots_columns_k);
         if (wraps_on_multiply(blocks, stride)) return {{}, status_code_t::overflow_k};
@@ -699,7 +700,8 @@ nk::matrix_view<scalar_type_> import_staged_rows(rows_view_t source, std::size_t
     byte_t* const rows = staged + staged_rows_bytes(scalar_type_::dtype(), 0, columns);
     return import_rows<elementwise_kit_type_, rmscast_kit_type_>(
         source, first, count, kernel,
-        nk::matrix_span<scalar_type_> {reinterpret_cast<char*>(rows), rows_shape_of<scalar_type_>(count, 0, columns)},
+        nk::matrix_span<scalar_type_> {reinterpret_cast<nk::byte_t*>(rows),
+                                       rows_shape_of<scalar_type_>(count, 0, columns)},
         nk::vector_span<f32_t> {reinterpret_cast<f32_t*>(staged), columns});
 }
 

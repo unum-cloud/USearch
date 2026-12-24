@@ -23,7 +23,7 @@
 #include <type_traits> // `std::is_same_v` - the one scalar Apple GPUs score
 
 #include <numkong/capabilities.h> // `nk_kernel_chamfers_packed_k` & kin - the metric the kit scores under
-#include <numkong/packed.hpp>     // `nk::a_shapes_dtype` - the scalars a kit stores
+#include <numkong/types.hpp>      // `nk::a_shapes_dtype` - the scalars a kit stores
 #include <numkong/shapes/metal.h> // `nk_shapes_source_metal_` and every family's simdgroup scratch bytes
 
 #include "usearch/utilities/types.hpp"
@@ -135,9 +135,10 @@ struct vram_apple_kits {
         if (!walks(kernel_)) return canonical_rungs_count_k;
         if constexpr (scale_ == nullptr) return 0;
         else {
-            nk_size_t widest = 0;
-            pack_kit_t::pack_size(metal_superposition_widest_points_k, &widest);
-            return longest <= widest ? 0 : canonical_rungs_count_k;
+            nk_workspace_t widest {};
+            bool const fits = pack_kit_t::pack_size(metal_superposition_widest_points_k, &widest) == nk_success_k &&
+                              longest <= widest.device.fastest_bytes;
+            return fits ? 0 : canonical_rungs_count_k;
         }
     }
 
@@ -179,10 +180,10 @@ struct vram_apple_kits {
     static expected<std::size_t> stored_bytes_(std::size_t saved) noexcept {
         constexpr std::size_t point_bytes_k = 3 * sizeof(typename scalar_::raw_t);
         if (saved % point_bytes_k) return {0, status_code_t::malformed_k};
-        nk_size_t bytes = 0;
-        if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &bytes)); failed(sized))
+        nk_workspace_t pack {};
+        if (status_t const sized = status_of(pack_kit_t::pack_size(saved / point_bytes_k, &pack)); failed(sized))
             return {0, sized};
-        return {bytes, status_code_t::success_k};
+        return {pack.device.fastest_bytes, status_code_t::success_k};
     }
 
     /** Packs a step's clouds on the host, straight into their planned starts in the unified tape:

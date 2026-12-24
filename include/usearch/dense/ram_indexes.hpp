@@ -2052,10 +2052,11 @@ struct ram_indexes {
     expected<std::size_t> pack_stride_() const noexcept
         requires index_t::has_tiles_k
     {
-        nk_size_t bytes = 0;
-        if (tiles_kit_t::pack_size(tiles_kit_t::pack_columns_k, dimensions(), &bytes) != nk_success_k || !bytes)
+        nk_workspace_t pack {};
+        if (tiles_kit_t::pack_size(tiles_kit_t::pack_columns_k, dimensions(), &pack) != nk_success_k ||
+            !pack.device.fastest_bytes)
             return {{}, status_code_t::shape_mismatch_k};
-        return checked_round_up_to_multiple<std::size_t>(bytes, default_alignment_k);
+        return checked_round_up_to_multiple<std::size_t>(pack.device.fastest_bytes, default_alignment_k);
     }
 
     /** Stored rows one gather block holds: as many as share @p cache_bytes with one pack of
