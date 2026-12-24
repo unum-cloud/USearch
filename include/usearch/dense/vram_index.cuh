@@ -143,7 +143,7 @@ struct vram_vector_cache {
 
     /** Puts the storage row of @p node_id at @p row_index for one warp, which syncs before reading
      *  it. */
-    template <typename warp_, typename storage_>
+    template <a_vram_warp warp_, typename storage_>
     __device__ __forceinline__ void place_row(storage_ const& storage, u32_t row_index, u32_t node_id,
                                               u32_t lane) const noexcept {
         if (ids_) {
@@ -165,7 +165,7 @@ __device__ __forceinline__ vram_selection_scratch<node_id_type_> carve_selection
 
 /** Generic cross-lane reduction: folds sub-warp partials of width @p lanes_per_row, a warp-uniform
  *  power of two, down to the leader lane. One tree serves every kit. */
-template <typename warp_type_, typename dot_type_>
+template <a_vram_warp warp_type_, typename dot_type_>
 __device__ __forceinline__ dot_type_ vram_reduce(dot_type_ partial, u32_t lanes_per_row) noexcept {
     for (u32_t offset = lanes_per_row / 2; offset; offset >>= 1)
         partial += warp_type_::shuffle_down(partial, offset, lanes_per_row);
@@ -176,7 +176,7 @@ __device__ __forceinline__ dot_type_ vram_reduce(dot_type_ partial, u32_t lanes_
 constexpr u32_t vram_f32_infinity_bits_k = 0x7F800000u;
 
 /** The largest of every lane's @p value. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ u32_t vram_reduce_max(u32_t value) noexcept {
     for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1)
         value = max_of(value, warp_type_::shuffle_xor(value, mask));
@@ -187,7 +187,7 @@ __device__ __forceinline__ u32_t vram_reduce_max(u32_t value) noexcept {
  *  classified per value before the reduction: a NaN counts as zero, an infinity as
  *  @c vram_f32_infinity_bits_k, and for an unsigned @p dtype_ a negative as zero. Every thread of
  *  the block must call it. */
-template <typename warp_type_, nk_dtype_t dtype_>
+template <a_vram_warp warp_type_, nk_dtype_t dtype_>
 __device__ __forceinline__ u32_t vram_block_absmax(f32_t const* row, std::size_t columns) noexcept {
     __shared__ u32_t partials[1024 / warp_type_::width_k];
     constexpr bool unsigned_k = dtype_ == nk_u8_k || dtype_ == nk_u4_k;
@@ -216,7 +216,7 @@ concept an_absmax_integer_dtype = dtype_ == nk_i8_k || dtype_ == nk_u8_k || dtyp
  *  integer dots, and an angular index is blind to magnitude. Unsigned types scale by the largest
  *  positive value, so negatives saturate at zero; a row of zeros or holding an infinity narrows to
  *  zeros, and NaNs to zero. Each thread stores a byte of a packed 4-bit row, even column low. */
-template <typename warp_type_, nk_dtype_t dtype_>
+template <a_vram_warp warp_type_, nk_dtype_t dtype_>
 __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t const& arguments) noexcept {
     constexpr bool packed_k = dtype_ == nk_i4_k || dtype_ == nk_u4_k;
     constexpr f32_t bottom_k = dtype_ == nk_i8_k ? -128.0f : dtype_ == nk_i4_k ? -8.0f : 0.0f;
@@ -249,7 +249,7 @@ __device__ __forceinline__ void vram_absmax_cast(nk_each_rmsnorm_arguments_t con
 /** Full-warp reduction of a two-component norms accumulator, {sum,sumsq} for the arithmetic kits
  *  and {popcount,popcount} for the binary ones, in one step per component where the scan kit sums
  *  its integers so. */
-template <typename warp_type_, typename scan_type_, typename pair_type_>
+template <a_vram_warp warp_type_, typename scan_type_, typename pair_type_>
 __device__ __forceinline__ pair_type_ vram_reduce_norms(pair_type_ partial) noexcept {
     if constexpr (requires { scan_type_::warp_sum(partial.x); }) {
         partial.x = scan_type_::warp_sum(partial.x);
@@ -268,7 +268,7 @@ __device__ __forceinline__ pair_type_ vram_reduce_norms(pair_type_ partial) noex
 
 /** Rebroadcasts lane 0's reduced norms to every lane - values that feed
  *  lane-divergent control flow must be warp-uniform. */
-template <typename warp_type_, typename pair_type_>
+template <a_vram_warp warp_type_, typename pair_type_>
 __device__ __forceinline__ pair_type_ vram_broadcast_norms(pair_type_ reduced) noexcept {
     reduced.x = warp_type_::shuffle(reduced.x, 0);
     reduced.y = warp_type_::shuffle(reduced.y, 0);
@@ -413,7 +413,7 @@ struct vram_bin_view {
 
 /** One warp's staged batch: candidate IDs, then the scored nodes and native dots of up to a
  *  lane-width of them. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 struct vram_gathered {
 
     /** Candidate node IDs of a round's staging, two warp-widths: the scored batch, then the carry
@@ -429,7 +429,7 @@ struct vram_gathered {
 
 /** Graph products of one query row as a device fold: each scored batch appends its node IDs and
  *  native dots to the row until it fills, while @c scored keeps counting past it. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 struct vram_multiply_fold {
     using dot_t = typename kit_::dot_t;
 
@@ -479,7 +479,7 @@ __device__ __forceinline__ typename kit_::dot_t vram_rows_dot(typename kit_::fra
 
 /** One step's operands of @p row from @p first_operand on: the adjacent fragments @p load_type_
  *  spans in one request, or the kit's own operand. */
-template <typename kit_, typename load_type_>
+template <a_vram_quads_kit kit_, typename load_type_>
 __device__ __forceinline__ load_type_ vram_load_step(typename kit_::fragment_t const* row, u32_t scales_offset,
                                                      u32_t first_operand) noexcept {
     if constexpr (nk::a_block_scaled_dtype<typename kit_::scalar_t>)
@@ -490,7 +490,7 @@ __device__ __forceinline__ load_type_ vram_load_step(typename kit_::fragment_t c
 /** Adds one step's dots into @p accumulators: each gathered slot's @p loaded operands against the
  *  query's operands from @p first_operand on, each query operand loaded once for every slot: a
  *  walk's widened query as it is, or a row as rows read. */
-template <typename kit_, u32_t fragments_per_load_, u32_t slots_, typename load_type_, typename query_type_>
+template <a_vram_quads_kit kit_, u32_t fragments_per_load_, u32_t slots_, typename load_type_, typename query_type_>
 __device__ __forceinline__ void vram_accumulate_step(load_type_ const (&loaded)[slots_], query_type_ const* query_span,
                                                      u32_t scales_offset, u32_t first_operand,
                                                      typename kit_::dot_t (&accumulators)[slots_]) noexcept {
@@ -676,7 +676,7 @@ template <a_vram_frontier frontier_>
 struct vram_single_zero_rescoring {
     frontier_ const& frontier;
 
-    template <u32_t resident_blocks_, a_vram_quads_kit kit_, typename warp_type_>
+    template <u32_t resident_blocks_, a_vram_quads_kit kit_, a_vram_warp warp_type_>
     __device__ __forceinline__ vram_scored_node<node_id_t> rescore(vram_flat_view<kit_> const&,
                                                                    vram_gathered<kit_, warp_type_>&, u32_t, u32_t lane,
                                                                    vram_scored_node<node_id_t> scored) const noexcept {
@@ -800,7 +800,7 @@ __device__ __forceinline__ walk_demand_t vram_score_into_frontier( //
  *  @return The number of staged landmarks; zero once every published row of the range is
  *      visited, or the visited set saturated.
  */
-template <a_vram_quads_kit kit_, typename warp_type_, a_vram_frontier frontier_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_, a_vram_frontier frontier_>
 __device__ __forceinline__ u32_t vram_sample_landmarks( //
     vram_flat_view<kit_> const& storage, node_id_t sampling_first, node_id_t sampling_bound,
     vram_visited_set<warp_type_, node_id_t>& visited, frontier_ const& frontier, splitmix64_t& random_generator,
@@ -1692,7 +1692,7 @@ struct vram_search_sink {
 };
 
 /** Writes each query's kept node IDs and native dots out of a multiply walk, and the pairs it scored. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 struct vram_multiply_sink {
     using fold_t = vram_multiply_fold<kit_, warp_type_>;
 
@@ -1795,7 +1795,7 @@ __device__ __forceinline__ void vram_walk_one( //
  *  @c rebase_neighbors and @c compact_neighbors do, one warp per row.
  *  An ID from @p source_first below @p source_bound goes to @p shift past its offset, the rest fold
  *  away, the survivors pack to the front, and a row nothing survived in points at itself. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_rebase_links(u32_t* neighbors, u32_t first_row, u32_t rows_count,
                                                   u32_t connectivity, u32_t source_first, u32_t source_bound,
                                                   u32_t shift) noexcept {
@@ -1824,7 +1824,7 @@ __device__ __forceinline__ void vram_rebase_links(u32_t* neighbors, u32_t first_
  *  @p entries on, while a run that @p saved_offsets index marks such an ID @p malformed. Each kept
  *  ID moves @p shift up, a row keeping none points at itself, sentinels pad the rest, and a row
  *  keeping more than @p connectivity marks the load @p malformed too. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_widen_links(u32_t* neighbors, u32_t first_row, u32_t rows_count,
                                                  u32_t connectivity, u32_t const* saved_neighbors,
                                                  u64_t const* saved_offsets, u32_t degree, u32_t entries, u32_t shift,
@@ -1914,7 +1914,7 @@ enum class vram_ties_t : bool { excluded_k, included_k };
 /** How many of the ascending @p count values @p value_of yields lie below @p value, or at most at
  *  it when @p ties are included: one binary search, with NaNs after every number and tied with each
  *  other, as @c compare_distances orders them. */
-template <typename value_type_, typename value_of_type_>
+template <std::totally_ordered value_type_, typename value_of_type_>
 __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value, vram_ties_t ties,
                                                  value_of_type_&& value_of) noexcept {
     u32_t first = 0;
@@ -1939,7 +1939,7 @@ __device__ __forceinline__ u32_t vram_rank_below(u32_t count, value_type_ value,
  *  Ranks follow @c merge_search_results filling an empty ranking, which places each match after
  *  the equal ones already held, so every match keeps its walked rank; ranks past the width drop.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, distance_t const* distances, u32_t walked,
                                                      byte_t const* keys, u32_t queries_count,
                                                      vram_ranking_view_t const& ranking) noexcept {
@@ -1968,7 +1968,7 @@ __device__ __forceinline__ void vram_resolve_matches(node_id_t const* ids, dista
 /** The rank an entry of @p shard scoring @p score at @p rank in its own shard takes among every
  *  shard's entries for @p query, counting another shard's below it, or at most at it from an
  *  earlier shard, and stopping once the rank passes @p width. */
-template <typename score_type_>
+template <std::totally_ordered score_type_>
 __device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                   u32_t shards, u32_t shard, u32_t query, score_type_ score, u32_t rank,
                                                   std::size_t width) noexcept {
@@ -1993,7 +1993,7 @@ __device__ __forceinline__ u32_t vram_merged_rank(vram_ranking_view_t const& gat
  *  shards as they finish rather than in shard order, so where distances tie across shards the two
  *  paths may order, and at the width keep, different keys over the same distances.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_merge_matches(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                    u32_t shards, u32_t queries_count,
                                                    vram_ranking_view_t const& merged) noexcept {
@@ -2025,7 +2025,7 @@ enum class vram_span_t : bool { full_k, partial_k };
  *  @p count matches, a warp per query from @p warp, query @c local keeping them at @p kept +
  *  @c local * @p stride, then empties its staging and takes its new worst match. Kept matches
  *  only move up, so moving them top down overwrites none unread. */
-template <typename warp_type_, typename norms_type_>
+template <a_vram_warp warp_type_, typename norms_type_>
 __device__ __forceinline__ void vram_scan_keep(vram_scan_shared<vram_scored_node<node_id_t>, norms_type_>& shared,
                                                vram_scored_node<node_id_t>* kept, std::size_t stride, u32_t count,
                                                u32_t block_queries, u32_t warp, u32_t lane) noexcept {
@@ -2178,7 +2178,7 @@ __device__ __forceinline__ void vram_scan(vram_search_view<kit_> const& view, vr
 /** The nearest unmerged match among the ranges a warp's @p lane holds of a query's @p ranges
  *  ranges of @p count matches at @p matches, @p taken of each merged, with its range in
  *  @p chosen, or @p ranges for none. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ vram_scored_node<node_id_t> vram_nearest_unmerged(vram_scored_node<node_id_t> const* matches,
                                                                              u32_t const* taken, u32_t ranges,
                                                                              u32_t count, u32_t lane,
@@ -2203,7 +2203,7 @@ __device__ __forceinline__ vram_scored_node<node_id_t> vram_nearest_unmerged(vra
  *  zeroed by the query's own warp. Every row sits in one range and earlier ranges hold lower rows,
  *  so a tie in distance keeps the earlier range.
  */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_merge_ranges(vram_search_view<kit_> const& view,
                                                   vram_search_sink<kit_> const& sink) noexcept {
     using scored_t = vram_scored_node<node_id_t>;
@@ -2251,7 +2251,7 @@ __device__ __forceinline__ void vram_merge_ranges(vram_search_view<kit_> const& 
  *  Every row shares the one plan or chunked template, which the host built over addresses aligned
  *  as every row's are.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_gather_vectors(vram_gather_t const& gather) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
     nk_cast_block_scaled_arguments_t block_cast {};
@@ -2288,7 +2288,7 @@ __device__ __forceinline__ void vram_gather_vectors(vram_gather_t const& gather)
 
 /** Sums the @p queries_count counts at @p counts into @p total on the grid's first warp alone, so
  *  the host copies back one word instead of every query's count. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_sum_counts(std::size_t const* counts, u32_t queries_count,
                                                 std::size_t* total) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
@@ -2310,7 +2310,7 @@ __device__ __forceinline__ void vram_sum_counts(std::size_t const* counts, u32_t
  *  scores. The ranking's counts, where it keeps any, take the whole scored count, so a ranking of
  *  width zero still counts.
  */
-template <typename warp_type_, typename dot_type_>
+template <a_vram_warp warp_type_, typename dot_type_>
 __device__ __forceinline__ void vram_resolve_products(node_id_t const* ids, dot_type_ const* products,
                                                       u32_t const* scored, byte_t const* keys, u32_t ids_stride,
                                                       u32_t queries_count,
@@ -2351,7 +2351,7 @@ __device__ __forceinline__ std::size_t vram_kept_pairs(vram_ranking_view_t const
  *  overlaps the rankings, whose rows a packed run of an earlier query could otherwise overwrite
  *  before they move. A ranking without scores packs its keys alone.
  */
-template <typename warp_type_, typename scan_type_>
+template <a_vram_warp warp_type_, typename scan_type_>
 __device__ __forceinline__ void vram_compact_products(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                       u32_t shards, u32_t queries_count,
                                                       vram_products_tape_t const& tape, std::size_t* totals) noexcept {
@@ -2411,7 +2411,7 @@ __device__ __forceinline__ bool vram_same_key(byte_t const* first, byte_t const*
  *  Each key meets the nominees so far across the warp's lanes before the first lane files it, so
  *  the warp syncs before the next key reads them; keys past the nominees' width drop.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_nominate_keys(vram_ranking_view_t const& gathered, std::size_t block_bytes,
                                                    u32_t shards, u32_t const* query_offsets, u32_t queries_count,
                                                    vram_ranking_view_t const& nominees) noexcept {
@@ -2456,7 +2456,7 @@ __device__ __forceinline__ u32_t vram_query_of(std::size_t const* offsets, u32_t
  *  @p queries, fragment rows as the storage pads them, @p query_offsets apart per query; the
  *  dots, in the kit's own type, land @p rows_stride apart per nominee in @p partials.
  */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_maxsim_rescore(vram_flat_view<kit_> const& storage,
                                                     typename kit_::fragment_t const* queries,
                                                     u32_t const* query_offsets, u32_t queries_count,
@@ -2489,7 +2489,7 @@ __device__ __forceinline__ void vram_maxsim_rescore(vram_flat_view<kit_> const& 
 /** Folds every shard's partials into each nominee's score, one warp per nominee: per token row of
  *  its query the largest of the @p shards partials @p block_bytes apart from @p partials, summed
  *  over the rows in f64. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_maxsim_fold(typename kit_::dot_t const* partials, std::size_t block_bytes,
                                                  u32_t shards, u32_t rows_stride, u32_t const* query_offsets,
                                                  u32_t queries_count, std::size_t const* nominee_offsets,
@@ -2525,7 +2525,7 @@ __device__ __forceinline__ void vram_maxsim_fold(typename kit_::dot_t const* par
  *  another; a nominee's rank counts the nominees ahead of it. Every query's nominee count is
  *  written to @p scored.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_top_k(f64_t const* totals, vram_products_tape_t const& nominated,
                                            u32_t queries_count, std::size_t wanted, u32_t key_bytes,
                                            vram_products_tape_t const& tape, std::size_t* scored) noexcept {
@@ -2614,7 +2614,7 @@ template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_search_sink<kit_> vram_view(vram_search_sink_t const& sink) noexcept {
     return {sink.result_ids, sink.result_distances, sink.counts, sink.wanted, sink.kernel};
 }
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ vram_multiply_sink<kit_, warp_type_> vram_view(vram_multiply_sink_t const& sink) noexcept {
     return {sink.ids, reinterpret_cast<typename kit_::dot_t*>(sink.products), sink.counts, sink.wanted};
 }
@@ -2806,7 +2806,7 @@ __device__ __forceinline__ void vram_fold(vram_fold_view<kit_> const& view) {
 
 /** Rebuilds the norms column from the vectors matrix for rows @c [first_row,first_row+rows_count),
  *  one warp per row; norms are derived state, never serialized. */
-template <a_vram_quads_kit kit_, typename warp_type_, typename scan_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_, typename scan_type_>
 __device__ __forceinline__ void vram_derive_norms(vram_flat_view<kit_> const& storage, u32_t first_row,
                                                   u32_t rows_count) {
     using warp_t = warp_type_;
@@ -2830,7 +2830,7 @@ __device__ __forceinline__ void vram_derive_norms(vram_flat_view<kit_> const& st
  *  its dots, the warp reads the batch once more for every further head, every head's dots go into
  *  the warp's scratch for the attend fold, and a node's distance is 1 − maxₕ qₕ · k, so every
  *  head's own region is explored. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 struct vram_attend_heads_rescoring {
     using warp_t = warp_type_;
     using fragment_t = typename kit_::fragment_t;
@@ -2906,7 +2906,7 @@ struct vram_attend_heads_rescoring {
 /** The walk's sink over a caller's @c an_attend_sink: opens the caller's fold past every head's
  *  batch dots in the warp's scratch, hands it each scored batch with those dots, and lets the
  *  caller close the token. */
-template <a_vram_quads_kit kit_, typename warp_type_, typename sink_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_, typename sink_type_>
 struct vram_attend_sink {
     using warp_t = warp_type_;
 
@@ -2990,7 +2990,7 @@ __device__ __forceinline__ void vram_walk_rung(vram_search_view<kit_> const& vie
 
 /** Marks @p seed_count stride-spread rows reached and in the first frontier - the audit's landmark
  *  set, spread over the ID space like the traversal samplers. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_mark_landmarks(vram_bitset_t reached, vram_bitset_t frontier, u32_t rows_count,
                                                     u32_t seed_count) {
     u32_t const seed = blockIdx.x * blockDim.x + threadIdx.x;
@@ -3006,7 +3006,7 @@ __device__ __forceinline__ void vram_mark_landmarks(vram_bitset_t reached, vram_
  *  landmarks' eccentricity in levels; a level whose @p expanded_before reads zero was queued past
  *  convergence and has nothing to expand. The first expansion of a level counts it in @p levels, so
  *  the host reads the depth from one word. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_reachability_sweep(u32_t const* neighbors, u32_t rows_count, u32_t connectivity,
                                                         vram_bitset_t reached, vram_bitset_t frontier,
                                                         vram_bitset_t next_frontier, u32_t* expanded,
@@ -3029,7 +3029,7 @@ __device__ __forceinline__ void vram_reachability_sweep(u32_t const* neighbors, 
  *  rows however the warps interleave. Each row it marks counts in @p expanded beside the forward
  *  sweep's, so one counter ends both directions, and stamps @p sweep_number into @p back_levels;
  *  a level whose @p expanded_before reads zero was queued past convergence. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_reachability_back_sweep(u32_t const* neighbors, u32_t rows_count,
                                                              u32_t connectivity, vram_bitset_t reaches_root,
                                                              vram_bitset_t back_settled, u32_t* expanded,
@@ -3055,7 +3055,7 @@ __device__ __forceinline__ void vram_reachability_back_sweep(u32_t const* neighb
 /** Counts the islands - the rows @p reached lacks, or @p reaches_root lacks when the audit swept
  *  back - in @p islands_cursor, collecting their IDs into @p island_ids when it is given, and the
  *  unreached among them in @p unreached_cursor when it is given. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_reachability_islands(vram_bitset_t reached, u32_t rows_count, u32_t* island_ids,
                                                           u32_t* islands_cursor, vram_bitset_t reaches_root = {},
                                                           u32_t* unreached_cursor = nullptr) {
@@ -3070,7 +3070,7 @@ __device__ __forceinline__ void vram_reachability_islands(vram_bitset_t reached,
 
 /** Counts, for every row, the reached rows that point at it - the links a reconnection may take
  *  from a reached resident only while another one remains. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_reached_in_links(u32_t const* neighbors, u32_t rows_count, u32_t connectivity,
                                                       vram_bitset_t reached, u32_t* in_links) {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
@@ -3091,7 +3091,7 @@ __device__ __forceinline__ void vram_reached_in_links(u32_t const* neighbors, u3
  *  resident whose own @p in_links would drop to zero, so no reconnection leaves another node an
  *  island; @p reconnected counts the links actually written. Exclusive pass: the launch boundary
  *  publishes every write, so each access is relaxed. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_reconnect_island(u32_t* neighbors, u32_t connectivity, u32_t const* island_ids,
                                                       u32_t islands_count, vram_bitset_t reached, u32_t rows_count,
                                                       u32_t seed_count, u32_t* in_links, u32_t* reconnected,
@@ -3188,7 +3188,7 @@ enum vram_island_role_t : u32_t {
 };
 
 /** Lowers @p word to @p value where it holds more, answering whether this call lowered it. */
-template <typename warp_type_, typename value_type_>
+template <a_vram_warp warp_type_, typename value_type_>
 __device__ __forceinline__ bool vram_fetch_min(value_type_& word, value_type_ value) noexcept {
     for (value_type_ observed = warp_type_::load_relaxed(word); value < observed;
          observed = warp_type_::load_relaxed(word))
@@ -3197,7 +3197,7 @@ __device__ __forceinline__ bool vram_fetch_min(value_type_& word, value_type_ va
 }
 
 /** Raises @p word to @p value where it holds less. */
-template <typename warp_type_, typename value_type_>
+template <a_vram_warp warp_type_, typename value_type_>
 __device__ __forceinline__ void vram_fetch_max(value_type_& word, value_type_ value) noexcept {
     for (value_type_ observed = warp_type_::load_relaxed(word); observed < value;
          observed = warp_type_::load_relaxed(word))
@@ -3205,7 +3205,7 @@ __device__ __forceinline__ void vram_fetch_max(value_type_& word, value_type_ va
 }
 
 /** Clears @p bits in @p word, answering whether any of them was set. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_fetch_clear(u32_t& word, u32_t bits) noexcept {
     for (u32_t observed = warp_type_::load_relaxed(word); observed & bits; observed = warp_type_::load_relaxed(word))
         if (warp_type_::compare_exchange_relaxed(word, observed, observed & ~bits)) return true;
@@ -3213,7 +3213,7 @@ __device__ __forceinline__ bool vram_fetch_clear(u32_t& word, u32_t bits) noexce
 }
 
 /** The least of every lane's @p value. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ u32_t vram_reduce_min(u32_t value) noexcept {
     for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1)
         value = min_of(value, warp_type_::shuffle_xor(value, mask));
@@ -3221,7 +3221,7 @@ __device__ __forceinline__ u32_t vram_reduce_min(u32_t value) noexcept {
 }
 
 /** Whether @p node is in the root's strong component: reached from it, reaching it. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_in_component(vram_health_t const& health, u32_t node) noexcept {
     return vram_bitset_contains<warp_type_>(health.reached, node) &&
            vram_bitset_contains<warp_type_>(health.reaches_root, node);
@@ -3240,7 +3240,7 @@ __device__ __forceinline__ u32_t vram_island_rank(vram_health_t const& health, u
 
 /** Hands @p visit the rank of every island the calling lane's slots of island node @p node link
  *  to. */
-template <typename warp_type_, typename visit_type_>
+template <a_vram_warp warp_type_, typename visit_type_>
 __device__ __forceinline__ void vram_for_each_island_link(vram_health_t const& health, u32_t islands, u32_t node,
                                                           u32_t lane, visit_type_&& visit) noexcept {
     vram_for_each_link<warp_type_>(health.neighbors, health.connectivity, health.rows_count, node, lane,
@@ -3260,7 +3260,7 @@ struct vram_way_to_root_t {
     }
 
     /** The warp's way, folded from every lane's. */
-    template <typename warp_type_>
+    template <a_vram_warp warp_type_>
     __device__ __forceinline__ vram_way_to_root_t reduced() const noexcept {
         u32_t const least = vram_reduce_min<warp_type_>(lowest);
         return {least, vram_reduce_sum<warp_type_>(lowest == least ? at_lowest : 0u)};
@@ -3271,7 +3271,7 @@ struct vram_way_to_root_t {
  *  first time, so passes repeated until none lowers leave every entry at its shortest depth,
  *  whatever order the warps run in. Called by one lane, which counts the write in @p lowered and a
  *  first mark in @p marked. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_mark_reaches_root(vram_health_t const& health, u32_t node, vram_way_to_root_t way,
                                                        u32_t& lowered, u32_t& marked) noexcept {
     u32_t const depth = min_of(way.lowest + 1u, vram_unknown_depth_k - 1u);
@@ -3283,7 +3283,7 @@ __device__ __forceinline__ void vram_mark_reaches_root(vram_health_t const& heal
 
 /** Adds the depths one warp's lane zero @p lowered into @p counter, and the entries it @p marked
  *  first to the swept ones. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_count_marks(vram_health_t const& health, u32_t& counter, u32_t lowered,
                                                  u32_t marked, u32_t lane) noexcept {
     if (lane != 0) return;
@@ -3296,7 +3296,7 @@ __device__ __forceinline__ void vram_count_marks(vram_health_t const& health, u3
  *  deeper, counts a shallower in-link into every target at that depth or still being stored, and
  *  marks its own way to the root in the same read. A depth whose predecessor reached nothing was
  *  queued past convergence and leaves. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_health_expand(vram_health_t const& health) {
     u32_t const parity = health.depth & 1u;
     if (health.depth && !warp_type_::load_relaxed(health.counters->reached[parity ^ 1u])) return;
@@ -3346,7 +3346,7 @@ __device__ __forceinline__ void vram_health_expand(vram_health_t const& health) 
 
 /** One recheck of a health check, one warp an entry: every reached entry lowers its depth to root
  *  when a link now leads to an entry nearer to the root. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_health_recheck(vram_health_t const& health) {
     u32_t const parity = health.depth & 1u;
     if (health.depth && !warp_type_::load_relaxed(health.counters->marked[parity ^ 1u])) return;
@@ -3368,7 +3368,7 @@ __device__ __forceinline__ void vram_health_recheck(vram_health_t const& health)
 /** Writes the islands, the entries outside the root's component, in ascending order from one block
  *  walking the bitset words in order under a block-wide prefix sum, so ranks match RAM's; every
  *  island's columns start empty, its color its own rank, and the counters take the count. */
-template <typename warp_type_, typename scan_type_>
+template <a_vram_warp warp_type_, typename scan_type_>
 __device__ __forceinline__ void vram_order_islands(vram_health_t const& health) {
     if (blockIdx.x) return;
     constexpr u32_t width_k = warp_type_::width_k;
@@ -3410,7 +3410,7 @@ __device__ __forceinline__ void vram_order_islands(vram_health_t const& health) 
  *  component, and every pass lowers the depth to root of those whose links now lead to an entry
  *  nearer to the root, as RAM's gather and components mark them; a pass after one that lowered
  *  nothing leaves at entry. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_health_islands(vram_health_t const& health) {
     u32_t const parity = health.depth & 1u;
     if (health.depth && !warp_type_::load_relaxed(health.counters->marked[parity ^ 1u])) return;
@@ -3448,7 +3448,7 @@ __device__ __forceinline__ void vram_health_islands(vram_health_t const& health)
  *  component and tallies its members, and starts every other one's color over; the largest step
  *  keeps the largest component's tally and least node.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_island_components(vram_health_t const& health) {
     u32_t const islands = warp_type_::load_relaxed(health.counters->islands);
     vram_island_pass_t const pass = static_cast<vram_island_pass_t>(health.pass);
@@ -3512,7 +3512,7 @@ __device__ __forceinline__ void vram_island_components(vram_health_t const& heal
  *  depths the two ways to the root of those with two links one depth nearer, and files the least
  *  entry of the root's component linking to each island as its parent; one thread then sums the
  *  entries past the depth holding the most. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_health_count_links(vram_health_t const& health) {
     u32_t const islands = warp_type_::load_relaxed(health.counters->islands);
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
@@ -3559,7 +3559,7 @@ __device__ __forceinline__ void vram_health_count_links(vram_health_t const& hea
  *  islands' links both ways, and toward the root's component through its links, a pass whose
  *  predecessor lowered nothing leaving; the count tallies the weak components.
  */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_label_islands(vram_health_t const& health) {
     constexpr u32_t component_roles_k = vram_unreached_island_k | vram_stranded_island_k;
     u32_t const islands = warp_type_::load_relaxed(health.counters->islands);
@@ -3653,7 +3653,7 @@ __device__ __forceinline__ void vram_label_islands(vram_health_t const& health) 
 
 /** Takes the link from @p owner to @p resident for a swap as RAM does: one not from the depth
  *  before the resident goes freely, a shallower in-link only while the resident keeps another. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_take_link_for_swap_if_spare(vram_health_t const& health, u32_t owner,
                                                                  u32_t resident) noexcept {
     u32_t const owner_depth = warp_type_::load_relaxed(health.depths_from_root[owner]);
@@ -3665,7 +3665,7 @@ __device__ __forceinline__ bool vram_take_link_for_swap_if_spare(vram_health_t c
 /** Takes the link from @p owner to @p resident for a swap under the reach rule, as RAM's
  *  take-link-under-lock does: never the resident's last shallower in-link, and a link toward the
  *  root only while the owner keeps another at that depth to root. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_take_link_under_lock_if_spare(vram_health_t const& health, u32_t owner,
                                                                    u32_t resident) noexcept {
     u32_t const owner_to_root = warp_type_::load_relaxed(health.depths_to_root[owner]);
@@ -3679,7 +3679,7 @@ __device__ __forceinline__ bool vram_take_link_under_lock_if_spare(vram_health_t
 
 /** Files a link the heal wrote from @p owner to island entry @p member in the columns a restitch
  *  keeps reach by, as RAM's @c record_heal_link does. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_record_heal_link(vram_health_t const& health, u32_t owner, u32_t member) noexcept {
     u32_t const owner_depth = warp_type_::load_relaxed(health.depths_from_root[owner]);
     if (warp_type_::load_relaxed(health.depths_from_root[member]) == vram_unknown_depth_k &&
@@ -3698,7 +3698,7 @@ __device__ __forceinline__ void vram_record_heal_link(vram_health_t const& healt
  *  when it stays linked to by more than @p member, @p keeps does not hold it and the reach rule
  *  releases it. The in-link counts and the changed bits follow every write; answers whether it
  *  wrote. One thread of a launch running alone calls it, so the row takes plain stores. */
-template <typename warp_type_, typename keeps_type_>
+template <a_vram_warp warp_type_, typename keeps_type_>
 __device__ __forceinline__ bool vram_add_or_swap_link(vram_health_t const& health, u32_t owner, u32_t member,
                                                       u32_t& changed, keeps_type_ const& keeps) noexcept {
     u32_t const rows = health.rows_count, connectivity = health.connectivity;
@@ -3747,7 +3747,7 @@ __device__ __forceinline__ bool vram_add_or_swap_link(vram_health_t const& healt
 /** Links unreached island entry @p entry as RAM's @c link_unreached_ does: from the first of its
  *  own links inside the root's component, else, as a full hub refuses, from a free slot of the
  *  first row of the component its links link to; answers the owner or none. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ u32_t vram_link_unreached(vram_health_t const& health, u32_t entry,
                                                      u32_t& changed) noexcept {
     auto keeps_none = [](u32_t) noexcept { return false; };
@@ -3778,7 +3778,7 @@ __device__ __forceinline__ u32_t vram_link_unreached(vram_health_t const& health
  *  distance, in rank order, as RAM's @c heal_ does: an unreached one's entry as
  *  @c vram_link_unreached does, a stranded one's entry to the entry of the component linking to
  *  it. One thread runs it, the launch alone, writing rows with plain stores. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_heal_islands(vram_health_t const& health) {
     if (blockIdx.x || threadIdx.x) return;
     u32_t const islands = health.counters->islands;
@@ -3809,7 +3809,7 @@ constexpr bool vram_health_kernel(vram_kernel_t kernel) noexcept {
 
 /** Runs the health check's pass @p kernel_ over @p health, as every vendor's kernel dispatches
  *  it. */
-template <vram_kernel_t kernel_, typename warp_type_, typename scan_type_>
+template <vram_kernel_t kernel_, a_vram_warp warp_type_, typename scan_type_>
 __device__ __forceinline__ void vram_health_pass(vram_health_t const& health) noexcept {
     if constexpr (kernel_ == vram_kernel_t::health_expand_k) vram_health_expand<warp_type_>(health);
     else if constexpr (kernel_ == vram_kernel_t::health_recheck_k) vram_health_recheck<warp_type_>(health);
@@ -3960,7 +3960,7 @@ __device__ __forceinline__ vram_gather_item_t vram_gather_item(view_ const& view
  *  per hub; only the nearest crosses lanes. An entry that no distance reached joins its run's
  *  first hub, as the RAM gather files it.
  */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_gather_neighborhoods(vram_gather_neighborhoods_view<kit_> const& view) {
     using fragment_t = typename kit_::fragment_t;
     using norms_t = typename kit_::norms_t;
@@ -4020,7 +4020,7 @@ __device__ __forceinline__ void vram_gather_neighborhoods(vram_gather_neighborho
  *  the sentinel past the last; both directions of every pair are scored and none with itself, so
  *  no atomic merges a pair. Rows come from @p staged_rows when staged, and from storage in place
  *  where no shared memory holds them. */
-template <a_vram_quads_kit kit_, typename warp_type_>
+template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_score_mates(vram_flat_view<kit_> const& storage, u32_t const* entries, u32_t count,
                                                  typename kit_::fragment_t const* staged_rows,
                                                  typename kit_::norms_t const* staged_norms,
@@ -4137,7 +4137,7 @@ __device__ __forceinline__ void vram_stitch_entry(vram_restitch_view<kit_> const
  *  at @p shared when the launch granted them, then every warp scores its entries' mates on whole
  *  dots, as @ref unum::usearch::dense::vram_score_mates does. */
 struct vram_simt_mates_t {
-    template <a_vram_quads_kit kit_, typename warp_type_>
+    template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
     static __device__ __forceinline__ void score(vram_restitch_view<kit_> const& view, u32_t const* entries,
                                                  u32_t count, byte_t* shared, vram_scored_node<node_id_t>* mates,
                                                  u32_t warp, u32_t lane, vram_telemetry_t& telemetry) noexcept {
@@ -4224,7 +4224,7 @@ __device__ __forceinline__ void vram_restitch(vram_restitch_view<kit_> const& vi
 
 /** Places the first @p roots_count parts of a split: part @c p takes row @p roots[p], alone in
  *  @p frontier. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_roots(u32_t const* roots, u32_t roots_count, u32_t* node_parts,
                                                      vram_bitset_t frontier, u32_t* part_sizes) noexcept {
     u32_t const part = blockIdx.x * blockDim.x + threadIdx.x;
@@ -4238,7 +4238,7 @@ __device__ __forceinline__ void vram_partition_roots(u32_t const* roots, u32_t r
  *  itself to every unplaced row it links to, and each keeps its lowest-ID proposer, so no warp
  *  order sways the round. A round whose @p placed_before reads zero follows one that placed nothing
  *  and leaves at entry, as every later pass of it does. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_propose(u32_t const* neighbors, u32_t rows_count, u32_t connectivity,
                                                        u32_t const* node_parts, u32_t* proposals,
                                                        vram_bitset_t frontier, u32_t const* part_sizes,
@@ -4258,7 +4258,7 @@ __device__ __forceinline__ void vram_partition_propose(u32_t const* neighbors, u
 
 /** A growth round's second pass, one lane per row: counts the rows proposed to each part in
  *  @p round_counts, the lanes of a warp proposed to one part adding at once. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_count(u32_t const* node_parts, u32_t const* proposals, u32_t rows_count,
                                                      u32_t* round_counts, u32_t const* placed_before) noexcept {
     if (placed_before && !*placed_before) return;
@@ -4277,7 +4277,7 @@ __device__ __forceinline__ void vram_partition_count(u32_t const* node_parts, u3
 /** A growth round's third pass, one lane per row: places every row proposed to a part with room for
  *  the round's whole count, in @p next_frontier, counting them in @p placed. The rows a round count
  *  would overflow stay proposed for @ref unum::usearch::dense::vram_partition_fill. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_accept(u32_t* node_parts, u32_t* proposals, u32_t rows_count,
                                                       vram_bitset_t next_frontier, u32_t const* part_sizes,
                                                       u32_t const* round_counts, u32_t part_capacity, u32_t* placed,
@@ -4304,7 +4304,7 @@ __device__ __forceinline__ void vram_partition_accept(u32_t* node_parts, u32_t* 
  *  size, and one the round count overflows places its lowest-ID proposed rows up to its room, in
  *  @p next_frontier, and fills up. Either way the part's proposals and round count clear for the
  *  round that follows. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_fill(u32_t* node_parts, u32_t* proposals, u32_t rows_count,
                                                     vram_bitset_t next_frontier, u32_t* part_sizes, u32_t* round_counts,
                                                     u32_t part_capacity, u32_t* placed,
@@ -4346,7 +4346,7 @@ __device__ __forceinline__ void vram_partition_fill(u32_t* node_parts, u32_t* pr
 
 /** Places every row no growth round reached, one block walking them in ID order: each enters the
  *  part smallest at its turn, the lowest-indexed among equals. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_islands(u32_t* node_parts, u32_t rows_count, u32_t* part_sizes,
                                                        u32_t parts_count) noexcept {
     __shared__ u32_t warp_counts[vram_warps_per_block_k];
@@ -4379,7 +4379,7 @@ __device__ __forceinline__ void vram_partition_islands(u32_t* node_parts, u32_t 
 }
 
 /** Marks in @p picked every row linking into another part, one warp per row. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_partition_picked(u32_t const* neighbors, u32_t rows_count, u32_t connectivity,
                                                       u32_t const* node_parts, vram_bitset_t picked) noexcept {
     vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
@@ -4396,7 +4396,7 @@ __device__ __forceinline__ void vram_partition_picked(u32_t const* neighbors, u3
  *  names past the part's first slot, each part @p part_capacity slots wide: the links inside the
  *  part rebased through their own slots and packed to the front, the links across dropped, and a
  *  row nothing survived in pointing at itself. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_links(u32_t const* neighbors, u32_t rows_count, u32_t connectivity,
                                                  u32_t const* slots, u32_t part_capacity,
                                                  u32_t* const* part_neighbors) noexcept {
@@ -4424,7 +4424,7 @@ __device__ __forceinline__ void vram_split_links(u32_t const* neighbors, u32_t r
 
 /** Moves every row's ragged value into its part's receiver, one warp per row, from the bytes
  *  @p offsets bound into the receiver's tape at its own @p part_offsets, laid out in slot order. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_tape(byte_t const* values, u64_t const* offsets, u32_t rows_count,
                                                 u32_t const* slots, u32_t part_capacity, byte_t* const* part_values,
                                                 u64_t const* const* part_offsets) noexcept {
@@ -4446,7 +4446,7 @@ __device__ __forceinline__ void vram_split_tape(byte_t const* values, u64_t cons
  *  from the base at its first, the previous call's end; then every warp copies whole values,
  *  one lane after another.
  */
-template <typename warp_type_, typename scan_type_, typename node_id_type_>
+template <a_vram_warp warp_type_, typename scan_type_, typename node_id_type_>
 __device__ __forceinline__ void vram_gather_tape(byte_t const* values, u64_t const* offsets,
                                                  node_id_type_ const* listed, u32_t listed_count, byte_t* outputs,
                                                  u64_t* output_offsets) noexcept {
@@ -4473,7 +4473,7 @@ __device__ __forceinline__ void vram_gather_tape(byte_t const* values, u64_t con
 
 /** Moves every fixed-width row of @p row_words words into its part's receiver, one warp per row, at
  *  the row its slot names. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_rows(u32_t const* rows, u32_t row_words, u32_t rows_count,
                                                 u32_t const* slots, u32_t part_capacity,
                                                 u32_t* const* part_rows) noexcept {
@@ -4489,7 +4489,7 @@ __device__ __forceinline__ void vram_split_rows(u32_t const* rows, u32_t row_wor
 /** Moves every row's vector, norms and key into its part's receiver at the row its slot names:
  *  @p part_columns holds the receivers' vectors, norms and keys, @p parts_count bases each, and a
  *  zero @p norm_words moves no norms. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_nodes(u32_t const* vectors, u32_t vector_words, u32_t const* norms,
                                                  u32_t norm_words, u32_t const* keys, u32_t key_words, u32_t rows_count,
                                                  u32_t const* slots, u32_t part_capacity, u32_t parts_count,
@@ -4507,7 +4507,7 @@ constexpr bool vram_split_kernel(vram_kernel_t kernel) noexcept {
 
 /** Runs the dense split's pass @p kernel_ over @p graph, as every vendor's dense kernel dispatches
  *  it. */
-template <vram_kernel_t kernel_, typename warp_type_>
+template <vram_kernel_t kernel_, a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_pass(vram_graph_t const& graph) noexcept {
     if constexpr (kernel_ == vram_kernel_t::partition_roots_k)
         vram_partition_roots<warp_type_>(graph.roots, graph.seed_count, graph.node_parts, graph.frontier,
@@ -4539,7 +4539,7 @@ __device__ __forceinline__ void vram_split_pass(vram_graph_t const& graph) noexc
 
 /** Runs the dense split's last pass over @p graph, moving every node's vector, norms and key, which
  *  each vendor's dense kernel dispatches as @c vram_dense_kernel_t::split_nodes_k. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ void vram_split_nodes_pass(vram_graph_t const& graph) noexcept {
     vram_split_nodes<warp_type_>(reinterpret_cast<u32_t const*>(graph.storage.vectors), graph.vector_words,
                                  reinterpret_cast<u32_t const*>(graph.storage.norms), graph.norm_words, graph.keys,

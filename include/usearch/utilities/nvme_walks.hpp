@@ -125,7 +125,7 @@ static_assert(sizeof(nvme_extent_t) == 16, "An extent is two words, so a round's
  *  - @c overflow_k The queue holds fewer reads than the round issues.
  *  - @c io_k A read failed or ended before the last byte of its extent.
  */
-template <typename queue_type_>
+template <an_io_queue queue_type_>
 status_t nvme_read_round(queue_type_& queue, std::span<typename queue_type_::medium_t const> media,
                          std::span<nvme_extent_t const> extents, std::span<byte_t const*> bytes) noexcept {
     assert(bytes.size() >= extents.size() && "Every extent lands in a pointer of its own");
@@ -1501,7 +1501,7 @@ expected<nvme_call<executor_type_>> nvme_begin_scans(executor_type_& executor,
  *  Read r of slot s arrives in buffer s + r · depth, so the buffer alone names what arrived, and a
  *  slot's reads are consumed together once the last one lands.
  */
-template <std::size_t reads_per_task_, template <typename> class atomic_ref_template_, typename queue_type_,
+template <std::size_t reads_per_task_, template <typename> class atomic_ref_template_, an_io_queue queue_type_,
           typename describe_type_, typename consume_type_>
 struct nvme_scan_thread {
     using slot_t = nvme_scan_slot<reads_per_task_>;
@@ -2605,7 +2605,7 @@ struct nvme_parts_cursor {
  *  Every read lands in the queue's staging buffers, valid until the next read. A failed read
  *  lands in @c failure, and every later row read answers no row.
  */
-template <typename part_type_, typename key_type_, typename node_id_type_, typename queue_type_>
+template <typename part_type_, typename key_type_, typename node_id_type_, an_io_queue queue_type_>
 struct nvme_sample_rows {
     using key_t = key_type_;
     using node_id_t = node_id_type_;

@@ -3037,7 +3037,7 @@ template <typename lane_type_, typename finalized_vec_type_>
 #pragma region Targeted Entries
 
 /** Runs @p loop_type_ for a serial kit, at the floor every CPU runs. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_serial_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3052,7 +3052,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Haswell kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_haswell_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3075,7 +3075,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Skylake kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_skylake_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3101,7 +3101,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Ice Lake kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_icelake_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3125,7 +3125,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Genoa kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_genoa_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3154,7 +3154,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Diamond Rapids kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_diamond_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3176,7 +3176,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Alder Lake kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_alder_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3198,7 +3198,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Sierra Forest kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_sierra_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3222,7 +3222,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Sapphire Rapids kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_sapphire_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3244,7 +3244,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for NEON kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_neon_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3266,7 +3266,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for NEON BFDOT kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_neonbfdot_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3288,7 +3288,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for NEON SDOT kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_neonsdot_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3310,7 +3310,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for NEON FHM kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_neonfhm_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3332,7 +3332,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for NEON FP8 kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_neonfp8_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3351,7 +3351,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for SIMD128 kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_v128_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3368,7 +3368,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for Relaxed SIMD kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_v128relaxed_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3388,7 +3388,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for POWER VSX kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_powervsx_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);
@@ -3410,7 +3410,7 @@ auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
 #endif
 
 /** Runs @p loop_type_ for RVV kits, under their target so their kernels inline. */
-template <typename loop_type_, typename kit_, typename... arguments_types_>
+template <typename loop_type_, a_quads_kit kit_, typename... arguments_types_>
     requires(kit_::capability_k == nk_cap_rvv_k)
 auto invoke_under_target_(arguments_types_&&... arguments) noexcept {
     return loop_type_::template invoke<kit_>(std::forward<arguments_types_>(arguments)...);

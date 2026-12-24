@@ -1535,7 +1535,7 @@ concept an_index_family = an_index_plan<typename index_type_::save_plan_t> &&
                           };
 
 /** Orders distances nearest first, with -0 before +0 and all NaNs tied after +Inf. */
-template <typename distance_type_>
+template <std::totally_ordered distance_type_>
 constexpr std::weak_ordering compare_distances(distance_type_ first, distance_type_ second) noexcept {
     if constexpr (std::floating_point<distance_type_>) {
         bool const first_nan = first != first, second_nan = second != second;
@@ -1545,7 +1545,7 @@ constexpr std::weak_ordering compare_distances(distance_type_ first, distance_ty
 }
 
 /** Break distance ties by locator so the ranking is independent of arrival order. */
-template <typename locator_type_, typename distance_type_>
+template <std::totally_ordered locator_type_, std::totally_ordered distance_type_>
 constexpr bool closer_ranked(distance_type_ distance, locator_type_ const& locator, distance_type_ other_distance,
                              locator_type_ const& other) noexcept {
     std::weak_ordering const order = compare_distances(distance, other_distance);
@@ -1568,7 +1568,8 @@ constexpr bool closer_ranked(distance_type_ distance, locator_type_ const& locat
  *  @param[in] old_count Hits already in the ranking before this merge.
  *  @return The merged hit count, never exceeding the capacity.
  */
-template <a_scored_node entry_type_, typename keys_of_ids_type_, typename key_type_, typename distance_type_>
+template <a_scored_node entry_type_, typename keys_of_ids_type_, typename key_type_,
+          std::totally_ordered distance_type_>
 std::size_t merge_search_results(std::span<entry_type_ const> results, keys_of_ids_type_ const& keys_of_ids,
                                  std::span<key_type_> keys, std::span<distance_type_> distances,
                                  std::size_t old_count) noexcept {
@@ -1605,7 +1606,7 @@ std::size_t merge_search_results(std::span<entry_type_ const> results, keys_of_i
  *  @p threshold, so a ranking filling up under a starting reach leaves the reach in place; a full
  *  one drops a tie with its farthest that does not rank before it.
  */
-template <typename locator_type_, typename distance_type_>
+template <std::totally_ordered locator_type_, std::totally_ordered distance_type_>
 void keep_ranked(std::span<locator_type_> locators, std::span<distance_type_> ranked, u32_t& kept,
                  distance_type_& threshold, locator_type_ const& locator, distance_type_ distance) noexcept {
     std::size_t const wanted = ranked.size();
@@ -1634,7 +1635,7 @@ void keep_ranked(std::span<locator_type_> locators, std::span<distance_type_> ra
 /** Inserts @p locator at @p distance into a ranking of the @p merged leading pairs of @p locators
  *  and @p distances, ascending under @ref closer_ranked, dropping the farthest of a full one, as
  *  rankings kept by @ref keep_ranked merge; answers the pairs merged after. */
-template <typename locator_type_, typename distance_type_>
+template <std::totally_ordered locator_type_, std::totally_ordered distance_type_>
 std::size_t merge_ranked(std::span<locator_type_> locators, std::span<distance_type_> distances, std::size_t merged,
                          locator_type_ const& locator, distance_type_ distance) noexcept {
     std::size_t const wanted = distances.size();

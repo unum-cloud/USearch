@@ -72,7 +72,7 @@ struct nvme_indexes_cursor;
  *  @tparam threads_type_ The pool the executor's threads come from.
  */
 template <typename codec_type_, typename key_type_ = uuid128_t, typename node_id_type_ = u32_t,
-          typename distance_type_ = f64_t, typename queue_type_ = default_io_queue<dummy_waiter_t>,
+          typename distance_type_ = f64_t, an_io_queue queue_type_ = default_io_queue<dummy_waiter_t>,
           typename threads_type_ = fu::dummy_pool_t, typename row_kit_type_ = st::serial_row_kit_t,
           template <typename> class atomic_ref_template_ = fu::standard_atomic_ref,
           typename wait_type_ = dummy_waiter_t>
@@ -2063,7 +2063,7 @@ class nvme_parts_catalog {
  *  @tparam threads_type_ The pool the executor's threads come from.
  */
 template <typename codec_type_, typename key_type_ = uuid128_t, typename node_id_type_ = u32_t,
-          typename distance_type_ = f64_t, typename queue_type_ = default_io_queue<dummy_waiter_t>,
+          typename distance_type_ = f64_t, an_io_queue queue_type_ = default_io_queue<dummy_waiter_t>,
           typename threads_type_ = fu::dummy_pool_t, typename row_kit_type_ = st::serial_row_kit_t,
           template <typename> class atomic_ref_template_ = fu::standard_atomic_ref,
           typename wait_type_ = dummy_waiter_t>

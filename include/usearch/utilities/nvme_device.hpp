@@ -1431,7 +1431,7 @@ struct io_buffers_cut_t {
 /** The staging buffers a queue owns: one region of whole pages, placed through its allocator,
  *  which aligns it to a page, cut per call into equal strides on @c io_alignment_k, and regrown
  *  only when a call needs more bytes than it holds. */
-template <typename allocator_type_>
+template <a_buffer_allocator allocator_type_>
 class io_buffers {
   public:
     explicit io_buffers(allocator_type_ const& allocator) noexcept : bytes_(allocator) {}
@@ -1504,7 +1504,7 @@ class io_buffers {
 
 /** Copies the descriptors of @p media into @p descriptors by medium ID; a medium of another
  *  transport answers @c config_mismatch_k. */
-template <typename allocator_type_, typename media_type_>
+template <a_buffer_allocator allocator_type_, typename media_type_>
 status_t copy_descriptors_(growing_buffer<native_file_t, allocator_type_>& descriptors,
                            std::span<media_type_ const> media) noexcept {
     descriptors.clear();
@@ -1521,7 +1521,7 @@ status_t copy_descriptors_(growing_buffer<native_file_t, allocator_type_>& descr
 
 /** Moves as many queued completions as @p completions holds off the back of @p queue, answering how
  *  many. */
-template <typename allocator_type_>
+template <a_buffer_allocator allocator_type_>
 std::size_t poll_queued_completions_(growing_buffer<io_completion_t, allocator_type_>& queue,
                                      std::span<io_completion_t> completions) noexcept {
     std::size_t const polled = min_of(queue.size(), completions.size());
@@ -1565,7 +1565,7 @@ inline status_t file_medium_t::read_at(u64_t offset, bytes_span_t bytes) const n
  *  @c O_DIRECT: unaligned I/O silently falls back to the buffered path, and resident pages are
  *  still served from cache.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class blocking_files_queue {
   public:
     using wait_t = wait_type_;
@@ -1718,7 +1718,7 @@ struct linux_aio_context_t {
  *  only on the @c O_DIRECT path, since buffered submissions can block inside @c io_submit; that
  *  costs this design nothing, as every read is already block-aligned.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class linux_aio_files_queue {
   public:
     using wait_t = wait_type_;
@@ -2300,7 +2300,7 @@ class linux_uring_ring_t {
 /** Lays the descriptors of @p media into @p table, padded with empty slots to a power of two at
  *  least as long as the table @p ring holds, and registers it with @p ring: a list that fits the
  *  table updates it in place, and the emptied slots release the files no list names. */
-template <typename allocator_type_, typename media_type_>
+template <a_buffer_allocator allocator_type_, typename media_type_>
 status_t linux_uring_register_media_files_(linux_uring_ring_t& ring,
                                            growing_buffer<native_file_t, allocator_type_>& table,
                                            std::span<media_type_ const> media) noexcept {
@@ -2322,7 +2322,7 @@ inline constexpr std::size_t linux_uring_registered_range_bytes_k = std::size_t 
  *  time, when the region registers, so a warm read allocates nothing, and names its piece in the
  *  entry's @c buf_index.
  */
-template <typename allocator_type_>
+template <a_buffer_allocator allocator_type_>
 class linux_uring_registered_buffers {
   public:
     explicit linux_uring_registered_buffers(allocator_type_ const& allocator) noexcept
@@ -2416,7 +2416,7 @@ class linux_uring_registered_buffers {
  *  poll, since the CQ is drained entirely in user space. Under @c DEFER_TASKRUN the spin is
  *  skipped, since completions only post inside @c io_uring_enter by design.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class linux_uring_files_queue {
   public:
     using wait_t = wait_type_;
@@ -2552,7 +2552,7 @@ class linux_uring_files_queue {
  *  @c poll_completions folds both failure families into negative results and successes into the
  *  bytes read.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class linux_uring_nvme_queue {
   public:
     using wait_t = wait_type_;
@@ -2735,7 +2735,7 @@ class linux_uring_nvme_queue {
  *  substitute for this queue's testing: its storage arrives via a paravirtual SCSI path, so
  *  neither IoRing nor NVMe character devices exist there; only native Windows exercises this code.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class windows_ioring_files_queue {
   public:
     using wait_t = wait_type_;
@@ -2918,7 +2918,7 @@ struct linux_spdk_dma_allocator {
  *  which is why each queue keeps its own and only its thread drives them. Commands are queued with
  *  delayed doorbells, so @c enqueue_read only encodes and the next poll rings once per batch.
  */
-template <typename wait_type_, typename allocator_type_ = forkunion_allocator_t>
+template <typename wait_type_, a_buffer_allocator allocator_type_ = forkunion_allocator_t>
 class linux_spdk_queue {
   public:
     using wait_t = wait_type_;
@@ -3164,7 +3164,7 @@ struct distinct_media_<std::variant<kept_types_...>, next_type_, types_...> {
  *  opens exactly its own queue or answers why it could not. The media are a @c std::variant of the
  *  queues' distinct media types, or the one type they share.
  */
-template <typename... queue_types_>
+template <an_io_queue... queue_types_>
 class io_queue_variant {
   public:
     using queues_t = std::variant<queue_types_...>;
@@ -3273,7 +3273,7 @@ class io_queue_variant {
 
 /** The queue a set materializes: the one queue itself, so a single-queue build dispatches
  *  nothing, or an @c io_queue_variant over several. */
-template <typename... queue_types_>
+template <an_io_queue... queue_types_>
 using any_io_queue =
     std::conditional_t<sizeof...(queue_types_) == 1, std::variant_alternative_t<0, std::variant<queue_types_...>>,
                        io_queue_variant<queue_types_...>>;
@@ -3312,7 +3312,7 @@ using default_io_queue = any_io_queue<
  *
  *  @tparam threads_type_ The pool the threads come from, as @c ram_executor takes it.
  */
-template <typename queue_type_, typename threads_type_ = fu::dummy_pool_t>
+template <an_io_queue queue_type_, typename threads_type_ = fu::dummy_pool_t>
 class nvme_executor {
   public:
     using queue_t = queue_type_;
@@ -3322,8 +3322,6 @@ class nvme_executor {
     using threads_t = ram_executor<threads_type_>;
     using arena_t = typename threads_t::arena_t;
     using claim_t = typename threads_t::claim_t;
-
-    static_assert(an_io_queue<queue_t>, "An executor drives queues through the I/O queue concept");
 
     nvme_executor() noexcept = default;
     nvme_executor(nvme_executor&&) noexcept = default;

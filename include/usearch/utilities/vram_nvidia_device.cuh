@@ -144,6 +144,8 @@ struct cuda_warp_t {
     }
 };
 
+static_assert(a_vram_warp<cuda_warp_t>, "CUDA warps model the walks' warp concept");
+
 /** The Ampere scans every NVIDIA class runs: shuffles for the prefix, one @c redux.sync for the
  *  sum. */
 struct ampere_scan_t {

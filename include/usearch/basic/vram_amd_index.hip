@@ -209,7 +209,8 @@ inline constexpr u32_t hip_walkers = schedule_::lanes_per_entry_k == 1 ? vram_wa
 /** Hands @p walk every ID in @b [first,end) the calling warp assigns itself from @p assigned, a
  *  wave's offset, a touched offset or a query index: every warp walks under a lane schedule, warp
  *  zero alone under a block one, the other warps serving its rounds until it runs out. */
-template <typename warp_type_, typename schedule_, typename node_id_type_, typename assigned_type_, typename walk_type_>
+template <a_vram_warp warp_type_, typename schedule_, typename node_id_type_, typename assigned_type_,
+          typename walk_type_>
 __device__ __forceinline__ void hip_for_each_assigned(schedule_& schedule,
                                                       vram_ragged_view<node_id_type_> const& storage, u32_t* assigned,
                                                       assigned_type_ first, assigned_type_ end,

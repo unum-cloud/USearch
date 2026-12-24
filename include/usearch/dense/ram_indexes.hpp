@@ -3026,7 +3026,7 @@ struct ram_indexes {
     }
 
     /** The body of @ref scan_rows_, every shard scoring its blocks through @p scorer_type_. */
-    template <typename scorer_type_, typename sink_type_, typename predicate_type_>
+    template <a_scan_scorer scorer_type_, typename sink_type_, typename predicate_type_>
     expected<search_result_t> scan_with_(rows_view_t queries, executor_t& executor, traversals_t traversals,
                                          search_config_t config, sink_type_ const& sink,
                                          predicate_type_&& predicate) noexcept {

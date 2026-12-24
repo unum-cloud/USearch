@@ -68,7 +68,7 @@ template <typename kit_>
 concept a_vram_basic_kit = requires(typename kit_::canonical_query_t const& query, vram_bytes_view_u32_t entry,
                                     byte_t* span, byte_t const* parameters, nk_kernel_kind_t kernel, u32_t lane) {
     typename kit_::distance_t;
-    typename kit_::warp_t;
+    requires a_vram_warp<typename kit_::warp_t>;
     typename kit_::scan_t;
     typename kit_::canonical_query_t;
     typename kit_::selector_t;
@@ -418,7 +418,7 @@ struct vram_search_view {
  *  through @ref sort_lanes and one bitonic half-cleaner: @p split [0] takes the warp's width of
  *  longest entries, longest at lane 0, and @p split [1] the rest, shortest at lane 0 and sentinels
  *  past them, so lane @c l pairs the @c l -th longest entry with the @c l -th shortest. */
-template <typename warp_type_, typename distance_type_, typename node_id_type_>
+template <a_vram_warp warp_type_, typename distance_type_, typename node_id_type_>
 __device__ __forceinline__ void vram_split_by_bytes(
     vram_ragged_view<node_id_type_> const& storage, node_id_type_ const* ids, u32_t count, u32_t lane,
     vram_scored_node<node_id_type_, distance_type_> (&split)[2]) noexcept {
@@ -892,7 +892,7 @@ __device__ __forceinline__ u32_t vram_select_neighbors( //
 /** Threads the @p selected_count picks of the walker at @p offset onto their targets' chains,
  *  listing each target the first time any walker of the launch picks it; the back-link launch
  *  behind merges them all. */
-template <typename warp_type_, typename node_id_type_>
+template <a_vram_warp warp_type_, typename node_id_type_>
 __device__ __forceinline__ void vram_thread_back_links(vram_build_view<node_id_type_> const& view, u32_t offset,
                                                        node_id_type_ const* selected_ids, u32_t selected_count,
                                                        u32_t lane) noexcept {

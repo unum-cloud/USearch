@@ -146,10 +146,10 @@ static_assert(a_buffer_allocator<std::allocator<byte_t>>,
  *  - D-ary heaps: https://en.wikipedia.org/wiki/D-ary_heap
  *  - B-heap: https://en.wikipedia.org/wiki/B-heap
  */
-template <                                                    //
-    typename element_type_,                                   //
-    typename comparator_type_ = std::less<void>,              //
-    typename allocator_type_ = std::allocator<element_type_>> //
+template <                                                              //
+    typename element_type_,                                             //
+    typename comparator_type_ = std::less<void>,                        //
+    a_buffer_allocator allocator_type_ = std::allocator<element_type_>> //
 class max_heap {
   public:
     using element_t = element_type_;
@@ -395,7 +395,7 @@ class max_heap {
 template <std::size_t arity_,                          //
           typename element_type_,                      //
           typename comparator_type_ = std::less<void>, //
-          typename allocator_type_ = std::allocator<element_type_>>
+          a_buffer_allocator allocator_type_ = std::allocator<element_type_>>
 class max_heap_dary {
     static_assert(arity_ >= 2, "Parents are found by dividing by the arity, and one child per node is no heap");
 
@@ -617,10 +617,10 @@ class max_heap_dary {
 /** Similar to @c std::priority_queue, but allows raw access to underlying
  *  memory and always keeps the data sorted. Ideal for small collections
  *  under 128 elements. */
-template <                                                    //
-    typename element_type_,                                   //
-    typename comparator_type_ = std::less<void>,              //
-    typename allocator_type_ = std::allocator<element_type_>> //
+template <                                                              //
+    typename element_type_,                                             //
+    typename comparator_type_ = std::less<void>,                        //
+    a_buffer_allocator allocator_type_ = std::allocator<element_type_>> //
 class sorted_buffer {
   public:
     using element_t = element_type_;
@@ -821,9 +821,9 @@ class sorted_buffer {
  *  loop but over-allocates a table whose extent is known; @c reserve_exactly is the sizing
  *  form for those, and @c resize is built on it.
  */
-template <                                                    //
-    typename element_type_,                                   //
-    typename allocator_type_ = std::allocator<element_type_>> //
+template <                                                              //
+    typename element_type_,                                             //
+    a_buffer_allocator allocator_type_ = std::allocator<element_type_>> //
 class growing_buffer {
   public:
     using element_t = element_type_;
@@ -1111,7 +1111,7 @@ using chunk_schedule_spanning = chunk_schedule<10, max_of<std::size_t>(std::bit_
  *  chunk is constructed from @p allocator_type_ before the chunk publishes, and destroyed before
  *  the chunk is returned.
  */
-template <typename value_type_, typename schedule_type_, std::size_t max_nodes_, typename allocator_type_,
+template <typename value_type_, typename schedule_type_, std::size_t max_nodes_, a_buffer_allocator allocator_type_,
           template <typename> class atomic_ref_template_ = standard_atomic_ref>
 class chunked_column {
     static_assert(std::is_trivially_copyable_v<value_type_> ||
@@ -1274,7 +1274,7 @@ class chunked_column {
  *  The first @ref cover fixes the width, before any reader can learn of a row, and every later one
  *  repeats it.
  */
-template <typename value_type_, typename schedule_type_, std::size_t max_nodes_, typename allocator_type_,
+template <typename value_type_, typename schedule_type_, std::size_t max_nodes_, a_buffer_allocator allocator_type_,
           template <typename> class atomic_ref_template_ = standard_atomic_ref>
 class chunked_matrix {
     static_assert(std::is_trivially_copyable_v<value_type_>, "Rows are written in place, never constructed");
@@ -1412,7 +1412,7 @@ inline void expand_entries_forward(bytes_span_t entries, std::size_t count, std:
  *  addresses never move and slices outlive growth. The rewind keeps the widest chunk and
  *  drops the ones it outgrew; releasing a slice does nothing, the rewind is the release. The
  *  live chunks never span more than the arena's limit together. */
-template <typename upstream_allocator_ = std::allocator<byte_t>>
+template <a_buffer_allocator upstream_allocator_ = std::allocator<byte_t>>
 class growing_arena {
     using upstream_t = typename std::allocator_traits<upstream_allocator_>::template rebind_alloc<std::byte>;
     using run_t = growing_buffer<std::byte, upstream_t>;
@@ -1591,7 +1591,7 @@ static_assert(std::allocator_traits<caller_span_allocator<std::byte>>::propagate
  *  slice does nothing - the arena's rewind is the release. Every slice starts on an
  *  @p alignment_ boundary, since the arena's raw bytes promise only what @c malloc does and
  *  the containers built over a slice issue the widest loads their kernels know. */
-template <typename value_type_ = std::byte, typename upstream_allocator_ = std::allocator<byte_t>,
+template <typename value_type_ = std::byte, a_buffer_allocator upstream_allocator_ = std::allocator<byte_t>,
           std::size_t alignment_ = default_alignment_k>
 struct arena_allocator {
     using value_type = value_type_;

@@ -180,7 +180,7 @@ expected<gpu_executor_t> spawn_gpu_executor(gpu_drivers_t& drivers, std::span<gp
 
 /** The position in @p executor of its stream on vendor ordinal @p ordinal, or its size where it
  *  drives none there: the one lookup a call pairs each shard with a stream through. */
-template <typename executor_type_>
+template <a_gpu_executor executor_type_>
 std::size_t stream_on(executor_type_ const& executor, std::size_t ordinal) noexcept {
     std::size_t stream = 0;
     while (stream != executor.size() && executor.stream(stream).ordinal != ordinal) ++stream;
@@ -188,7 +188,7 @@ std::size_t stream_on(executor_type_ const& executor, std::size_t ordinal) noexc
 }
 
 /** The device arena each vendor's executor places a C-layer call's outputs in. */
-template <typename executor_type_>
+template <a_gpu_executor executor_type_>
 struct gpu_device_arena_of;
 template <>
 struct gpu_device_arena_of<cuda_executor_t> {

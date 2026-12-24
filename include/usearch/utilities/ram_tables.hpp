@@ -82,10 +82,10 @@ struct serial_visits_hash_set_kit_t {
  *  slot count stays a power of two, and bucket collisions resolve by the walk its kit spells -
  *  the serial one here, a wider group scan where a dense class holds it.
  */
-template <                                             //
-    typename element_type_,                            //
-    typename hasher_type_ = std::hash<element_type_>,  //
-    typename allocator_type_ = std::allocator<byte_t>, //
+template <                                                       //
+    typename element_type_,                                      //
+    typename hasher_type_ = std::hash<element_type_>,            //
+    a_buffer_allocator allocator_type_ = std::allocator<byte_t>, //
     typename hash_set_kit_type_ = serial_visits_hash_set_kit_t>
 class growing_hash_set {
 
@@ -254,7 +254,7 @@ class growing_hash_set {
  */
 template <typename key_type_, typename node_id_type_,                           //
           typename hash_type_ = std::hash<key_type_>,                           //
-          typename allocator_type_ = std::allocator<byte_t>,                    //
+          a_buffer_allocator allocator_type_ = std::allocator<byte_t>,          //
           template <typename> class atomic_ref_template_ = standard_atomic_ref> //
 class chunked_multimap {
     static_assert(std::is_trivially_copyable_v<key_type_> && std::is_unsigned_v<node_id_type_>,
@@ -455,7 +455,7 @@ class chunked_multimap {
  *  and never see a node at or above it, so a key is found exactly when its node is.
  */
 template <typename key_type_, typename node_id_type_, typename schedule_type_, std::size_t max_nodes_,
-          typename allocator_type_, template <typename> class atomic_ref_template_,
+          a_buffer_allocator allocator_type_, template <typename> class atomic_ref_template_,
           typename key_hash_type_ = std::hash<key_type_>>
 class keyed_nodes {
   public:
@@ -540,7 +540,7 @@ class keyed_nodes {
  *  one. Slots outnumber nodes by a third, a load of three quarters, so a probe for absent or
  *  repeated fingerprints walks about eight entries, one or two cache lines.
  */
-template <typename node_id_type_, typename allocator_type_ = std::allocator<byte_t>,
+template <typename node_id_type_, a_buffer_allocator allocator_type_ = std::allocator<byte_t>,
           template <typename> class atomic_ref_template_ = standard_atomic_ref>
 class fingerprint_multimap {
     static_assert(sizeof(node_id_type_) == sizeof(u32_t), "A fingerprint and a node pack into one 8-byte entry");

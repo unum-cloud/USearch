@@ -144,6 +144,9 @@ struct hip_warp {
     }
 };
 
+static_assert(a_vram_warp<hip_warp<32>> && a_vram_warp<hip_warp<64>>,
+              "Both HIP wave widths model the walks' warp concept");
+
 /** The scans every ROCm device runs: a shuffle per doubling of the distance across the
  *  wavefront. */
 struct rocm_scan_t {

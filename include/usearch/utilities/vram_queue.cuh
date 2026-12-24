@@ -33,6 +33,17 @@
 
 namespace unum::usearch::utilities {
 
+/** A CUDA warp or a HIP wave, as the walks and queues take it: its lanes, its lane mask type and
+ *  the mask of every lane. Its shuffles and votes are device functions, which a host pass cannot
+ *  name, so the concept stops at what both passes see. */
+template <typename warp_type_>
+concept a_vram_warp = requires {
+    typename warp_type_::mask_t;
+    { warp_type_::width_k } -> std::convertible_to<u32_t>;
+    { warp_type_::width_log2_k } -> std::convertible_to<u32_t>;
+    { warp_type_::all_k } -> std::convertible_to<typename warp_type_::mask_t>;
+};
+
 /** A read-only run of device bytes under 4 GB, the device twin of @c bytes_view_t: a stored value
  *  or a query as a kit reads it. */
 struct vram_bytes_view_u32_t {
@@ -57,7 +68,7 @@ __device__ __forceinline__ value_type_* vram_row(value_type_* base, std::size_t 
 /** The random stream of @p lane walking for @p stream_key - the node it inserts or refines, or the
  *  query it answers - seeded through @ref mix_bits as the host seeds its streams, so no two lanes
  *  or keys share one. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ splitmix64_t vram_lane_generator(u64_t stream_key, u32_t lane) noexcept {
     return seeded_stream(stream_key * warp_type_::width_k + lane + 1);
 }
@@ -67,7 +78,7 @@ struct vram_grid_warp_t {
     u32_t index, lane, count;
 };
 
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ vram_grid_warp_t vram_grid_warp() noexcept {
     return {(blockIdx.x * blockDim.x + threadIdx.x) / warp_type_::width_k, threadIdx.x % warp_type_::width_k,
             gridDim.x * blockDim.x / warp_type_::width_k};
@@ -76,13 +87,13 @@ __device__ __forceinline__ vram_grid_warp_t vram_grid_warp() noexcept {
 /** Whether @p bitset - a reachability audit's reached set or frontier, a sweep's changed nodes -
  *  holds @p position. Every access is relaxed: the launch boundary orders the marks before any
  *  later launch or host copy reads them. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_bitset_contains(vram_bitset_t bitset, u32_t position) noexcept {
     return (warp_type_::load_relaxed(bitset.words[position >> 5]) >> (position & 31u)) & 1u;
 }
 
 /** Sets the bit at @p position, answering whether this call was the one that set it. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_bitset_insert(vram_bitset_t bitset, u32_t position) noexcept {
     u32_t const bit = 1u << (position & 31u);
     return !(warp_type_::fetch_or_relaxed(bitset.words[position >> 5], bit) & bit);
@@ -90,7 +101,7 @@ __device__ __forceinline__ bool vram_bitset_insert(vram_bitset_t bitset, u32_t p
 
 /** Hands @p callback every neighbor of @p node the calling lane owns - its lane-strided slots, past
  *  sentinels, self-loops and IDs at or past @p nodes_count. */
-template <typename warp_type_, typename node_id_type_, typename callback_type_>
+template <a_vram_warp warp_type_, typename node_id_type_, typename callback_type_>
 __device__ __forceinline__ void vram_for_each_link(node_id_type_ const* neighbors, u32_t connectivity,
                                                    node_id_type_ nodes_count, node_id_type_ node, u32_t lane,
                                                    callback_type_&& callback) noexcept {
@@ -370,21 +381,21 @@ struct vram_scored_span<vram_scored_node<u32_t, distance_type_>> {
 };
 
 /** Lane shuffles have no user-type overloads - an entry shuffles its raw words. */
-template <typename warp_type_, typename node_id_type_, typename distance_type_>
+template <a_vram_warp warp_type_, typename node_id_type_, typename distance_type_>
 __device__ __forceinline__ vram_scored_node<node_id_type_, distance_type_> shuffle_xor(
     vram_scored_node<node_id_type_, distance_type_> value, u32_t lane_mask) noexcept {
     if constexpr (std::is_same_v<distance_type_, u32_t>) return {warp_type_::shuffle_xor(value.ordered_, lane_mask)};
     else if constexpr (sizeof(value) == sizeof(u64_t)) return {warp_type_::shuffle_xor(value.bits_, lane_mask)};
     else return {warp_type_::shuffle_xor(value.key_, lane_mask), warp_type_::shuffle_xor(value.id_, lane_mask)};
 }
-template <typename warp_type_, typename node_id_type_, typename distance_type_>
+template <a_vram_warp warp_type_, typename node_id_type_, typename distance_type_>
 __device__ __forceinline__ vram_scored_node<node_id_type_, distance_type_> shuffle_from(
     vram_scored_node<node_id_type_, distance_type_> value, u32_t source_lane) noexcept {
     if constexpr (std::is_same_v<distance_type_, u32_t>) return {warp_type_::shuffle(value.ordered_, source_lane)};
     else if constexpr (sizeof(value) == sizeof(u64_t)) return {warp_type_::shuffle(value.bits_, source_lane)};
     else return {warp_type_::shuffle(value.key_, source_lane), warp_type_::shuffle(value.id_, source_lane)};
 }
-template <typename warp_type_, typename node_id_type_, typename distance_type_>
+template <a_vram_warp warp_type_, typename node_id_type_, typename distance_type_>
 __device__ __forceinline__ vram_scored_node<node_id_type_, distance_type_> shuffle_up(
     vram_scored_node<node_id_type_, distance_type_> value, u32_t delta) noexcept {
     if constexpr (std::is_same_v<distance_type_, u32_t>) return {warp_type_::shuffle_up(value.ordered_, delta)};
@@ -404,7 +415,7 @@ __device__ __forceinline__ bool vram_walk_nearer(vram_scored_node<node_id_type_,
 
 /** Full bitonic sort of one lane-wide entry vector, ascending by lane - fifteen shuffle-exchange
  *  stages on 32 lanes, twenty-one on 64, all in registers. */
-template <typename warp_type_, vram_order_t order_ = vram_order_t::walk_k, typename node_id_type_,
+template <a_vram_warp warp_type_, vram_order_t order_ = vram_order_t::walk_k, typename node_id_type_,
           typename distance_type_>
 __device__ __forceinline__ vram_scored_node<node_id_type_, distance_type_> sort_lanes(
     vram_scored_node<node_id_type_, distance_type_> value, u32_t lane) noexcept {
@@ -439,7 +450,7 @@ __device__ __forceinline__ vram_scored_node<node_id_type_, distance_type_> sort_
  *  runtime-indexed access spills all of its candidates to local memory - and batch insertion
  *  goes through the fold-merge network below, never a full re-sort.
  */
-template <u32_t slots_, typename warp_type_, typename node_id_type_, typename distance_type_ = distance_t,
+template <u32_t slots_, a_vram_warp warp_type_, typename node_id_type_, typename distance_type_ = distance_t,
           vram_order_t order_ = vram_order_t::walk_k>
 struct vram_sorted_candidates {
     using warp_t = warp_type_;
@@ -599,7 +610,7 @@ struct vram_sorted_candidates {
 /** One warp's slice of the global traversal arena: an append-only span of scored
  *  entries spilled from the register head, consumed by refills on frontier drain.
  *  Sized ahead by the host and never grown; its frontier compacts it before it fills. */
-template <typename warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
+template <a_vram_warp warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
 struct vram_tail_candidates {
     using warp_t = warp_type_;
     using scored_node_t = vram_scored_node<node_id_type_, distance_type_>;
@@ -622,7 +633,7 @@ struct vram_tail_candidates {
 };
 
 /** Admits entries ahead of the last live rank. Only the group's last slot can be partial. */
-template <u32_t slots_, typename warp_type_, typename node_id_type_, typename distance_type_, vram_order_t order_>
+template <u32_t slots_, a_vram_warp warp_type_, typename node_id_type_, typename distance_type_, vram_order_t order_>
 __device__ __forceinline__ void vram_admit_nearer(
     vram_sorted_candidates<slots_, warp_type_, node_id_type_, distance_type_, order_>& ranks,
     vram_scored_node<node_id_type_, distance_type_> staged, u32_t lane,
@@ -644,7 +655,7 @@ __device__ __forceinline__ void vram_admit_nearer(
  *  registers fuse them - the expanded bit plays frontier deletion, the last rank plays the results
  *  radius - and this wrapper names the traversal verbs so one walk body serves this and the arena
  *  twin below. */
-template <u32_t slots_, typename warp_type_, typename node_id_type_, typename distance_type_ = distance_t,
+template <u32_t slots_, a_vram_warp warp_type_, typename node_id_type_, typename distance_type_ = distance_t,
           vram_order_t order_ = vram_order_t::walk_k>
 struct vram_register_frontier {
     using warp_t = warp_type_;
@@ -725,7 +736,7 @@ struct vram_register_frontier {
  *  share of the requested breadth, rounded up. Rotation keeps slot indices constant while the
  *  groups take turns expanding keys. One expansion marks the key in every group holding it.
  */
-template <u32_t slots_, typename warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
+template <u32_t slots_, a_vram_warp warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
 struct vram_head_groups_frontier {
     using warp_t = warp_type_;
     using scored_node_t = vram_scored_node<node_id_type_, distance_type_>;
@@ -916,7 +927,7 @@ struct vram_head_groups_frontier {
  *  entries drain, so expansion follows discovery order past the head's width, and
  *  the walk retires after @c expansion_target_ expansions instead of on a radius test - the
  *  expansion budget IS the ef semantic and the horizon. */
-template <typename warp_type_, typename scan_type_, typename node_id_type_, typename distance_type_ = distance_t,
+template <a_vram_warp warp_type_, typename scan_type_, typename node_id_type_, typename distance_type_ = distance_t,
           vram_order_t order_ = vram_order_t::walk_k>
 struct vram_arena_frontier {
     using warp_t = warp_type_;
@@ -1164,7 +1175,7 @@ struct vram_arena_frontier {
  *  re-scores rather than starving the walk, counts every such claim as the receipt the telemetry
  *  reports, and leaves the walk to skip IDs its frontier already holds.
  */
-template <typename warp_type_, typename node_id_type_>
+template <a_vram_warp warp_type_, typename node_id_type_>
 struct vram_visited_set {
     using warp_t = warp_type_;
 
@@ -1263,7 +1274,7 @@ struct vram_visited_set {
  *  is one exchange that never waits - spinning against a descheduled owner warp would livelock -
  *  so a held row is revisited after other work, and an unlinked neighbor is the telemetered cost.
  */
-template <typename warp_type_, typename node_id_type_>
+template <a_vram_warp warp_type_, typename node_id_type_>
 struct vram_neighbors_ref {
     using warp_t = warp_type_;
     node_id_type_* row_; // Non-const even for readers: device atomic references cannot bind const words pre-P3323.
@@ -1315,7 +1326,7 @@ struct vram_telemetry_t {
 
     /** Folds the live counters into the device block; the search instantiation skips the lock and
      *  reselection atomics it never touches. */
-    template <typename warp_type_, vram_traversal_t traversal_>
+    template <a_vram_warp warp_type_, vram_traversal_t traversal_>
     __device__ __forceinline__ void flush(vram_telemetry_block_t* counters, u32_t lane) noexcept {
         if (lane != 0) return;
         // Tallies alone: the drain after the launch publishes them, so every add is relaxed.
@@ -1398,7 +1409,7 @@ struct vram_warp_context {
  *
  *  @return @c sated_k when a scored batch sated the fold.
  */
-template <typename warp_type_, typename node_id_type_, a_vram_frontier frontier_, typename storage_,
+template <a_vram_warp warp_type_, typename node_id_type_, a_vram_frontier frontier_, typename storage_,
           typename score_type_>
 __device__ __forceinline__ walk_demand_t vram_expand_round( //
     frontier_& frontier, vram_visited_set<warp_type_, node_id_type_>& visited, vram_telemetry_t& telemetry,
@@ -1499,7 +1510,7 @@ __device__ __forceinline__ walk_demand_t vram_expand_round( //
 /** Warp-cooperative ascending buffer of scored nodes over a shared-memory span: chunks arrive
  *  pre-sorted from the lane-wide bitonic network and merge in place by the whole word, so a key in
  *  the ID bits orders distance ties, and entries past @c capacity_ drop. */
-template <typename warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
+template <a_vram_warp warp_type_, typename node_id_type_, typename distance_type_ = distance_t>
 struct vram_sorted_buffer {
     using warp_t = warp_type_;
     using scored_node_t = vram_scored_node<node_id_type_, distance_type_>;
@@ -1657,7 +1668,7 @@ struct vram_warp_slice_t {
  *  evenly; the arena base is allocation-aligned and every slice a multiple of 16 bytes, so each
  *  visited span takes paired 16-byte probes of its words. Each walker's scratch ends in a
  *  @c canonical_scratch_bytes region per warp it walks with, the calling warp taking its own. */
-template <typename warp_type_, typename node_id_type_, u32_t walkers_per_block_ = vram_warps_per_block_k,
+template <a_vram_warp warp_type_, typename node_id_type_, u32_t walkers_per_block_ = vram_warps_per_block_k,
           typename distance_type_ = distance_t, typename view_>
 __device__ __forceinline__ vram_warp_slice_t vram_carve_slice(view_ const& view, byte_t* dynamic_scratch) noexcept {
     static_assert(vram_warps_per_block_k % walkers_per_block_ == 0, "A block's walkers share its warps evenly");
@@ -1690,7 +1701,7 @@ __device__ __forceinline__ vram_warp_slice_t vram_carve_slice(view_ const& view,
 inline constexpr u32_t vram_unknown_depth_k = 255;
 
 /** Takes one of @p count 's links when another remains, as RAM's take-if-spare does. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ bool vram_take_if_spare(u32_t& count) noexcept {
     u32_t observed = warp_type_::load_relaxed(count);
     while (observed > 1 && !warp_type_::compare_exchange_relaxed(count, observed, observed - 1u))
@@ -1699,7 +1710,7 @@ __device__ __forceinline__ bool vram_take_if_spare(u32_t& count) noexcept {
 }
 
 /** The sum of every lane's @p value. */
-template <typename warp_type_>
+template <a_vram_warp warp_type_>
 __device__ __forceinline__ u32_t vram_reduce_sum(u32_t value) noexcept {
     for (u32_t mask = warp_type_::width_k / 2; mask; mask >>= 1) value += warp_type_::shuffle_xor(value, mask);
     return value;
@@ -1707,7 +1718,7 @@ __device__ __forceinline__ u32_t vram_reduce_sum(u32_t value) noexcept {
 
 /** The nearest of @p value over the lanes that differ from this one only at lane bits from
  *  @p lowest_lane_bit_ up, the lower ID among equals. */
-template <typename warp_type_, u32_t lowest_lane_bit_ = 0, typename distance_type_>
+template <a_vram_warp warp_type_, u32_t lowest_lane_bit_ = 0, typename distance_type_>
 __device__ __forceinline__ vram_scored_node<u32_t, distance_type_> vram_reduce_least(
     vram_scored_node<u32_t, distance_type_> value) noexcept {
     constexpr u32_t lane_bits_k = warp_type_::width_log2_k - lowest_lane_bit_;
@@ -1733,7 +1744,7 @@ __device__ __forceinline__ vram_scored_node<u32_t, distance_type_> vram_reduce_l
  *
  *  @return The selected count.
  */
-template <typename warp_type_, typename distance_type_>
+template <a_vram_warp warp_type_, typename distance_type_>
 __device__ __forceinline__ u32_t vram_keep_reach(vram_health_t const& health, u32_t node_id, u32_t const* candidate_ids,
                                                  distance_type_ const* candidate_distances, u32_t live_count,
                                                  u32_t* selected, u32_t selected_count, u32_t connectivity) noexcept {

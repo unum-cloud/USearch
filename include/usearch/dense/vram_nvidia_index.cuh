@@ -689,7 +689,7 @@ __device__ __forceinline__ void cuda_score_mates(vram_flat_view<kit_> const& sto
  *  with every row read in place. */
 template <nk_kernel_kind_t kernel_>
 struct cuda_tile_mates {
-    template <a_vram_quads_kit kit_, typename warp_type_>
+    template <a_vram_quads_kit kit_, a_vram_warp warp_type_>
     static __device__ __forceinline__ void score(vram_restitch_view<kit_> const& view, u32_t const* entries,
                                                  u32_t count, byte_t* shared, vram_scored_node<node_id_t>* mates,
                                                  u32_t warp, u32_t lane, vram_telemetry_t& telemetry) noexcept {

@@ -435,6 +435,22 @@ inline bool reaches_threshold(f32_t distance, f32_t threshold) noexcept {
     return (distance <= threshold) | (threshold != threshold);
 }
 
+/** What a dense scan scores its row blocks with: @ref quads_scorer or @ref tiles_scorer. */
+template <typename scorer_type_>
+concept a_scan_scorer =
+    nk::a_numeric_dtype<typename scorer_type_::scalar_t> &&
+    requires(scorer_type_ const& scorer, std::size_t size, nk::matrix_view<typename scorer_type_::scalar_t> rows,
+             byte_t* packed, block_scales_span<typename scorer_type_::scalar_t> scales,
+             std::span<typename scorer_type_::norms_t const> norms, nk::matrix_span<f32_t> distances) {
+        { scorer_type_::step_rows_k } -> std::convertible_to<std::size_t>;
+        { scorer_type_::step_columns_k } -> std::convertible_to<std::size_t>;
+        { scorer_type_::dots_columns_k } -> std::convertible_to<std::size_t>;
+        { scorer_type_::block_columns(size, size, size) } noexcept -> std::same_as<std::size_t>;
+        { scorer_type_::packs_bytes(size, size) } noexcept -> std::same_as<expected<std::size_t>>;
+        { scorer_type_::pack(rows, packed, scales) } noexcept -> std::same_as<status_t>;
+        { scorer.score(rows, norms, distances) } noexcept -> std::same_as<void>;
+    };
+
 /**
  *  @brief Scores every row of @p rows, the first being node @p first, against the block of
  *      queries @p scorer holds, keeping each row that reaches some query's threshold and that
@@ -446,7 +462,7 @@ inline bool reaches_threshold(f32_t distance, f32_t threshold) noexcept {
  *  once, a quad of them at a time, or gathered until the task's end when it aggregates, while
  *  @p step_distances still hold the task's distances.
  */
-template <typename scorer_type_, typename admits_type_, typename keep_type_>
+template <a_scan_scorer scorer_type_, typename admits_type_, typename keep_type_>
 void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type_::scalar_t> rows, node_id_t first,
                 std::span<typename scorer_type_::norms_t const> row_norms, std::span<f32_t> thresholds,
                 nk::matrix_span<f32_t> step_distances, admits_type_& admits, keep_type_& keep) noexcept {
@@ -529,7 +545,8 @@ void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::spa
 
 /** Folds stored @p row against @p query_rows a quad of them a call, handing @p update each of
  *  @p maxima beside its dot; the 4-way sibling of @ref fold_tiles. */
-template <typename quads_kit_type_, typename scalar_type_, typename update_type_>
+template <a_quads_kit quads_kit_type_, nk::a_numeric_dtype scalar_type_, typename update_type_>
+    requires std::same_as<typename quads_kit_type_::scalar_t, scalar_type_>
 void fold_quads(nk::vector_view<scalar_type_> row, vector_norms<typename scalar_type_::dot_result_t> row_norms,
                 nk::matrix_view<scalar_type_> query_rows,
                 std::span<vector_norms<typename scalar_type_::dot_result_t> const> query_norms,
@@ -6509,7 +6526,7 @@ struct ram_index {
 
     /** Queries one exact-scan group takes: an even share of @p queries_count over @p threads, so
      *  every thread passes over the rows once, in whole tasks of @p scorer_type_'s columns. */
-    template <typename scorer_type_>
+    template <a_scan_scorer scorer_type_>
     static constexpr std::size_t scan_width(std::size_t queries_count, std::size_t threads) noexcept {
         std::size_t const share = divide_round_up(queries_count, max_of<std::size_t>(threads, 1));
         return min_of(round_up_to_multiple(share, scorer_type_::step_columns_k), queries_count);
@@ -6517,7 +6534,7 @@ struct ram_index {
 
     /** Bytes of staged queries one exact-scan group of @p queries imports and packs into, which
      *  @c scan_with_ reserves; whatever a caller keeps past them survives the scan. */
-    template <typename scorer_type_>
+    template <a_scan_scorer scorer_type_>
     expected<std::size_t> scan_staged_bytes(std::size_t queries) const noexcept {
         auto const [packs, size_status] = scorer_type_::packs_bytes(queries, dimensions());
         if (failed(size_status)) return {{}, size_status};
@@ -6553,7 +6570,7 @@ struct ram_index {
      *  which go past it, and @p config names the cache each block of rows stays in while every
      *  block of queries scores it.
      */
-    template <typename scorer_type_, typename admits_type_, typename keep_type_>
+    template <a_scan_scorer scorer_type_, typename admits_type_, typename keep_type_>
     status_t scan_with_(rows_view_t group, admits_type_&& admits, keep_type_&& keep, traversal_context_t& context,
                         search_config_t config, node_id_t first_invisible_id) noexcept {
         if (!first_invisible_id) return status_code_t::success_k;
@@ -6576,7 +6593,7 @@ struct ram_index {
      *  @p admits sees a row only once it beats some query's worst match, at most once per block of
      *  queries. Zero @p cache_bytes stream each chunk whole against one block of every query.
      */
-    template <typename scorer_type_, typename admits_type_, typename keep_type_>
+    template <a_scan_scorer scorer_type_, typename admits_type_, typename keep_type_>
     status_t scan_queries_(vectors_view_t queries, byte_t* packs, admits_type_& admits, keep_type_& keep,
                            traversal_context_t& context, std::size_t cache_bytes,
                            node_id_t first_invisible_id) noexcept {
@@ -6600,7 +6617,7 @@ struct ram_index {
     std::size_t padded_row_bytes_() const noexcept { return padded_row_values(geometry_) * sizeof(scalar_t); }
 
     /** Queries one packed block of @p columns holds under @p cache_bytes. */
-    template <typename scorer_type_ = scan_scorer_t>
+    template <a_scan_scorer scorer_type_ = scan_scorer_t>
     std::size_t block_columns_(std::size_t columns, std::size_t cache_bytes) const noexcept {
         return scorer_type_::block_columns(columns, cache_bytes, padded_row_bytes_());
     }
@@ -6608,7 +6625,7 @@ struct ram_index {
     /** Stored rows one block streams past a packed block of @p columns queries under
      *  @p cache_bytes, sharing the cache with it and never below a task; zero with no cache named,
      *  where each chunk streams whole. */
-    template <typename scorer_type_ = scan_scorer_t>
+    template <a_scan_scorer scorer_type_ = scan_scorer_t>
     std::size_t block_rows_(std::size_t columns, std::size_t cache_bytes) const noexcept {
         if (!cache_bytes) return 0;
         std::size_t const row_bytes = padded_row_bytes_();
@@ -6618,7 +6635,7 @@ struct ram_index {
 
     /** Packs @p queries a block at a time into @p packs, once for every thread that scans against
      *  them, each block of a block-scaled scalar's scales copied into @p scales first. */
-    template <typename scorer_type_ = scan_scorer_t>
+    template <a_scan_scorer scorer_type_ = scan_scorer_t>
     status_t pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes,
                            block_scales_span<scalar_t> scales) const noexcept {
         std::size_t const columns = queries.extent(0);
@@ -6643,7 +6660,7 @@ struct ram_index {
      *  The @p query_norms and @p thresholds are the caller's, so threads scanning other rows may
      *  hand in copies of one set; the context's task buffers must fit one task against a block.
      */
-    template <typename scorer_type_ = scan_scorer_t, typename admits_type_, typename keep_type_>
+    template <a_scan_scorer scorer_type_ = scan_scorer_t, typename admits_type_, typename keep_type_>
     status_t scan_rows_(iota_view<node_id_t> rows, vectors_view_t queries, std::span<vector_norms_t const> query_norms,
                         byte_t const* packs, std::span<distance_t> thresholds, admits_type_& admits, keep_type_& keep,
                         traversal_context_t& context, std::size_t cache_bytes) noexcept {
