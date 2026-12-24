@@ -175,6 +175,22 @@ struct metal_fold_t {
     }
 };
 
+/** The insertion walk's fold, the CUDA @c vram_single_zero_rescoring: scores stay as the kit scored
+ *  them, but a zero-distance lane enters only while the frontier's nearest holds no zero, and only
+ *  the lowest such lane of its batch, so a duplicate class spends one rank of the pool. */
+template <typename frontier_>
+struct metal_single_zero_fold {
+    thread frontier_* frontier;
+
+    ulong rescore(thread metal_walk_t& walk, ulong staged, uint) {
+        bool const zero = staged != metal_sentinel_k && metal_distance_of(staged) == 0.0f;
+        uint const zeros = warp_t::ballot(zero);
+        bool const held = metal_distance_of(frontier->nearest()) == 0.0f;
+        return zero && (held || walk.lane != ctz(zeros)) ? metal_sentinel_k : staged;
+    }
+    walk_demand_t absorb(thread metal_walk_t&, uint) { return walk_demand_t::continue_k; }
+};
+
 /** An attend's fold over the caller's @p sink_: the walk navigates by a token's first head, this
  *  fold scores the batch against every further head, ranks each key by one less its best head's
  *  dot, and hands the sink's fold the scored keys with every head's dots, @b [heads,lanes], as its
@@ -283,10 +299,12 @@ inline void metal_search_ahead(thread metal_walk_t& walk, thread frontier_& fron
     walk.locked_drops += held != metal_sentinel_k;
 }
 
-/** Greedy diversity selection over all of the walk's @c selection_nodes candidates, ascending, into @c selected_ids,
- *  backfilled with the nearest rejected candidates as the CUDA selection does; answers the kept count. */
+/** Greedy diversity selection over the walk's @c selection_nodes candidates for the row
+ *  @p node_id, ascending, equal distances on the ring around it, into @c selected_ids: at most one
+ *  zero-distance candidate, backfilled with the nearest rejected ones as the CUDA selection does;
+ *  answers the kept count. */
 template <typename frontier_>
-inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& frontier) {
+inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& frontier, uint node_id) {
     uint candidates = 0;
     auto stage = [&](uint rank, ulong entry) {
         bool const live = rank < walk.selection_nodes && entry != metal_sentinel_k;
@@ -306,10 +324,26 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
         walk.candidate_norms[row] = walk.norm_for(walk.candidate_ids[row]);
     warp_t::sync();
 
+    // Re-sort by distance, ties on the ring around the row; the low bits keep the cache position.
+    uint const position_mask = ~0u >> clz(walk.selection_nodes);
+    metal_sorted_buffer_t sorted_candidates {walk.scored_entries, 0, walk.selection_nodes};
+    for (uint base = 0; base < candidates; base += warp_t::width_k) {
+        uint const position = base + walk.lane, batch_count = min(candidates - base, warp_t::width_k);
+        ulong const keyed =
+            walk.lane < batch_count
+                ? metal_make(walk.candidate_distances[position],
+                             (metal_ring_offset(walk.candidate_ids[position], node_id) & ~position_mask) | position)
+                : metal_sentinel_k;
+        sorted_candidates.insert_batch(metal_sort_lanes(keyed, walk.lane), batch_count, walk.lane);
+    }
+
     uint selected = 0;
-    for (uint candidate = 0; candidate < candidates && selected < walk.connectivity; ++candidate) {
+    bool kept_zero = false;
+    for (uint order = 0; order < candidates && selected < walk.connectivity; ++order) {
+        uint const candidate = metal_id_of(sorted_candidates.at(order)) & position_mask;
         float const to_query = walk.candidate_distances[candidate];
-        bool diverse = true;
+        // A second duplicate of the row would only repeat the first one's links.
+        bool diverse = !(to_query == 0 && kept_zero);
         for (uint base = 0; base < selected && diverse; base += warp_t::width_k) {
             bool lane_diverse = true;
             if (base + walk.lane < selected) {
@@ -323,17 +357,20 @@ inline uint metal_select_diverse(thread metal_walk_t& walk, thread frontier_& fr
             diverse = simd_all(lane_diverse);
         }
         if (diverse) {
+            kept_zero |= to_query == 0;
             if (walk.lane == 0) walk.selected_ids[selected] = candidate;
             ++selected;
             warp_t::sync();
         }
     }
     uint const diverse_count = selected;
-    for (uint candidate = 0, matched = 0; candidate < candidates && selected < walk.connectivity; ++candidate) {
+    for (uint order = 0, matched = 0; order < candidates && selected < walk.connectivity; ++order) {
+        uint const candidate = metal_id_of(sorted_candidates.at(order)) & position_mask;
         if (matched != diverse_count && walk.selected_ids[matched] == candidate) {
             ++matched;
             continue;
         }
+        if (kept_zero && walk.candidate_distances[candidate] == 0) continue;
         if (walk.lane == 0) walk.selected_ids[selected] = candidate;
         ++selected;
         warp_t::sync();
@@ -369,26 +406,32 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
     warp_t::sync();
     device uint4 const* const node_span = walk.cache_row(query_row);
 
-    // Score every candidate against the node & sort ascending; IDs are cache-row indices.
+    // Score every candidate against the node & sort ascending, ties on the ring around the node;
+    // the low bits keep the cache row.
     walk.scored_count += candidates_count;
+    uint const position_mask = ~0u >> clz(query_row);
     metal_sorted_buffer_t sorted_candidates {walk.scored_entries, 0, query_row};
     for (uint base = 0; base < candidates_count; base += warp_t::width_k) {
-        uint const batch_count = min(candidates_count - base, warp_t::width_k);
+        uint const position = base + walk.lane, batch_count = min(candidates_count - base, warp_t::width_k);
         ulong const scored = walk.score_batch(node_span, query_state, candidate_ids + base, batch_count);
-        ulong const sorted_batch = metal_sort_lanes(
-            walk.lane < batch_count ? metal_make(metal_distance_of(scored), base + walk.lane) : metal_sentinel_k,
-            walk.lane);
-        sorted_candidates.insert_batch(sorted_batch, batch_count, walk.lane);
+        ulong const keyed = walk.lane < batch_count
+                                ? metal_make(
+                                      metal_distance_of(scored),
+                                      (metal_ring_offset(candidate_ids[position], node_id) & ~position_mask) | position)
+                                : metal_sentinel_k;
+        sorted_candidates.insert_batch(metal_sort_lanes(keyed, walk.lane), batch_count, walk.lane);
     }
 
-    // The greedy diversity walk, ascending by distance to the node.
+    // The greedy diversity walk, ascending by distance, keeping one zero-distance candidate.
     uint refined_count = 0;
+    bool kept_zero = false;
     for (uint merge_index = 0; merge_index != sorted_candidates.size && refined_count != walk.connectivity;
          ++merge_index) {
         ulong const entry = sorted_candidates.at(merge_index);
         float const to_query = metal_distance_of(entry);
-        uint const candidate_position = metal_id_of(entry);
-        bool diverse = true;
+        uint const candidate_position = metal_id_of(entry) & position_mask;
+        // A second duplicate of the node would only repeat the first one's links.
+        bool diverse = !(to_query == 0 && kept_zero);
         for (uint base = 0; base < refined_count && diverse; base += warp_t::width_k) { // Simdgroup-uniform bounds.
             bool lane_diverse = true;
             if (base + walk.lane < refined_count) {
@@ -405,6 +448,7 @@ inline void metal_reselect_staged(thread metal_walk_t& walk, uint node_id, uint 
             diverse = simd_all(lane_diverse);
         }
         if (diverse) {
+            kept_zero |= to_query == 0;
             if (walk.lane == 0) kept_positions[refined_count] = candidate_position;
             ++refined_count;
             warp_t::sync();
@@ -569,13 +613,14 @@ inline void metal_insert(constant metal_arguments_t& arguments, device uint4* ve
         if (lane == 0 && walk.has_norms) norms[new_node_id] = new_norms;
         warp_t::sync();
 
-        typename metal_frontier_of<slots_>::type frontier;
+        using frontier_t = typename metal_frontier_of<slots_>::type;
+        frontier_t frontier;
         frontier.clear(walk);
-        metal_fold_t fold {};
+        metal_single_zero_fold<frontier_t> fold {&frontier};
         if (new_node_id != 0) metal_search_ahead(walk, frontier, new_norms, 0, new_node_id, arguments.end_id, fold);
         walk.tail_compactions += frontier.compactions();
         walk.tail_dropped += frontier.dropped();
-        uint const selected = metal_select_diverse(walk, frontier);
+        uint const selected = metal_select_diverse(walk, frontier, new_node_id);
         device uint* const own = walk.neighbors_for(new_node_id);
         for (uint slot = lane; slot < selected; slot += warp_t::width_k)
             if (slot > 0) warp_t::store_relaxed(own + slot, walk.selected_ids[slot]);
@@ -2296,20 +2341,27 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
                 warp_t::sync();
             }
 
-            // All of them ascending, then the greedy diverse prefix with no refill.
+            // All of them ascending, ties on the ring around the node, then the greedy diverse
+            // prefix with one zero-distance link and no refill.
+            uint const position_mask = ~0u >> clz(2 * connectivity);
             metal_sorted_buffer_t sorted {stitch.sorted, 0, 2 * connectivity};
             for (uint base = 0; base < candidates; base += warp_t::width_k) {
                 uint const candidate = base + lane;
-                ulong const scored = candidate < candidates ? metal_make(stitch.distances[candidate], candidate)
-                                                            : metal_sentinel_k;
+                ulong const scored =
+                    candidate < candidates
+                        ? metal_make(stitch.distances[candidate],
+                                     (metal_ring_offset(stitch.ids[candidate], node_id) & ~position_mask) | candidate)
+                        : metal_sentinel_k;
                 sorted.insert_batch(metal_sort_lanes(scored, lane), min(candidates - base, warp_t::width_k), lane);
             }
             uint kept = 0;
+            bool kept_zero = false;
             for (uint rank = 0; rank != sorted.size && kept != connectivity; ++rank) {
-                uint const candidate = metal_id_of(sorted.at(rank));
+                uint const candidate = metal_id_of(sorted.at(rank)) & position_mask;
                 uint const candidate_id = stitch.ids[candidate];
                 float const to_node = stitch.distances[candidate];
-                if (!keeps_diverse(candidate_id, to_node, kept)) continue;
+                if ((to_node == 0 && kept_zero) || !keeps_diverse(candidate_id, to_node, kept)) continue;
+                kept_zero |= to_node == 0;
                 if (lane == 0) stitch.kept[kept] = candidate;
                 ++kept;
                 warp_t::sync();

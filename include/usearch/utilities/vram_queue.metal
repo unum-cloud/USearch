@@ -133,6 +133,10 @@ enum class walk_demand_t : bool {
     sated_k,
 };
 
+/** The 32-bit golden-ratio multiplier behind the ring and the visited set's probe starts, the
+ *  host's @c golden_ratio_u32_k. */
+constant constexpr uint metal_golden_ratio_u32_k = 0x9E3779B9u;
+
 /** The empty slot, every bit of a scored node set, and the bit marking a node expanded. */
 constant constexpr ulong metal_sentinel_k = ~0ul;
 constant constexpr ulong metal_expanded_bit_k = 1ul << 32;
@@ -382,8 +386,12 @@ struct metal_register_frontier {
     }
 };
 
-/** An ascending span of scored nodes holding at most @c capacity, the CUDA re-selection's
- *  @c vram_sorted_buffer. */
+/** How far @p candidate sits past @p query on the Fibonacci-hashed ring, the host's @c ring_offset:
+ *  equal distances order by it, so each member of a duplicate class prefers its own successor. */
+inline uint metal_ring_offset(uint candidate, uint query) { return metal_golden_ratio_u32_k * (candidate - query); }
+
+/** An ascending span of scored nodes holding at most @c capacity, ties by ID, the CUDA
+ *  re-selection's @c vram_sorted_buffer. */
 struct metal_sorted_buffer_t {
     device ulong* entries;
     uint size, capacity;
@@ -396,7 +404,7 @@ struct metal_sorted_buffer_t {
         uint incoming_rank = incoming ? lane : 0;
         // Simdgroup-uniform bound: every lane walks the span.
         for (uint index = 0; index != size; ++index)
-            incoming_rank += incoming && metal_distance_bits(entries[index]) <= metal_distance_bits(value);
+            incoming_rank += incoming && metal_walk_rank(entries[index]) <= metal_walk_rank(value);
         // Existing entries shift by the number of incoming values strictly ahead of them; ties
         // resolve the other way than above, so no two final positions collide. Shifts only move
         // entries up, so moving the last lane-width first never overwrites an unmoved one.
@@ -408,7 +416,7 @@ struct metal_sorted_buffer_t {
             // Simdgroup-uniform: shuffles inside.
             for (uint source = 0; source != count; ++source) {
                 ulong const appended_node = metal_warp_t::shuffle(value, source);
-                shift += active && metal_distance_bits(appended_node) < metal_distance_bits(moved);
+                shift += active && metal_walk_rank(appended_node) < metal_walk_rank(moved);
             }
             // The whole lane-width is in registers before any of its writes reaches memory.
             metal_warp_t::sync();
@@ -874,7 +882,7 @@ inline bool metal_test_and_set(thread walk_type_& walk, uint node_id) {
     bool probing = fresh;
     ulong const claim = (ulong(epoch) << 32) | node_id;
     uint const mask = ~0u >> hash_shift;
-    uint slot = (node_id * 0x9E3779B9u) >> hash_shift;
+    uint slot = (node_id * metal_golden_ratio_u32_k) >> hash_shift;
     device ulong2 const* const pairs = (device ulong2 const*)walk.visited;
     for (uint round = 0, budget = 32 - hash_shift; simd_any(probing) && round != budget; ++round) {
         // One 16-byte load covers the probed slot's aligned pair, so an even-slot collision
