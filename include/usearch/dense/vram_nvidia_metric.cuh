@@ -40,7 +40,9 @@
 #pragma once
 
 #include <cmath> // `std::fma`, `std::fmax`, `std::sqrt` - typed by their arguments in device code
+
 #include <array> // `std::array` - a tile's accumulators
+#include <bit>   // `std::bit_cast` - a tile's sums into NumKong's 32-bit words and back
 
 #include <cuda/atomic>     // `cuda::atomic_ref` - the device twin of `std::atomic_ref`
 #include <cuda_bf16.h>     // `__nv_bfloat162` packed math, sm_80+
@@ -49,7 +51,8 @@
 
 #include <numkong/capabilities.h>     // `nk_kernel_kind_t` - the epilogues switch on it
 #include <numkong/types.hpp>          // `nk::bf16_t` & the other scalars the kits load
-#include <numkong/dots/ampere.cuh>    // `nk_e2m1x4_to_u8x4_positive_magnitudes_ampere_` - the NVFP4 kits' decode
+#include <numkong/dots/ampere.cuh>    // `nk_mma_f16_ampere_` & kin, the tile steps, and the NVFP4 kits' decode
+#include <numkong/dots/ada.cuh>       // `nk_mma_e5m2_ada_`, `nk_mma_e4m3_ada_` - the FP8 kits' tile steps
 #include <numkong/dots/blackwell.cuh> // `nk_e2m1x2_to_f16x2_blackwell_` - the Blackwell NVFP4 kit's decode
 #include <numkong/cast/ada.cuh>       // `nk_e4m3x2_to_f16x2_ada_` - its scale pairs
 
@@ -105,6 +108,17 @@ __device__ __forceinline__ distance_t cuda_distance(nk_kernel_kind_t kernel,
  *  here - identity unless a metric owes a monotone transform, like Euclidean's square root. */
 __device__ __forceinline__ distance_t cuda_convert_to_distance(nk_kernel_kind_t kernel, distance_t ranked) noexcept {
     return kernel == nk_kernel_euclidean_k && ranked == ranked ? std::sqrt(std::fmax(ranked, 0.0f)) : ranked;
+}
+
+/** Runs NumKong's @p step_ on a lane's fragment @p a and pair @p b into its @p tile, which the step
+ *  keeps as NumKong's 32-bit accumulator words. */
+template <auto step_, typename dot_type_>
+__device__ __forceinline__ std::array<dot_type_, 4> cuda_tile_step(uint4 a, uint2 b,
+                                                                   std::array<dot_type_, 4> tile) noexcept {
+    std::array<nk_fui32_t, 4> accumulator = std::bit_cast<std::array<nk_fui32_t, 4>>(tile);
+    nk_u32_t const words[4] = {a.x, a.y, a.z, a.w};
+    step_(accumulator.data(), words, b.x, b.y);
+    return std::bit_cast<std::array<dot_type_, 4>>(accumulator);
 }
 
 #pragma endregion Metrics
@@ -173,27 +187,6 @@ __device__ __forceinline__ float2 cuda_moments_bf16x8_ampere(uint4 a, float2 mom
     return moments;
 }
 
-/** One @c mma.sync m16n8k16 step over @c f16 pairs into f32: @p a is a lane's A fragment, @p b
- *  its B pair, and @p tile its D fragment. */
-__device__ __forceinline__ std::array<f32_t, 4> cuda_mma_f16_ampere(uint4 a, uint2 b,
-                                                                    std::array<f32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+f"(tile[0]), "+f"(tile[1]), "+f"(tile[2]), "+f"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
-/** The @c bf16 twin of @ref cuda_mma_f16_ampere. */
-__device__ __forceinline__ std::array<f32_t, 4> cuda_mma_bf16_ampere(uint4 a, uint2 b,
-                                                                     std::array<f32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+f"(tile[0]), "+f"(tile[1]), "+f"(tile[2]), "+f"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
 /** f16 kit - the sm_80 floor. */
 struct f16_ampere_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
@@ -208,7 +201,7 @@ struct f16_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_f16_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_f16_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_f16x8_ampere(a, moments);
@@ -240,7 +233,7 @@ struct bf16_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_bf16_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_bf16_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_bf16x8_ampere(a, moments);
@@ -313,7 +306,7 @@ struct f16_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_f16_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_f16_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_f16x8_ampere(a, moments);
@@ -345,7 +338,7 @@ struct bf16_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_bf16_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_bf16_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_bf16x8_ampere(a, moments);
@@ -412,26 +405,6 @@ __device__ __forceinline__ uint2 cuda_moments_u8x16_ampere(uint4 a, uint2 moment
     return moments;
 }
 
-/** One @c mma.sync m16n8k32 step over signed bytes into s32, laid out as
- *  @ref cuda_mma_f16_ampere's. */
-__device__ __forceinline__ std::array<int, 4> cuda_mma_i8_ampere(uint4 a, uint2 b, std::array<int, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+r"(tile[0]), "+r"(tile[1]), "+r"(tile[2]), "+r"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
-/** The unsigned twin of @ref cuda_mma_i8_ampere, wrapping like the @c dp4a sums. */
-__device__ __forceinline__ std::array<u32_t, 4> cuda_mma_u8_ampere(uint4 a, uint2 b,
-                                                                   std::array<u32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+r"(tile[0]), "+r"(tile[1]), "+r"(tile[2]), "+r"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
 /** i8 kit - the sm_80 floor. */
 struct i8_ampere_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ampere_k;
@@ -446,7 +419,7 @@ struct i8_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_i8_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_i8_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_i8x16_ampere(a, moments);
@@ -478,7 +451,7 @@ struct u8_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_u8_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_u8_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         return cuda_moments_u8x16_ampere(a, moments);
@@ -869,27 +842,6 @@ __device__ __forceinline__ float2 cuda_moments_e4m3x16_ada(uint4 a, float2 momen
     return moments;
 }
 
-/** One @c mma.sync m16n8k32 step over @c e5m2 bytes into f32, laid out as
- *  @ref cuda_mma_f16_ampere's. */
-__device__ __forceinline__ std::array<f32_t, 4> cuda_mma_e5m2_ada(uint4 a, uint2 b,
-                                                                  std::array<f32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+f"(tile[0]), "+f"(tile[1]), "+f"(tile[2]), "+f"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
-/** The @c e4m3 twin of @ref cuda_mma_e5m2_ada. */
-__device__ __forceinline__ std::array<f32_t, 4> cuda_mma_e4m3_ada(uint4 a, uint2 b,
-                                                                  std::array<f32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, " //
-                 "{%0, %1, %2, %3};"
-                 : "+f"(tile[0]), "+f"(tile[1]), "+f"(tile[2]), "+f"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
 /** e5m2 kit - Ada, widening through the conversion. */
 struct e5m2_ada_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_ada_k;
@@ -904,7 +856,7 @@ struct e5m2_ada_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_e5m2_ada(a, b, tile);
+        return cuda_tile_step<nk_mma_e5m2_ada_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e5m2x16_ada(a, moments);
@@ -936,7 +888,7 @@ struct e4m3_ada_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_e4m3_ada(a, b, tile);
+        return cuda_tile_step<nk_mma_e4m3_ada_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e4m3x16_ada(a, moments);
@@ -1086,7 +1038,7 @@ struct e5m2_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_e5m2_ada(a, b, tile);
+        return cuda_tile_step<nk_mma_e5m2_ada_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e5m2x16_ada(a, moments);
@@ -1118,7 +1070,7 @@ struct e4m3_blackwell_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_e4m3_ada(a, b, tile);
+        return cuda_tile_step<nk_mma_e4m3_ada_>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return cuda_moments_e4m3x16_ada(a, moments);
@@ -1332,17 +1284,6 @@ __device__ __forceinline__ u32_t cuda_intersect_u1x128_ampere(uint4 a, uint4 b) 
     return static_cast<u32_t>(__popcll(low) + __popcll(high));
 }
 
-/** One @c mma.sync m16n8k256 step over packed bits into s32, each product the popcount of an
- *  intersection, laid out as @ref cuda_mma_f16_ampere's. */
-__device__ __forceinline__ std::array<u32_t, 4> cuda_mma_u1_ampere(uint4 a, uint2 b,
-                                                                   std::array<u32_t, 4> tile) noexcept {
-    asm volatile("mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32.and.popc {%0, %1, %2, %3}, {%4, %5, %6, %7}, " //
-                 "{%8, %9}, {%0, %1, %2, %3};"
-                 : "+r"(tile[0]), "+r"(tile[1]), "+r"(tile[2]), "+r"(tile[3])
-                 : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
-    return tile;
-}
-
 /** u1x8 kit - the sm_80 floor: the "dot" is the intersection popcount, and the norms store each
  *  row's set-bit count, the currency of Jaccard's union, mirrored into both fields. */
 struct u1x8_ampere_quads_kit_t {
@@ -1358,7 +1299,7 @@ struct u1x8_ampere_quads_kit_t {
     }
     static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(fragment_t a, uint2 b,
                                                                            std::array<dot_t, 4> tile) noexcept {
-        return cuda_mma_u1_ampere(a, b, tile);
+        return cuda_tile_step<nk_mma_u1_ampere_>(a, b, tile);
     }
     static __device__ __forceinline__ uint2 accumulate_norms(fragment_t a, uint2 moments) noexcept {
         moments.x += cuda_intersect_u1x128_ampere(a, a);
