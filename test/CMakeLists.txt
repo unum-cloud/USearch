@@ -73,10 +73,7 @@ function (usearch_test_vram_shards vendor_ architecture_macro_)
         set_source_files_properties(${device_} PROPERTIES HEADER_FILE_ONLY ON)
         target_sources(${target_} PRIVATE ${device_})
     endif ()
-    set(usearch_test_vram_shards_
-        ${usearch_test_vram_shards_} ${target_}
-        PARENT_SCOPE
-    )
+    set(usearch_test_vram_shards_ ${usearch_test_vram_shards_} ${target_} PARENT_SCOPE)
 endfunction ()
 
 # One row per vendor: NVIDIA's cells run the newest class the build keeps, on the devices the library picks it for, and
@@ -200,14 +197,12 @@ if (USEARCH_CUDA_ARCH OR USEARCH_ROCM_ARCH)
     if (USEARCH_CUDA_ARCH)
         find_program(usearch_test_cuobjdump_ cuobjdump HINTS ${CUDAToolkit_BIN_DIR} REQUIRED)
     endif ()
-    if (USEARCH_ROCM_ARCH)
-        find_program(usearch_test_offload_bundler_ clang-offload-bundler HINTS /opt/rocm/llvm/bin REQUIRED)
-        find_program(usearch_test_readelf_ llvm-readelf HINTS /opt/rocm/llvm/bin REQUIRED)
-    endif ()
     add_test(
         NAME usearch_test_gpu_bundles
-        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/bundles.sh ${PROJECT_BINARY_DIR}/src/bundles "${usearch_test_cuobjdump_}"
-                "${usearch_test_offload_bundler_}" "${usearch_test_readelf_}" ${usearch_rocm_architectures_}
+        COMMAND
+            "${CMAKE_COMMAND}" "-DBUNDLES=${PROJECT_BINARY_DIR}/src/bundles" "-DCUOBJDUMP=${usearch_test_cuobjdump_}"
+            "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DPROCESSORS=${usearch_rocm_architectures_}" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gpu_bundles.cmake"
     )
 endif ()
 
@@ -230,3 +225,27 @@ target_link_libraries(
     usearch_test_tools PRIVATE fmt::fmt yyjson forkunion::cpp stringzilla::types ${USEARCH_PUNNED_LIBRARIES}
 )
 add_test(NAME usearch_test_tools COMMAND usearch_test_tools)
+
+# Each cross preset configures from scratch, runs its tests under QEMU and keeps the class its target is for, against
+# the siblings this build already fetched. A preset whose compiler is absent here skips.
+FetchContent_GetProperties(numkong SOURCE_DIR usearch_preset_numkong_)
+FetchContent_GetProperties(forkunion SOURCE_DIR usearch_preset_forkunion_)
+FetchContent_GetProperties(stringzilla SOURCE_DIR usearch_preset_stringzilla_)
+FetchContent_GetProperties(smashtable SOURCE_DIR usearch_preset_smashtable_)
+function (usearch_preset_test preset_ class_)
+    add_test(
+        NAME "usearch_preset_${preset_}"
+        COMMAND
+            "${CMAKE_COMMAND}" "-DPRESET=${preset_}" "-DCLASS=${class_}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
+            "-DSCRATCH=${PROJECT_BINARY_DIR}/presets/${preset_}" "-DNUMKONG=${usearch_preset_numkong_}"
+            "-DFORKUNION=${usearch_preset_forkunion_}" "-DSTRINGZILLA=${usearch_preset_stringzilla_}"
+            "-DSMASHTABLE=${usearch_preset_smashtable_}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/preset_configures.cmake"
+    )
+    set_tests_properties("usearch_preset_${preset_}" PROPERTIES SKIP_RETURN_CODE 77 LABELS cmake)
+endfunction ()
+usearch_preset_test(linux_riscv64 alibaba_c930)
+usearch_preset_test(linux_riscv64_llvm alibaba_c930)
+usearch_preset_test(linux_ppc64le ibm_power10)
+usearch_preset_test(linux_loongarch64 loongson_3a6000)
+usearch_preset_test(linux_arm64 apple_m2)
+usearch_preset_test(linux_armv7 "")

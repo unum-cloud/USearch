@@ -513,12 +513,14 @@
     },
     {
       "name": "rocm",
-      "inherits": "base",
+      "inherits": [
+        "base",
+        "clang"
+      ],
       "displayName": "ROCm RelWithDebInfo - everything, the AMD arms included",
-      "description": "ROCm's Clang compiles every unit, the AMD ones device-only into embedded code objects and host-only around them, so the library still loads without `libamdhip64`. Narrowed to MI300's gfx942.",
+      "description": "ROCm's Clang, which `HIPCXX` names as for CMake's HIP language, compiles every C++ unit, the AMD ones device-only into embedded code objects and host-only around them, so the library still loads without `libamdhip64`. Narrowed to MI300's gfx942.",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "/opt/rocm/llvm/bin/clang",
-        "CMAKE_CXX_COMPILER": "/opt/rocm/llvm/bin/clang++",
+        "CMAKE_CXX_COMPILER": "$env{HIPCXX}",
         "CMAKE_BUILD_TYPE": "Develop",
         "USEARCH_BUILD_TEST": "ON",
         "USEARCH_BUILD_LIBRARIES": "ON",
@@ -539,13 +541,13 @@
       "name": "linux_cuda_rocm",
       "inherits": [
         "library",
-        "linux"
+        "linux",
+        "clang"
       ],
       "displayName": "Linux CUDA and ROCm - the C library with both GPU vendors",
-      "description": "ROCm's Clang compiles every host unit and the AMD code objects, and NVCC hosts on `CUDAHOSTCXX` for the NVIDIA bundles, into one library that links neither vendor's runtime. One code per vendor, compile only.",
+      "description": "ROCm's Clang, which `HIPCXX` names, compiles every C++ unit and the AMD code objects, and NVCC hosts on `CUDAHOSTCXX` for the NVIDIA bundles, into one library that links neither vendor's runtime. One code per vendor, compile only.",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "/opt/rocm/llvm/bin/clang",
-        "CMAKE_CXX_COMPILER": "/opt/rocm/llvm/bin/clang++",
+        "CMAKE_CXX_COMPILER": "$env{HIPCXX}",
         "USEARCH_CUDA_ARCH": "80",
         "USEARCH_ROCM_ARCH": "gfx942"
       }
@@ -620,6 +622,12 @@
       "inherits": "cross",
       "displayName": "Linux RISC-V 64 under QEMU through GCC",
       "toolchainFile": "${sourceDir}/cmake/toolchain-riscv64-gnu.cmake"
+    },
+    {
+      "name": "linux_riscv64_llvm",
+      "inherits": "cross",
+      "displayName": "Linux RISC-V 64 under QEMU through Clang and LLD",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-riscv64-llvm.cmake"
     },
     {
       "name": "linux_ppc64le",
@@ -894,6 +902,11 @@
       "jobs": 0
     },
     {
+      "name": "linux_riscv64_llvm",
+      "configurePreset": "linux_riscv64_llvm",
+      "jobs": 0
+    },
+    {
       "name": "linux_ppc64le",
       "configurePreset": "linux_ppc64le",
       "jobs": 0
@@ -1040,6 +1053,11 @@
       "name": "linux_riscv64",
       "inherits": "base",
       "configurePreset": "linux_riscv64"
+    },
+    {
+      "name": "linux_riscv64_llvm",
+      "inherits": "base",
+      "configurePreset": "linux_riscv64_llvm"
     },
     {
       "name": "linux_ppc64le",

@@ -2548,3 +2548,131 @@ example(rejects = "binding_reference_counts_absent", path = "python/probe.c",
 """))
 
 # endregion USearch Rules
+
+def _llvm_cross_files_confine_searches(c):
+    text = "\n".join(c.lines(view = "code"))
+    fixed = re.search(r"set\(CMAKE_FIND_ROOT_PATH\s+\"?/usr/[a-z0-9_-]+\"?\)", text)
+    if not fixed and not re.search(r"set\(CMAKE_SYSTEM_NAME\s+Linux\)", text):
+        return []
+    if fixed and re.search(r"set\(CMAKE_FIND_ROOT_PATH\s+\"\$\{CMAKE_SYSROOT\}\"\)", text):
+        return []
+    return [c.deny([1], "%s leaves Clang's searches open to the host; set CMAKE_FIND_ROOT_PATH to \"${CMAKE_SYSROOT}\",\n" % c.path() +
+                        "            else to /usr/<triple>, so the `ONLY` find modes have a root to confine them to:")]
+
+# The `ONLY` find modes confine nothing without a root, so a Linux LLVM cross file names its sysroot, else Debian's, and
+# any LLVM cross file with a fixed root takes a given sysroot first.
+check("llvm_cross_files_confine_searches", _llvm_cross_files_confine_searches, paths = ["cmake/toolchain-*-llvm.cmake"],
+      view = "raw")
+example(rejects = "llvm_cross_files_confine_searches", path = "cmake/toolchain-probe-llvm.cmake", text = r"""# Probe Linux, compiled by Clang.
+#
+# ~~~
+#   cmake --preset linux_probe_llvm
+# ~~~
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+""")
+example(accepts = "llvm_cross_files_confine_searches", path = "cmake/toolchain-probe-llvm.cmake", text = r"""# Probe Linux, compiled by Clang.
+#
+# ~~~
+#   cmake --preset linux_probe_llvm
+# ~~~
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+if (CMAKE_SYSROOT)
+    set(CMAKE_FIND_ROOT_PATH "${CMAKE_SYSROOT}")
+else ()
+    set(CMAKE_FIND_ROOT_PATH /usr/riscv64-linux-gnu)
+endif ()
+""")
+
+example(rejects = "llvm_cross_files_confine_searches", path = "cmake/toolchain-probe-mingw-llvm.cmake", text = r"""# Probe Windows, compiled by Clang.
+#
+# ~~~
+#   cmake -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-probe-mingw-llvm.cmake
+# ~~~
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_FIND_ROOT_PATH /usr/x86_64-w64-mingw32)
+""")
+
+example(rejects = "llvm_cross_files_confine_searches", path = "cmake/toolchain-probe-quoted-llvm.cmake", text = r"""# Probe Windows, compiled by Clang.
+#
+# ~~~
+#   cmake -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-probe-quoted-llvm.cmake
+# ~~~
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_FIND_ROOT_PATH "/usr/x86_64-w64-mingw32")
+""")
+
+# A preset that names an install path configures only on hosts laid out as its author's; it names the tool, as
+# `clang`, or the standard variable that locates it, as `$env{HIPCXX}` or `$env{ANDROID_NDK_ROOT}`.
+check("presets_name_no_install_paths", paths = ["CMakePresets.json"], view = "raw",
+      patterns = {"path": r"\"(/(opt|usr|Applications|Library|home|Users)/|[A-Za-z]:[\\\\/])"},
+      message = "{path} names an install path; name the tool, or the standard variable that locates it, as\n" +
+                "            `$env{HIPCXX}` or `$env{ANDROID_NDK_ROOT}`:")
+example(rejects = "presets_name_no_install_paths", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "/opt/rocm/llvm/bin/clang++"
+    }
+}
+""")
+example(accepts = "presets_name_no_install_paths", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "$env{HIPCXX}"
+    }
+}
+""")
+
+# A build or test step that runs a shell script needs a POSIX shell and its tools on every host, which Windows and
+# minimal images lack; CMake already runs everywhere the build does, so such a step is a script run with `cmake -P`.
+check("build_steps_run_no_shell", paths = ["*CMakeLists.txt", "*.cmake"], view = "code",
+      patterns = {"shell": r"([A-Za-z0-9_}]\.sh([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_-])(ba|z)?sh\s+-c([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_${-])bash([^A-Za-z0-9_-]|$))"},
+      message = "{path} runs a shell script in a build or test step; write it as a CMake script and run it with\n" +
+                "            `${{CMAKE_COMMAND}} -D NAME=value -P <script>.cmake`:")
+example(rejects = "build_steps_run_no_shell", path = "test/CMakeLists.txt", text = r"""add_test(NAME probe_bundles COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/bundles.sh ${PROJECT_BINARY_DIR})
+""")
+example(rejects = "build_steps_run_no_shell", path = "test/CMakeLists.txt", text = r"""add_test(NAME probe_units COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/units.py)
+""")
+example(rejects = "build_steps_run_no_shell", path = "test/CMakeLists.txt", text = r"""add_test(NAME probe_units COMMAND /bin/bash ${CMAKE_CURRENT_SOURCE_DIR}/units.py)
+""")
+example(accepts = "build_steps_run_no_shell", path = "test/CMakeLists.txt", text = r"""add_test(NAME probe_bundles COMMAND "${CMAKE_COMMAND}" -D "BUNDLES=${PROJECT_BINARY_DIR}" -P
+                                   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bundles.cmake")
+""")
+
+# QEMU's `rv64,v=true` turns vectors on over a core whose other extensions the kits' probes then misread, so RVV
+# runs emulate `max` with a vector length, as `max,vlen=256`.
+check("riscv_qemu_cpu_runs_vectors", paths = ["cmake/toolchain-riscv64-*.cmake", "CMakePresets.json", "cmake/*.cmake"],
+      view = "code", patterns = {"cpu": r"rv64,v=(true|on)"},
+      message = "{path} emulates RVV as `rv64,v=true`; emulate `max` with a vector length, as `max,vlen=256`:")
+example(rejects = "riscv_qemu_cpu_runs_vectors", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "RISCV_QEMU_CPU": "rv64,v=true"
+    }
+}
+""")
+example(accepts = "riscv_qemu_cpu_runs_vectors", path = "CMakePresets.json", text = r"""{
+    "cacheVariables": {
+        "RISCV_QEMU_CPU": "max,vlen=256"
+    }
+}
+""")
+
+def _toolchain_files_include_no_project(c):
+    prefix = c.setting("project_name").lower() + "_"
+    named = [number for number, line in enumerate(c.lines(view = "code"), 1)
+             if c.is_added(number) and re.search(r"(^|\s)(include\([^)]*" + prefix + r"|function\s*\(\s*" + prefix + r"|macro\s*\(\s*" + prefix + ")", line)]
+    if not named:
+        return []
+    return [c.deny(named, "%s includes or defines this project's %s helpers; a toolchain file stands alone for any\n" % (c.path(), prefix) +
+                          "            project, so its logic lives inline:")]
+
+# Widens `toolchain_files_name_no_project` to the includes and functions a project-named helper brings.
+check("toolchain_files_include_no_project", _toolchain_files_include_no_project, paths = ["cmake/toolchain-*.cmake"],
+      view = "raw")
+example(rejects = "toolchain_files_include_no_project", path = "cmake/toolchain-probe-gnu.cmake", text = r"""# Probe Linux, compiled by GCC.
+#
+# ~~~
+#   cmake --preset linux_probe
+# ~~~
+set(CMAKE_SYSTEM_NAME Linux)
+include("${CMAKE_CURRENT_LIST_DIR}/usearch_cross_gcc.cmake")
+""")

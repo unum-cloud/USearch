@@ -120,6 +120,7 @@ The tools install under their own `tools` component.
 - `cuda`, `cuda_release`, `rocm`, `rocm_release` and `metal` add one GPU vendor, and `linux_cuda_rocm` both.
 - `library` builds the C library alone for packaging, and `swift` the artifact SwiftPM links.
 - `linux_arm64`, `linux_riscv64`, `linux_ppc64le`, `linux_loongarch64` and `linux_armv7` cross-compile and test under QEMU, through the toolchain files beside this README.
+  `linux_riscv64` compiles through GCC and `linux_riscv64_llvm` through Clang and LLD, with the same QEMU runner.
 - `android_arm64`, `android_armv7`, the `wasm32_*` and `wasm64_*` presets and the `msvc2026_*` presets cover the remaining platforms.
 - `xeon4_hopper`, `xeon6_blackwell`, `grace_hopper`, `vera_rubin` and `venice_mi450` are monoversioned builds of whole machines.
 

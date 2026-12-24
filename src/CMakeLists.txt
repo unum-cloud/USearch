@@ -540,7 +540,7 @@ else ()
     set(usearch_floor_ "the portable floor")
 endif ()
 if (USEARCH_MULTIVERSIONED)
-    message(STATUS "USearch: multiversioned above ${usearch_floor_}")
+    message(STATUS "USearch: multiversioned above ${usearch_floor_}: ${usearch_cpu_classes_}")
 else ()
     message(
         STATUS "USearch: monoversioned for ${usearch_floor_}:${usearch_monoversioned_capabilities_}${usearch_gpu_kept_}"
