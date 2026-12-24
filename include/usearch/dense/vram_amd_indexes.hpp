@@ -1414,7 +1414,6 @@ struct vram_amd_indexes {
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, or the
      *    query is not as wide as the index.
      *  - @c unsupported_layout_k The @p query is not contiguous.
-     *  - @c unsupported_k A scan is asked.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
      */
@@ -1427,6 +1426,8 @@ struct vram_amd_indexes {
             if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
             std::size_t const width = min_of(keys.size(), distances.size());
             if (!width) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width))
+                return {{}, status_code_t::overflow_k};
             vram_search_config_t launch {config, width};
             launch.expansion_factor = shards_[0].index->non_zero_expansion_factor(config);
             fanout_t fanout {shards_, executor};
@@ -1474,8 +1475,8 @@ struct vram_amd_indexes {
      *    are not as wide as the index.
      *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows sit closer
      *    than one packed row apart.
-     *  - @c unsupported_k A scan is asked, non-empty @p hints, or the queries' scalar has no device
-     *    cast into the stored one.
+     *  - @c unsupported_k Non-empty @p hints, or the queries' scalar has no device cast into the
+     *    stored one.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped the
      *    read twice.
      */
@@ -1500,6 +1501,8 @@ struct vram_amd_indexes {
                 return {{}, status_code_t::unsupported_layout_k};
             if (!hints.counts.empty()) return {{}, status_code_t::unsupported_k};
             if (!queries.rows) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(matches.keys.extent(1)))
+                return {{}, status_code_t::overflow_k};
             vram_search_config_t const launch {config, matches.keys.extent(1)};
             std::size_t const widest = min_of(queries.rows, window_rows_k);
             fanout_t fanout {shards_, executor};
@@ -1577,12 +1580,11 @@ struct vram_amd_indexes {
         if (matches.keys.stride_bytes(1) != sizeof(key_t) || matches.scores.stride_bytes(1) != sizeof(score_type_) ||
             (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
             return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(matches.keys.extent(1)))
+            return {{}, status_code_t::overflow_k};
         if (!queries.rows || queries.rows > window_rows_k || !on_one_device_() ||
             !ranks_on_first_device_(matches.keys, matches.scores, matches.counts))
             return {{}, status_code_t::unsupported_k};
-        // A shard walks and scans nothing else on AMD, so a scan takes the waiting path
-        // from the start
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
         // Every refusal a shard would meet while submitting is decided here, so once anything is
         // submitted the search never falls back and runs twice
         if (status_t const refusal = shards_[0].index->core().rows_refusal_(queries); failed(refusal))
@@ -1616,8 +1618,8 @@ struct vram_amd_indexes {
      *    head rows sit closer than one packed row apart.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
-     *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast into
-     *    the stored one.
+     *  - @c unsupported_k A scan is asked, or the queries' or heads' scalar has no device cast
+     *    into the stored one.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
                                      ranked_matches_span<key_t, distance_t> matches, search_config_t config,

@@ -51,6 +51,7 @@
 #include "usearch/utilities/vram_walks.hpp"  // `gpu_arena_shape`, `gpu_walk_visits`, `gpu_candidate_slots`
 #include "usearch/dense/types.hpp"
 #include "usearch/dense/ram_metric.hpp" // `import_row` - rows cross into the shared staging in the stored scalar
+#include "usearch/dense/vram_index.hpp" // `vram_scan_ranges`, `vram_scan_scratch_bytes`
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t`, `metal_extent_t` - read before the dense words
 #include "usearch/dense/vram_apple_shared.hpp"     // `metal_arguments_t`, `metal_buffer_index_t`, `metal_metric_t`
 
@@ -60,6 +61,8 @@ static_assert(metal_max_gathers_in_flight_k == vram_max_gathers_in_flight_k,
               "MSL cannot see the C++ constant, so its mirror must equal the round window the host sizes");
 static_assert(metal_attend_head_groups_k == attend_head_groups_k,
               "MSL cannot see the C++ constant, so its mirror must group heads as the CPU and CUDA walks do");
+static_assert(metal_fragment_reciprocal_shift_k == vram_fragment_reciprocal_shift_k,
+              "MSL cannot see the C++ constant, so its mirror must split fragments as CUDA and HIP do");
 
 #if defined(__clang__)
 #pragma clang diagnostic push
@@ -228,6 +231,8 @@ inline constexpr metal_rung<vram_kernel_t> metal_rungs[] = {
 inline constexpr metal_rung<vram_dense_kernel_t> metal_dense_rungs[] = {
     {vram_dense_kernel_t::derive_norms_k, 0},
     {vram_dense_kernel_t::gather_vectors_k, 0},
+    {vram_dense_kernel_t::scan_k, 0},
+    {vram_dense_kernel_t::merge_ranges_k, 0},
 };
 
 /** Spells the @c host_name @c vram_apple_index.metal exports @p rung under: the kernel's name, then
@@ -262,6 +267,8 @@ inline void metal_kernel_symbol(vram_kernel_symbol_t& symbol, metal_rung<vram_de
     switch (rung.kernel) {
     case vram_dense_kernel_t::derive_norms_k: symbol.append("metal_derive_norms_kernel"); return;
     case vram_dense_kernel_t::gather_vectors_k: symbol.append("metal_gather_vectors_kernel"); return;
+    case vram_dense_kernel_t::scan_k: symbol.append("metal_scan_kernel"); return;
+    case vram_dense_kernel_t::merge_ranges_k: symbol.append("metal_merge_ranges_kernel"); return;
     case vram_dense_kernel_t::attend_k: symbol.append("metal_attend_kernel_"); break;
     default: return;
     }
@@ -768,22 +775,34 @@ struct vram_apple_index {
 
     /** The bytes a context grows to before it can search or multiply @p rows rows writing @p width
      *  columns each under @p config: its counters, one arena slice per simdgroup in flight, and the
-     *  staged rows beside their outputs and counts; zero for a slice past what 32 bits address,
-     *  which the walk refuses. */
+     *  staged rows beside their outputs and counts, then a scan's scratch; zero for a slice past
+     *  what 32 bits address, which the walk refuses. */
     std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config) const noexcept {
         if (!geometry_.dimensions || !device_.multiprocessor_count) return 0;
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width)) return 0;
         // Search widens the candidates to cover its width while multiply walks the bare factor, so
         // the wider one sizes.
         u32_t const expansion = max_of<u32_t>(gpu_walk_breadth(config.expansion_factor, static_cast<u32_t>(width)),
                                               non_zero_expansion_factor(config));
         u32_t const candidate_slots = candidate_slots_for_(expansion);
         u32_t const slice_bytes = walk_arena_shape_(expansion, candidate_slots).template slice_bytes<node_id_t>();
-        if (slice_bytes == (std::numeric_limits<u32_t>::max)()) return 0;
-        std::size_t const arena_warps = std::size_t {walk_blocks_(
-                                            rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots))} *
-                                        metal_simdgroups_k;
+        // A scan walks no arena, and keeps its matches past the outputs on a fragment boundary.
+        bool const scans = config.traversal == traversal_t::scan_k;
+        if (!scans && slice_bytes == (std::numeric_limits<u32_t>::max)()) return 0;
+        std::size_t const arena_warps = scans ? 0
+                                              : std::size_t {walk_blocks_(
+                                                    rows, resident_blocks_(vram_kernel_t::search_k, candidate_slots))} *
+                                                    metal_simdgroups_k;
+        std::size_t scan_bytes = 0;
+        if (scans) {
+            auto const [scratch, status] = vram_scan_scratch_bytes(
+                rows, scan_ranges_(rows, max_node_count_k), width, row_bytes(),
+                counters_bytes_k + fragment_bytes_k + widened_bytes_());
+            if (failed(status)) return 0;
+            scan_bytes = fragment_bytes_k + scratch;
+        }
         return counters_bytes_k + arena_warps * slice_bytes +
-               rows * (row_bytes() + width * (sizeof(node_id_t) + sizeof(distance_t)) + sizeof(u32_t)) +
+               rows * (row_bytes() + width * (sizeof(node_id_t) + sizeof(distance_t)) + sizeof(u32_t)) + scan_bytes +
                widened_bytes_();
     }
 
@@ -902,7 +921,6 @@ struct vram_apple_index {
      *    walk.
      *  - @c unsupported_layout_k An output row is not contiguous, or query rows sit closer than
      *    one packed row apart.
-     *  - @c unsupported_k A scan is asked.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      *  - @c out_of_memory_k The context's buffers cannot grow.
      *  - @c device_k The device failed the walks.
@@ -922,7 +940,10 @@ struct vram_apple_index {
             (width && distances.extent(0) && distances.stride_bytes(1) != sizeof(distance_t)) ||
             (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
             return {{}, status_code_t::unsupported_layout_k};
-        if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+        if (config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k)
+            return {{}, status_code_t::unsupported_k};
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width))
+            return {{}, status_code_t::overflow_k};
         if (!queries_count) return {{}, status_code_t::success_k};
         auto const [counts_offset, submit_status] = submit_search_(queries, node_ids, distances, counts, config,
                                                                    context, size(), dummy_heads_t {});
@@ -937,6 +958,7 @@ struct vram_apple_index {
      *  @par Statuses:
      *  - @c config_mismatch_k The index scores by another metric than dot, or the heads or weights
      *    disagree with the queries.
+     *  - @c unsupported_k A scan is asked, as the heads rescore what a walk gathers.
      *  - Those of the batch @c search.
      */
     expected<search_result_t> search(rows_view_t queries, indexer_heads<scalar_t> const& indexer,
@@ -1154,8 +1176,9 @@ struct vram_apple_index {
             symbol.text);
         if (failed(state_status)) return {{}, state_status};
         std::size_t const tokens = rows_count / heads_count;
-        auto staged = stage_walk_(queries, context, expansion, candidate_slots, rows_count * row_bytes(), size(),
-                                  static_cast<u32_t>(attend_scratch_bytes), heads_count);
+        auto staged = stage_walk_(queries, context, traversal_t::walk_k, expansion, candidate_slots,
+                                  rows_count * row_bytes(), size(), static_cast<u32_t>(attend_scratch_bytes),
+                                  heads_count);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.heads_count = static_cast<u32_t>(heads_count);
@@ -2848,8 +2871,8 @@ struct vram_apple_index {
         arguments.code_fragments_per_lane = divide_round_up(operands, lanes_per_row);
         arguments.connectivity = static_cast<u32_t>(connectivity());
         arguments.metric = metric_();
-        arguments.has_norms = stores_norms() ? 1 : 0;
-        arguments.fragments_per_row_magic = static_cast<u32_t>(((u64_t {1} << 31) + fragments - 1) / fragments);
+        arguments.fragments_per_row_magic = static_cast<u32_t>(
+            divide_round_up(u64_t {1} << metal_fragment_reciprocal_shift_k, fragments));
         return arguments;
     }
 
@@ -2882,6 +2905,21 @@ struct vram_apple_index {
     u32_t walk_blocks_(std::size_t queries, u32_t resident_blocks) const noexcept {
         return static_cast<u32_t>(min_of<std::size_t>(divide_round_up<std::size_t>(queries, metal_simdgroups_k),
                                                       std::size_t {device_.multiprocessor_count} * resident_blocks));
+    }
+
+    /** Threadgroups a scan's persistent grid launches: every one the GPU cores keep resident. */
+    u32_t scan_grid_() const noexcept {
+        u32_t const resident = max_of(resident_blocks_(vram_dense_kernel_t::scan_k, 0), 1u);
+        if (wraps_on_multiply(resident, device_.multiprocessor_count)) return 0;
+        return device_.multiprocessor_count * resident;
+    }
+
+    /** Row ranges a scan of @p queries queries over @p visible rows splits into on the
+     *  @ref scan_grid_, which its scratch and its launch both size by. */
+    u32_t scan_ranges_(std::size_t queries, std::size_t visible) const noexcept {
+        if (!std::in_range<u32_t>(queries) || !std::in_range<u32_t>(visible)) return 0;
+        return vram_scan_ranges(scan_grid_(), divide_round_up(static_cast<u32_t>(queries), vram_scan_tile_k),
+                                static_cast<u32_t>(visible));
     }
 
     /** Sizes @p context 's arena for @p blocks threadgroups of slices shaped @p shape, taking
@@ -3150,6 +3188,9 @@ struct vram_apple_index {
                                          search_config_t config, traversal_context_t& context, std::size_t visible,
                                          heads_type_ const& indexer = {}) noexcept {
         constexpr bool indexer_k = std::is_same_v<heads_type_, indexer_heads<scalar_t>>;
+        if constexpr (!indexer_k)
+            if (config.traversal == traversal_t::scan_k)
+                return submit_scan_(queries, node_ids, distances, counts, context, visible);
         std::size_t const queries_count = queries.rows;
         u32_t const width = static_cast<u32_t>(node_ids.extent(1));
         std::size_t heads_count = 0;
@@ -3164,7 +3205,8 @@ struct vram_apple_index {
         std::size_t const distances_offset = ids_offset + results * sizeof(node_id_t);
         std::size_t const counts_offset = distances_offset + results * sizeof(distance_t);
         std::size_t const staging_bytes = counts_offset + queries_count * sizeof(u32_t);
-        auto staged = stage_walk_(queries, context, expansion, candidate_slots, staging_bytes, visible);
+        auto staged = stage_walk_(queries, context, traversal_t::walk_k, expansion, candidate_slots, staging_bytes,
+                                  visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.wanted = width;
@@ -3188,6 +3230,43 @@ struct vram_apple_index {
         return {counts_offset, status_code_t::success_k};
     }
 
+    /** The submission half of an exact @c search: stages @p queries, launches a scan of the
+     *  @p visible rows and the merge of its row ranges, each query keeping as many matches as
+     *  @p node_ids is wide, and parks @p node_ids, @p distances and @p counts on @p context as
+     *  @c submit_search_ does; answers where the live counts sit in the staging. */
+    expected<std::size_t> submit_scan_(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,
+                                       nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
+                                       traversal_context_t& context, std::size_t visible) noexcept {
+        if (!geometry_.dimensions) return {{}, status_code_t::uninitialized_k};
+        std::size_t const queries_count = queries.rows;
+        u32_t const ranges = scan_ranges_(queries_count, visible);
+        auto const [scratch, status] = vram_scan_scratch_bytes(queries_count, ranges, node_ids.extent(1), row_bytes(),
+                                                               counters_bytes_k + fragment_bytes_k + widened_bytes_());
+        if (failed(status)) return {{}, status};
+        u32_t const width = static_cast<u32_t>(node_ids.extent(1));
+        std::size_t const results = queries_count * width;
+        std::size_t const ids_offset = queries_count * row_bytes();
+        std::size_t const distances_offset = ids_offset + results * sizeof(node_id_t);
+        std::size_t const counts_offset = distances_offset + results * sizeof(distance_t);
+        // The matches follow the outputs on a fragment boundary, then the counts the merge took.
+        std::size_t const matches_offset = round_up_to_multiple<std::size_t>(
+            counts_offset + queries_count * sizeof(u32_t), fragment_bytes_k);
+        std::size_t const staging_bytes = matches_offset + scratch;
+        auto staged = stage_walk_(queries, context, traversal_t::scan_k, 0, 0, staging_bytes, visible);
+        if (!staged) return {{}, staged.status};
+        metal_arguments_t arguments = staged.value;
+        arguments.wanted = width;
+        arguments.scan_ranges = ranges;
+        if (status_t const scanned = launch_scan_(context, arguments, ids_offset, distances_offset, counts_offset,
+                                                  matches_offset);
+            failed(scanned))
+            return {{}, scanned};
+        context.pending_outputs_[0] = {ids_offset, node_ids};
+        context.pending_outputs_[1] = {distances_offset, words_of_(distances)};
+        context.pending_outputs_[2] = {counts_offset, words_of_(counts)};
+        return {counts_offset, status_code_t::success_k};
+    }
+
     /** The submission half of @c multiply: stages @p left and launches walks over the @p visible
      *  rows, each keeping as many pairs as @p node_ids is wide, and parks @p node_ids, @p products
      *  and @p counts on @p context for its @c wait to fill; answers where in the staging the walk
@@ -3202,8 +3281,8 @@ struct vram_apple_index {
         std::size_t const ids_offset = rows_count * row_bytes();
         std::size_t const products_offset = ids_offset + rows_count * wanted * sizeof(node_id_t);
         std::size_t const counts_offset = products_offset + rows_count * wanted * sizeof(dot_t);
-        auto staged = stage_walk_(left, context, expansion, candidate_slots, counts_offset + rows_count * sizeof(u32_t),
-                                  visible);
+        auto staged = stage_walk_(left, context, traversal_t::walk_k, expansion, candidate_slots,
+                                  counts_offset + rows_count * sizeof(u32_t), visible);
         if (!staged) return {{}, staged.status};
         metal_arguments_t arguments = staged.value;
         arguments.wanted = static_cast<u32_t>(wanted);
@@ -3258,30 +3337,34 @@ struct vram_apple_index {
     }
 
     /** Validates @p queries, sizes the arena and the staging, and stages the query rows: what every
-     *  walking verb does before its kernel, on the rung of @p candidate_slots for a walk expanding
-     *  @p expansion; the row an import widens through follows the @p staging_bytes the verb asks
-     *  for. An attend's @p attend_scratch_bytes then close each slice, after the spans that
-     *  @c metal_open carves for every walk, and its walks navigate by the first of every
+     *  walking or scanning verb does before its kernel, on the rung of @p candidate_slots for a
+     *  walk expanding @p expansion; the row an import widens through follows the @p staging_bytes
+     *  the verb asks for. An attend's @p attend_scratch_bytes then close each slice, after the
+     *  spans that @c metal_open carves for every walk, and its walks navigate by the first of every
      *  @p heads_count rows. */
-    expected<metal_arguments_t> stage_walk_(rows_view_t queries, traversal_context_t& context, u32_t expansion,
-                                            u32_t candidate_slots, std::size_t staging_bytes, std::size_t visible,
-                                            u32_t attend_scratch_bytes = 0, std::size_t heads_count = 1) noexcept {
+    expected<metal_arguments_t> stage_walk_(rows_view_t queries, traversal_context_t& context, traversal_t traversal,
+                                            u32_t expansion, u32_t candidate_slots, std::size_t staging_bytes,
+                                            std::size_t visible, u32_t attend_scratch_bytes = 0,
+                                            std::size_t heads_count = 1) noexcept {
         if (!geometry_.dimensions) return {{}, status_code_t::uninitialized_k};
         if (queries.columns != dimensions() || context.device() != device_.ordinal || !context)
             return {{}, status_code_t::config_mismatch_k};
         if (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns))
             return {{}, status_code_t::unsupported_layout_k};
         metal_arguments_t arguments = arguments_();
-        gpu_arena_shape_t shape = walk_arena_shape_(expansion, candidate_slots);
-        shape.scratch_bytes = saturating_add(shape.scratch_bytes, attend_scratch_bytes);
         std::size_t const walks = queries.rows / heads_count;
         std::size_t const queries_stride = std::size_t {fragments_per_row()} * heads_count;
         if (queries_stride > (std::numeric_limits<u32_t>::max)()) return {{}, status_code_t::overflow_k};
-        if (status_t const sized = shape_arena_(
-                context, arguments, shape,
-                walk_blocks_(walks, resident_blocks_(vram_kernel_t::search_k, candidate_slots)), walks);
-            failed(sized))
-            return {{}, sized};
+        // A scan walks nothing, so it neither sizes nor zeroes an arena.
+        if (traversal == traversal_t::walk_k) {
+            gpu_arena_shape_t shape = walk_arena_shape_(expansion, candidate_slots);
+            shape.scratch_bytes = saturating_add(shape.scratch_bytes, attend_scratch_bytes);
+            if (status_t const sized = shape_arena_(
+                    context, arguments, shape,
+                    walk_blocks_(walks, resident_blocks_(vram_kernel_t::search_k, candidate_slots)), walks);
+                failed(sized))
+                return {{}, sized};
+        }
         arguments.attend_scratch_bytes = attend_scratch_bytes;
         arguments.queries_stride = static_cast<u32_t>(queries_stride);
         arguments.expansion = expansion;
@@ -3304,14 +3387,7 @@ struct vram_apple_index {
                           std::size_t ids_offset, std::size_t second_offset, std::size_t third_offset,
                           std::size_t heads_offset, std::size_t weights_offset, metal_output_t output) noexcept {
         bool const keeps = output == metal_output_t::products_k;
-        if (!arguments.sampling_bound) {
-            // An empty index matches nothing: every rank is a sentinel and every row scored none.
-            auto* const ids = reinterpret_cast<node_id_t*>(context.staging_.host + ids_offset);
-            for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.wanted; ++slot)
-                ids[slot] = node_id_unknown_k;
-            std::memset(context.staging_.host + third_offset, 0, arguments.queries_count * sizeof(u32_t));
-            return status_code_t::success_k;
-        }
+        if (!arguments.sampling_bound) return answer_empty_(context, arguments, ids_offset, third_offset);
         u32_t const keeps_word = keeps ? 1 : 0;
         shared_lock_t storage {storage_};
         metal_launch_t launch {context.api(), context.commands(),
@@ -3331,6 +3407,49 @@ struct vram_apple_index {
         return launch.submit(
             walk_blocks_(arguments.queries_count, resident_blocks_(vram_kernel_t::search_k, candidate_slots)),
             threadgroup_threads_());
+    }
+
+    /** Submits the scan of the staged queries against every visible row on a persistent grid of
+     *  @ref scan_grid_ threadgroups, keeping each row range's matches at @p matches_offset in the
+     *  staging, then the merge of the ranges into the outputs and per-row counts at the given
+     *  offsets, each launch in its own encoder, so the merge starts once the scan's matches land;
+     *  an empty index writes its sentinels and zero counts at once. */
+    status_t launch_scan_(traversal_context_t& context, metal_arguments_t const& arguments, std::size_t ids_offset,
+                          std::size_t distances_offset, std::size_t counts_offset,
+                          std::size_t matches_offset) noexcept {
+        if (!arguments.sampling_bound) return answer_empty_(context, arguments, ids_offset, counts_offset);
+        shared_lock_t storage {storage_};
+        {
+            metal_launch_t scan {context.api(), context.commands(), pipeline_(vram_dense_kernel_t::scan_k, 0).pipeline};
+            if (!scan) return status_code_t::device_k;
+            bind_storage_(scan, arguments);
+            scan.bind(context.staging_, metal_staging_buffer_k);
+            scan.bind(context.staging_, metal_arena_buffer_k, matches_offset);
+            scan.bind(context.counters_, metal_counters_buffer_k);
+            if (status_t const scanned = scan.submit(scan_grid_(), threadgroup_threads_()); failed(scanned))
+                return scanned;
+        }
+        metal_launch_t merge {context.api(), context.commands(),
+                              pipeline_(vram_dense_kernel_t::merge_ranges_k, 0).pipeline};
+        if (!merge) return status_code_t::device_k;
+        bind_storage_(merge, arguments);
+        merge.bind(context.staging_, metal_arena_buffer_k, matches_offset);
+        merge.bind(context.staging_, metal_ids_buffer_k, ids_offset);
+        merge.bind(context.staging_, metal_distances_buffer_k, distances_offset);
+        merge.bind(context.staging_, metal_scored_counts_buffer_k, counts_offset);
+        return merge.submit(divide_round_up<std::size_t>(arguments.queries_count, metal_simdgroups_k),
+                            threadgroup_threads_());
+    }
+
+    /** Answers a walk or a scan over an empty index at once: every rank at @p ids_offset in the
+     *  staging is a sentinel, and every row's count at @p counts_offset is zero. */
+    static status_t answer_empty_(traversal_context_t& context, metal_arguments_t const& arguments,
+                                  std::size_t ids_offset, std::size_t counts_offset) noexcept {
+        auto* const ids = reinterpret_cast<node_id_t*>(context.staging_.host + ids_offset);
+        for (std::size_t slot = 0; slot != std::size_t {arguments.queries_count} * arguments.wanted; ++slot)
+            ids[slot] = node_id_unknown_k;
+        std::memset(context.staging_.host + counts_offset, 0, arguments.queries_count * sizeof(u32_t));
+        return status_code_t::success_k;
     }
 
     /** The telemetry the last walk on @p context spent, with @p count matches per query. */

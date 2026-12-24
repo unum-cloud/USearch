@@ -206,6 +206,14 @@ void test_dense_vram_indexes_indexer_search(u64_t seed, typename indexes_type_::
     }
 }
 
+/** An exact scan of one dtype's rows against the brute-force oracle, on the vendor under test. */
+template <nk_dtype_t dtype_, typename executor_type_>
+    requires vram_compiled<executor_type_::vendor_k>
+void test_vram_scan_configuration(u64_t seed, executor_type_& executor) {
+    using indexes_t = typename vram_cell<executor_type_::vendor_k, dtype_, nk_kernel_dot_k>::indexes_t;
+    test_dense_indexes_scan<indexes_t, nk_kernel_dot_k>(seed, executor);
+}
+
 /** A scan over two shards, one holding a row with a NaN component and the other a finite row,
  *  ranks the finite row first and the NaN one after it, into host outputs and, where the device
  *  merges the shards, into device outputs alike, under @p kernel. */
@@ -1030,12 +1038,10 @@ void test_vram_indexes_configuration(u64_t seed, executor_type_& executor) {
     test_dense_indexes_cancelled_load<indexes_t, kernel_>(seed, executor);
     test_dense_indexes_concurrent_add<indexes_t, kernel_>(seed, executor);
     test_dense_vram_indexes_search_race<indexes_t, kernel_>(seed, executor);
-    if constexpr (executor_type_::vendor_k == gpu_vendor_t::nvidia_k) {
-        test_dense_indexes_scan<indexes_t, kernel_>(seed, executor);
-        if constexpr (dtype_ == nk_bf16_k && kernel_ == nk_kernel_angular_k)
-            for (nk_kernel_kind_t const kernel : {nk_kernel_angular_k, nk_kernel_euclidean_k})
-                test_dense_vram_indexes_scan_nans<indexes_t>(executor, kernel);
-    }
+    test_dense_indexes_scan<indexes_t, kernel_>(seed, executor);
+    if constexpr (dtype_ == nk_bf16_k && kernel_ == nk_kernel_angular_k)
+        for (nk_kernel_kind_t const kernel : {nk_kernel_angular_k, nk_kernel_euclidean_k})
+            test_dense_vram_indexes_scan_nans<indexes_t>(executor, kernel);
     test_dense_indexes_planned_insert<indexes_t, kernel_>(seed, executor);
     // Apple's tower opens no generations of shards.
     if constexpr (executor_type_::vendor_k != gpu_vendor_t::apple_k)

@@ -99,6 +99,121 @@ bool vram_amd_kernels<vector_dtype_, kernels_type_, wait_type_, cache_hints_type
     return statics + dynamic_bytes <= core.device_.shared_memory_per_block_bytes;
 }
 
+#pragma region Scans
+
+/**
+ *  @brief A scan's products of one warp's 32 queries by 32 rows on @p kit_, over wavefronts of
+ *      @p width_ lanes: two by two blocks of 16 by 16, laid out as NumKong's MFMA and WMMA outputs.
+ *
+ *  A lane holds, of each block, the queries @c per_lane_k * (lane >> 4) + i of its 16 against the
+ *  row @c lane & 15, which on 64 lanes is the MFMA's and on 32 the WMMA's output map. With a tile
+ *  step, per span of depth, each of the @c groups_k lanes sharing a column loads its slice of that
+ *  column's queries and rows, zeroed past the row: one fragment for a step of 8 or 16 bytes, two
+ *  consecutive ones for a step of 32, taken as they are, since queries and rows share each lane's
+ *  depth mapping. Without one, each lane loads and dots every operand of the queries and rows it
+ *  holds, so no lane keeps another's fragments live.
+ */
+template <a_vram_quads_kit kit_, u32_t width_>
+struct hip_scan_tile {
+    using fragment_t = typename kit_::fragment_t;
+    using dot_t = typename kit_::dot_t;
+
+    /** Lanes sharing one column of a block, each holding its own slice of the depth. */
+    inline static constexpr u32_t groups_k = width_ / 16;
+
+    /** Outputs a lane holds of each block: its slice of the block's 16 queries. */
+    inline static constexpr u32_t per_lane_k = 16 / groups_k;
+
+    /** A lane's outputs, by query block, row block, then query within the lane's slice. */
+    using sums_t = std::array<dot_t, per_lane_k>[2][2];
+
+    /** Adds the products of the queries @p query_at and rows @p row_at name, warp-local, into
+     *  @p sums through the kit's tile step. */
+    template <typename queries_type_, typename rows_type_>
+        requires requires { kit_::tile_step_words_k; }
+    static __device__ __forceinline__ void multiply(queries_type_ const& query_at, rows_type_ const& row_at,
+                                                    vram_row_geometry_t const& geometry, u32_t lane,
+                                                    sums_t& sums) noexcept {
+        constexpr u32_t step_fragments_k = divide_round_up(kit_::tile_step_words_k, 4u);
+        u32_t const holder = lane >> 4, column = lane & 15;
+        fragment_t const* const queries[2] = {query_at(column), query_at(16 + column)};
+        fragment_t const* const rows[2] = {row_at(column), row_at(16 + column)};
+        constexpr u32_t span_fragments_k = groups_k * step_fragments_k;
+        // Full spans load unconditionally; only the one partial span tests its lanes' fragments.
+        auto const span_step = [&]<vram_span_t span_>(u32_t span) noexcept {
+            constexpr u32_t parts_k = step_fragments_k;
+            fragment_t query_pieces[2][parts_k], row_pieces[2][parts_k];
+#pragma unroll parts_k
+            for (u32_t part = 0; part != parts_k; ++part) {
+                u32_t const fragment = (span * groups_k + holder) * step_fragments_k + part;
+                bool const in_row = span_ == vram_span_t::full_k || fragment < geometry.fragments_per_row;
+#pragma unroll 2
+                for (u32_t block = 0; block != 2; ++block) {
+                    query_pieces[block][part] = in_row ? queries[block][fragment] : fragment_t {};
+                    row_pieces[block][part] = in_row ? rows[block][fragment] : fragment_t {};
+                }
+            }
+#pragma unroll 2
+            for (u32_t query_block = 0; query_block != 2; ++query_block)
+#pragma unroll 2
+                for (u32_t row_block = 0; row_block != 2; ++row_block)
+                    sums[query_block][row_block] = kit_::accumulate_tile(
+                        query_pieces[query_block], row_pieces[row_block], sums[query_block][row_block]);
+        };
+        u32_t const full_spans = geometry.fragments_per_row / span_fragments_k;
+        for (u32_t span = 0; span != full_spans; ++span) span_step.template operator()<vram_span_t::full_k>(span);
+        if (geometry.fragments_per_row % span_fragments_k)
+            span_step.template operator()<vram_span_t::partial_k>(full_spans);
+    }
+
+    /** Adds the same products for a kit without a tile step: per operand, each lane widens its
+     *  two rows' once and dots each of its queries' against both, as a walk dots a batch. */
+    template <typename queries_type_, typename rows_type_>
+    static __device__ __forceinline__ void multiply(queries_type_ const& query_at, rows_type_ const& row_at,
+                                                    vram_row_geometry_t const& geometry, u32_t lane,
+                                                    sums_t& sums) noexcept {
+        using steps_t = vram_steps<kit_>;
+        u32_t const holder = lane >> 4, column = lane & 15;
+        fragment_t const* const rows[2] = {row_at(column), row_at(16 + column)};
+        for (u32_t index = 0; index < geometry.code_fragments_per_row; ++index) {
+            typename steps_t::query_step_vec_t const widened[2] = {
+                steps_t::widen_query_step(steps_t::load_step(rows[0], geometry.scales_offset, index)),
+                steps_t::widen_query_step(steps_t::load_step(rows[1], geometry.scales_offset, index))};
+#pragma unroll 2
+            for (u32_t query_block = 0; query_block != 2; ++query_block)
+#pragma unroll per_lane_k
+                for (u32_t query = 0; query != per_lane_k; ++query) {
+                    typename steps_t::step_vec_t const operand = steps_t::load_step(
+                        query_at(query_block * 16 + holder * per_lane_k + query), geometry.scales_offset, index);
+                    dot_t& first = sums[query_block][0][query];
+                    dot_t& second = sums[query_block][1][query];
+                    first = kit_::accumulate_dot(operand, widened[0], first);
+                    second = kit_::accumulate_dot(operand, widened[1], second);
+                }
+        }
+    }
+
+    /** Visits every product of @p sums this lane holds among the first @p rows rows of the warp's
+     *  tile, as @p visit (query, row, dot), both warp-local. */
+    template <typename visit_type_>
+    static __device__ __forceinline__ void for_each_sum(sums_t const& sums, u32_t lane, u32_t rows,
+                                                        visit_type_ const& visit) noexcept {
+        u32_t const holder = lane >> 4, column = lane & 15;
+#pragma unroll 2
+        for (u32_t row_block = 0; row_block != 2; ++row_block) {
+            u32_t const row = row_block * 16 + column;
+            if (row >= rows) continue;
+#pragma unroll 2
+            for (u32_t query_block = 0; query_block != 2; ++query_block)
+#pragma unroll per_lane_k
+                for (u32_t query = 0; query != per_lane_k; ++query)
+                    visit(query_block * 16 + holder * per_lane_k + query, row, sums[query_block][row_block][query]);
+        }
+    }
+};
+
+#pragma endregion Scans
+
 #pragma region Kernels
 
 /** Every AMD kernel of a walk basic graphs share: @p kernel_ picks the body, @p capability_ and
@@ -162,6 +277,11 @@ __global__ void __launch_bounds__(vram_warps_per_block_k* schedule_ladder<capabi
     else if constexpr (kernel_ == vram_dense_kernel_t::search_indexer_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(
             vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink), vram_no_rescoring_t {});
+    else if constexpr (kernel_ == vram_dense_kernel_t::scan_k)
+        vram_scan<kit_t, schedule_t, hip_scan_tile<kit_t, warp_t::width_k>>(vram_view<kit_t>(arguments.search),
+                                                                            vram_view<kit_t>(arguments.search_sink));
+    else if constexpr (kernel_ == vram_dense_kernel_t::merge_ranges_k)
+        vram_merge_ranges<kit_t, warp_t>(vram_view<kit_t>(arguments.search), vram_view<kit_t>(arguments.search_sink));
     else if constexpr (kernel_ == vram_dense_kernel_t::multiply_k)
         vram_walk_rung<kit_t, schedule_t, slots_, resident_blocks>(vram_view<kit_t>(arguments.search),
                                                                    vram_view<kit_t, warp_t>(arguments.multiply_sink),

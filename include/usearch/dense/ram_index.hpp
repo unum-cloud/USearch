@@ -280,10 +280,12 @@ struct quads_scorer {
     }
 
     /** Bytes the packs of a block take: none. */
-    static std::size_t packs_bytes(std::size_t, std::size_t) noexcept { return 0; }
+    static expected<std::size_t> packs_bytes(std::size_t, std::size_t) noexcept {
+        return {0, status_code_t::success_k};
+    }
 
     /** Packs nothing, as the queries score where they lie. */
-    static void pack(nk::matrix_view<scalar_t>, byte_t*) noexcept {}
+    static status_t pack(nk::matrix_view<scalar_t>, byte_t*) noexcept { return status_code_t::success_k; }
 
     /** Scores @p task against the block into @p step_distances, @b [rows,queries]. */
     void score(nk::matrix_view<scalar_t> task, std::span<norms_t const> row_norms,
@@ -332,21 +334,25 @@ struct tiles_scorer {
     }
 
     /** Bytes the packs of @p columns queries of @p dimensions take, each pack on its own line. */
-    static std::size_t packs_bytes(std::size_t columns, std::size_t dimensions) noexcept {
+    static expected<std::size_t> packs_bytes(std::size_t columns, std::size_t dimensions) noexcept {
         nk_size_t pack_bytes = 0;
-        [[maybe_unused]] nk_status_t const sized = tiles_kit_type_::pack_size(dots_columns_k, dimensions, &pack_bytes);
-        assert(sized == nk_success_k && "A packed kernel sizes any pack");
-        return divide_round_up(columns, dots_columns_k) *
-               round_up_to_multiple<std::size_t>(pack_bytes, default_alignment_k);
+        if (tiles_kit_type_::pack_size(dots_columns_k, dimensions, &pack_bytes) != nk_success_k || !pack_bytes)
+            return {{}, status_code_t::shape_mismatch_k};
+        auto const [stride, align_status] = checked_round_up_to_multiple<std::size_t>(pack_bytes, default_alignment_k);
+        if (failed(align_status)) return {{}, align_status};
+        std::size_t const blocks = divide_round_up(columns, dots_columns_k);
+        if (wraps_on_multiply(blocks, stride)) return {{}, status_code_t::overflow_k};
+        return {blocks * stride, status_code_t::success_k};
     }
 
     /** Packs the block of @p queries, at most a pack of them, into @p packed. */
-    static void pack(nk::matrix_view<scalar_t> queries, byte_t* packed) noexcept {
+    static status_t pack(nk::matrix_view<scalar_t> queries, byte_t* packed) noexcept {
         std::size_t const columns = queries.extent(0);
-        [[maybe_unused]] nk_status_t const packing = tiles_kit_type_::pack(
-            queries.raw_values_data(), columns, queries.extent(1), static_cast<std::size_t>(queries.stride_bytes(0)),
-            packed, 0, columns, nullptr);
-        assert(packing == nk_success_k && "A packed kernel packs any block");
+        if (tiles_kit_type_::pack(queries.raw_values_data(), columns, queries.extent(1),
+                                  static_cast<std::size_t>(queries.stride_bytes(0)), packed, 0, columns,
+                                  nullptr) != nk_success_k)
+            return status_code_t::shape_mismatch_k;
+        return status_code_t::success_k;
     }
 
     /** Scores @p task against the pack into @p step_distances, @b [rows,queries]: one engine call,
@@ -2828,14 +2834,15 @@ struct ram_index {
          *
          *  @par Statuses:
          *  - @c uninitialized_k The plan is bound to no index.
+         *  - The failure sizing or packing the rows reports; @ref reserve reports it first.
          */
         status_t run(task_t const& task, traversal_context_t& context) noexcept {
             if (!index_) return status_code_t::uninitialized_k;
             switch (phase_) {
             case phase_t::health_k: health.sweep(task); break;
             case phase_t::heal_k: heal_(task); break;
-            case phase_t::gather_k: gather_neighborhoods_(task, context); break;
-            case phase_t::restitch_k: restitch_neighborhoods_(task, context); break;
+            case phase_t::gather_k: return gather_neighborhoods_(task, context);
+            case phase_t::restitch_k: return restitch_neighborhoods_(task, context);
             default: break;
             }
             return status_code_t::success_k;
@@ -2877,17 +2884,21 @@ struct ram_index {
          *
          *  @par Statuses:
          *  - @c out_of_memory_k @p context cannot grow to a round's scratch.
+         *  - @c shape_mismatch_k The kit cannot size a pack of the index's rows.
+         *  - @c overflow_k The packs of a round's widest gather pass the address space.
          */
         status_t reserve(traversal_context_t& context) const noexcept {
             if (!index_ || !neighborhood_capacity_) return status_code_t::success_k;
             std::size_t const connectivity = index_->connectivity(), hubs = hubs_for_(health.visible);
-            std::size_t const packed = scan_scorer_t::packs_bytes(max_of(hubs, neighborhood_capacity_),
-                                                                  index_->dimensions());
+            auto const [packed, size_status] = scan_scorer_t::packs_bytes(max_of(hubs, neighborhood_capacity_),
+                                                                          index_->dimensions());
+            if (failed(size_status)) return size_status;
+            std::size_t const offset = gathered_packs_offset_();
+            if (packed > (std::numeric_limits<std::size_t>::max)() - offset) return status_code_t::overflow_k;
             if (failed(context.reserve_scan(max_of(hubs, neighborhood_capacity_), scan_scorer_t::step_rows_k,
                                             scan_scorer_t::dots_columns_k)) ||
                 failed(context.reserve_neighborhoods(neighborhood_capacity_, connectivity)) ||
-                failed(context.reserve_queries(gathered_packs_offset_() + packed)) ||
-                failed(context.results.reserve(2 * connectivity)))
+                failed(context.reserve_queries(offset + packed)) || failed(context.results.reserve(2 * connectivity)))
                 return status_code_t::out_of_memory_k;
             return status_code_t::success_k;
         }
@@ -2934,7 +2945,8 @@ struct ram_index {
             // A refused widening re-checks the entries it held, and the round
             // re-stitches those alone.
             static_cast<void>(health.widen(static_cast<node_id_t>(index_->size())));
-            if (failed(reserve_round_(cache_bytes_))) return status_ = status_code_t::out_of_memory_k, void();
+            if (status_t const reserved = reserve_round_(cache_bytes_); failed(reserved))
+                return status_ = reserved, void();
             open_health_(phase_t::none_k);
         }
 
@@ -3037,8 +3049,8 @@ struct ram_index {
             switch (phase_) {
             case phase_t::heal_k: phase_ = phase_t::hubs_k; break;
             case phase_t::hubs_k:
-                draw_hubs_();
-                phase_ = phase_t::gather_k;
+                status_ = draw_hubs_();
+                phase_ = failed(status_) ? phase_t::done_k : phase_t::gather_k;
                 break;
             case phase_t::gather_k:
                 // Neighborhoods over capacity gather again among their own entries.
@@ -3075,8 +3087,10 @@ struct ram_index {
             std::size_t const block_rows = index_->block_rows_(hubs_per_draw_, cache_bytes);
             neighborhood_capacity_ = block_rows ? block_rows : chunk_schedule_t::nodes_in(0);
             std::size_t const hubs = hubs_for_(visible);
+            auto const [hub_bytes, size_status] = hubs_bytes_(hubs);
+            if (failed(size_status)) return size_status;
             if (failed(changed_.resize(health_plan_t::words_for(visible))) ||
-                failed(hub_nodes_.reserve_exactly(hubs)) || failed(hub_vectors_.reserve_exactly(hubs_bytes_(hubs))) ||
+                failed(hub_nodes_.reserve_exactly(hubs)) || failed(hub_vectors_.reserve_exactly(hub_bytes)) ||
                 failed(hub_norms_.reserve_exactly(hubs)) || failed(entry_neighborhoods_.resize(visible)) ||
                 failed(neighborhood_entries_.resize(visible)) ||
                 failed(neighborhood_offsets_.reserve_exactly(split_room(visible, hubs_per_draw_))))
@@ -3095,11 +3109,18 @@ struct ram_index {
             return round_first_hubs(entries, hubs_per_draw_, neighborhood_capacity_);
         }
 
-        /** Bytes the hubs of the first gather take, one padded row each, then their packs on
-         *  a fresh line. */
-        std::size_t hubs_bytes_(std::size_t hubs) const noexcept {
-            return round_up_to_multiple<std::size_t>(hubs * index_->padded_row_bytes_(), default_alignment_k) +
-                   scan_scorer_t::packs_bytes(hubs, index_->dimensions());
+        /** Bytes the rows of @p hubs hubs take, one padded row each, ending on a line. */
+        std::size_t hub_rows_bytes_(std::size_t hubs) const noexcept {
+            return round_up_to_multiple<std::size_t>(hubs * index_->padded_row_bytes_(), default_alignment_k);
+        }
+
+        /** Bytes the hubs of the first gather take, their rows and then their packs. */
+        expected<std::size_t> hubs_bytes_(std::size_t hubs) const noexcept {
+            auto const [packs, size_status] = scan_scorer_t::packs_bytes(hubs, index_->dimensions());
+            if (failed(size_status)) return {{}, size_status};
+            std::size_t const rows = hub_rows_bytes_(hubs);
+            if (packs > (std::numeric_limits<std::size_t>::max)() - rows) return {{}, status_code_t::overflow_k};
+            return {rows + packs, status_code_t::success_k};
         }
 
         /** Where a task gathers the hubs of a neighborhood it gathers again, past one
@@ -3207,40 +3228,36 @@ struct ram_index {
 
         /** Draws the first gather's neighborhood hubs by seeded bijection over the visible entries,
          *  and packs them. */
-        void draw_hubs_() noexcept {
+        status_t draw_hubs_() noexcept {
             std::size_t const visible = health.visible, hubs = first_hubs_(visible);
+            auto const [hub_bytes, size_status] = hubs_bytes_(hubs);
+            if (failed(size_status)) return size_status;
             hub_nodes_.clear();
             for (std::size_t rank = 0; rank != hubs; ++rank)
                 hub_nodes_.push_back_reserved(static_cast<node_id_t>(seeded_bijection(rank, visible, round_seed_)));
             std::span<node_id_t> const nodes {hub_nodes_.data(), hubs};
             partial_sort(nodes, hubs);
             hub_vectors_.clear();
-            hub_vectors_.extend_uninitialized(hubs_bytes_(hubs));
+            hub_vectors_.extend_uninitialized(hub_bytes);
             hub_norms_.clear();
             hub_norms_.extend_uninitialized(hubs);
             for (std::size_t rank = 0; rank != hubs; ++rank)
                 hub_norms_[rank] = gather_(nodes[rank], hub_vectors_.data(), rank);
-            index_->pack_queries_(hubs_view_(), hubs_packs_(), cache_bytes_);
             neighborhood_offsets_.clear();
+            return index_->pack_queries_(hubs_view_(), hubs_packs_(), cache_bytes_);
         }
 
         /** The first gather's hubs as the scorer reads them, and where their packs start. */
         vectors_view_t hubs_view_() const noexcept { return gathered_view_(hub_vectors_.data(), hub_nodes_.size()); }
-        byte_t const* hubs_packs_() const noexcept {
-            return hub_vectors_.data() + hubs_bytes_(hub_nodes_.size()) -
-                   scan_scorer_t::packs_bytes(hub_nodes_.size(), index_->dimensions());
-        }
-        byte_t* hubs_packs_() noexcept {
-            return hub_vectors_.data() + hubs_bytes_(hub_nodes_.size()) -
-                   scan_scorer_t::packs_bytes(hub_nodes_.size(), index_->dimensions());
-        }
+        byte_t const* hubs_packs_() const noexcept { return hub_vectors_.data() + hub_rows_bytes_(hub_nodes_.size()); }
+        byte_t* hubs_packs_() noexcept { return hub_vectors_.data() + hub_rows_bytes_(hub_nodes_.size()); }
 
         /** Scores the stored entries of @p task against the packed hubs and files each
          *  under its nearest: the row minimum of the task's distances, ties to the lower
          *  hub. Once ordered by neighborhood, a task spans positions in that order instead,
          *  and only the neighborhoods over capacity gather again, each against hubs drawn
          *  among its own entries. */
-        void gather_neighborhoods_(task_t const& task, traversal_context_t& context) noexcept {
+        status_t gather_neighborhoods_(task_t const& task, traversal_context_t& context) noexcept {
             traversal_stats_t const before = context.telemetry();
             if (neighborhood_offsets_.empty()) {
                 std::size_t const hubs = hub_nodes_.size();
@@ -3250,8 +3267,11 @@ struct ram_index {
                     return keep_nearer_hub_(nearest[entry.node_id - task.nodes.first], hub, entry.distance);
                 };
                 dummy_predicate_t admits;
-                index_->scan_rows_(task.nodes, hubs_view_(), {hub_norms_.data(), hubs}, hubs_packs_(), thresholds,
-                                   admits, keep, context, cache_bytes_);
+                if (status_t const scanned = index_->scan_rows_(task.nodes, hubs_view_(), {hub_norms_.data(), hubs},
+                                                                hubs_packs_(), thresholds, admits, keep, context,
+                                                                cache_bytes_);
+                    failed(scanned))
+                    return scanned;
                 for (node_id_t node_id = task.nodes.first; node_id < task.nodes.bound; ++node_id)
                     entry_neighborhoods_[node_id] = neighborhood_of_(nearest[node_id - task.nodes.first]);
             }
@@ -3260,20 +3280,23 @@ struct ram_index {
                 std::size_t neighborhood = static_cast<std::size_t>(lower_bound(offsets, task.nodes.first + 1) -
                                                                     offsets.data());
                 for (--neighborhood; neighborhood + 1 < offsets.size() && offsets[neighborhood] < task.nodes.bound;
-                     ++neighborhood)
-                    if (neighborhood_width_(neighborhood) > neighborhood_capacity_)
-                        gather_run_(neighborhood,
-                                    {max_of(offsets[neighborhood], task.nodes.first),
-                                     min_of(offsets[neighborhood + 1], task.nodes.bound)},
-                                    context);
+                     ++neighborhood) {
+                    if (neighborhood_width_(neighborhood) <= neighborhood_capacity_) continue;
+                    iota_view<node_id_t> const run {max_of(offsets[neighborhood], task.nodes.first),
+                                                    min_of(offsets[neighborhood + 1], task.nodes.bound)};
+                    if (status_t const gathered = gather_run_(neighborhood, run, context); failed(gathered))
+                        return gathered;
+                }
             }
             add_spent_(context.telemetry() - before);
+            return status_code_t::success_k;
         }
 
         /** Files the entries at positions @p run of wide neighborhood @p neighborhood under the
          *  nearest of the hubs that neighborhood draws among its own entries, the same in every
          *  task, its entries and those hubs gathered by ID. */
-        void gather_run_(std::size_t neighborhood, iota_view<node_id_t> run, traversal_context_t& context) noexcept {
+        status_t gather_run_(std::size_t neighborhood, iota_view<node_id_t> run,
+                             traversal_context_t& context) noexcept {
             node_id_t const first = neighborhood_offsets_[neighborhood];
             std::size_t const entries = neighborhood_width_(neighborhood), hubs = hubs_for_(entries);
             u64_t const seed = mix_bits(round_seed_ ^ first);
@@ -3287,16 +3310,21 @@ struct ram_index {
             for (std::size_t position = 0; position != run.size(); ++position)
                 run_norms[position] = gather_(neighborhood_entries_[run.first + position], gathered, position);
             vectors_view_t const hubs_view = gathered_view_(gathered + gathered_hubs_offset_(), hubs);
-            index_->pack_queries_(hubs_view, packs, cache_bytes_);
+            if (status_t const packed = index_->pack_queries_(hubs_view, packs, cache_bytes_); failed(packed))
+                return packed;
             std::span<distance_t> const thresholds = unreached_thresholds_(context, hubs);
             std::span<scored_node_t> const nearest = nearest_hubs_(context, run.size());
             auto keep = [&](std::size_t hub, scored_node_t entry) noexcept {
                 return keep_nearer_hub_(nearest[entry.node_id], hub, entry.distance);
             };
-            index_->scan_gathered_(gathered_view_(gathered, run.size()), 0, row_norms_(run_norms), hubs_view, hub_norms,
-                                   packs, thresholds, keep, context, cache_bytes_, 0);
+            if (status_t const scanned = index_->scan_gathered_(gathered_view_(gathered, run.size()), 0,
+                                                                row_norms_(run_norms), hubs_view, hub_norms, packs,
+                                                                thresholds, keep, context, cache_bytes_, 0);
+                failed(scanned))
+                return scanned;
             for (std::size_t position = 0; position != run.size(); ++position)
                 entry_neighborhoods_[neighborhood_entries_[run.first + position]] = neighborhood_of_(nearest[position]);
+            return status_code_t::success_k;
         }
 
         /** Sorts the entries by neighborhood, as @ref order_by_neighborhood does after a draw
@@ -3323,7 +3351,7 @@ struct ram_index {
          *  re-selects every entry's links among its own and its nearest neighborhood-mates,
          *  keeping only the diverse ones and those @ref keep_reach_ needs. One thread owns the
          *  neighborhood and writes only its entries' rows, each under the row's lock. */
-        void restitch_neighborhoods_(task_t const& task, traversal_context_t& context) noexcept {
+        status_t restitch_neighborhoods_(task_t const& task, traversal_context_t& context) noexcept {
             traversal_stats_t const before = context.telemetry();
             std::size_t const count = neighborhood_width_(task.position), connectivity = index_->connectivity();
             std::span<node_id_t const> const entries {
@@ -3334,7 +3362,8 @@ struct ram_index {
             for (std::size_t position = 0; position != count; ++position)
                 norms[position] = gather_(entries[position], gathered, position);
             vectors_view_t const neighborhood = gathered_view_(gathered, count);
-            index_->pack_queries_(neighborhood, packs, cache_bytes_);
+            if (status_t const packed = index_->pack_queries_(neighborhood, packs, cache_bytes_); failed(packed))
+                return packed;
 
             std::span<scored_node_t> const mates {context.neighborhood_mates.data(), count * connectivity};
             for (scored_node_t& mate : mates) mate = farthest_;
@@ -3357,9 +3386,12 @@ struct ram_index {
             std::span<vector_norms_t const> const row_norms = row_norms_(norms);
             for (std::size_t row = 0; row < count; row += scan_scorer_t::step_rows_k) {
                 std::size_t const rows = min_of<std::size_t>(scan_scorer_t::step_rows_k, count - row);
-                index_->scan_gathered_(neighborhood[nk::range(row, row + rows), nk::slice], static_cast<node_id_t>(row),
-                                       row_norms.empty() ? row_norms : row_norms.subspan(row, rows), neighborhood,
-                                       norms, packs, thresholds, keep, context, cache_bytes_, row);
+                if (status_t const scanned = index_->scan_gathered_(
+                        neighborhood[nk::range(row, row + rows), nk::slice], static_cast<node_id_t>(row),
+                        row_norms.empty() ? row_norms : row_norms.subspan(row, rows), neighborhood, norms, packs,
+                        thresholds, keep, context, cache_bytes_, row);
+                    failed(scanned))
+                    return scanned;
             }
 
             results_array_t& results = context.results;
@@ -3403,6 +3435,7 @@ struct ram_index {
             add_(tally_.added_links, added);
             add_(tally_.dropped_links, dropped);
             add_spent_(context.telemetry() - before);
+            return status_code_t::success_k;
         }
 
         /** Links every unreached or stranded island whose first rank falls in @p task through the
@@ -3591,7 +3624,8 @@ struct ram_index {
         refine_plan_t plan {std::move(health), typename refine_plan_t::part_bases_allocator_t {vectors_allocator_}};
         if (failed(status)) return {std::move(plan), status};
         plan.index_ = this;
-        if (failed(plan.reserve_round_(config.cache_bytes))) return {std::move(plan), status_code_t::out_of_memory_k};
+        if (status_t const reserved = plan.reserve_round_(config.cache_bytes); failed(reserved))
+            return {std::move(plan), reserved};
         plan.swept_after_ = phase_t::none_k;
         plan.phase_ = phase_t::health_k;
         return {std::move(plan), status_code_t::success_k};
@@ -4038,8 +4072,8 @@ struct ram_index {
 
         // One round's columns over a full part serve every target in turn.
         plan.rounds_.index_ = targets[0];
-        if (failed(plan.rounds_.reserve_round_(config.refine.cache_bytes)))
-            return {std::move(plan), status_code_t::out_of_memory_k};
+        if (status_t const reserved = plan.rounds_.reserve_round_(config.refine.cache_bytes); failed(reserved))
+            return {std::move(plan), reserved};
         plan.source_ = this;
         plan.seed_ = config.seed;
         plan.moves_ = phase_t::partition_k;
@@ -6404,9 +6438,12 @@ struct ram_index {
 
     /** Bytes of staged queries one exact-scan group of @p queries imports and packs into, which
      *  @c scan_ reserves; whatever a caller keeps past them survives the scan. */
-    std::size_t scan_staged_bytes(std::size_t queries) const noexcept {
-        return staged_rows_bytes(vector_dtype_k, queries, dimensions()) +
-               scan_scorer_t::packs_bytes(queries, dimensions());
+    expected<std::size_t> scan_staged_bytes(std::size_t queries) const noexcept {
+        auto const [packs, size_status] = scan_scorer_t::packs_bytes(queries, dimensions());
+        if (failed(size_status)) return {{}, size_status};
+        std::size_t const rows = staged_rows_bytes(vector_dtype_k, queries, dimensions());
+        if (packs > (std::numeric_limits<std::size_t>::max)() - rows) return {{}, status_code_t::overflow_k};
+        return {rows + packs, status_code_t::success_k};
     }
 
     /** The exact dots of @p query against the published @p nodes into @p dots, four nodes a call
@@ -6442,7 +6479,9 @@ struct ram_index {
         if (!first_invisible_id) return status_code_t::success_k;
         // Every kernel takes its width from the geometry, so a narrower group would be over-read.
         if (group.columns != dimensions()) return status_code_t::config_mismatch_k;
-        if (failed(context.reserve_queries(scan_staged_bytes(group.rows)))) return status_code_t::out_of_memory_k;
+        auto const [staged_bytes, size_status] = scan_staged_bytes(group.rows);
+        if (failed(size_status)) return size_status;
+        if (failed(context.reserve_queries(staged_bytes))) return status_code_t::out_of_memory_k;
         byte_t* const packs = context.staged_queries.data() +
                               staged_rows_bytes(vector_dtype_k, group.rows, group.columns);
         return scan_queries_(import_rows_(group, 0, group.rows, context), packs, admits, keep, context,
@@ -6468,10 +6507,9 @@ struct ram_index {
         std::span<distance_t> const thresholds {context.thresholds.data(), columns};
         for (std::size_t column = 0; column != columns; ++column)
             query_norms[column] = norms(queries.row(column).as_vector()), thresholds[column] = open_threshold_k;
-        pack_queries_(queries, packs, cache_bytes);
-        scan_rows_({0, first_invisible_id}, queries, query_norms, packs, thresholds, admits, keep, context,
-                   cache_bytes);
-        return status_code_t::success_k;
+        if (status_t const packed = pack_queries_(queries, packs, cache_bytes); failed(packed)) return packed;
+        return scan_rows_({0, first_invisible_id}, queries, query_norms, packs, thresholds, admits, keep, context,
+                          cache_bytes);
     }
 
     /** Bytes a stored row takes in the chunks, padded to whole kit tasks. */
@@ -6494,14 +6532,19 @@ struct ram_index {
 
     /** Packs @p queries a block at a time into @p packs, once for every thread that scans against
      *  them. */
-    void pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes) const noexcept {
+    status_t pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes) const noexcept {
         std::size_t const columns = queries.extent(0);
+        if (!columns) return status_code_t::success_k;
         std::size_t const block_columns = block_columns_(columns, cache_bytes);
-        std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions());
+        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions());
+        if (failed(size_status)) return size_status;
         for (std::size_t first_column = 0, block = 0; first_column < columns; first_column += block_columns, ++block)
-            scan_scorer_t::pack(
-                queries[nk::range(first_column, min_of(first_column + block_columns, columns)), nk::slice],
-                packs + block * pack_stride);
+            if (status_t const packed = scan_scorer_t::pack(
+                    queries[nk::range(first_column, min_of(first_column + block_columns, columns)), nk::slice],
+                    packs + block * pack_stride);
+                failed(packed))
+                return packed;
+        return status_code_t::success_k;
     }
 
     /**
@@ -6513,13 +6556,14 @@ struct ram_index {
      *  hand in copies of one set; the context's task buffers must fit one task against a block.
      */
     template <typename admits_type_, typename keep_type_>
-    void scan_rows_(iota_view<node_id_t> rows, vectors_view_t queries, std::span<vector_norms_t const> query_norms,
-                    byte_t const* packs, std::span<distance_t> thresholds, admits_type_& admits, keep_type_& keep,
-                    traversal_context_t& context, std::size_t cache_bytes) noexcept {
+    status_t scan_rows_(iota_view<node_id_t> rows, vectors_view_t queries, std::span<vector_norms_t const> query_norms,
+                        byte_t const* packs, std::span<distance_t> thresholds, admits_type_& admits, keep_type_& keep,
+                        traversal_context_t& context, std::size_t cache_bytes) noexcept {
         std::size_t const columns = queries.extent(0), dimensions = this->dimensions();
         std::size_t const block_columns = block_columns_(columns, cache_bytes);
         std::size_t const blocks = divide_round_up(columns, block_columns);
-        std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions);
+        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions);
+        if (failed(size_status)) return size_status;
         std::size_t const block_rows = block_rows_(columns, cache_bytes);
         for (std::size_t first = rows.first; first < rows.bound;) {
             location_t const chunk_start = chunk_schedule_t::locate(static_cast<node_id_t>(first));
@@ -6559,6 +6603,7 @@ struct ram_index {
             first += chunk_rows;
         }
         context.computed_distances += rows.size() * columns;
+        return status_code_t::success_k;
     }
 
     /**
@@ -6569,13 +6614,14 @@ struct ram_index {
      *  the context's task buffers must fit one task against a block.
      */
     template <typename keep_type_>
-    void scan_gathered_(vectors_view_t rows, node_id_t first, std::span<vector_norms_t const> row_norms,
-                        vectors_view_t queries, std::span<vector_norms_t const> query_norms, byte_t const* packs,
-                        std::span<distance_t> thresholds, keep_type_& keep, traversal_context_t& context,
-                        std::size_t cache_bytes, std::size_t first_column) noexcept {
+    status_t scan_gathered_(vectors_view_t rows, node_id_t first, std::span<vector_norms_t const> row_norms,
+                            vectors_view_t queries, std::span<vector_norms_t const> query_norms, byte_t const* packs,
+                            std::span<distance_t> thresholds, keep_type_& keep, traversal_context_t& context,
+                            std::size_t cache_bytes, std::size_t first_column) noexcept {
         std::size_t const columns = queries.extent(0);
         std::size_t const block_columns = block_columns_(columns, cache_bytes);
-        std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions());
+        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions());
+        if (failed(size_status)) return size_status;
         dummy_predicate_t admits;
         for (std::size_t block = first_column / block_columns; block * block_columns < columns; ++block) {
             std::size_t const block_first = block * block_columns;
@@ -6593,6 +6639,7 @@ struct ram_index {
                        context.step_distances.span(), admits, keep_column);
             context.computed_distances += rows.extent(0) * (block_bound - start);
         }
+        return status_code_t::success_k;
     }
 
     /** What a search walks: the IDs below its watermark snapshot, published for every reader. */

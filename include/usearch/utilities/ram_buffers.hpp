@@ -928,6 +928,7 @@ class growing_buffer {
      *  the sizing form for a table whose extent the caller already knows and then freezes. */
     status_t reserve_exactly(std::size_t new_capacity) noexcept {
         if (new_capacity <= capacity_) return status_code_t::success_k;
+        if (wraps_on_multiply(new_capacity, sizeof(element_t))) return status_code_t::overflow_k;
         auto new_elements = allocator_.allocate(new_capacity);
         if (!new_elements) return status_code_t::out_of_memory_k;
 
@@ -1483,10 +1484,14 @@ class growing_arena {
      *  least twice as wide, or as wide as the limit leaves, when it cannot fit them; null when the
      *  limit or the upstream refuses. */
     std::byte* allocate(std::size_t bytes, std::size_t alignment) noexcept {
+        if (!alignment) return nullptr;
         if (chunks_)
             if (std::byte* const slice = slice_(runs_[chunks_ - 1], bytes, alignment)) return slice;
         std::size_t const last_width = chunks_ ? runs_[chunks_ - 1].capacity() : 0;
-        if (failed(grow_(max_of(min_of(last_width * 2u, limit_ - capacity()), bytes + alignment)))) return nullptr;
+        std::size_t const available = limit_ - capacity(), padding = alignment - 1;
+        if (bytes > available || padding > available - bytes) return nullptr;
+        std::size_t const doubled = last_width > available / 2 ? available : last_width * 2;
+        if (failed(grow_(max_of(doubled, max_of<std::size_t>(bytes + padding, 1))))) return nullptr;
         return slice_(runs_[chunks_ - 1], bytes, alignment);
     }
 
@@ -1538,9 +1543,10 @@ class growing_arena {
     static std::byte* slice_(run_t& run, std::size_t bytes, std::size_t alignment) noexcept {
         // Aligned by address, not by offset: the upstream only promises what `malloc` does.
         std::uintptr_t const cursor = reinterpret_cast<std::uintptr_t>(run.data() + run.size());
-        std::size_t const padding = static_cast<std::size_t>(
-            divide_round_up<std::uintptr_t>(cursor, alignment) * alignment - cursor);
-        if (run.capacity() - run.size() < padding + bytes) return nullptr;
+        std::size_t const remainder = cursor % alignment;
+        std::size_t const padding = remainder ? alignment - remainder : 0;
+        std::size_t const available = run.capacity() - run.size();
+        if (padding > available || bytes > available - padding) return nullptr;
         run.extend_uninitialized(run.size() + padding + bytes);
         return run.data() + run.size() - bytes;
     }
@@ -1626,7 +1632,7 @@ struct arena_allocator {
         : arena(other.arena) {}
 
     value_type_* allocate(std::size_t count) noexcept {
-        if (!arena) return nullptr;
+        if (!arena || wraps_on_multiply(count, sizeof(value_type_))) return nullptr;
         return reinterpret_cast<value_type_*>(arena->allocate(count * sizeof(value_type_), alignment_k));
     }
     void deallocate(value_type_*, std::size_t) noexcept {}

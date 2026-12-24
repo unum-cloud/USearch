@@ -6,15 +6,18 @@
  *      @c vram_nvidia_metric.cuh.
  *
  *  A kit binds one storage dtype to one AMD generation, named @b dtype_generation_quads_kit_t, and
- *  the generation slot names the oldest tier whose instructions the kit needs: @c rocm for what
- *  every ROCm device runs, @c cdna3 for @c v_dot4_i32_i8 and @c v_dot2_f32_f16, which MI400
- *  dropped, @c cdna4 for @c v_dot2_f32_bf16 and the OCP fp8 conversions, and @c cdna5 for
- *  @c v_dot4_i32_iu8. Every kit compiles in every unit, and its @c capability_k lists the classes
- *  it runs on, whose masks hold exactly the tiers they keep, so CDNA5 never picks a kit needing a
- *  dot it dropped and only the picked kit's instructions are emitted. A ladder picks the first kit
- *  whose @c capability_k the class admits through @c highest_kit. MI300's fp8 conversions read the
- *  FNUZ encodings rather than the OCP ones the vectors matrix stores, so CDNA3 widens fp8 in
- *  software, through NumKong's converters.
+ *  the generation slot names the oldest tier whose instructions and wavefront the kit needs:
+ *  @c rocm for what every ROCm device runs, @c cdna3 for @c v_dot4_i32_i8 and @c v_dot2_f32_f16,
+ *  which MI400 dropped, and the 64-lane MFMA steps, @c cdna4 for @c v_dot2_f32_bf16, the OCP fp8
+ *  conversions and their MFMA steps, and @c cdna5 for @c v_dot4_i32_iu8, its WMMA step and the
+ *  32-lane wavefronts. A kit with a tile step names the words of each lane's operand it takes in
+ *  @c tile_step_words_k and runs it in @c accumulate_tile, as NumKong's MFMA and WMMA tiles do.
+ *  Every kit compiles in every unit, and its @c capability_k lists the classes it runs on, whose
+ *  masks hold exactly the tiers they keep, so CDNA5 never picks a kit needing a dot it dropped and
+ *  only the picked kit's instructions are emitted. A ladder picks through @c highest_kit the first
+ *  kit whose @c capability_k the class admits. MI300's fp8 conversions read the FNUZ encodings
+ *  rather than the OCP ones the vectors matrix stores, so CDNA3 widens fp8 in software, through
+ *  NumKong's converters.
  *
  *  Fragments are 16 bytes, rows and the metric are runtime state of the flat view, and the
  *  cross-lane reductions live in @c vram_index.cuh over the schedule's @ref hip_warp and scan kit,
@@ -28,13 +31,16 @@
  */
 #pragma once
 
-#include <cmath>       // `std::fma`, `std::fmax`, `std::sqrt` - typed by their arguments in device code
+#include <cmath> // `std::fma`, `std::fmax`, `std::sqrt` - typed by their arguments in device code
+
+#include <array>       // `std::array` - a lane's outputs of a tile step
+#include <span>        // `std::span` - a lane's fragments of a tile step
 #include <bit>         // `std::bit_cast`, `std::popcount`, `std::countr_zero` - pairs and lane masks
 #include <type_traits> // `std::conditional_t` - a mask as wide as the wavefront
 
 #include <numkong/capabilities.h> // `nk_kernel_kind_t` - the epilogues switch on it
 #include <numkong/types.hpp>      // `nk::bf16_t` & the other scalars the kits load
-#include <numkong/dots/cdna5.cuh> // `nk_e2m1x8_to_f{16x8_cdna4,32x8_cdna5}_`, `nk_dot_f16x2_cdna3_` - NVFP4 kits
+#include <numkong/dots/cdna5.cuh> // `nk_mfma_*_cdna{3,4}_`, `nk_wmma_i8_cdna5_` & the NVFP4 kits' widenings
 
 #include "usearch/utilities/types.hpp"
 #include "usearch/dense/types.hpp"
@@ -88,6 +94,34 @@ __device__ __forceinline__ distance_t hip_distance(nk_kernel_kind_t kernel, dot_
  *  square root. */
 __device__ __forceinline__ distance_t hip_convert_to_distance(nk_kernel_kind_t kernel, distance_t ranked) noexcept {
     return kernel == nk_kernel_euclidean_k && ranked == ranked ? std::sqrt(std::fmax(ranked, 0.0f)) : ranked;
+}
+
+/** Runs NumKong's 16 × 16 tile step @p step_ over each @p step_words_ words of a lane's @p query
+ *  and @p row fragments in turn, into the lane's @p tile of the output, which the step keeps as
+ *  NumKong's 32-bit accumulator words. Both sides share each lane's depth mapping, so steps over
+ *  any division of the fragments sum the same products. */
+template <auto step_, u32_t step_words_, typename dot_type_, std::size_t outputs_, std::size_t fragments_>
+__device__ __forceinline__ std::array<dot_type_, outputs_> hip_tile_steps(
+    std::span<uint4 const, fragments_> query, std::span<uint4 const, fragments_> row,
+    std::array<dot_type_, outputs_> tile) noexcept {
+    constexpr u32_t words_k = fragments_ * 4, steps_k = words_k / step_words_;
+    u32_t query_words[words_k], row_words[words_k];
+#pragma unroll fragments_
+    for (u32_t fragment = 0; fragment != fragments_; ++fragment) {
+        query_words[fragment * 4 + 0] = query[fragment].x, row_words[fragment * 4 + 0] = row[fragment].x;
+        query_words[fragment * 4 + 1] = query[fragment].y, row_words[fragment * 4 + 1] = row[fragment].y;
+        query_words[fragment * 4 + 2] = query[fragment].z, row_words[fragment * 4 + 2] = row[fragment].z;
+        query_words[fragment * 4 + 3] = query[fragment].w, row_words[fragment * 4 + 3] = row[fragment].w;
+    }
+    nk_fui32_t accumulator[outputs_];
+#pragma unroll outputs_
+    for (u32_t output = 0; output != outputs_; ++output) accumulator[output] = std::bit_cast<nk_fui32_t>(tile[output]);
+#pragma unroll steps_k
+    for (u32_t step = 0; step != steps_k; ++step)
+        step_(accumulator, query_words + step * step_words_, row_words + step * step_words_);
+#pragma unroll outputs_
+    for (u32_t output = 0; output != outputs_; ++output) tile[output] = std::bit_cast<dot_type_>(accumulator[output]);
+    return tile;
 }
 
 #pragma endregion Metrics
@@ -211,6 +245,41 @@ struct bf16_rocm_quads_kit_t {
     }
 };
 
+/** bf16 kit - CDNA3, widening into f32 multiply-adds, as it has no @c v_dot2_f32_bf16, and the
+ *  @c v_mfma_f32_16x16x16_bf16 tile step. */
+struct bf16_cdna3_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
+    inline static constexpr u32_t tile_step_words_k = 2;
+    using scalar_t = nk::bf16_t;
+    using fragment_t = uint4;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
+        return hip_dot_bf16x8_rocm(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 1> a,
+                                                                           std::span<fragment_t const, 1> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_bf16_cdna3_, tile_step_words_k>(a, b, tile);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
+        return hip_moments_bf16x8_rocm(a, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
 /** Eight @c f16 products of a fragment pair, two per @c v_dot2_f32_f16 into the f32 sum. */
 __device__ __forceinline__ f32_t hip_dot_f16x8_cdna3(uint4 a, uint4 b, f32_t sum) noexcept {
     u32_t const words_a[4] = {a.x, a.y, a.z, a.w}, words_b[4] = {b.x, b.y, b.z, b.w};
@@ -221,9 +290,11 @@ __device__ __forceinline__ f32_t hip_dot_f16x8_cdna3(uint4 a, uint4 b, f32_t sum
     return sum;
 }
 
-/** f16 kit - CDNA3 and CDNA4, @c v_dot2_f32_f16, which MI400 dropped. */
+/** f16 kit - CDNA3 and CDNA4, @c v_dot2_f32_f16, which MI400 dropped, and the
+ *  @c v_mfma_f32_16x16x16_f16 tile step. */
 struct f16_cdna3_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
+    inline static constexpr u32_t tile_step_words_k = 2;
     using scalar_t = nk::f16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
@@ -232,6 +303,11 @@ struct f16_cdna3_quads_kit_t {
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_f16x8_cdna3(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 1> a,
+                                                                           std::span<fragment_t const, 1> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_f16_cdna3_, tile_step_words_k>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_f16x8_rocm(a, moments);
@@ -259,9 +335,10 @@ __device__ __forceinline__ f32_t hip_dot_bf16x8_cdna4(uint4 a, uint4 b, f32_t su
     return sum;
 }
 
-/** bf16 kit - CDNA4, @c v_dot2_f32_bf16. */
+/** bf16 kit - CDNA4, @c v_dot2_f32_bf16 and the @c v_mfma_f32_16x16x32_bf16 tile step. */
 struct bf16_cdna4_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k;
+    inline static constexpr u32_t tile_step_words_k = 4;
     using scalar_t = nk::bf16_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
@@ -270,6 +347,11 @@ struct bf16_cdna4_quads_kit_t {
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_bf16x8_cdna4(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 1> a,
+                                                                           std::span<fragment_t const, 1> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_bf16_cdna4_, tile_step_words_k>(a, b, tile);
     }
     static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
         return hip_moments_bf16x8_rocm(a, moments);
@@ -392,9 +474,10 @@ __device__ __forceinline__ int2 hip_moments_i8x16_cdna3(uint4 a, int2 moments) n
     return moments;
 }
 
-/** i8 kit - CDNA3 and CDNA4, @c v_dot4_i32_i8. */
+/** i8 kit - CDNA3 and CDNA4, @c v_dot4_i32_i8 and the @c v_mfma_i32_16x16x32_i8 tile step. */
 struct i8_cdna3_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna3_k;
+    inline static constexpr u32_t tile_step_words_k = 2;
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
@@ -403,6 +486,11 @@ struct i8_cdna3_quads_kit_t {
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i8x16_cdna3(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 1> a,
+                                                                           std::span<fragment_t const, 1> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_i8_cdna3_, tile_step_words_k>(a, b, tile);
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i8x16_cdna3(a, moments);
@@ -445,9 +533,10 @@ __device__ __forceinline__ int2 hip_moments_i8x16_cdna5(uint4 a, int2 moments) n
     return moments;
 }
 
-/** i8 kit - CDNA5, @c v_dot4_i32_iu8. */
+/** i8 kit - CDNA5, @c v_dot4_i32_iu8 and the @c v_wmma_i32_16x16x64_iu8 tile step. */
 struct i8_cdna5_quads_kit_t {
     inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
+    inline static constexpr u32_t tile_step_words_k = 8;
     using scalar_t = nk::i8_t;
     using fragment_t = uint4;
     using dot_t = int;
@@ -456,6 +545,11 @@ struct i8_cdna5_quads_kit_t {
 
     static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
         return hip_dot_i8x16_cdna5(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 8> accumulate_tile(std::span<fragment_t const, 2> a,
+                                                                           std::span<fragment_t const, 2> b,
+                                                                           std::array<dot_t, 8> tile) noexcept {
+        return hip_tile_steps<nk_wmma_i8_cdna5_, tile_step_words_k>(a, b, tile);
     }
     static __device__ __forceinline__ int2 accumulate_norms(fragment_t a, int2 moments) noexcept {
         return hip_moments_i8x16_cdna5(a, moments);
@@ -849,9 +943,44 @@ __device__ __forceinline__ float2 hip_moments_e4m3x16_cdna4(uint4 a, float2 mome
     return moments;
 }
 
-/** e5m2 kit - CDNA4 and CDNA5, widening through the conversion. */
+/** e5m2 kit - CDNA4, widening through the conversion, and the unscaled
+ *  @c v_mfma_scale_f32_16x16x128_f8f6f4 tile step. */
 struct e5m2_cdna4_quads_kit_t {
-    inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k | nk_cap_cdna5_k;
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k;
+    inline static constexpr u32_t tile_step_words_k = 8;
+    using scalar_t = nk::e5m2_t;
+    using fragment_t = uint4;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
+        return hip_dot_e5m2x16_cdna4(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 2> a,
+                                                                           std::span<fragment_t const, 2> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_e5m2_cdna4_, tile_step_words_k>(a, b, tile);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
+        return hip_moments_e5m2x16_cdna4(a, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** e5m2 kit - CDNA5, widening through the conversion CDNA4 brought, on 32-lane wavefronts. */
+struct e5m2_cdna5_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
     using scalar_t = nk::e5m2_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
@@ -877,9 +1006,44 @@ struct e5m2_cdna4_quads_kit_t {
     }
 };
 
-/** e4m3 kit - CDNA4 and CDNA5, widening through the conversion. */
+/** e4m3 kit - CDNA4, widening through the conversion, and the unscaled
+ *  @c v_mfma_scale_f32_16x16x128_f8f6f4 tile step. */
 struct e4m3_cdna4_quads_kit_t {
-    inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k | nk_cap_cdna5_k;
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna4_k;
+    inline static constexpr u32_t tile_step_words_k = 8;
+    using scalar_t = nk::e4m3_t;
+    using fragment_t = uint4;
+    using dot_t = f32_t;
+    using norms_t = vector_norms<dot_t>;
+    using norms_accumulator_t = float2;
+
+    static __device__ __forceinline__ dot_t accumulate_dot(fragment_t a, fragment_t b, dot_t sum) noexcept {
+        return hip_dot_e4m3x16_cdna4(a, b, sum);
+    }
+    static __device__ __forceinline__ std::array<dot_t, 4> accumulate_tile(std::span<fragment_t const, 2> a,
+                                                                           std::span<fragment_t const, 2> b,
+                                                                           std::array<dot_t, 4> tile) noexcept {
+        return hip_tile_steps<nk_mfma_e4m3_cdna4_, tile_step_words_k>(a, b, tile);
+    }
+    static __device__ __forceinline__ float2 accumulate_norms(fragment_t a, float2 moments) noexcept {
+        return hip_moments_e4m3x16_cdna4(a, moments);
+    }
+    static __device__ __forceinline__ norms_t partials_to_norms(float2 moments) noexcept {
+        return {moments.x, moments.y};
+    }
+    static __device__ __forceinline__ distance_t distance(nk_kernel_kind_t kernel, dot_t dot, norms_t query,
+                                                          norms_t target) noexcept {
+        return hip_distance(kernel, dot, query, target);
+    }
+    static __device__ __forceinline__ distance_t convert_to_distance(nk_kernel_kind_t kernel,
+                                                                     distance_t ranked) noexcept {
+        return hip_convert_to_distance(kernel, ranked);
+    }
+};
+
+/** e4m3 kit - CDNA5, widening through the conversion CDNA4 brought, on 32-lane wavefronts. */
+struct e4m3_cdna5_quads_kit_t {
+    inline static constexpr nk_capability_t capability_k = nk_cap_cdna5_k;
     using scalar_t = nk::e4m3_t;
     using fragment_t = uint4;
     using dot_t = f32_t;
@@ -1774,7 +1938,8 @@ struct quads_ladder<nk::bf16_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         bf16_rocm_quads_kit_t,          //
-        bf16_cdna4_quads_kit_t          //
+        bf16_cdna4_quads_kit_t,         //
+        bf16_cdna3_quads_kit_t          //
         >::type;
 };
 
@@ -1801,6 +1966,7 @@ struct quads_ladder<nk::e5m2_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         e5m2_rocm_quads_kit_t,          //
+        e5m2_cdna5_quads_kit_t,         //
         e5m2_cdna4_quads_kit_t          //
         >::type;
 };
@@ -1811,6 +1977,7 @@ struct quads_ladder<nk::e4m3_t, caps_> {
     using kit_t = typename highest_kit< //
         caps_,                          //
         e4m3_rocm_quads_kit_t,          //
+        e4m3_cdna5_quads_kit_t,         //
         e4m3_cdna4_quads_kit_t          //
         >::type;
 };

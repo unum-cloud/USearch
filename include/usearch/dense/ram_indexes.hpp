@@ -1447,8 +1447,10 @@ struct ram_indexes {
             std::size_t const taking = min_of(block_queries, queries_count - first);
             std::size_t const rows = query_offsets[first + taking] - query_offsets[first];
             if (capacity_of(rows) > stride) return {{}, status_code_t::config_mismatch_k};
-            staged_bytes = max_of(staged_bytes, maxsim_staged_bytes_(queries.columns, rows, taking, nominating, walks,
-                                                                     capacity_of(rows), hint_slots));
+            auto const [block_bytes, size_status] = maxsim_staged_bytes_(queries.columns, rows, taking, nominating,
+                                                                         walks, capacity_of(rows), hint_slots);
+            if (failed(size_status)) return {{}, size_status};
+            staged_bytes = max_of(staged_bytes, block_bytes);
         }
         auto maxsim_block = [&](std::size_t block, std::size_t thread, traversal_context_t& traversal,
                                 std::span<node_id_t const> watermarks, u64_t epoch) noexcept {
@@ -2046,20 +2048,21 @@ struct ram_indexes {
     };
 
     /** Bytes one pack of up to @c pack_columns_k query rows takes, each pack on its own line. */
-    std::size_t pack_stride_() const noexcept
+    expected<std::size_t> pack_stride_() const noexcept
         requires index_t::has_tiles_k
     {
         nk_size_t bytes = 0;
-        if (tiles_kit_t::pack_size(tiles_kit_t::pack_columns_k, dimensions(), &bytes) != nk_success_k) return 0;
-        return round_up_to_multiple<std::size_t>(bytes, default_alignment_k);
+        if (tiles_kit_t::pack_size(tiles_kit_t::pack_columns_k, dimensions(), &bytes) != nk_success_k || !bytes)
+            return {{}, status_code_t::shape_mismatch_k};
+        return checked_round_up_to_multiple<std::size_t>(bytes, default_alignment_k);
     }
 
-    /** Stored rows one gather block holds: as many as share @p cache_bytes with one pack, never
-     *  fewer than a kit task, and one task when the cache is unknown. */
-    std::size_t block_rows_(std::size_t cache_bytes) const noexcept
+    /** Stored rows one gather block holds: as many as share @p cache_bytes with one pack of
+     *  @p pack_stride bytes, never fewer than a kit task, and one task with no cache known. */
+    std::size_t block_rows_(std::size_t cache_bytes, std::size_t pack_stride) const noexcept
         requires index_t::has_tiles_k
     {
-        std::size_t const pack_stride = pack_stride_(), row_bytes = packed_bytes(vector_dtype_k, dimensions());
+        std::size_t const row_bytes = packed_bytes(vector_dtype_k, dimensions());
         return max_of((cache_bytes - min_of(cache_bytes, pack_stride)) / row_bytes, tiles_kit_t::stream_rows_k);
     }
 
@@ -2079,13 +2082,15 @@ struct ram_indexes {
      *  The block folds against every pack of the query rows once full, and the @c rank_key each
      *  call passes takes each key with its maxima row, one maximum per query row, once all of its
      *  rows folded; a key with more rows than the block holds its maxima row into the next fold.
-     *  Carved from @c staged as @c maxsim_staged_bytes_ counts it.
+     *  Carved from @c staged as @c maxsim_staged_bytes_ counts it, with packs of the checked
+     *  @p pack_bytes, which @ref pack_queries fills.
      */
     struct tiled_fold_t {
-        tiled_fold_t(ram_indexes const& owner, vectors_view_t query_rows, bytes_span_t staged, std::size_t cache_bytes,
-                     std::span<node_id_t const> watermarks, traversal_context_t& traversal) noexcept
+        tiled_fold_t(ram_indexes const& owner, vectors_view_t query_rows, bytes_span_t staged, std::size_t pack_bytes,
+                     std::size_t cache_bytes, std::span<node_id_t const> watermarks,
+                     traversal_context_t& traversal) noexcept
             : owner_(owner), watermarks_(watermarks), traversal_(traversal), columns_(query_rows.extent(0)),
-              pack_bytes_(owner.pack_stride_()), block_capacity_(owner.block_rows_(cache_bytes)),
+              pack_bytes_(pack_bytes), block_capacity_(owner.block_rows_(cache_bytes, pack_bytes)),
               row_bytes_(packed_bytes(vector_dtype_k, owner.dimensions())) {
             packs_ =
                 carve_<byte_t>(staged, divide_round_up(columns_, tiles_kit_t::pack_columns_k) * pack_bytes_).data();
@@ -2094,15 +2099,20 @@ struct ram_indexes {
             keys_ = carve_<key_t>(staged, block_capacity_ + 1);
             maxima_ = {carve_<dot_result_t>(staged, (block_capacity_ + 1) * columns_).data(), block_capacity_ + 1,
                        columns_};
+        }
+
+        /** Packs @p query_rows, the rows the fold was opened for, a pack of columns at a time. */
+        status_t pack_queries(vectors_view_t query_rows) noexcept {
             for (std::size_t first = 0; first < columns_; first += tiles_kit_t::pack_columns_k) {
                 std::size_t const width = min_of(tiles_kit_t::pack_columns_k, columns_ - first);
                 vectors_view_t const pack_rows = query_rows[nk::range(first, first + width), nk::slice];
-                [[maybe_unused]] nk_status_t const packing = tiles_kit_t::pack(
-                    pack_rows.raw_values_data(), width, owner.dimensions(),
-                    static_cast<std::size_t>(pack_rows.stride_bytes(0)),
-                    packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, 0, width, nullptr);
-                assert(packing == nk_success_k && "A packed kernel packs any block");
+                if (tiles_kit_t::pack(pack_rows.raw_values_data(), width, owner_.dimensions(),
+                                      static_cast<std::size_t>(pack_rows.stride_bytes(0)),
+                                      packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, 0, width,
+                                      nullptr) != nk_success_k)
+                    return status_code_t::shape_mismatch_k;
             }
+            return status_code_t::success_k;
         }
 
         /** Gathers every visible row of @p key as its own segment, folding the block whenever it
@@ -2251,9 +2261,9 @@ struct ram_indexes {
      *  each ranking up to @p capacity keys, with @p hint_slots nodes its query's hints resolve to
      *  and as many counts, laid out as @c maxsim_block_ carves them, and from a tile's columns of
      *  rows on, the @c tiled_fold_t past them. */
-    std::size_t maxsim_staged_bytes_(std::size_t columns, std::size_t rows, std::size_t queries_count,
-                                     traversal_t nominating, search_config_t config, std::size_t capacity,
-                                     std::size_t hint_slots) const noexcept {
+    expected<std::size_t> maxsim_staged_bytes_(std::size_t columns, std::size_t rows, std::size_t queries_count,
+                                               traversal_t nominating, search_config_t config, std::size_t capacity,
+                                               std::size_t hint_slots) const noexcept {
         using slice_t = arena_allocator<byte_t>;
         std::size_t const width = nominating == traversal_t::walk_k ? config.expansion_factor : 0;
         std::size_t const bytes = staged_rows_bytes(vector_dtype_k, rows, columns) +
@@ -2272,15 +2282,27 @@ struct ram_indexes {
                                   slice_t::reserved_bytes(hint_slots * sizeof(std::size_t));
         if constexpr (index_t::has_tiles_k)
             if (rows >= tiles_kit_t::tile_columns_k) {
-                std::size_t const block_rows = block_rows_(config.cache_bytes);
-                return bytes +
-                       slice_t::reserved_bytes(divide_round_up(rows, tiles_kit_t::pack_columns_k) * pack_stride_()) +
-                       slice_t::reserved_bytes(block_rows * packed_bytes(vector_dtype_k, dimensions())) +
-                       slice_t::reserved_bytes((block_rows + 1) * sizeof(std::size_t)) +
-                       slice_t::reserved_bytes((block_rows + 1) * sizeof(key_t)) +
-                       slice_t::reserved_bytes((block_rows + 1) * rows * sizeof(dot_result_t));
+                auto const [pack_stride, size_status] = pack_stride_();
+                if (failed(size_status)) return {{}, size_status};
+                std::size_t const packs = divide_round_up(rows, tiles_kit_t::pack_columns_k);
+                if (wraps_on_multiply(packs, pack_stride)) return {{}, status_code_t::overflow_k};
+                std::size_t const block_rows = block_rows_(config.cache_bytes, pack_stride);
+                // A cache hint bounds the block, not its dots against every row of the batch.
+                if (wraps_on_multiply(block_rows + 1, rows) ||
+                    wraps_on_multiply((block_rows + 1) * rows, sizeof(dot_result_t)))
+                    return {{}, status_code_t::overflow_k};
+                std::size_t const fold_bytes = slice_t::reserved_bytes(block_rows *
+                                                                       packed_bytes(vector_dtype_k, dimensions())) +
+                                               slice_t::reserved_bytes((block_rows + 1) * sizeof(std::size_t)) +
+                                               slice_t::reserved_bytes((block_rows + 1) * sizeof(key_t)) +
+                                               slice_t::reserved_bytes((block_rows + 1) * rows * sizeof(dot_result_t));
+                std::size_t const packs_bytes = slice_t::reserved_bytes(packs * pack_stride);
+                constexpr std::size_t max_bytes_k = (std::numeric_limits<std::size_t>::max)();
+                if (fold_bytes > max_bytes_k - bytes || packs_bytes > max_bytes_k - bytes - fold_bytes)
+                    return {{}, status_code_t::overflow_k};
+                return {bytes + packs_bytes + fold_bytes, status_code_t::success_k};
             }
-        return bytes;
+        return {bytes, status_code_t::success_k};
     }
 
     /**
@@ -2474,7 +2496,10 @@ struct ram_indexes {
             if (rows >= tiles_kit_t::tile_columns_k) {
                 if (failed(traversal.reserve_tiles(tiles_kit_t::stream_rows_k, tiles_kit_t::pack_columns_k)))
                     return status_code_t::out_of_memory_k;
-                tiled_fold_t fold {*this, query_rows, staged, config.cache_bytes, watermarks, traversal};
+                auto const [pack_bytes, size_status] = pack_stride_();
+                if (failed(size_status)) return size_status;
+                tiled_fold_t fold {*this, query_rows, staged, pack_bytes, config.cache_bytes, watermarks, traversal};
+                if (status_t const packed = fold.pack_queries(query_rows); failed(packed)) return packed;
                 if (status_t const nominated = nominate([&](key_t const& key) noexcept { fold.add(key, rank_key); });
                     failed(nominated))
                     return nominated;
@@ -2992,8 +3017,11 @@ struct ram_indexes {
                                          predicate_type_&& predicate) noexcept {
         std::size_t const queries_count = queries.rows;
         std::size_t const width = index_t::scan_width(queries_count, executor.size());
-        std::size_t const scan_bytes = round_up_to_multiple<std::size_t>(shards_[0].index->scan_staged_bytes(width),
-                                                                         default_alignment_k);
+        auto const [group_bytes, size_status] = shards_[0].index->scan_staged_bytes(width);
+        if (failed(size_status)) return {{}, size_status};
+        auto const [scan_bytes, align_status] = checked_round_up_to_multiple<std::size_t>(group_bytes,
+                                                                                          default_alignment_k);
+        if (failed(align_status)) return {{}, align_status};
         auto scan_group = [&](std::size_t group, std::size_t thread, traversal_context_t& traversal,
                               std::span<node_id_t const> watermarks, u64_t) noexcept {
             std::size_t const first = group * width;

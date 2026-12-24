@@ -36,34 +36,12 @@ namespace unum::usearch::dense {
 
 #pragma region Kernels
 
-/** Queries and rows a scanning block multiplies per step, the edge of its square tile, which four
- *  warps split into 32 by 32. */
-inline constexpr u32_t cuda_scan_tile_k = 64;
-
-/** Bytes of one scanning block's staged candidates, two tiles of rows for each of its queries. */
-inline constexpr u32_t cuda_scan_staged_bytes_k = 2 * cuda_scan_tile_k * cuda_scan_tile_k *
-                                                  static_cast<u32_t>(gpu_scored_node_bytes<node_id_t>);
-
-/** Row ranges a scan of @p blocks blocks of queries over @p visible rows splits into on a
- *  persistent grid of @p grid blocks, @p resident_blocks of them per multiprocessor: enough work
- *  items for every block to claim one per block its multiprocessor keeps resident, none narrower
- *  than a tile of rows, and no more than the merge's heads and their taken counts fit in the staged
- *  candidates' shared memory. */
-constexpr u32_t cuda_scan_ranges(u32_t grid, u32_t resident_blocks, u32_t blocks, u32_t visible) noexcept {
-    u32_t const claimed = divide_round_up(grid * resident_blocks, blocks);
-    u32_t const tiles = max_of(divide_round_up(visible, cuda_scan_tile_k), 1u);
-    u32_t const merged = cuda_scan_staged_bytes_k /
-                         (vram_warps_per_block_k *
-                          static_cast<u32_t>(gpu_scored_node_bytes<node_id_t> + sizeof(u32_t)));
-    return min_of(min_of(claimed, tiles), merged);
-}
-
 /** Blocks of @p kernel on its @p slots rung resident per multiprocessor under @p capability_ over
  *  @p dtype_ - the register budget its launch bounds set, the load window its body sizes, and its
  *  grid's share of every multiprocessor: three for the builders up to eight slots and two past
  *  them, the back-links riding their grid and arena, the most whose share of the register file
- *  holds the walk and its selection without spilling; a walk's by its rung; three for the scan, as
- *  many as the shared memory of the widest parts holds the staged candidates of; one for a round's
+ *  holds the walk and its selection without spilling; a walk's by its rung; three for the scan, the
+ *  most whose share of the register file holds its tile's sums without spilling; one for a round's
  *  gather and restitch, each block taking the multiprocessor's tile budget; eight for the health
  *  check, the sweeps and split passes striding the graph, oversubscribed so enough rows stay in
  *  flight; and one for the rest, whose grids follow their work. */
@@ -123,6 +101,7 @@ inline constexpr vram_rung<vram_dense_kernel_t> cuda_dense_rungs[] = {
     {vram_dense_kernel_t::search_indexer_k, 8},
     {vram_dense_kernel_t::search_indexer_k, 16},
     {vram_dense_kernel_t::scan_k, 0},
+    {vram_dense_kernel_t::merge_ranges_k, 0},
     {vram_dense_kernel_t::multiply_k, 0},
     {vram_dense_kernel_t::multiply_k, 2},
     {vram_dense_kernel_t::multiply_k, 4},
@@ -402,9 +381,11 @@ struct vram_nvidia_kernels {
      *  scan reads its queries. */
     static constexpr std::size_t gather_shared_bytes_(std::size_t) noexcept { return 0; }
 
-    /** Shared memory a restitch's block scores its mates in: a scan's staged candidates, whatever
-     *  the neighborhood's rows take, which its kit tiles read in place. */
-    static constexpr std::size_t mates_shared_bytes_(std::size_t) noexcept { return cuda_scan_staged_bytes_k; }
+    /** Shared memory a restitch's block scores its mates in: two tiles of staged candidates per
+     *  query, whatever the neighborhood's rows take, which its kit tiles read in place. */
+    static constexpr std::size_t mates_shared_bytes_(std::size_t) noexcept {
+        return 2 * vram_scan_tile_k * vram_scan_tile_k * gpu_scored_node_bytes<node_id_t>;
+    }
 
     /** The bytes an executor's run must hold before a context carved over it can search or multiply
      *  @p rows rows under @p config, writing @c config.count columns per row, one aligned term per
@@ -433,8 +414,12 @@ struct vram_nvidia_kernels {
         u32_t const resident_blocks = resident_blocks_(vram_kernel_t::search_k, wide ? 0 : candidate_slots);
         std::size_t const arena_warps =
             scans ? 0 : std::size_t {core.walk_blocks_(rows, resident_blocks)} * vram_warps_per_block_k;
-        std::size_t const scan_bytes =
-            scans ? sizeof(fragment_t) + scan_scratch_bytes_(core, rows, config.count, core_t::max_node_count_k) : 0;
+        std::size_t scan_bytes = 0;
+        if (scans) {
+            auto const [scratch, status] = scan_scratch_bytes_(core, rows, config.count, core_t::max_node_count_k);
+            if (failed(status)) return 0;
+            scan_bytes = core_t::fragment_bytes_k + scratch;
+        }
         std::size_t const staging_bytes = rows * core.row_bytes() + core.import_bytes_(rows, nk_f64_k) +
                                           rows * config.count * (sizeof(node_id_t) + sizeof(distance_t)) +
                                           rows * sizeof(u32_t) + scan_bytes;
@@ -650,6 +635,13 @@ struct vram_nvidia_kernels {
             if (status_t const refusal = core.rows_refusal_(queries); failed(refusal)) return {{}, refusal};
             return {{}, core.answer_never_grown_(node_ids, counts, config.count, context)};
         }
+        // A never-grown index answers first, as the device a scan plans on may be unset.
+        std::size_t scan_bytes = 0;
+        if (scans) {
+            auto const [scratch, status] = scan_scratch_bytes_(core, queries_count, config.count, visible);
+            if (failed(status)) return {{}, status};
+            scan_bytes = scratch;
+        }
 
         // The expansion covers the count, so the ladder's candidates hold every rank, and past it
         // the arena frontier ranks everything it saw.
@@ -661,8 +653,7 @@ struct vram_nvidia_kernels {
         // A scan's matches follow the outputs on the next fragment boundary.
         std::size_t const scratch_offset = round_up_to_multiple<std::size_t>(ids_bytes + distances_bytes + counts_bytes,
                                                                              sizeof(fragment_t));
-        std::size_t const outputs_bytes = scans ? scratch_offset +
-                                                      scan_scratch_bytes_(core, queries_count, config.count, visible)
+        std::size_t const outputs_bytes = scans ? scratch_offset + scan_bytes
                                                 : ids_bytes + distances_bytes + counts_bytes;
         auto const [kernels, kernels_status] = kernel_table_of(context);
         if (failed(kernels_status)) return {{}, kernels_status};
@@ -786,17 +777,29 @@ struct vram_nvidia_kernels {
         return cuda_resident_blocks<capability_k, vector_dtype_>(kernel, slots);
     }
 
+    /** Blocks of a scan's persistent grid, as many per multiprocessor as its shared memory holds
+     *  scanning blocks. */
+    static u32_t scan_grid_(core_t const& core) noexcept {
+        return vram_scan_grid(core.device_.multiprocessor_count, core.device_.cache_bytes_per_core());
+    }
+
+    /** Row ranges a scan of @p queries queries over @p visible rows splits into on its grid. */
+    static u32_t scan_ranges_(core_t const& core, std::size_t queries, std::size_t visible) noexcept {
+        if (!std::in_range<u32_t>(queries) || !std::in_range<u32_t>(visible)) return 0;
+        return vram_scan_ranges(scan_grid_(core), divide_round_up<u32_t>(static_cast<u32_t>(queries), vram_scan_tile_k),
+                                static_cast<u32_t>(visible));
+    }
+
     /** Bytes of a scan's scratch over @p queries queries keeping @p count matches apiece among
-     *  @p visible rows: every block of queries' count of finished ranges, then each query's matches
-     *  in every range @ref cuda_scan_ranges splits the rows into. */
-    std::size_t scan_scratch_bytes_(core_t const& core, std::size_t queries, std::size_t count,
-                                    std::size_t visible) const noexcept {
-        u32_t const blocks = divide_round_up<u32_t>(static_cast<u32_t>(queries), cuda_scan_tile_k);
-        u32_t const resident_blocks = resident_blocks_(vram_dense_kernel_t::scan_k, 0);
-        u32_t const ranges = cuda_scan_ranges(core.device_.multiprocessor_count * resident_blocks, resident_blocks,
-                                              blocks, static_cast<u32_t>(visible));
-        return round_up_to_multiple<std::size_t>(blocks, 4) * sizeof(u32_t) +
-               queries * ranges * count * gpu_scored_node_bytes<node_id_t>;
+     *  @p visible rows, in every range @ref scan_ranges_ splits the rows into. */
+    static expected<std::size_t> scan_scratch_bytes_(core_t const& core, std::size_t queries, std::size_t count,
+                                                     std::size_t visible) noexcept {
+        constexpr std::size_t counters_k = round_up_to_multiple(sizeof(vram_telemetry_block_t), default_alignment_k) +
+                                           2 * round_up_to_multiple(sizeof(u32_t), default_alignment_k);
+        std::size_t const reserved_bytes = counters_k + default_alignment_k - 1 + core_t::fragment_bytes_k +
+                                           core.import_bytes_(queries, nk_f64_k);
+        return vram_scan_scratch_bytes(queries, scan_ranges_(core, queries, visible), count, core.row_bytes(),
+                                       reserved_bytes);
     }
 
     /** Threads per block, one warp's worth per resident warp. */
@@ -998,25 +1001,25 @@ struct vram_nvidia_kernels {
                             arguments, context);
     }
 
-    /** Scans every query of @p walk against every visible row on a persistent grid of every block
-     *  the device keeps resident, claiming the work items @ref cuda_scan_ranges splits it into and
-     *  keeping their matches in @p scratch, and writes each query's nearest @p count IDs and,
-     *  unless null, their distances and how many it found. */
+    /** Scans every query of @p walk against every visible row on a persistent grid, claiming the
+     *  work items @ref scan_ranges_ splits it into and keeping their matches in @p scratch, then
+     *  merges each query's ranges into its nearest @p count IDs and, unless null, their distances
+     *  and how many it found. */
     status_t launch_scan_(core_t& core, kernel_table_t const& kernels, walk_launch_t const& walk, byte_t* scratch,
                           node_id_t* ids, distance_t* distances, u32_t* counts, u32_t count,
                           traversal_context_t& context) noexcept {
-        u32_t const blocks = divide_round_up<u32_t>(walk.queries_count, cuda_scan_tile_k);
-        // The finished counts start at zero, so the last range of each block to finish merges it.
-        if (cuda_fill_async(core.api(), scratch, 0, round_up_to_multiple<std::size_t>(blocks, 4) * sizeof(u32_t),
-                            context.stream()) != cuda_success_k)
-            return status_code_t::device_k;
         vram_arguments_t arguments {};
         arguments.search = search_view_(core, walk, context);
         arguments.search.arena = scratch;
+        arguments.search.scan_ranges = scan_ranges_(core, walk.queries_count, walk.visible);
         arguments.search_sink = {ids, distances, counts, count, core.kernel_};
-        return launch_(kernels, kernel_function_(kernels, vram_dense_kernel_t::scan_k, 0),
-                       core.device_.multiprocessor_count * resident_blocks_(vram_dense_kernel_t::scan_k, 0),
-                       cuda_scan_staged_bytes_k, context.stream(), arguments);
+        if (status_t const scanned = launch_(kernels, vram_dense_kernel_t::scan_k, 0, scan_grid_(core), 0,
+                                             context.stream(), arguments);
+            failed(scanned))
+            return scanned;
+        return launch_(kernels, vram_dense_kernel_t::merge_ranges_k, 0,
+                       divide_round_up<u32_t>(walk.queries_count, vram_warps_per_block_k), 0, context.stream(),
+                       arguments);
     }
 
     /** Walks every row of @p walk, writing up to @p wanted kept pairs per row and the pairs each
@@ -1314,8 +1317,7 @@ struct vram_nvidia_index {
      *    @p context rides another device or cannot walk.
      *  - @c unsupported_layout_k An output's rows stride closer than its width, or query rows sit
      *    closer than one packed row apart.
-     *  - @c unsupported_k A scan is asked of a vendor without one, or the queries' scalar has no
-     *    device cast into the stored one.
+     *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
      *  - @c overflow_k A walker's slice passes what 32 bits address.
      */
     expected<search_result_t> search(rows_view_t queries, nk::matrix_span<node_id_t> node_ids,

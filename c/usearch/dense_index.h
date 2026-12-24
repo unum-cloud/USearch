@@ -125,10 +125,9 @@
  *  through the stream of the call's own executor, and into its host pages elsewhere.
  *
  *  A VRAM handle refuses a search with a @c predicate, since a host predicate cannot narrow a
- *  device walk, and an AMD or Apple one refuses a @c usearch_traversal_scan_k scan, both with
- *  @c usearch_status_unsupported_k; RAM and NVMe answer both. @c usearch_dense_cursor_init answers
- *  on every residency, @c usearch_dense_sample on RAM and NVMe, and
- *  @c usearch_dense_search_stream_init on none.
+ *  device walk, with @c usearch_status_unsupported_k; RAM and NVMe answer it. Every residency
+ *  answers a @c usearch_traversal_scan_k scan and @c usearch_dense_cursor_init, RAM and NVMe
+ *  answer @c usearch_dense_sample, and no residency answers @c usearch_dense_search_stream_init.
  *
  *  An NVMe handle answers every read verb as a RAM handle does, the cursor with its @c starts and
  *  @c links, @c usearch_dense_health and @c usearch_dense_sample included, its entries read
@@ -1224,8 +1223,8 @@ typedef struct usearch_dense_search_t {
      *  it. */
     size_t expansion_factor;
 
-    /** How entries are reached: a walk, the default, or an exact scan of every entry, on all but
-     *  AMD and Apple VRAM. */
+    /** How entries are reached: a walk, the default, or an exact scan of every entry, on every
+     *  residency. */
     usearch_traversal_t traversal;
 
     /** The @b optional predicate, asked about a scored quad of candidates at a time. */

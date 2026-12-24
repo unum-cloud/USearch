@@ -1282,7 +1282,6 @@ struct vram_apple_indexes {
      *  - @c config_mismatch_k The @p executor drives no stream on some shard's device, or the
      *    query is not as wide as the index.
      *  - @c unsupported_layout_k The @p query is not contiguous.
-     *  - @c unsupported_k A scan is asked.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped
      *    the read twice.
      */
@@ -1293,9 +1292,12 @@ struct vram_apple_indexes {
             if (!fanout_t::pairs_with(shards_, executor)) return {{}, status_code_t::config_mismatch_k};
             if (query.size() != dimensions()) return {{}, status_code_t::config_mismatch_k};
             if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
-            if (config.traversal != traversal_t::walk_k) return {{}, status_code_t::unsupported_k};
+            if (config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k)
+                return {{}, status_code_t::unsupported_k};
             std::size_t const width = min_of(keys.size(), distances.size());
             if (!width) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width))
+                return {{}, status_code_t::overflow_k};
             config.expansion_factor = static_cast<typename index_t::candidates_count_t>(
                 shards_[0].index->non_zero_expansion_factor(config));
             fanout_t fanout {shards_, executor};
@@ -1337,7 +1339,7 @@ struct vram_apple_indexes {
      *    disagree, or the queries are not as wide as the index.
      *  - @c unsupported_layout_k A row of @p matches is not contiguous, or query rows sit closer
      *    than one packed row apart.
-     *  - @c unsupported_k A scan is asked, or @p hints are not empty.
+     *  - @c unsupported_k The @p hints are not empty.
      *  - @c contended_k Another call holds the @p executor, or a destructive window overlapped the
      *    read twice.
      */
@@ -1360,9 +1362,12 @@ struct vram_apple_indexes {
                 matches.scores.stride_bytes(1) != sizeof(score_type_) ||
                 (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
                 return {{}, status_code_t::unsupported_layout_k};
-            if (config.traversal != traversal_t::walk_k || !hints.counts.empty())
+            if ((config.traversal != traversal_t::walk_k && config.traversal != traversal_t::scan_k) ||
+                !hints.counts.empty())
                 return {{}, status_code_t::unsupported_k};
             if (!queries_count) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(matches.keys.extent(1)))
+                return {{}, status_code_t::overflow_k};
             fanout_t fanout {shards_, executor};
             if (status_t const begun = fanout.begin(); failed(begun)) return {{}, begun};
             auto search_window = [&](std::size_t first, std::size_t taking) noexcept {

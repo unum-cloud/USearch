@@ -16,11 +16,14 @@ namespace unum::usearch::dense {
 
 using namespace unum::usearch::utilities;
 
-/** The width a row's fragments round to, which every Metal kit loads at once, and the fragments a
- *  block-scaled kit's widened query operand spans: 32 halves, each code times its block's scale. */
+/** The width a row's fragments round to, which every Metal kit loads at once; the fragments a
+ *  block-scaled kit's widened query operand spans: 32 halves, each code times its block's scale;
+ *  and the bits of the fixed-point reciprocal splitting a flat fragment index into its row, the
+ *  host's @c vram_fragment_reciprocal_shift_k, which MSL cannot see. */
 enum metal_fragment_t : unsigned int {
     metal_fragment_bytes_k = 16,
     metal_widened_step_fragments_k = 4,
+    metal_fragment_reciprocal_shift_k = 31,
 };
 
 /** Bytes of the batch spans a walk carves first in its scratch, the CUDA walk's shared
@@ -168,16 +171,25 @@ enum metal_round_staging_t : unsigned int {
     metal_round_staged_bytes_k = metal_threadgroup_bytes_k - 4096,
 };
 
+/** The queries and rows a scanning threadgroup multiplies per step, the edge of its square tile,
+ *  which four simdgroups split into 32 by 32, and the candidates each query stages between drains,
+ *  one simdgroup's rows: the host's @c vram_scan_tile_k and @c vram_scan_staging_k. */
+enum metal_scan_t : unsigned int {
+    metal_scan_tile_k = 64,
+    metal_scan_staging_k = metal_scan_tile_k / 2,
+};
+
 /** Every scalar a launch passes, bound at @c metal_arguments_buffer_k; an attend's scratch, its
  *  @c attend_scratch_bytes, closes each walk's slice. A row's @c code_fragments_per_row are what
  *  a kit dots, its fragments or a block-scaled row's code fragments, whose scales start
  *  @c scales_offset bytes in, past the whole packed row for a scalar without them. A walk's query
  *  rows sit @c queries_stride fragments apart, a token's heads apart in an attend, which navigates
- *  by each token's first head, folding as its @c metal_attend_folding_t says. */
+ *  by each token's first head, folding as its @c metal_attend_folding_t says. A scan splits the
+ *  rows into @c scan_ranges ranges. */
 struct metal_arguments_t {
     unsigned int fragments_per_row, code_fragments_per_row, scales_offset, lanes_per_row, code_fragments_per_lane,
         connectivity;
-    unsigned int metric, has_norms, first_id, end_id;
+    unsigned int metric, scan_ranges, first_id, end_id;
     unsigned int sampling_bound, queries_count, wanted, epoch_base;
     unsigned int visited_slots, hash_shift, selection_nodes, slice_bytes;
     unsigned int heads_count, fragments_per_row_magic, expansion, tail_entries;

@@ -136,13 +136,37 @@ struct bf16_metal_quads_kit_t {
     static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
 };
 
-/** IEEE halves, two per word. */
+/** Brain floats on Apple9 and later, whose scanning steps multiply on @c bfloat simdgroup
+ *  matrices; every other step is the floor kit's. */
+struct bf16_apple9_quads_kit_t {
+    static constexpr constant nk_capability_t capability_k = nk_cap_apple9_k;
+    using fragment_t = uint4;
+    using dot_t = float;
+    using norms_t = float2;
+    using norms_accumulator_t = float2;
+    using matrix_scalar_t = bfloat;
+
+    static float accumulate_dot(uint4 a, uint4 b, float sum) {
+        return bf16_metal_quads_kit_t::accumulate_dot(a, b, sum);
+    }
+    static float2 accumulate_norms(uint4 a, float2 moments) {
+        return bf16_metal_quads_kit_t::accumulate_norms(a, moments);
+    }
+    static float2 partials_to_norms(float2 moments) { return moments; }
+    static float distance(uint metric, float dot, float2 query, float2 target) {
+        return metal_distance(metric, dot, query, target);
+    }
+    static float convert_to_distance(uint metric, float ranked) { return metal_convert_to_distance(metric, ranked); }
+};
+
+/** IEEE halves, two per word, whose scanning steps multiply on @c half simdgroup matrices. */
 struct f16_metal_quads_kit_t {
     static constexpr constant nk_capability_t capability_k = nk_cap_metal_k;
     using fragment_t = uint4;
     using dot_t = float;
     using norms_t = float2;
     using norms_accumulator_t = float2;
+    using matrix_scalar_t = half;
 
     static float accumulate_dot(uint4 a, uint4 b, float sum) {
         for (uint word = 0; word != 4; ++word)
@@ -559,6 +583,215 @@ static_assert(sizeof(nvfp4_metal_quads_kit_t::query_step_vec_t) ==
 
 #pragma endregion Block Scaled
 
+#pragma region Scan Tiles
+
+/** Which span of a row's fragments a tile step loads, the host's @c vram_span_t: a full one
+ *  unconditionally, the one partial span testing each fragment against the row. */
+enum metal_span_t : uint { metal_span_full_k, metal_span_partial_k };
+
+/** Whether @p kit_ multiplies a scanning step on simdgroup matrices: one naming the
+ *  @c matrix_scalar_t its rows' values load into them as. */
+template <typename kit_, typename = void>
+struct metal_scans_on_matrices {
+    static constexpr constant bool value = false;
+};
+template <typename kit_>
+struct metal_scans_on_matrices<kit_, typename metal_void<typename kit_::matrix_scalar_t>::type> {
+    static constexpr constant bool value = true;
+};
+
+/** Adds into @p products the 8 by 8 tiles of the 32 @p queries by the 32 @p rows a simdgroup's
+ *  slice stages, one 64-byte line of each. */
+template <typename scalar_type_>
+inline void metal_multiply_staged(threadgroup scalar_type_ const* queries, threadgroup scalar_type_ const* rows,
+                                  thread simdgroup_float8x8 (&products)[4][4]) {
+    constexpr uint line_values_k = 64 / sizeof(scalar_type_);
+    for (uint depth = 0; depth != line_values_k; depth += 8) {
+        simdgroup_matrix<scalar_type_, 8, 8> query_tiles[4], row_tiles[4];
+        for (uint tile = 0; tile != 4; ++tile) {
+            simdgroup_load(query_tiles[tile], queries + tile * 8 * line_values_k + depth, line_values_k);
+            simdgroup_load(row_tiles[tile], rows + tile * 8 * line_values_k + depth, line_values_k, ulong2(0, 0), true);
+        }
+        for (uint query_tile = 0; query_tile != 4; ++query_tile)
+            for (uint row_tile = 0; row_tile != 4; ++row_tile)
+                simdgroup_multiply_accumulate(products[query_tile][row_tile], query_tiles[query_tile],
+                                              row_tiles[row_tile], products[query_tile][row_tile]);
+    }
+}
+
+/**
+ *  @brief One simdgroup's products of a scanning step, the MSL twin of @c cuda_scan_tile: its 32
+ *      queries by 32 rows, a lane holding queries @c group and eight past it of two query tiles
+ *      against rows twice @c quarter and one past it of four row tiles, NVIDIA's map.
+ *
+ *  A kit with simdgroup matrices copies each 64 bytes of depth of its queries and rows into the
+ *  simdgroup's slice of the staging, multiplies them as 8 by 8 tiles, and stores the sums back
+ *  through the slice, for each lane to read its own. A plain kit loads one fragment of each of its
+ *  queries and rows per 64 bytes and dots whole fragments gathered from the four lanes holding
+ *  them, while a block-scaled kit, whose operands a fragment's words cannot carry, dots its own.
+ */
+template <typename kit_>
+struct metal_scan_tile {
+    using dot_t = typename kit_::dot_t;
+
+    /** A lane's sums by query tile, row tile, then its query's eight and its row's column: of the
+     *  queries @c octet * 8 + @c group, and of the rows @c slot / 2 * 8 + @c quarter * 2 +
+     *  @c slot % 2. */
+    using sums_t = dot_t[2][4][4];
+
+    /** Adds the products of the queries @p query_at and the rows @p row_at hand out, by their
+     *  positions in the simdgroup's tile, into @p sums; a kit with matrices stages them in the
+     *  simdgroup's 4 KB @p slice of threadgroup memory, which the threadgroup may then reuse. */
+    template <typename queries_type_, typename rows_type_>
+    static void multiply(queries_type_ query_at, rows_type_ row_at, constant metal_arguments_t& arguments,
+                         threadgroup uint4* slice, uint lane, thread sums_t& sums) {
+        if constexpr (metal_scans_on_matrices<kit_>::value)
+            multiply_matrices(query_at, row_at, arguments, slice, lane, sums);
+        else if constexpr (is_same<typename metal_steps<kit_>::step_vec_t, uint4>::value)
+            multiply_gathered(query_at, row_at, arguments, lane, sums);
+        else multiply_widened(query_at, row_at, arguments, lane, sums);
+    }
+
+    /** The products on simdgroup matrices: each 64 bytes of depth staged in @p slice, multiplied as
+     *  8 by 8 tiles, and the sums stored back through the slice for each lane to read its own. */
+    template <typename queries_type_, typename rows_type_>
+    static void multiply_matrices(queries_type_ query_at, rows_type_ row_at, constant metal_arguments_t& arguments,
+                                  threadgroup uint4* slice, uint lane, thread sums_t& sums) {
+        using scalar_t = typename kit_::matrix_scalar_t;
+        constexpr uint line_fragments_k = 64 / metal_fragment_bytes_k;
+        constexpr uint line_values_k = 64 / sizeof(scalar_t);
+        uint const group = lane / 4, quarter = lane % 4, fragments_per_row = arguments.fragments_per_row;
+        threadgroup scalar_t const* const queries = (threadgroup scalar_t const*)slice;
+        threadgroup scalar_t const* const rows = queries + 32 * line_values_k;
+        simdgroup_float8x8 products[4][4];
+        for (uint octet = 0; octet != 4; ++octet)
+            for (uint row_tile = 0; row_tile != 4; ++row_tile)
+                products[octet][row_tile] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        uint const full_lines = fragments_per_row / line_fragments_k;
+        for (uint first = 0; first != full_lines * line_fragments_k; first += line_fragments_k)
+            multiply_line<metal_span_full_k>(query_at, row_at, first, fragments_per_row, slice, lane, queries, rows,
+                                             products);
+        if (fragments_per_row % line_fragments_k)
+            multiply_line<metal_span_partial_k>(query_at, row_at, full_lines * line_fragments_k, fragments_per_row,
+                                                slice, lane, queries, rows, products);
+        threadgroup float* const spill = (threadgroup float*)slice;
+        for (uint octet = 0; octet != 4; ++octet)
+            for (uint row_tile = 0; row_tile != 4; ++row_tile)
+                simdgroup_store(products[octet][row_tile], spill + (octet * 4 + row_tile) * 64, 8);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint octet = 0; octet != 4; ++octet)
+            for (uint slot = 0; slot != 8; ++slot) {
+                uint const cell = (octet * 4 + slot / 2) * 64 + group * 8 + quarter * 2 + slot % 2;
+                sums[octet / 2][slot / 2][octet % 2 * 2 + slot % 2] += spill[cell];
+            }
+        // Every simdgroup reads its sums before any stages candidates over the slices.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    /** Stages 64 bytes of depth from fragment @p first of every query and row in @p slice and adds
+     *  their products: a full line unconditionally, the partial one testing each fragment. */
+    template <metal_span_t span_, typename queries_type_, typename rows_type_, typename scalar_type_>
+    static void multiply_line(queries_type_ query_at, rows_type_ row_at, uint first, uint fragments_per_row,
+                              threadgroup uint4* slice, uint lane, threadgroup scalar_type_ const* queries,
+                              threadgroup scalar_type_ const* rows, thread simdgroup_float8x8 (&products)[4][4]) {
+        constexpr uint line_fragments_k = 64 / metal_fragment_bytes_k, lines_k = 64;
+        for (uint piece = lane; piece < lines_k * line_fragments_k; piece += metal_warp_t::width_k) {
+            uint const line = piece / line_fragments_k, operand = first + piece % line_fragments_k;
+            device uint4 const* const source = line < 32 ? query_at(line) : row_at(line - 32);
+            slice[piece] = span_ == metal_span_full_k || operand < fragments_per_row ? source[operand] : uint4(0);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        metal_multiply_staged(queries, rows, products);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    /** The products of a plain kit: one fragment of each of a lane's queries and rows per 64
+     *  bytes, dotted whole as the four lanes holding them hand it round. */
+    template <typename queries_type_, typename rows_type_>
+    static void multiply_gathered(queries_type_ query_at, rows_type_ row_at, constant metal_arguments_t& arguments,
+                                  uint lane, thread sums_t& sums) {
+        uint const group = lane / 4, quarter = lane % 4, fragments_per_row = arguments.fragments_per_row;
+        device uint4 const* query_rows[4];
+        device uint4 const* rows[4];
+        for (uint octet = 0; octet != 4; ++octet) query_rows[octet] = query_at(octet * 8 + group);
+        for (uint row_tile = 0; row_tile != 4; ++row_tile) rows[row_tile] = row_at(row_tile * 8 + group);
+        uint const full_spans = fragments_per_row / 4;
+        for (uint span = 0; span != full_spans; ++span)
+            gathered_span<metal_span_full_k>(query_rows, rows, span * 4 + quarter, fragments_per_row, group, quarter,
+                                             sums);
+        if (fragments_per_row % 4)
+            gathered_span<metal_span_partial_k>(query_rows, rows, full_spans * 4 + quarter, fragments_per_row, group,
+                                                quarter, sums);
+    }
+
+    /** Loads a lane's @p operand of its queries and rows and dots them, the loads of a full span
+     *  unconditional and those of the one partial span testing the operand against the row. */
+    template <metal_span_t span_>
+    static void gathered_span(device uint4 const* thread const* query_rows, device uint4 const* thread const* rows,
+                              uint operand, uint fragments_per_row, uint group, uint quarter, thread sums_t& sums) {
+        bool const in_row = span_ == metal_span_full_k || operand < fragments_per_row;
+        uint4 query_pieces[4], pieces[4];
+        for (uint octet = 0; octet != 4; ++octet) query_pieces[octet] = in_row ? query_rows[octet][operand] : uint4(0);
+        for (uint row_tile = 0; row_tile != 4; ++row_tile)
+            pieces[row_tile] = in_row ? rows[row_tile][operand] : uint4(0);
+        for (uint holder = 0; holder != 4; ++holder)
+            accumulate_held(query_pieces, pieces, group, quarter, holder, sums);
+    }
+
+    /** Dots into @p sums the @p query_pieces and row @p pieces that lane @p holder of every four
+     *  loaded, shuffled to the lanes holding their sums. */
+    static void accumulate_held(thread uint4 const* query_pieces, thread uint4 const* pieces, uint group, uint quarter,
+                                uint holder, thread sums_t& sums) {
+        uint4 held[4];
+        for (uint octet = 0; octet != 4; ++octet)
+            held[octet] = metal_warp_t::shuffle(query_pieces[octet], group * 4 + holder);
+        for (uint slot = 0; slot != 8; ++slot) {
+            uint4 const row = metal_warp_t::shuffle(pieces[slot / 2], (quarter * 2 + slot % 2) * 4 + holder);
+            for (uint octet = 0; octet != 4; ++octet) {
+                thread dot_t& dot = sums[octet / 2][slot / 2][octet % 2 * 2 + slot % 2];
+                dot = kit_::accumulate_dot(held[octet], row, dot);
+            }
+        }
+    }
+
+    /** The products of a block-scaled kit, whose operands a fragment's words cannot carry: each row
+     *  widens once per operand for the four queries it meets. */
+    template <typename queries_type_, typename rows_type_>
+    static void multiply_widened(queries_type_ query_at, rows_type_ row_at, constant metal_arguments_t& arguments,
+                                 uint lane, thread sums_t& sums) {
+        using steps_t = metal_steps<kit_>;
+        uint const group = lane / 4, quarter = lane % 4;
+        device uint4 const* query_rows[4];
+        for (uint octet = 0; octet != 4; ++octet) query_rows[octet] = query_at(octet * 8 + group);
+        for (uint slot = 0; slot != 8; ++slot) {
+            device uint4 const* const row = row_at(slot / 2 * 8 + quarter * 2 + slot % 2);
+            for (uint index = 0; index < arguments.code_fragments_per_row; ++index) {
+                typename steps_t::query_step_vec_t const widened = steps_t::widen_query_step(
+                    steps_t::load_step(row, arguments.scales_offset, index));
+                for (uint octet = 0; octet != 4; ++octet) {
+                    thread dot_t& dot = sums[octet / 2][slot / 2][octet % 2 * 2 + slot % 2];
+                    dot = kit_::accumulate_dot(steps_t::load_step(query_rows[octet], arguments.scales_offset, index),
+                                               widened, dot);
+                }
+            }
+        }
+    }
+
+    /** Hands @p visit each of this lane's @p sums with its query and its row in the simdgroup's
+     *  tile, leaving out the rows from @p rows on. */
+    template <typename visit_type_>
+    static void for_each_sum(thread sums_t const& sums, uint lane, uint rows, thread visit_type_& visit) {
+        uint const group = lane / 4, quarter = lane % 4;
+        for (uint octet = 0; octet != 4; ++octet)
+            for (uint slot = 0; slot != 8; ++slot) {
+                uint const row = slot / 2 * 8 + quarter * 2 + slot % 2;
+                if (row < rows) visit(octet * 8 + group, row, sums[octet / 2][slot / 2][octet % 2 * 2 + slot % 2]);
+            }
+    }
+};
+
+#pragma endregion Scan Tiles
+
 #pragma region Ladders
 
 /** The kit @p caps_ runs for each stored dtype, keyed by the dtype the library compiles for. */
@@ -567,7 +800,7 @@ struct quads_ladder;
 
 template <nk_capability_t caps_>
 struct quads_ladder<nk_bf16_k, caps_> {
-    using kit_t = typename highest_kit<caps_, bf16_metal_quads_kit_t>::type;
+    using kit_t = typename highest_kit<caps_, bf16_metal_quads_kit_t, bf16_apple9_quads_kit_t>::type;
 };
 
 template <nk_capability_t caps_>

@@ -138,8 +138,7 @@ usearch_dense_search(&(usearch_dense_search_t) {
     .wanted = 10, .expansion_factor = 128, .stats = &stats});
 ```
 
-`.traversal = usearch_traversal_scan_k` scores every published entry instead of walking, the exact ground truth a walk approximates, on RAM, NVMe and NVIDIA VRAM.
-AMD and Apple VRAM handles refuse scans with `usearch_status_unsupported_k`.
+`.traversal = usearch_traversal_scan_k` scores every published entry instead of walking, the exact ground truth a walk approximates, on every residency.
 Every verb that walks the graph fills the optional `stats` with the members it visited, the distances it computed, and its restarts, a connectivity health signal rather than a cost.
 
 ### Filtered Search
@@ -562,7 +561,7 @@ Every dense verb is exported for every residency, and the engine answers what a 
 
 - RAM answers every verb but `usearch_dense_view_ram` and `usearch_dense_search_stream_init`, and exact scans serve `multiply` too.
 - VRAM answers insertion, refinement, resharding, counting, `get`, search, `multiply`, `maxsim` and the serialization family, `save_buffer` included, while cursors answer `usearch_status_unsupported_k`, as [GPUs](#gpus) explains.
-  NVIDIA devices answer exact scans, while AMD and Apple ones refuse them with `usearch_status_unsupported_k`.
+  Every vendor's devices answer exact scans.
   A sequence, shape or geospatial VRAM index answers `save_buffer` with `usearch_status_unsupported_k` for now, and those modalities load from memory into RAM alone, through `load_ram_buffer`.
 - NVMe answers every read verb as RAM does, `sample` and `health` included.
   A view refuses every mutating verb with `usearch_status_read_only_k`, and refuses `save` and `save_buffer`, since it already is its checkpoint.

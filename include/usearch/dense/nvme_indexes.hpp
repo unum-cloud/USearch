@@ -2098,7 +2098,9 @@ struct nvme_indexes {
         std::size_t const query_bytes = packed_bytes(vector_dtype_k, dimensions);
         std::size_t const block_columns = scan_scorer_t::block_columns(queries_count, cache_bytes, query_bytes);
         std::size_t const blocks = divide_round_up(queries_count, block_columns);
-        std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions);
+        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions);
+        if (failed(size_status)) return {{}, size_status};
+        if (wraps_on_multiply(blocks, pack_stride)) return {{}, status_code_t::overflow_k};
         std::size_t const step_rows = scan_scorer_t::step_rows_k, dots_columns = scan_scorer_t::dots_columns_k;
         // Every arena takes a share, and thread zero's the batch, its packs, its norms and the
         // shares besides, so every arena is sized for both.
@@ -2134,8 +2136,11 @@ struct nvme_indexes {
             query_norms[query] = index_t::norms_(kernel_, queries.row(query).as_vector());
         for (std::size_t block = 0; block != blocks; ++block) {
             std::size_t const first = block * block_columns;
-            scan_scorer_t::pack(queries[nk::range(first, min_of(first + block_columns, queries_count)), nk::slice],
-                                packs + block * pack_stride);
+            if (status_t const packed = scan_scorer_t::pack(
+                    queries[nk::range(first, min_of(first + block_columns, queries_count)), nk::slice],
+                    packs + block * pack_stride);
+                failed(packed))
+                return {{}, packed};
         }
         for (std::size_t thread = 0; thread != threads; ++thread) {
             arena_t& arena = executor.arena(thread);

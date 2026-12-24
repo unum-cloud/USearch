@@ -15,6 +15,7 @@
 #include <cstddef> // `std::size_t`, `offsetof` - where a round's counters follow the check's
 #include <cstring> // `std::memcpy` - an attend's sink travels as bytes, the keys stage as spans
 
+#include <array>      // `std::array` - the four-word norms a scan's shared block is sized for
 #include <bit>        // `std::bit_width` - a refine's rounds, `std::has_single_bit` - the connectivity
 #include <bitset>     // `std::bitset` - the devices a sharded index shares the storage with
 #include <functional> // `std::hash` - the default hash of a key
@@ -97,7 +98,80 @@ struct vram_search_t {
     u32_t* assigned_queries = nullptr;
     u32_t concurrent_walks = 0;
     u32_t filling_nodes = 0;
+    u32_t scan_ranges = 0;
 };
+
+/** Queries and rows a scanning block multiplies per step, the edge of its square tile, which four
+ *  warps split into 32 by 32. */
+inline constexpr u32_t vram_scan_tile_k = 64;
+
+/** Candidates a scanning block stages per query at once: one warp's rows of a step, as the two
+ *  halves of the rows stage in turn. */
+inline constexpr u32_t vram_scan_staging_k = vram_scan_tile_k / 2;
+
+/** The threadgroup memory of a scanning block: each of its queries' staged candidates, worst kept
+ *  match, norms, and counts of staged and kept matches, then the work item it claimed. */
+template <typename scored_type_, typename norms_type_>
+struct vram_scan_shared {
+    scored_type_ staged[vram_scan_tile_k][vram_scan_staging_k];
+    scored_type_ worst[vram_scan_tile_k];
+    norms_type_ query_norms[vram_scan_tile_k];
+    u32_t staged_counts[vram_scan_tile_k], kept_counts[vram_scan_tile_k];
+    u32_t claimed;
+};
+
+/** Threadgroup bytes of a scanning block, for norms up to four words. */
+inline constexpr std::size_t vram_scan_shared_bytes_k = sizeof(vram_scan_shared<u64_t, std::array<u32_t, 4>>);
+
+/** Blocks a scan's persistent grid launches over @p cores cores: as many per core as its
+ *  @p cache_bytes_per_core of threadgroup memory holds scanning blocks, and at least one. */
+constexpr u32_t vram_scan_grid(u32_t cores, std::size_t cache_bytes_per_core) noexcept {
+    std::size_t const resident = max_of<std::size_t>(cache_bytes_per_core / vram_scan_shared_bytes_k, 1u);
+    if (!cores || resident > (std::numeric_limits<u32_t>::max)() / cores) return 0;
+    return static_cast<u32_t>(cores * resident);
+}
+
+/** Row ranges a scan of @p blocks query blocks over @p visible rows splits into on a grid of
+ *  @p grid blocks: enough work items for every block to claim one, none narrower than a tile. */
+constexpr u32_t vram_scan_ranges(u32_t grid, u32_t blocks, u32_t visible) noexcept {
+    // A budget asked for no queries sizes as for one query block, never dividing by zero.
+    u32_t const tiles = max_of(divide_round_up(visible, vram_scan_tile_k), 1u);
+    u32_t const ranges = min_of(divide_round_up(grid, max_of(blocks, 1u)), tiles);
+    // Each block claims once more to discover the end of the persistent queue.
+    if (blocks && ranges > ((std::numeric_limits<u32_t>::max)() - grid) / blocks) return 0;
+    return ranges;
+}
+
+/** Bytes of a scan's matches: each of @p queries queries' nearest @p count in every one of its
+ *  @p ranges row ranges. */
+constexpr std::size_t vram_scan_matches_bytes(std::size_t queries, u32_t ranges, std::size_t count) noexcept {
+    return queries * ranges * count * gpu_scored_node_bytes<node_id_t>;
+}
+
+/** Bytes of a scan's scratch: its matches, then the count of each query's matches its merge took
+ *  from every range. The rows and final outputs must fit alongside it after @p reserved_bytes
+ *  for counters, imports and alignment. */
+constexpr expected<std::size_t> vram_scan_scratch_bytes(std::size_t queries, u32_t ranges, std::size_t count,
+                                                        std::size_t row_bytes, std::size_t reserved_bytes) noexcept {
+    if (!ranges || !std::in_range<u32_t>(count) || wraps_on_multiply(queries, ranges))
+        return {{}, status_code_t::overflow_k};
+    std::size_t const pairs = queries * ranges;
+    if (wraps_on_multiply(pairs, count) || wraps_on_multiply(pairs * count, gpu_scored_node_bytes<node_id_t>) ||
+        wraps_on_multiply(pairs, sizeof(u32_t)))
+        return {{}, status_code_t::overflow_k};
+    std::size_t const matches = vram_scan_matches_bytes(queries, ranges, count);
+    std::size_t const taken = pairs * sizeof(u32_t);
+    std::size_t const available = (std::numeric_limits<std::size_t>::max)() - reserved_bytes;
+    if (matches > available || taken > available - matches) return {{}, status_code_t::overflow_k};
+    std::size_t const scratch = matches + taken;
+    if (queries) {
+        std::size_t const per_query = (available - scratch) / queries;
+        if (row_bytes > per_query || sizeof(u32_t) > per_query - row_bytes ||
+            count > (per_query - row_bytes - sizeof(u32_t)) / (sizeof(node_id_t) + sizeof(distance_t)))
+            return {{}, status_code_t::overflow_k};
+    }
+    return {scratch, status_code_t::success_k};
+}
 
 /** One shard of a fold bin as the bin's storage reads it on every device of the bin: its vectors
  *  and norms, its fold rows, and the first row and the rows it takes in the bin's dense ID
@@ -705,7 +779,7 @@ struct vram_shard_core {
                 static_cast<u32_t>(scales_offset(vector_dtype_, dimensions())),
                 kernels_.lanes_per_row(*this),
                 code_fragments_per_lane(),
-                static_cast<u32_t>(((u64_t {1} << 31) + fragments - 1) / fragments),
+                static_cast<u32_t>(divide_round_up(u64_t {1} << vram_fragment_reciprocal_shift_k, fragments)),
                 kernel_};
     }
 
@@ -1069,6 +1143,7 @@ struct vram_shard_core {
 
     /** The bytes a search of @p rows rows under @p config needs, each writing @p width matches. */
     std::size_t traversal_memory_usage(std::size_t rows, std::size_t width, search_config_t config) const noexcept {
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width)) return 0;
         return traversal_memory_usage(rows, vram_search_config_t {config, width});
     }
 
@@ -1099,8 +1174,7 @@ struct vram_shard_core {
      *      @p counts is empty, and the traversal telemetry this call spent.
      *
      *  @par Statuses:
-     *  - @c unsupported_k A scan is asked of the vendor that has none, or the queries' scalar has
-     *    no device cast into the stored one.
+     *  - @c unsupported_k The queries' scalar has no device cast into the stored one.
      *  - @c config_mismatch_k The outputs hold other than one row per query, @p distances is
      *    narrower than @p node_ids, the queries are not as wide as the index, or @p context rides
      *    another device or cannot walk.
@@ -1112,6 +1186,8 @@ struct vram_shard_core {
                                      nk::matrix_span<distance_t> distances, std::span<u32_t> counts,
                                      search_config_t config, traversal_context_t& context,
                                      completion_t completion = completion_t::blocking_k) noexcept {
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(node_ids.extent(1)))
+            return {{}, status_code_t::overflow_k};
         return settle_(kernels_.submit_search_(*this, queries, node_ids, distances, counts, context,
                                                vram_search_config_t {config, node_ids.extent(1)}, size()),
                        queries.rows, counts, context, completion);

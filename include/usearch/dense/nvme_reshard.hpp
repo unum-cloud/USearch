@@ -1156,9 +1156,14 @@ struct [[nodiscard]] nvme_reshard_plan {
         return status_code_t::success_k;
     }
 
-    /** Refuses a workspace too small for a single row of a copy; a round refuses its own sizes when
-     *  it opens, since the cache it sizes from is known only then. */
+    /** Refuses rows whose packs the kits cannot size, and a workspace too small for one row of a
+     *  copy; a round refuses its own sizes when it opens, as only then is its cache known. */
     status_t size_tasks_() const noexcept {
+        if (auto const [packs, size_status] = scan_scorer_t::packs_bytes(1, dimensions_()); failed(size_status))
+            return size_status;
+        if (auto const [packs, size_status] = ram_index_t::scan_scorer_t::packs_bytes(1, dimensions_());
+            failed(size_status))
+            return size_status;
         return copy_rows_() ? status_code_t::success_k : status_code_t::out_of_memory_k;
     }
 
@@ -1307,30 +1312,41 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  index's arena under the plan's cache, its hubs counted at their most: the changed bits, one
      *  pack of hubs with their nodes and norms, per entry its neighborhood and its place in the
      *  order by neighborhood, and the starts every split may write. */
-    std::size_t round_bytes_(std::size_t rows, std::size_t row_bytes) const noexcept {
+    expected<std::size_t> round_bytes_(std::size_t rows, std::size_t row_bytes) const noexcept {
         using ram_scorer_t = typename ram_index_t::scan_scorer_t;
         std::size_t const hubs = ram_scorer_t::block_columns(rows, cache_bytes_, row_bytes);
-        return workspace_allocator_t::reserved_bytes(divide_round_up<std::size_t>(rows, 64) * sizeof(u64_t)) +
-               workspace_allocator_t::reserved_bytes(hubs * sizeof(node_id_t)) +
-               workspace_allocator_t::reserved_bytes(
-                   round_up_to_multiple<std::size_t>(hubs * row_bytes, default_alignment_k) +
-                   ram_scorer_t::packs_bytes(hubs, dimensions_())) +
-               workspace_allocator_t::reserved_bytes(hubs * sizeof(vector_norms_t)) +
-               workspace_allocator_t::reserved_bytes(rows * sizeof(u16_t)) +
-               workspace_allocator_t::reserved_bytes(rows * sizeof(node_id_t)) +
-               workspace_allocator_t::reserved_bytes(split_room(rows, hubs) * sizeof(node_id_t));
+        auto const [packs, size_status] = ram_scorer_t::packs_bytes(hubs, dimensions_());
+        if (failed(size_status)) return {{}, size_status};
+        std::size_t const hub_rows = round_up_to_multiple<std::size_t>(hubs * row_bytes, default_alignment_k);
+        // A round is refused past half the address space, so neither its own terms nor the columns
+        // @ref ram_bytes_ adds to it can wrap; the other terms scale with the node count, which
+        // @ref ram_bytes_ bounds by the node IDs.
+        std::size_t constexpr limit_k = (std::numeric_limits<std::size_t>::max)() / 2;
+        if (hub_rows > limit_k || packs > limit_k - hub_rows) return {{}, status_code_t::overflow_k};
+        std::size_t const rest = workspace_allocator_t::reserved_bytes(divide_round_up<std::size_t>(rows, 64) *
+                                                                       sizeof(u64_t)) +
+                                 workspace_allocator_t::reserved_bytes(hubs * sizeof(node_id_t)) +
+                                 workspace_allocator_t::reserved_bytes(hubs * sizeof(vector_norms_t)) +
+                                 workspace_allocator_t::reserved_bytes(rows * sizeof(u16_t)) +
+                                 workspace_allocator_t::reserved_bytes(rows * sizeof(node_id_t)) +
+                                 workspace_allocator_t::reserved_bytes(split_room(rows, hubs) * sizeof(node_id_t));
+        std::size_t const hub_term = workspace_allocator_t::reserved_bytes(hub_rows + packs);
+        if (hub_term > limit_k - rest) return {{}, status_code_t::overflow_k};
+        return {hub_term + rest, status_code_t::success_k};
     }
 
     /** Bytes the columns of a RAM index of @p rows rows take off the arena it is built on: a slice
      *  per column of every chunk the rows reach, the key map's control bytes and slots over them,
      *  and the audit and the round its refine and heal run on the same allocator. */
-    std::size_t ram_bytes_(std::size_t rows) const noexcept {
+    expected<std::size_t> ram_bytes_(std::size_t rows) const noexcept {
+        if (rows > (std::numeric_limits<node_id_t>::max)()) return {{}, status_code_t::overflow_k};
         using schedule_t = typename ram_index_t::chunk_schedule_t;
         using slots_schedule_t = typename ram_index_t::keyed_t::nodes_map_t::slots_schedule_t;
         typename ram_index_t::geometry_t const geometry {dimensions_(), static_cast<connectivity_t>(connectivity_())};
         std::size_t const values_bytes = ram_index_t::padded_row_values(geometry) * sizeof(scalar_t);
-        std::size_t bytes = workspace_allocator_t::reserved_bytes(ram_index_t::audit_memory_usage(rows)) +
-                            round_bytes_(rows, values_bytes);
+        auto const [round, size_status] = round_bytes_(rows, values_bytes);
+        if (failed(size_status)) return {{}, size_status};
+        std::size_t bytes = workspace_allocator_t::reserved_bytes(ram_index_t::audit_memory_usage(rows)) + round;
         std::size_t const chunks = schedule_t::chunks_for(rows);
         for (std::size_t chunk = 0; chunk != chunks; ++chunk) {
             std::size_t const chunk_rows = schedule_t::nodes_in(chunk);
@@ -1347,7 +1363,7 @@ struct [[nodiscard]] nvme_reshard_plan {
             bytes += workspace_allocator_t::reserved_bytes(slots) +
                      workspace_allocator_t::reserved_bytes(slots * 2 * sizeof(node_id_t));
         }
-        return bytes;
+        return {bytes, status_code_t::success_k};
     }
 
     /** The most rows, at most @p rows, whose slices @p slices_of lays out within @p bytes. */
@@ -1370,9 +1386,14 @@ struct [[nodiscard]] nvme_reshard_plan {
     }
 
     /** Bytes the packs of @p columns staged rows take, one pack per block. */
-    std::size_t packs_bytes_(std::size_t columns) const noexcept {
+    expected<std::size_t> packs_bytes_(std::size_t columns) const noexcept {
+        if (!columns) return {0, status_code_t::success_k};
         std::size_t const block_columns = block_columns_(columns);
-        return divide_round_up(columns, block_columns) * scan_scorer_t::packs_bytes(block_columns, dimensions_());
+        auto const [stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions_());
+        if (failed(size_status)) return {{}, size_status};
+        std::size_t const blocks = divide_round_up(columns, block_columns);
+        if (wraps_on_multiply(blocks, stride)) return {{}, status_code_t::overflow_k};
+        return {blocks * stride, status_code_t::success_k};
     }
 
 #pragma endregion Sizes
@@ -1396,6 +1417,14 @@ struct [[nodiscard]] nvme_reshard_plan {
         return arena_allocator<value_type_, workspace_upstream_t>(*carver.arena).allocate(count);
     }
 
+    /** Counts @p bytes into @p carver, or a size the kits refuse as one no workspace fits. */
+    static void refuse_or_count_(carver_t& carver, expected<std::size_t> bytes) noexcept {
+        auto const [counted, count_status] = bytes;
+        constexpr std::size_t max_bytes_k = (std::numeric_limits<std::size_t>::max)();
+        carver.bytes = failed(count_status) || counted > max_bytes_k - carver.bytes ? max_bytes_k
+                                                                                    : carver.bytes + counted;
+    }
+
     copy_slices_t copy_slices_(std::size_t rows, carver_t& carver) const noexcept {
         return {carve_<byte_t>(carver, rows * sizeof(key_t)), carve_<byte_t>(carver, rows * value_row_bytes_()),
                 carve_<byte_t>(carver, rows * norms_bytes_()), carve_<node_id_t>(carver, rows * connectivity_())};
@@ -1406,7 +1435,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     build_slices_t build_slices_(std::size_t rows, carver_t& carver) const noexcept {
         build_slices_t const slices {carve_<byte_t>(carver, rows * value_row_bytes_()), carve_<node_id_t>(carver, rows),
                                      carve_<node_id_t>(carver, rows * connectivity_()), carve_<ram_index_t>(carver, 1)};
-        carver.bytes += ram_bytes_(rows);
+        refuse_or_count_(carver, ram_bytes_(rows));
         return slices;
     }
 
@@ -1415,7 +1444,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     refine_slices_t refine_slices_(std::size_t rows, std::size_t staged, carver_t& carver) const noexcept {
         refine_slices_t const slices {carve_<ram_index_t>(carver, 1),
                                       carve_<node_id_t>(carver, staged * connectivity_())};
-        carver.bytes += ram_bytes_(rows);
+        refuse_or_count_(carver, ram_bytes_(rows));
         return slices;
     }
 
@@ -1433,17 +1462,22 @@ struct [[nodiscard]] nvme_reshard_plan {
 
     /** One pack of @p hubs hubs. */
     hub_slices_t hub_slices_(std::size_t hubs, carver_t& carver) const noexcept {
+        auto const [packs, size_status] = scan_scorer_t::packs_bytes(hubs, dimensions_());
+        refuse_or_count_(carver, {0, size_status});
+        if (failed(size_status)) return {};
         return {carve_<node_id_t>(carver, hubs), carve_<byte_t>(carver, hubs * value_row_bytes_()),
-                carve_<vector_norms_t>(carver, hubs),
-                carve_<byte_t>(carver, scan_scorer_t::packs_bytes(hubs, dimensions_()))};
+                carve_<vector_norms_t>(carver, hubs), carve_<byte_t>(carver, packs)};
     }
 
     /** One neighborhood of @p width entries, with its links and every one leading out staged. */
     restitch_slices_t restitch_slices_(std::size_t width, carver_t& carver) const noexcept {
         std::size_t const connectivity = connectivity_();
+        auto const [packs, size_status] = packs_bytes_(width);
+        refuse_or_count_(carver, {0, size_status});
+        if (failed(size_status)) return {};
         return {carve_<byte_t>(carver, width * (1 + connectivity) * value_row_bytes_()),
                 carve_<vector_norms_t>(carver, width),
-                carve_<byte_t>(carver, packs_bytes_(width)),
+                carve_<byte_t>(carver, packs),
                 carve_<node_id_t>(carver, width * connectivity),
                 carve_<u32_t>(carver, width * connectivity),
                 carve_<scored_node_t>(carver, width * connectivity),
@@ -2409,10 +2443,10 @@ struct [[nodiscard]] nvme_reshard_plan {
     }
 
     /** Derives the norms of the first @p count staged hubs and packs them. */
-    void pack_hubs_(hub_slices_t const& hubs, std::size_t count) const noexcept {
+    status_t pack_hubs_(hub_slices_t const& hubs, std::size_t count) const noexcept {
         for (std::size_t rank = 0; rank != count; ++rank)
             hubs.norms[rank] = norms_of_(hubs.rows + rank * value_row_bytes_());
-        scan_scorer_t::pack(rows_view_(hubs.rows, count), hubs.packs);
+        return scan_scorer_t::pack(rows_view_(hubs.rows, count), hubs.packs);
     }
 
     /** Draws the round's hubs by seeded bijection over target part @p task.part, ascending, reads
@@ -2433,8 +2467,7 @@ struct [[nodiscard]] nvme_reshard_plan {
                 [&](std::size_t rank) noexcept { return slices.rows + rank * row_bytes; }, executor);
             failed(read))
             return read;
-        pack_hubs_(slices, hubs);
-        return status_code_t::success_k;
+        return pack_hubs_(slices, hubs);
     }
 
     /** Files each of the @p count rows staged at @p bytes under the nearest of the first
@@ -2510,7 +2543,7 @@ struct [[nodiscard]] nvme_reshard_plan {
                 [&](std::size_t rank) noexcept { return slices.rows + rank * row_bytes; }, executor);
             failed(read))
             return read;
-        pack_hubs_(slices, hubs);
+        if (status_t const packed = pack_hubs_(slices, hubs); failed(packed)) return packed;
         return read_points_(
             target.view, part.values_begin, row_bytes, members.size(),
             [&](std::size_t position) noexcept { return members[position]; },
@@ -2614,11 +2647,15 @@ struct [[nodiscard]] nvme_reshard_plan {
             norms[position] = norms_of_(rows + position * row_bytes);
         vectors_view_t const neighborhood = rows_view_(rows, width);
         std::size_t const block_columns = block_columns_(width), blocks = divide_round_up(width, block_columns);
-        std::size_t const pack_stride = scan_scorer_t::packs_bytes(block_columns, dimensions_());
+        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions_());
+        if (failed(size_status)) return size_status;
         for (std::size_t block = 0; block != blocks; ++block) {
             std::size_t const first = block * block_columns;
-            scan_scorer_t::pack(neighborhood[nk::range(first, min_of(first + block_columns, width)), nk::slice],
-                                slices.packs + block * pack_stride);
+            if (status_t const packed = scan_scorer_t::pack(
+                    neighborhood[nk::range(first, min_of(first + block_columns, width)), nk::slice],
+                    slices.packs + block * pack_stride);
+                failed(packed))
+                return packed;
         }
 
         // Every entry's own heap, so the threads scoring other steps never touch it.

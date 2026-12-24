@@ -159,7 +159,7 @@ for query in matches.iter()? {
 ```
 
 The breadth of the candidates rides the call rather than the handle, as `expansion_factor` on every config that walks the graph, so a recall sweep is a loop over `ef` values against one immutable index, with no mutation and no synchronization between points.
-`traversal: Traversal::Scan` scores every entry instead of walking, on RAM and NVMe handles, which gives that sweep its exact ground truth; a VRAM handle refuses it with `Status::Unsupported`.
+`traversal: Traversal::Scan` scores every entry instead of walking, on every residency, which gives that sweep its exact ground truth.
 `DenseTraversalStats` reports the members visited, the distances computed and the starvation `restarts`, a graph-connectivity signal rather than a cost, overwritten by every call it is passed to.
 
 ### Filtered Search

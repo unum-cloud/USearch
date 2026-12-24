@@ -978,6 +978,16 @@ constexpr value_type_ round_up_to_multiple(value_type_ value, value_type_ multip
     return divide_round_up(value, multiple) * multiple;
 }
 
+/** Rounds an allocation up to a multiple, refusing a result past the type's range. */
+template <std::unsigned_integral integer_type_>
+constexpr expected<integer_type_> checked_round_up_to_multiple(integer_type_ value,
+                                                               std::type_identity_t<integer_type_> multiple) noexcept {
+    if (!multiple) return {{}, status_code_t::config_mismatch_k};
+    integer_type_ const units = divide_round_up(value, multiple);
+    if (wraps_on_multiply(units, multiple)) return {{}, status_code_t::overflow_k};
+    return {static_cast<integer_type_>(units * multiple), status_code_t::success_k};
+}
+
 /** @p value with its two bytes reversed. */
 constexpr std::uint16_t reversed_bytes(std::uint16_t value) noexcept {
     return static_cast<std::uint16_t>((value << 8) | (value >> 8));

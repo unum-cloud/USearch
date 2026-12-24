@@ -12,9 +12,9 @@
  *  schedule, which names the warp policy as @c schedule_::warp_t, scores a walk's batch and moves
  *  candidate rows into the warp's cache; every other body takes the policy beside the kit. The
  *  views are read off the plain records of @c vram_index.hpp. The kernels that launch these bodies,
- *  their launch bounds and the exact scan stay in each vendor's own @c vram_<vendor>_index file,
- *  beside the kits in @c vram_<vendor>_metric - the split @c utilities/vram_device.hpp keeps beside
- *  its vendor twins.
+ *  their launch bounds and the exact scan's tile stay in each vendor's own @c vram_<vendor>_index
+ *  file, beside the kits in @c vram_<vendor>_metric - the split @c utilities/vram_device.hpp keeps
+ *  beside its vendor twins.
  */
 #pragma once
 
@@ -298,9 +298,10 @@ struct vram_row_geometry_t {
     /** Code fragments each of those lanes reads to cover one full row. */
     u32_t code_fragments_per_lane;
 
-    /** Fixed-point reciprocal of @c fragments_per_row, @c ceil(2^31/fragments_per_row), so
-     *  flat fragment indices split without division; never below the quotient, and at most one
-     *  above it for every index under 2^31, which @c row_of_fragment corrects. */
+    /** Fixed-point reciprocal of @c fragments_per_row, the ceiling of 2^shift over it at
+     *  @ref vram_fragment_reciprocal_shift_k, so flat fragment indices split without division;
+     *  never below the quotient, and at most one above it for every index under 2^31, which
+     *  @c row_of_fragment corrects. */
     u32_t fragments_per_row_magic;
 
     /** The metric the kit's epilogue finalizes dots into - runtime, so one kernel serves every
@@ -310,7 +311,8 @@ struct vram_row_geometry_t {
     /** The staged row holding @p flat_fragment, a fragment's index across all rows, exact for every
      *  index under 2^31, so for any cache a slice under 4 GB fits. */
     __device__ __forceinline__ u32_t row_of_fragment(u32_t flat_fragment) const noexcept {
-        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(flat_fragment) * fragments_per_row_magic) >> 31);
+        u32_t const row = static_cast<u32_t>((static_cast<u64_t>(flat_fragment) * fragments_per_row_magic) >>
+                                             vram_fragment_reciprocal_shift_k);
         return row - (row * fragments_per_row > flat_fragment);
     }
     __device__ __forceinline__ u32_t fragment_in_row(u32_t flat_fragment, u32_t row) const noexcept {
@@ -1190,6 +1192,9 @@ struct vram_search_view {
 
     /** Rows whose neighbors fill a walk's candidates, the widest round a walk expands. */
     u32_t filling_nodes;
+
+    /** Row ranges a scan splits the visible rows into, which its merge folds back per query. */
+    u32_t scan_ranges;
 };
 
 /** Inserts the node identified by @p new_node_id: writes the payload and norms, walks the published
@@ -2010,6 +2015,232 @@ __device__ __forceinline__ void vram_merge_matches(vram_ranking_view_t const& ga
     }
 }
 
+#pragma region Exact Scans
+
+/** Which span of a row's fragments a tile step loads: a full one unconditionally, the one partial
+ *  span testing each fragment against the row. */
+enum class vram_span_t : bool { full_k, partial_k };
+
+/** Keeps the candidates each of a block's @p block_queries queries staged among its nearest
+ *  @p count matches, a warp per query from @p warp, query @c local keeping them at @p kept +
+ *  @c local * @p stride, then empties its staging and takes its new worst match. Kept matches
+ *  only move up, so moving them top down overwrites none unread. */
+template <typename warp_type_, typename norms_type_>
+__device__ __forceinline__ void vram_scan_keep(vram_scan_shared<vram_scored_node<node_id_t>, norms_type_>& shared,
+                                               vram_scored_node<node_id_t>* kept, std::size_t stride, u32_t count,
+                                               u32_t block_queries, u32_t warp, u32_t lane) noexcept {
+    using scored_t = vram_scored_node<node_id_t>;
+    constexpr u32_t width_k = warp_type_::width_k, rounds_k = divide_round_up(vram_scan_staging_k, width_k);
+    for (u32_t local = warp; local < block_queries; local += vram_warps_per_block_k) {
+        u32_t const pending = shared.staged_counts[local], held = shared.kept_counts[local];
+        if (!pending) continue;
+        scored_t* const matches = kept + local * stride;
+        scored_t const* const candidates = shared.staged[local];
+        u32_t places[rounds_k];
+        for (u32_t round = 0; round != rounds_k; ++round) {
+            u32_t const index = round * width_k + lane;
+            places[round] = 0;
+            if (index >= pending) continue;
+            scored_t const candidate = candidates[index];
+            for (u32_t other = 0; other != pending; ++other) places[round] += candidates[other] < candidate;
+            places[round] += vram_rank_below(held, candidate.bits_, vram_ties_t::excluded_k,
+                                             [&](u32_t rank) noexcept { return matches[rank].bits_; });
+        }
+        for (u32_t top = held; top;) {
+            u32_t const first = top > width_k ? top - width_k : 0;
+            u32_t const index = first + lane;
+            scored_t const value = index < top ? matches[index] : scored_t::sentinel();
+            warp_type_::sync();
+            u32_t place = index;
+            for (u32_t other = 0; other != pending; ++other) place += candidates[other] < value;
+            if (index < top && place < count) matches[place] = value;
+            warp_type_::sync();
+            top = first;
+        }
+        for (u32_t round = 0; round != rounds_k; ++round) {
+            u32_t const index = round * width_k + lane;
+            if (index < pending && places[round] < count) matches[places[round]] = candidates[index];
+        }
+        warp_type_::sync();
+        u32_t const now_held = min_of(held + pending, count);
+        if (lane == 0) {
+            shared.kept_counts[local] = now_held, shared.staged_counts[local] = 0;
+            shared.worst[local] = now_held == count ? matches[count - 1] : scored_t::sentinel();
+        }
+    }
+}
+
+/**
+ *  @brief Scans every query against every visible row on @p tile_type_ 's step, a persistent grid
+ *      of blocks claiming work items of one block of queries against one range of rows.
+ *
+ *  An item keeps each query's nearest @c count matches of its range in the scratch at @c arena, a
+ *  short range's ending in the sentinel, and @ref vram_merge_ranges folds every range's matches
+ *  into the sink once the scan finishes. Each step multiplies a square tile of rows by the block's
+ *  queries, four warps of 32 by 32, and the kit finalizes every dot by the storage's metric, as a
+ *  walk does. The warps holding the first half of the rows, then those holding the second, stage
+ *  each candidate beating its query's worst match in shared memory, and after each half every
+ *  query keeps its staged candidates among its matches, a warp per query, so no query stages more
+ *  than one warp's rows at once.
+ *
+ *  Items are claimed through @c assigned_queries range by range, so the blocks in flight read the
+ *  same rows. Candidates order as @c vram_scored_node, so a tie in distance keeps the lower row.
+ */
+template <a_vram_quads_kit kit_, a_vram_schedule<kit_> schedule_, typename tile_type_>
+__device__ __forceinline__ void vram_scan(vram_search_view<kit_> const& view, vram_search_sink<kit_> const& sink) {
+    using warp_t = typename schedule_::warp_t;
+    using fragment_t = typename kit_::fragment_t;
+    using dot_t = typename kit_::dot_t;
+    using scored_t = vram_scored_node<node_id_t>;
+    using shared_t = vram_scan_shared<scored_t, typename kit_::norms_t>;
+    using sums_t = typename tile_type_::sums_t;
+    static_assert(vram_warps_per_block_k == 4, "Four warps split a scanning step two by two");
+    static_assert(sizeof(shared_t) <= vram_scan_shared_bytes_k, "The host sizes the grid by it");
+    constexpr u32_t tile_k = vram_scan_tile_k, width_k = warp_t::width_k;
+    __shared__ shared_t shared;
+
+    vram_flat_view<kit_> const& storage = view.storage;
+    u32_t const warp = threadIdx.x / width_k, lane = threadIdx.x % width_k;
+    u32_t const warp_queries = (warp >> 1) * 32, warp_rows = (warp & 1) * 32;
+    u32_t const blocks = divide_round_up(view.queries_count, tile_k);
+    u32_t const visible = view.sampling_bound, count = sink.wanted, ranges = view.scan_ranges;
+    u64_t const range_rows = round_up_to_multiple<u64_t>(divide_round_up(visible, ranges), tile_k);
+    scored_t* const matches = reinterpret_cast<scored_t*>(view.arena);
+
+    for (;;) {
+        // The barrier also parts the last item's matches from this item's counts.
+        if (threadIdx.x == 0) shared.claimed = warp_t::fetch_add_relaxed(*view.assigned_queries, 1u);
+        __syncthreads();
+        u32_t const item = shared.claimed;
+        if (item >= blocks * ranges) return;
+        u32_t const range = item / blocks, block = item % blocks;
+        u32_t const first_query = block * tile_k, block_queries = min_of(tile_k, view.queries_count - first_query);
+        u32_t const first_row = static_cast<u32_t>(min_of<u64_t>(u64_t {range} * range_rows, visible));
+        u32_t const end_row = static_cast<u32_t>(min_of<u64_t>(u64_t {first_row} + range_rows, visible));
+        scored_t* const kept = matches + (std::size_t {first_query} * ranges + range) * count;
+        std::size_t const stride = std::size_t {ranges} * count;
+
+        // Queries past the block or keeping none rank nothing: no entry orders below the zero word.
+        for (u32_t local = threadIdx.x; local < tile_k; local += blockDim.x) {
+            shared.worst[local] = local < block_queries && count ? scored_t::sentinel() : scored_t {0};
+            shared.staged_counts[local] = 0, shared.kept_counts[local] = 0;
+        }
+        for (u32_t local = warp; local < tile_k; local += vram_warps_per_block_k) {
+            fragment_t const* const query_row = vram_row(view.queries, first_query + min_of(local, block_queries - 1),
+                                                         view.queries_stride);
+            typename kit_::norms_accumulator_t accumulator {};
+            for (u32_t operand = lane; operand < storage.geometry.code_fragments_per_row; operand += width_k)
+                accumulator = kit_::accumulate_norms(
+                    vram_steps<kit_>::load_step(query_row, storage.geometry.scales_offset, operand), accumulator);
+            accumulator = vram_reduce_norms<warp_t, typename schedule_::scan_t>(accumulator);
+            if (lane == 0) shared.query_norms[local] = kit_::partials_to_norms(accumulator);
+        }
+        __syncthreads();
+
+        auto const query_at = [&](u32_t query) noexcept {
+            return vram_row(view.queries, first_query + min_of(warp_queries + query, block_queries - 1),
+                            view.queries_stride);
+        };
+        for (u32_t base = first_row; base < end_row; base += min_of(tile_k, end_row - base)) {
+            auto const row_at = [&](u32_t row) noexcept {
+                return storage.vector_span_for(min_of(base + warp_rows + row, end_row - 1));
+            };
+            u32_t const warp_tile_rows = base + warp_rows < end_row ? min_of(32u, end_row - base - warp_rows) : 0;
+            sums_t sums {};
+            tile_type_::multiply(query_at, row_at, storage.geometry, lane, sums);
+            auto const stage = [&](u32_t query, u32_t row, dot_t dot) noexcept {
+                u32_t const local = warp_queries + query, node = base + warp_rows + row;
+                scored_t const candidate = scored_t::make_ranked(
+                    kit_::distance(storage.geometry.kernel, dot, shared.query_norms[local], storage.norm_for(node)),
+                    node);
+                if (!(candidate < shared.worst[local])) return;
+                shared.staged[local][warp_t::fetch_add_relaxed(shared.staged_counts[local], 1u)] = candidate;
+            };
+            for (u32_t half = 0; half != 2; ++half) {
+                // The warps holding the other half's rows stage none this turn.
+                tile_type_::for_each_sum(sums, lane, (warp & 1) == half ? warp_tile_rows : 0, stage);
+                __syncthreads();
+                vram_scan_keep<warp_t>(shared, kept, stride, count, block_queries, warp, lane);
+                // No warp stages again or reads a worst match until every query took its own.
+                __syncthreads();
+            }
+        }
+
+        for (u32_t local = threadIdx.x; local < block_queries; local += blockDim.x) {
+            u32_t const held = shared.kept_counts[local];
+            if (held < count) kept[local * stride + held] = scored_t::sentinel();
+        }
+        if (threadIdx.x == 0)
+            warp_t::fetch_add_relaxed(view.telemetry->scored, u64_t {end_row - first_row} * block_queries);
+    }
+}
+
+/** The nearest unmerged match among the ranges a warp's @p lane holds of a query's @p ranges
+ *  ranges of @p count matches at @p matches, @p taken of each merged, with its range in
+ *  @p chosen, or @p ranges for none. */
+template <typename warp_type_>
+__device__ __forceinline__ vram_scored_node<node_id_t> vram_nearest_unmerged(vram_scored_node<node_id_t> const* matches,
+                                                                             u32_t const* taken, u32_t ranges,
+                                                                             u32_t count, u32_t lane,
+                                                                             u32_t& chosen) noexcept {
+    using scored_t = vram_scored_node<node_id_t>;
+    scored_t nearest = scored_t::sentinel();
+    chosen = ranges;
+    for (u32_t range = lane; range < ranges; range += warp_type_::width_k) {
+        u32_t const position = taken[range];
+        scored_t const head = position < count ? matches[std::size_t {range} * count + position] : scored_t::sentinel();
+        if (head < nearest) chosen = range, nearest = head;
+    }
+    return nearest;
+}
+
+/**
+ *  @brief Merges each query's matches in every row range of a scan into the sink, one warp per
+ *      query, nearest first.
+ *
+ *  Each lane holds the nearest unmerged match of its ranges, and the warp's nearest is written
+ *  next. How many matches the merge took from each range sits in the scratch past the matches,
+ *  zeroed by the query's own warp. Every row sits in one range and earlier ranges hold lower rows,
+ *  so a tie in distance keeps the earlier range.
+ */
+template <a_vram_quads_kit kit_, typename warp_type_>
+__device__ __forceinline__ void vram_merge_ranges(vram_search_view<kit_> const& view,
+                                                  vram_search_sink<kit_> const& sink) noexcept {
+    using scored_t = vram_scored_node<node_id_t>;
+    vram_grid_warp_t const warp = vram_grid_warp<warp_type_>();
+    u32_t const ranges = view.scan_ranges, count = sink.wanted;
+    scored_t const* const matches = reinterpret_cast<scored_t const*>(view.arena);
+    u32_t* const taken = reinterpret_cast<u32_t*>(view.arena +
+                                                  vram_scan_matches_bytes(view.queries_count, ranges, count));
+    for (u32_t query = warp.index; query < view.queries_count; query += warp.count) {
+        scored_t const* const query_matches = matches + std::size_t {query} * ranges * count;
+        u32_t* const query_taken = taken + std::size_t {query} * ranges;
+        // A lane reads and advances only its own ranges, so the zeroes need no barrier.
+        for (u32_t range = warp.lane; range < ranges; range += warp_type_::width_k) query_taken[range] = 0;
+        node_id_t* const ids_row = vram_row(sink.result_ids, query, count);
+        distance_t* const distances_row = sink.result_distances ? vram_row(sink.result_distances, query, count)
+                                                                : nullptr;
+        u32_t chosen = ranges, found = 0;
+        scored_t held = scored_t::sentinel();
+        bool advanced = true;
+        for (u32_t rank = 0; rank != count; ++rank) {
+            if (advanced)
+                held = vram_nearest_unmerged<warp_type_>(query_matches, query_taken, ranges, count, warp.lane, chosen);
+            scored_t const least = vram_reduce_least<warp_type_>(held);
+            if (warp.lane == 0) ids_row[rank] = least.id();
+            if (warp.lane == 0 && distances_row)
+                distances_row[rank] = kit_::convert_to_distance(sink.kernel, least.ranked_distance());
+            found += least.id() != node_id_unknown_k;
+            // Every row sits in one range, so one lane at most holds the nearest.
+            advanced = held == least && !(least == scored_t::sentinel());
+            if (advanced) ++query_taken[chosen];
+        }
+        if (sink.counts && warp.lane == 0) sink.counts[query] = found;
+    }
+}
+
+#pragma endregion Exact Scans
+
 #pragma region Gathers and Products
 
 /**
@@ -2376,7 +2607,8 @@ __device__ __forceinline__ vram_search_view<kit_> vram_view(vram_search_t const&
             search.telemetry,
             search.assigned_queries,
             search.concurrent_walks,
-            search.filling_nodes};
+            search.filling_nodes,
+            search.scan_ranges};
 }
 template <a_vram_quads_kit kit_>
 __device__ __forceinline__ vram_search_sink<kit_> vram_view(vram_search_sink_t const& sink) noexcept {

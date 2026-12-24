@@ -586,6 +586,28 @@ void test_keep_first_failure_pairs() noexcept {
     }
 }
 
+/** Sizes past the address space are refused before anything allocates, where they used to wrap into
+ *  small requests that succeeded. */
+void test_wrapping_sizes_refused() noexcept {
+    constexpr std::size_t max_k = (std::numeric_limits<std::size_t>::max)();
+    expect_equal(checked_round_up_to_multiple<std::size_t>(max_k - 8, 64).status, status_code_t::overflow_k);
+    expect_equal(checked_round_up_to_multiple<std::size_t>(100, 0).status, status_code_t::config_mismatch_k);
+    auto const [rounded, round_status] = checked_round_up_to_multiple<std::size_t>(100, 64);
+    expect_true(succeeded(round_status) && rounded == 128u);
+    allocation_ledger_t ledger;
+    {
+        using upstream_t = counting_allocator_t;
+        growing_arena<upstream_t> arena {upstream_t(ledger)};
+        expect_true(arena.allocate(max_k - 8, 64) == nullptr);
+        expect_true(arena.allocate(16, 0) == nullptr);
+        expect_true(arena_allocator<u64_t, upstream_t>(arena).allocate(max_k / sizeof(u64_t) + 1) == nullptr);
+        growing_buffer<u64_t, counting_allocator<u64_t>> buffer {counting_allocator<u64_t>(ledger)};
+        expect_equal(buffer.reserve_exactly(max_k / sizeof(u64_t) + 1), status_code_t::overflow_k);
+        expect_equal(ledger.allocations, 0u);
+    }
+    expect_equal(ledger.live_bytes, 0);
+}
+
 /** Sums and products past the largest @c u32_t stick at it, while those up to it stay exact. */
 void test_saturating_sizes() noexcept {
     constexpr u32_t max_k = (std::numeric_limits<u32_t>::max)();
@@ -778,6 +800,7 @@ void run_ram_buffers_cases() {
     run_test_case("test_near_drives_skips_domains_without_allowed_cores",
                   test_near_drives_skips_domains_without_allowed_cores);
     run_test_case("test_keep_first_failure_pairs", test_keep_first_failure_pairs);
+    run_test_case("test_wrapping_sizes_refused", test_wrapping_sizes_refused);
     run_test_case("test_saturating_sizes", test_saturating_sizes);
     run_test_case("test_ram_head_groups_frontier<8>", test_ram_head_groups_frontier<8>);
     run_test_case("test_ram_head_groups_frontier<16>", test_ram_head_groups_frontier<16>);

@@ -83,7 +83,7 @@ struct metal_walk_t {
     /** The row holding @p flat_fragment, a fragment's index across all rows, exact for every index
      *  under 2^31: the reciprocal never undershoots, and overshoots by at most one there. */
     uint row_of_fragment(uint flat_fragment) {
-        uint const row = uint((ulong(flat_fragment) * fragments_per_row_magic) >> 31);
+        uint const row = uint((ulong(flat_fragment) * fragments_per_row_magic) >> metal_fragment_reciprocal_shift_k);
         return row - uint(row * fragments_per_row > flat_fragment);
     }
 
@@ -511,7 +511,7 @@ inline metal_walk_t metal_open(constant metal_arguments_t& arguments, device uin
     walk.code_fragments_per_row = arguments.code_fragments_per_row, walk.scales_offset = arguments.scales_offset;
     walk.code_fragments_per_lane = arguments.code_fragments_per_lane, walk.connectivity = arguments.connectivity;
     walk.metric = arguments.metric, walk.fragments_per_row_magic = arguments.fragments_per_row_magic;
-    walk.has_norms = arguments.has_norms != 0, walk.lane = lane;
+    walk.has_norms = arguments.metric != metal_dot_k, walk.lane = lane;
     walk.hash_shift = arguments.hash_shift, walk.epoch = 0, walk.saturations = 0, walk.random = 0;
     walk.hops = 0, walk.scored_count = 0, walk.restarts = 0, walk.lock_attempts = 0, walk.lock_skips = 0;
     walk.reselections = 0, walk.locked_drops = 0, walk.tail_compactions = 0, walk.tail_dropped = 0;
@@ -792,6 +792,269 @@ template [[host_name("metal_search_kernel_16")]] kernel void metal_search_kernel
     constant metal_arguments_t&, device uint4*, device norms_t*, device uint*, device uint4 const*, device uchar*,
     device atomic_uint*, device uint*, device float*, device dot_t*, device uint*, device uint4 const*,
     device float const*, constant uint&, uint, uint, uint);
+
+/** A scanning threadgroup's memory, the twin of @c vram_scan_shared: each query's staged
+ *  candidates, worst kept match, norms, and counts of staged and kept matches, then the work item
+ *  it claimed. Each simdgroup's quarter of the staged candidates is also the slice its
+ *  @ref metal_scan_tile stages matrices in, as no candidate is staged while the tiles multiply. */
+struct metal_scan_shared_t {
+    alignas(16) ulong staged[metal_scan_tile_k][metal_scan_staging_k];
+    ulong worst[metal_scan_tile_k];
+    norms_t query_norms[metal_scan_tile_k];
+    atomic_uint staged_counts[metal_scan_tile_k];
+    uint kept_counts[metal_scan_tile_k];
+    uint claimed;
+};
+
+static_assert(sizeof(metal_scan_shared_t::staged) == metal_simdgroups_k * 2 * 32 * 64,
+              "Each simdgroup's tile stages its 32 queries and 32 rows of 64 bytes in its quarter of the staging");
+
+/** How many of the @p count ascending matches at @p kept order below @p value: one binary
+ *  search. */
+inline uint metal_rank_below(device ulong const* kept, uint count, ulong value) {
+    uint first = 0;
+    while (count) {
+        uint const half_count = count / 2;
+        if (kept[first + half_count] < value) first += half_count + 1, count -= half_count + 1;
+        else count = half_count;
+    }
+    return first;
+}
+
+/** Keeps the candidates each of a threadgroup's @p block_queries queries staged among its nearest
+ *  @p count matches, a simdgroup per query from @p simdgroup, query @c local keeping them at
+ *  @p kept + @c local * @p stride, then empties its staging and takes its new worst match: the
+ *  twin of @c vram_scan_keep. Kept matches only move up, so moving them top down overwrites no
+ *  match before it is read. */
+inline void metal_scan_keep(threadgroup metal_scan_shared_t& shared, device ulong* kept, ulong stride, uint count,
+                            uint block_queries, uint simdgroup, uint lane) {
+    constexpr uint width_k = warp_t::width_k, rounds_k = divide_round_up(metal_scan_staging_k, width_k);
+    for (uint local = simdgroup; local < block_queries; local += metal_simdgroups_k) {
+        uint const pending = atomic_load_explicit(&shared.staged_counts[local], memory_order_relaxed);
+        uint const held = shared.kept_counts[local];
+        if (!pending) continue;
+        device ulong* const matches = kept + local * stride;
+        threadgroup ulong const* const candidates = shared.staged[local];
+        uint places[rounds_k];
+        for (uint round = 0; round != rounds_k; ++round) {
+            uint const index = round * width_k + lane;
+            places[round] = 0;
+            if (index >= pending) continue;
+            ulong const candidate = candidates[index];
+            for (uint other = 0; other != pending; ++other) places[round] += candidates[other] < candidate;
+            places[round] += metal_rank_below(matches, held, candidate);
+        }
+        for (uint top = held; top;) {
+            uint const first = top > width_k ? top - width_k : 0;
+            uint const index = first + lane;
+            ulong const value = index < top ? matches[index] : metal_sentinel_k;
+            warp_t::sync();
+            uint place = index;
+            for (uint other = 0; other != pending; ++other) place += candidates[other] < value;
+            if (index < top && place < count) matches[place] = value;
+            warp_t::sync();
+            top = first;
+        }
+        for (uint round = 0; round != rounds_k; ++round) {
+            uint const index = round * width_k + lane;
+            if (index < pending && places[round] < count) matches[places[round]] = candidates[index];
+        }
+        warp_t::sync();
+        uint const now_held = min(held + pending, count);
+        if (lane == 0) {
+            shared.kept_counts[local] = now_held;
+            atomic_store_explicit(&shared.staged_counts[local], 0u, memory_order_relaxed);
+            shared.worst[local] = now_held == count ? matches[count - 1] : metal_sentinel_k;
+        }
+    }
+}
+
+/**
+ *  @brief Scans every query against every visible row on @ref metal_scan_tile 's step, the MSL
+ *      twin of @c vram_scan: a persistent grid of threadgroups claiming work items of one block of
+ *      queries against one range of rows.
+ *
+ *  An item keeps each query's nearest @c wanted matches of its range in @p matches, a short range's
+ *  ending in the sentinel, and @ref metal_merge_ranges folds every range's matches into the outputs
+ *  once the scan finishes. Each step multiplies a square tile of rows by the block's queries, four
+ *  simdgroups of 32 by 32, and the kit finalizes every dot by the launch's metric, as a walk does.
+ *  The simdgroups holding the first half of the rows, then those holding the second, stage each
+ *  candidate beating its query's worst match in threadgroup memory, and after each half every query
+ *  keeps its staged candidates among its matches, a simdgroup per query, so no query stages more
+ *  than one simdgroup's rows at once.
+ *
+ *  Items are claimed through @c metal_assigned_k range by range, so the threadgroups in flight
+ *  read the same rows. Candidates order as scored nodes, so a tie in distance keeps the lower row.
+ */
+inline void metal_scan(constant metal_arguments_t& arguments, device uint4 const* vectors, device norms_t const* norms,
+                       device uint4 const* queries, device ulong* matches, device atomic_uint* counters,
+                       threadgroup metal_scan_shared_t& shared, uint thread_index, uint simdgroup, uint lane) {
+    using tile_t = metal_scan_tile<kit_t>;
+    using sums_t = typename tile_t::sums_t;
+    constexpr uint tile_k = metal_scan_tile_k, width_k = warp_t::width_k, threads_k = metal_simdgroups_k * width_k;
+    uint const warp_queries = (simdgroup >> 1) * (tile_k / 2), warp_rows = (simdgroup & 1) * (tile_k / 2);
+    uint const blocks = divide_round_up(arguments.queries_count, tile_k);
+    uint const visible = arguments.sampling_bound, count = arguments.wanted, ranges = arguments.scan_ranges;
+    ulong const range_rows = ulong(divide_round_up(divide_round_up(visible, ranges), tile_k)) * tile_k;
+    bool const has_norms = arguments.metric != metal_dot_k;
+    threadgroup uint4* const slice = (threadgroup uint4*)shared.staged +
+                                     simdgroup * (sizeof(shared.staged) / sizeof(uint4) / metal_simdgroups_k);
+
+    for (;;) {
+        // The barrier also parts the last item's matches from this item's counts.
+        if (thread_index == 0)
+            shared.claimed = atomic_fetch_add_explicit(counters + metal_assigned_k, 1u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint const item = shared.claimed;
+        if (item >= blocks * ranges) return;
+        uint const range = item / blocks, block = item % blocks;
+        uint const first_query = block * tile_k, block_queries = min(tile_k, arguments.queries_count - first_query);
+        uint const first_row = uint(min(ulong(range) * range_rows, ulong(visible)));
+        uint const end_row = uint(min(ulong(first_row) + range_rows, ulong(visible)));
+        device ulong* const kept = matches + (ulong(first_query) * ranges + range) * count;
+        ulong const stride = ulong(ranges) * count;
+
+        // Queries past the block or keeping none rank nothing: no entry orders below the zero word.
+        for (uint local = thread_index; local < tile_k; local += threads_k) {
+            shared.worst[local] = local < block_queries && count ? metal_sentinel_k : 0ul;
+            atomic_store_explicit(&shared.staged_counts[local], 0u, memory_order_relaxed);
+            shared.kept_counts[local] = 0;
+        }
+        for (uint local = simdgroup; local < tile_k; local += metal_simdgroups_k) {
+            device uint4 const* const query_row = metal_row(queries, first_query + min(local, block_queries - 1),
+                                                            arguments.queries_stride);
+            norms_accumulator_t moments = norms_accumulator_t(0);
+            for (uint operand = lane; operand < arguments.code_fragments_per_row; operand += width_k)
+                moments = kit_t::accumulate_norms(steps_t::load_step(query_row, arguments.scales_offset, operand),
+                                                  moments);
+            moments = simd_sum(moments);
+            if (lane == 0) shared.query_norms[local] = kit_t::partials_to_norms(moments);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        auto const query_at = [&](uint query) {
+            return metal_row(queries, first_query + min(warp_queries + query, block_queries - 1),
+                             arguments.queries_stride);
+        };
+        for (uint base = first_row; base < end_row; base += min(tile_k, end_row - base)) {
+            auto const row_at = [&](uint row) {
+                return metal_row(vectors, min(base + warp_rows + row, end_row - 1), arguments.fragments_per_row);
+            };
+            uint const warp_tile_rows = base + warp_rows < end_row ? min(tile_k / 2, end_row - base - warp_rows) : 0;
+            sums_t sums = {};
+            tile_t::multiply(query_at, row_at, arguments, slice, lane, sums);
+            auto const stage = [&](uint query, uint row, dot_t dot) {
+                uint const local = warp_queries + query, node = base + warp_rows + row;
+                norms_t const row_norms = has_norms ? norms[node] : norms_t(0);
+                ulong const candidate = metal_make_ranked(
+                    kit_t::distance(arguments.metric, dot, shared.query_norms[local], row_norms), node);
+                if (!(candidate < shared.worst[local])) return;
+                uint const slot = atomic_fetch_add_explicit(&shared.staged_counts[local], 1u, memory_order_relaxed);
+                shared.staged[local][slot] = candidate;
+            };
+            for (uint turn = 0; turn != 2; ++turn) {
+                // The simdgroups holding the other half's rows stage none this turn.
+                tile_t::for_each_sum(sums, lane, (simdgroup & 1) == turn ? warp_tile_rows : 0, stage);
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                metal_scan_keep(shared, kept, stride, count, block_queries, simdgroup, lane);
+                // No simdgroup stages again or reads a worst match until every query took its own.
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+
+        for (uint local = thread_index; local < block_queries; local += threads_k) {
+            uint const held = shared.kept_counts[local];
+            if (held < count) kept[local * stride + held] = metal_sentinel_k;
+        }
+        if (thread_index == 0) {
+            ulong const scored = ulong(end_row - first_row) * block_queries;
+            uint const low = atomic_fetch_add_explicit(counters + metal_scored_k, uint(scored), memory_order_relaxed);
+            uint const carry = uint(scored >> 32) + uint(low + uint(scored) < low);
+            if (carry) atomic_fetch_add_explicit(counters + metal_scored_k + 1, carry, memory_order_relaxed);
+        }
+    }
+}
+
+/** The nearest unmerged match among the ranges a simdgroup's @p lane holds of a query's @p ranges
+ *  ranges of @p count matches at @p matches, @p taken of each merged, with its range in @p chosen,
+ *  or @p ranges for none: the twin of @c vram_nearest_unmerged. */
+inline ulong metal_nearest_unmerged(device ulong const* matches, device uint const* taken, uint ranges, uint count,
+                                    uint lane, thread uint& chosen) {
+    ulong nearest = metal_sentinel_k;
+    chosen = ranges;
+    for (uint range = lane; range < ranges; range += warp_t::width_k) {
+        uint const position = taken[range];
+        ulong const head = position < count ? matches[ulong(range) * count + position] : metal_sentinel_k;
+        if (head < nearest) chosen = range, nearest = head;
+    }
+    return nearest;
+}
+
+/**
+ *  @brief Merges each query's matches in every row range of a scan into the outputs, one
+ *      simdgroup per query, nearest first: the MSL twin of @c vram_merge_ranges.
+ *
+ *  Each lane holds the nearest unmerged match of its ranges, and the simdgroup's nearest is written
+ *  next. How many matches the merge took from each range sits past the matches, zeroed by the
+ *  query's own simdgroup. Every row sits in one range and earlier ranges hold lower rows, so a tie
+ *  in distance keeps the earlier range.
+ */
+inline void metal_merge_ranges(constant metal_arguments_t& arguments, device ulong* matches, device uint* result_ids,
+                               device float* result_distances, device uint* found_counts, uint slice, uint slices,
+                               uint lane) {
+    uint const ranges = arguments.scan_ranges, count = arguments.wanted;
+    device uint* const taken = (device uint*)(matches + ulong(arguments.queries_count) * ranges * count);
+    for (uint query = slice; query < arguments.queries_count; query += slices) {
+        device ulong const* const query_matches = matches + ulong(query) * ranges * count;
+        device uint* const query_taken = taken + ulong(query) * ranges;
+        // A lane reads and advances only its own ranges, so the zeroes need no barrier.
+        for (uint range = lane; range < ranges; range += warp_t::width_k) query_taken[range] = 0;
+        device uint* const ids_row = metal_row(result_ids, query, count);
+        device float* const distances_row = metal_row(result_distances, query, count);
+        uint chosen = ranges, found = 0;
+        ulong held = metal_sentinel_k;
+        bool advanced = true;
+        for (uint rank = 0; rank != count; ++rank) {
+            if (advanced) held = metal_nearest_unmerged(query_matches, query_taken, ranges, count, lane, chosen);
+            ulong const least = warp_t::reduce_min(held);
+            if (lane == 0) {
+                ids_row[rank] = metal_id_of(least);
+                distances_row[rank] = kit_t::convert_to_distance(arguments.metric, metal_ranked_distance_of(least));
+            }
+            found += metal_id_of(least) != metal_unknown_k;
+            // Every row sits in one range, so one lane at most holds the nearest.
+            advanced = held == least && least != metal_sentinel_k;
+            if (advanced) ++query_taken[chosen];
+        }
+        if (lane == 0) found_counts[query] = found;
+    }
+}
+
+/** A scan's persistent grid, its threadgroups claiming work items until none is left. */
+[[host_name("metal_scan_kernel")]] kernel void metal_scan_kernel(
+    constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
+    device uint4 const* vectors [[buffer(metal_vectors_buffer_k)]],
+    device norms_t const* norms [[buffer(metal_norms_buffer_k)]],
+    device uint4 const* queries [[buffer(metal_staging_buffer_k)]],
+    device ulong* matches [[buffer(metal_arena_buffer_k)]],
+    device atomic_uint* counters [[buffer(metal_counters_buffer_k)]],
+    uint thread_index [[thread_position_in_threadgroup]], uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup metal_scan_shared_t shared;
+    metal_scan(arguments, vectors, norms, queries, matches, counters, shared, thread_index, simdgroup, lane);
+}
+
+/** A scan's merge, one simdgroup per query, launched after the scan in the same command buffer. */
+[[host_name("metal_merge_ranges_kernel")]] kernel void metal_merge_ranges_kernel(
+    constant metal_arguments_t& arguments [[buffer(metal_arguments_buffer_k)]],
+    device ulong* matches [[buffer(metal_arena_buffer_k)]], device uint* ids [[buffer(metal_ids_buffer_k)]],
+    device float* distances [[buffer(metal_distances_buffer_k)]],
+    device uint* found [[buffer(metal_scored_counts_buffer_k)]], uint group [[threadgroup_position_in_grid]],
+    uint groups [[threadgroups_per_grid]], uint simdgroup [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    metal_merge_ranges(arguments, matches, ids, distances, found, group * metal_simdgroups_k + simdgroup,
+                       groups * metal_simdgroups_k, lane);
+}
 
 /** One simdgroup walks one token at a time by the best of its heads, as @ref metal_search walks a
  *  query, folding every scored batch into the caller's @p sink_, whose fold writes @p memory. The
@@ -1770,7 +2033,7 @@ inline uint metal_link_unreached(thread metal_health_t& health, device uint* cha
     threadgroup uint claimed;
     uint const fragments = arguments.fragments_per_row, items = run_items[arguments.runs_count];
     uint const operands = arguments.code_fragments_per_row, scales_offset = arguments.scales_offset;
-    bool const has_norms = arguments.has_norms != 0;
+    bool const has_norms = arguments.metric != metal_dot_k;
     for (;;) {
         if (thread_index == 0) claimed = warp_t::fetch_add_relaxed(counters + metal_round_claimed_k, 1u);
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1926,7 +2189,7 @@ inline uint metal_keep_reach(thread metal_health_t& health, uint node, metal_sti
     uint const fragments = arguments.fragments_per_row, connectivity = arguments.connectivity,
                metric = arguments.metric;
     uint const operands = arguments.code_fragments_per_row, scales_offset = arguments.scales_offset;
-    bool const has_norms = arguments.has_norms != 0;
+    bool const has_norms = arguments.metric != metal_dot_k;
     device uchar* const slice = metal_row(stitch_scratch, group * metal_simdgroups_k + simdgroup,
                                           arguments.slice_bytes);
     metal_stitch_t stitch;

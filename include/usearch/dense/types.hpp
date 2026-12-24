@@ -69,6 +69,9 @@ enum class vram_dense_kernel_t : u32_t {
     /** Scores every visible row against each query, without walking the graph. */
     scan_k,
 
+    /** Merges each query's matches across the row ranges a scan split its rows into. */
+    merge_ranges_k,
+
     /** A walk keeping every scored pair, rather than ranked matches. */
     multiply_k,
 
@@ -360,7 +363,7 @@ struct search_config_t {
     synchronization_t synchronization = synchronization_t::concurrent_k;
 
     /** How entries are reached; @c scan_k scores every published entry exactly, keeping the
-     *  breadth's nearest, and AMD and Apple refuse it with @c unsupported_k. */
+     *  breadth's nearest, on every residency. */
     traversal_t traversal = traversal_t::walk_k;
 
     /** Bytes of cache each core keeps to itself: a RAM scan streams its rows in blocks that stay
@@ -462,6 +465,10 @@ std::span<key_type_ const> hints_of(ranked_hints_view<key_type_> const& hints, s
  *  measured: a wave as wide as those nodes, which its back-links splice in before the next wave
  *  walks, against @c vram_basic_admission_share_log2_k's quarter for a basic wave. */
 inline constexpr u32_t vram_dense_admission_share_log2_k = 0;
+
+/** Bits of the fixed-point reciprocal of a row's fragments, the ceiling of 2^shift over them, which
+ *  splits a flat fragment index into its row and offset without a division on every device. */
+inline constexpr u32_t vram_fragment_reciprocal_shift_k = 31;
 
 /** Bytes of the sink an @c attend passes to its GPU kernels. */
 inline constexpr std::size_t vram_attend_sink_capacity_k = 64;

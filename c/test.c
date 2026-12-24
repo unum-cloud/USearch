@@ -6482,7 +6482,7 @@ char const* test_vram_parts_share_a_device(size_t const collection_size, size_t 
 }
 
 /** An exact scan on the first GPU scores every entry once per query and refuses a predicate as a
- *  walk does where the vendor scans, and refuses with @c usearch_status_unsupported_k elsewhere. */
+ *  walk does. */
 char const* test_vram_scan(size_t const collection_size, size_t const dimensions) {
     usearch_outcome_t outcome = {0};
     usearch_gpu_device_t device = {0};
@@ -6543,18 +6543,15 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
                                      .traversal = usearch_traversal_scan_k,
                                      .stats = &stats};
     usearch_dense_search(&search);
-    if (device.vendor == usearch_gpu_vendor_nvidia_k) {
-        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-        expect_at(matches.keys && matches.counts, __FILE__, __LINE__, "A VRAM scan lands its matches in the arena");
-        expect_at(stats.computed_distances == collection_size * collection_size, __FILE__, __LINE__,
-                  "A scan scores every row per query");
-        size_t widest_batch = 0;
-        search.predicate = (usearch_predicate_t) {admits_even, &widest_batch};
-        usearch_dense_search(&search);
-        expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
-                  "A host predicate cannot narrow a device scan");
-    }
-    else expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__, "Only NVIDIA devices scan");
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    expect_at(matches.keys && matches.counts, __FILE__, __LINE__, "A VRAM scan lands its matches in the arena");
+    expect_at(stats.computed_distances == collection_size * collection_size, __FILE__, __LINE__,
+              "A scan scores every row per query");
+    size_t widest_batch = 0;
+    search.predicate = (usearch_predicate_t) {admits_even, &widest_batch};
+    usearch_dense_search(&search);
+    expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+              "A host predicate cannot narrow a device scan");
 
     usearch_arena_free(arena);
     usearch_dense_free(index);

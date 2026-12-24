@@ -1426,6 +1426,8 @@ struct vram_nvidia_indexes {
             if (!query.is_contiguous()) return {{}, status_code_t::unsupported_layout_k};
             std::size_t const width = min_of(keys.size(), distances.size());
             if (!width) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(width))
+                return {{}, status_code_t::overflow_k};
             vram_search_config_t launch {config, width};
             launch.expansion_factor = shards_[0].index->non_zero_expansion_factor(config);
             fanout_t fanout {shards_, executor};
@@ -1499,6 +1501,8 @@ struct vram_nvidia_indexes {
                 return {{}, status_code_t::unsupported_layout_k};
             if (!hints.counts.empty()) return {{}, status_code_t::unsupported_k};
             if (!queries.rows) return {{}, status_code_t::success_k};
+            if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(matches.keys.extent(1)))
+                return {{}, status_code_t::overflow_k};
             vram_search_config_t const launch {config, matches.keys.extent(1)};
             std::size_t const widest = min_of(queries.rows, window_rows_k);
             fanout_t fanout {shards_, executor};
@@ -1576,6 +1580,8 @@ struct vram_nvidia_indexes {
         if (matches.keys.stride_bytes(1) != sizeof(key_t) || matches.scores.stride_bytes(1) != sizeof(score_type_) ||
             (queries.stride && queries.stride < packed_bytes(queries.dtype, queries.columns)))
             return {{}, status_code_t::unsupported_layout_k};
+        if (config.traversal == traversal_t::scan_k && !std::in_range<u32_t>(matches.keys.extent(1)))
+            return {{}, status_code_t::overflow_k};
         if (!queries.rows || queries.rows > window_rows_k || !on_one_device_() ||
             !ranks_on_first_device_(matches.keys, matches.scores, matches.counts))
             return {{}, status_code_t::unsupported_k};

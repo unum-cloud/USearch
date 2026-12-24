@@ -425,6 +425,11 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     allocation_ledger_t ledger;
     typename index_type_::traversal_context_t context = dense_make_context<index_type_>(make_index);
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
+    // Packs for every address are refused, not wrapped into blocks that overlap.
+    if constexpr (index_type_::has_tiles_k)
+        expect_true(
+            index_type_::scan_scorer_t::packs_bytes((std::numeric_limits<std::size_t>::max)(), dimensions).status ==
+            status_code_t::overflow_k);
     auto ignore_barriers = [](auto&) noexcept {};
     // Draws of sixteen hubs and a capacity of sixteen entries, so neighborhoods gather again.
     std::size_t const row_bytes = index_type_::padded_row_values({dimensions, connectivity_16_k}) * sizeof(scalar_t);

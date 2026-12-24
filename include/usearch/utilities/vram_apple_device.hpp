@@ -241,9 +241,15 @@ enum metal_family_t : std::size_t {
  *  @c MTLGPUFamilyApple9; zero for a GPU older than Apple7 or not Apple's own. */
 inline u32_t apple_family_of(metal_api_t const& api, void* device) noexcept {
     for (metal_family_t const family :
-         {metal_family_apple10_k, metal_family_apple9_k, metal_family_apple8_k, metal_family_apple7_k})
-        if (metal_send<bool>(api, device, "supportsFamily:", std::to_underlying(family)))
-            return static_cast<u32_t>(family - metal_family_apple7_k + 7);
+         {metal_family_apple10_k, metal_family_apple9_k, metal_family_apple8_k, metal_family_apple7_k}) {
+        if (!metal_send<bool>(api, device, "supportsFamily:", std::to_underlying(family))) continue;
+        switch (family) {
+        case metal_family_apple10_k: return 10;
+        case metal_family_apple9_k: return 9;
+        case metal_family_apple8_k: return 8;
+        case metal_family_apple7_k: return 7;
+        }
+    }
     return 0;
 }
 
