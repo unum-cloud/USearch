@@ -223,7 +223,7 @@ static void check_tiles() noexcept {
 
     using tiles_kit_t = typename tiles_ladder<scalar_, caps_>::kit_t;
     using quads_kit_t = typename quads_ladder<scalar_, caps_>::kit_t;
-    using raw_dot_t = typename scalar_::dot_result_t::raw_t;
+    using dot_result_t = typename scalar_::dot_result_t;
     constexpr std::size_t queries_k = tiles_kit_t::tile_columns_k + 3, rows_k = 37;
 
     error_stats_t tile_errors;
@@ -231,11 +231,16 @@ static void check_tiles() noexcept {
     for (std::size_t const requested : dimensions_to_test) {
         std::size_t const dimensions = round_up_to_multiple<std::size_t>(requested,
                                                                          nk::dimensions_per_value<scalar_>());
-        nk::matrix<scalar_> storage = make_matrix<scalar_>(queries_k + rows_k, dimensions);
+        std::size_t stride = packed_bytes(scalar_::dtype(), dimensions);
+        // Block-scaled rows reach the packed products in place only at whole blocks a stride.
+        if constexpr (nk::a_block_scaled_dtype<scalar_>)
+            stride = round_up_to_multiple(stride, nk::scaled_matrix_view<scalar_>::block_bytes);
+        nk::vector<nk::u8_t> bytes = make_vector<nk::u8_t>((queries_k + rows_k) * stride);
+        nk::matrix_span<scalar_> const storage {reinterpret_cast<char*>(bytes.data()),
+                                                rows_shape_of<scalar_>(queries_k + rows_k, stride, dimensions)};
         for (std::size_t row = 0; row != queries_k + rows_k; ++row) fill_cyclic(storage.row(row).as_vector(), row);
         nk::matrix_view<scalar_> const queries = storage[nk::range(std::size_t {0}, queries_k), nk::slice];
         nk::matrix_view<scalar_> const rows = storage[nk::range(queries_k, queries_k + rows_k), nk::slice];
-        std::size_t const stride = static_cast<std::size_t>(queries.stride_bytes(0));
         nk::vector<typename scalar_::dot_result_t> query_sumsqs = make_vector<typename scalar_::dot_result_t>(
             queries_k);
         for (std::size_t query = 0; query != queries_k; ++query)
@@ -244,23 +249,36 @@ static void check_tiles() noexcept {
         nk_size_t packed_bytes = 0;
         expect_true(tiles_kit_t::pack_size(queries_k, dimensions, &packed_bytes) == nk_success_k);
         nk::vector<nk::u8_t> packed = make_vector<nk::u8_t>(packed_bytes);
-        expect_true(tiles_kit_t::pack(queries.raw_values_data(), queries_k, dimensions, stride, packed.data(), 0,
-                                      queries_k, nullptr) == nk_success_k);
-        nk::matrix<raw_dot_t> dots = make_matrix<raw_dot_t>(rows_k, queries_k);
-        expect_true(tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.data(), rows_k, queries_k,
-                                             dimensions, stride, queries_k * sizeof(raw_dot_t), nullptr, 0,
-                                             nullptr) == nk_success_k);
+        nk::matrix<dot_result_t> dots = make_matrix<dot_result_t>(rows_k, queries_k);
+        if constexpr (nk::a_block_scaled_dtype<scalar_>) {
+            nk::matrix<typename scalar_::scale_t> scales = make_matrix<typename scalar_::scale_t>(
+                max_of(queries_k, rows_k), stride / nk::scaled_matrix_view<scalar_>::block_bytes);
+            nk::scaled_matrix_view<scalar_> const scaled_queries = scaled_rows(queries, scales.span());
+            expect_true(tiles_kit_t::pack(&scaled_queries.cref(), queries_k, dimensions, stride, packed.data(), 0,
+                                          queries_k, nullptr) == nk_success_k);
+            nk::scaled_matrix_view<scalar_> const scaled_stored = scaled_rows(rows, scales.span());
+            expect_true(tiles_kit_t::dots_packed(&scaled_stored.cref(), packed.data(), dots.raw_values_data(), rows_k,
+                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_result_t),
+                                                 nullptr, 0, nullptr) == nk_success_k);
+        }
+        else {
+            expect_true(tiles_kit_t::pack(queries.raw_values_data(), queries_k, dimensions, stride, packed.data(), 0,
+                                          queries_k, nullptr) == nk_success_k);
+            expect_true(tiles_kit_t::dots_packed(rows.raw_values_data(), packed.data(), dots.raw_values_data(), rows_k,
+                                                 queries_k, dimensions, stride, queries_k * sizeof(dot_result_t),
+                                                 nullptr, 0, nullptr) == nk_success_k);
+        }
 
         for (std::size_t row = 0; row != rows_k; ++row) {
             auto const row_vector = rows.row(row).as_vector();
             auto const row_norms = norms<quads_kit_t>(row_vector);
-            std::span<raw_dot_t const> const row_dots = to_span(dots.row(row).as_vector());
+            std::span<dot_result_t const> const row_dots = to_span(dots.row(row).as_vector());
             for (std::size_t first = 0; first < queries_k; first += 4) {
                 std::size_t const lanes = min_of<std::size_t>(4, queries_k - first);
                 typename quads_kit_t::finalized_vec_t lane_dots {}, lane_sumsqs {};
-                std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(raw_dot_t));
+                std::memcpy(&lane_dots, row_dots.subspan(first, lanes).data(), lanes * sizeof(dot_result_t));
                 std::memcpy(&lane_sumsqs, to_span(query_sumsqs).subspan(first, lanes).data(),
-                            lanes * sizeof(raw_dot_t));
+                            lanes * sizeof(dot_result_t));
                 std::array<f32_t, 4> const tiled = convert_to_distances<quads_kit_t>(kernel_, lane_dots,
                                                                                      row_norms.sumsq, lane_sumsqs);
                 for (std::size_t lane = 0; lane != lanes; ++lane) {

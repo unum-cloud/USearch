@@ -16,7 +16,7 @@
 #include <cmath>   // `std::isfinite` - every draw's coordinates
 #include <cstring> // `std::memcmp` - the repeated draws' coordinates
 
-#include <algorithm> // `std::find` - a draw among the shown keys
+#include <algorithm> // `std::find`, `std::nth_element`, `std::ranges::is_sorted` - draws and rankings
 #include <vector>    // `std::vector` - a draw's outputs
 
 #include <fmt/format.h>
@@ -805,20 +805,26 @@ static void test_ram_indexes_filtered_algebra(u64_t seed) {
     }
 }
 
-/** A MaxSim scan scores every key exactly once though its rows span shards: keeping every key, it
- *  writes each document once at its exact total and counts each once; a hint of the best document
- *  keeps it at the narrowest walk, its rows on both shards seeding every row's walk. */
+/** The fewest dimensions whose block-scaled rows fill whole blocks, scales included. */
+template <nk::a_block_scaled_dtype scalar_type_>
+inline constexpr std::size_t whole_blocks_depth = nk::scaled_matrix_view<scalar_type_>::block_size *
+                                                  nk::scaled_matrix_view<scalar_type_>::block_bytes;
+
+/** A MaxSim scan over rows of @p dimensions scores every key exactly once though its rows span
+ *  shards: keeping every key, it writes each document once at its exact total and counts each
+ *  once; a hint of the best document keeps it at the narrowest walk, its rows on both shards
+ *  seeding every row's walk. */
 template <typename indexes_type_, nk_kernel_kind_t kernel_>
-static void test_ram_indexes_maxsim_spanning(u64_t seed) {
+static void test_ram_indexes_maxsim_spanning(u64_t seed, std::size_t dimensions) {
     using index_t = typename indexes_type_::index_t;
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
     using search_config_t = typename indexes_type_::search_config_t;
     if constexpr (kernel_ != nk_kernel_dot_k) return;
     else {
-        constexpr std::size_t rows_count = dense_thread_nodes_k, tokens_per_document = 4, tokens_per_query = 4;
+        // As many query rows as the widest packed tile, so tiled classes fold on packed dots.
+        constexpr std::size_t rows_count = dense_thread_nodes_k, tokens_per_document = 4, tokens_per_query = 16;
         constexpr std::size_t documents_count = rows_count / tokens_per_document;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
         indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -975,9 +981,10 @@ static void test_ram_product_order() {
 
 /** Exact scans of the algebra verbs against brute force: a scan's products keep the widest dots,
  *  each exactly the native dot of a distinct stored row, largest first, and a scan's attention
- *  matches exact full attention, every query row its own head; only the dot kernel offers both. */
+ *  matches exact full attention, every query row its own head; only the dot kernel offers both. A
+ *  block-scaled index scans rows of @p dimensions on tiles only where they fill whole blocks. */
 template <typename indexes_type_, nk_kernel_kind_t kernel_>
-static void test_ram_indexes_exact_scans(u64_t seed) {
+static void test_ram_indexes_exact_scans(u64_t seed, std::size_t dimensions) {
     using index_t = typename indexes_type_::index_t;
     using scalar_t = typename index_t::scalar_t;
     using key_t = typename indexes_type_::key_t;
@@ -986,7 +993,6 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
     if constexpr (kernel_ != nk_kernel_dot_k) return;
     else {
         constexpr std::size_t rows_count = dense_thread_nodes_k, left_count = 16, wanted = 8;
-        std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
         dense_indexes_executor<indexes_type_> driver;
         if (failed(driver.status)) return void(expect_true(false));
         indexes_type_ indexes {kernel_, {dimensions, connectivity_16_k}, forkunion_allocator_t {no_memory_domain_k}};
@@ -1002,6 +1008,10 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
 
         // As wide as a matrix engine's tile, so a tiled class streams the batch through it.
         auto const left = vectors[nk::range(std::size_t {0}, left_count), nk::slice];
+        bool tiled = index_t::has_tiles_k;
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+            tiled = tiled && dimensions % whole_blocks_depth<scalar_t> == 0;
+        expect_equal(indexes.shard(0).scans_tiled(left), tiled);
         nk::vector<key_t> product_keys = make_vector<key_t>(left_count * wanted);
         nk::vector<dot_result_t> products = make_vector<dot_result_t>(left_count * wanted);
         std::array<std::size_t, left_count + 1> offsets {};
@@ -1016,8 +1026,7 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
         for (std::size_t row = 0; row != left_count; ++row) {
             std::size_t const first = offsets[row];
             expect_equal(scored[row], wanted);
-            expect_equal(offsets[row + 1] - first, wanted);
-            if (offsets[row + 1] - first != wanted) continue;
+            if (!expect_equal(offsets[row + 1] - first, wanted)) continue;
             dense_expect_product_row<rows_count>(left.row(row).as_vector(), vectors.view(),
                                                  product_keys_view[nk::range(first, first + wanted)],
                                                  products_view[nk::range(first, first + wanted)],
@@ -1026,15 +1035,14 @@ static void test_ram_indexes_exact_scans(u64_t seed) {
             for (std::size_t stored = 0; stored != rows_count; ++stored)
                 exact[stored] = static_cast<f64_t>(
                     dense_native_dot(left.row(row).as_vector(), vectors.view().row(stored).as_vector()));
-            std::sort(exact.data(), exact.data() + rows_count, std::greater<f64_t> {});
-            for (std::size_t rank = 0; rank != wanted; ++rank) {
-                f64_t const kept = static_cast<f64_t>(products[first + rank]);
-                expect_true(kept + 1e-3 * max_of(std::fabs(exact[wanted - 1]), 1.0) >= exact[wanted - 1]);
-                if (rank) expect_true(static_cast<f64_t>(products[first + rank - 1]) >= kept);
-            }
+            std::nth_element(exact.data(), exact.data() + wanted - 1, exact.data() + rows_count,
+                             std::greater<f64_t> {});
+            f64_t const cut = exact[wanted - 1], tolerance = 1e-3 * max_of(std::fabs(cut), 1.0);
+            std::span<dot_result_t const> const kept {products.data() + first, wanted};
+            expect_true(std::ranges::is_sorted(kept, std::ranges::greater {},
+                                               [](dot_result_t dot) noexcept { return static_cast<f64_t>(dot); }));
+            expect_true(static_cast<f64_t>(kept.back()) + tolerance >= cut);
         }
-
-        return;
     }
 }
 
@@ -1207,8 +1215,9 @@ static case_result_t test_ram_indexes_configuration(u64_t seed) {
         test_dense_indexes_indexer_search<indexes_t, kernel_>(seed);
         test_dense_indexes_maxsim<indexes_t, kernel_>(seed);
         test_ram_indexes_filtered_algebra<indexes_t, kernel_>(seed);
-        test_ram_indexes_maxsim_spanning<indexes_t, kernel_>(seed);
-        test_ram_indexes_exact_scans<indexes_t, kernel_>(seed);
+        std::size_t const dimensions = dense_dimensions_for<typename indexes_t::scalar_t>(dense_dimensions_k);
+        test_ram_indexes_maxsim_spanning<indexes_t, kernel_>(seed, dimensions);
+        test_ram_indexes_exact_scans<indexes_t, kernel_>(seed, dimensions);
         test_ram_indexes_hints<indexes_t, kernel_>(seed);
         return {};
     }
@@ -1242,7 +1251,13 @@ case_result_t test_ram_scan_configuration(u64_t seed) {
     else {
         test_dense_indexes_scan<indexes_t, kernel_>(seed);
         test_dense_indexes_maxsim<indexes_t, kernel_>(seed);
-        test_ram_indexes_exact_scans<indexes_t, kernel_>(seed);
+        using scalar_t = typename indexes_t::scalar_t;
+        test_ram_indexes_exact_scans<indexes_t, kernel_>(seed, dense_dimensions_for<scalar_t>(dense_dimensions_k));
+        // Rows of whole blocks reach the packed kernel, which the depth above bypasses.
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
+            test_ram_indexes_exact_scans<indexes_t, kernel_>(seed, whole_blocks_depth<scalar_t>);
+            test_ram_indexes_maxsim_spanning<indexes_t, kernel_>(seed, whole_blocks_depth<scalar_t>);
+        }
         return {};
     }
 }

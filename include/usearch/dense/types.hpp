@@ -10,8 +10,10 @@
 
 #include <concepts>    // `std::same_as` - the attend sinks' and the sharded indexes' verb shapes
 #include <limits>      // `std::numeric_limits` - the reducer's hit ceiling & unscored rows
+#include <memory>      // `std::allocator_traits` - a block-scaled scalar's scales table
 #include <span>        // `std::span` - the reducer's rankings & outputs
 #include <type_traits> // `std::is_trivially_copyable_v` - an attend sink travels as bytes
+#include <variant>     // `std::monostate` - the scales table of a scalar without block scales
 
 #include <numkong/tensor.hpp> // `nk::matrix_view` - the indexer heads
 
@@ -643,6 +645,25 @@ struct vector_norms {
     dot_result_type_ sum;
     dot_result_type_ sumsq;
 };
+
+/** The table a block-scaled scalar's scales are copied into for one block of rows, through
+ *  @p allocator_type_; nothing for other scalars. */
+template <typename scalar_type_, typename allocator_type_ = std::allocator<byte_t>>
+struct block_scales_of {
+    using tensor_t = std::monostate;
+    using span_t = std::monostate;
+};
+
+template <nk::a_block_scaled_dtype scalar_type_, typename allocator_type_>
+struct block_scales_of<scalar_type_, allocator_type_> {
+    using scale_t = typename scalar_type_::scale_t;
+    using allocator_t = typename std::allocator_traits<allocator_type_>::template rebind_alloc<scale_t>;
+    using tensor_t = nk::tensor<scale_t, allocator_t, 2>;
+    using span_t = nk::matrix_span<scale_t>;
+};
+
+template <typename scalar_type_>
+using block_scales_span = typename block_scales_of<scalar_type_>::span_t;
 
 /** The walks' default: no heads, so every node scores as the kit scored it. */
 struct dummy_heads_t {

@@ -427,15 +427,24 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
     std::size_t const dimensions = dense_dimensions_for<scalar_t>(dense_dimensions_k);
     // Packs for every address are refused, not wrapped into blocks that overlap.
     if constexpr (index_type_::has_tiles_k)
-        expect_true(
-            index_type_::scan_scorer_t::packs_bytes((std::numeric_limits<std::size_t>::max)(), dimensions).status ==
-            status_code_t::overflow_k);
+        expect_true(tiles_scorer<typename index_type_::tiles_kit_t, typename index_type_::quads_kit_t>::packs_bytes(
+                        (std::numeric_limits<std::size_t>::max)(), dimensions)
+                        .status == status_code_t::overflow_k);
     auto ignore_barriers = [](auto&) noexcept {};
     // Draws of sixteen hubs and a capacity of sixteen entries, so neighborhoods gather again.
     std::size_t const row_bytes = index_type_::padded_row_values({dimensions, connectivity_16_k}) * sizeof(scalar_t);
+    // A wide quads scan and a tall tiled one keep one allocation of distances between them.
+    {
+        typename index_type_::traversal_context_t shared = dense_make_context<index_type_>(make_index);
+        expect_true(succeeded(shared.reserve_scan(512, quad_lanes_k, 0, row_bytes)));
+        expect_true(succeeded(shared.reserve_scan(64, 256, 0, row_bytes)));
+        expect_true(shared.step_distances.extent(0) >= 256 && shared.step_distances.extent(1) >= 512);
+    }
     std::size_t const narrow_capacity = 16;
     refine_config_t narrow;
     narrow.cache_bytes = 2 * narrow_capacity * row_bytes;
+    // Whatever the cache, a neighborhood has room for one task of the scorer refine rounds use.
+    std::size_t const widest = max_of(narrow_capacity, index_type_::scan_scorer_t::step_rows_k);
 
     // An entry linking into a cycle that nothing links to, and a pair the cycle links into that
     // links only to itself: the heal links both through the root's component without a distance.
@@ -526,10 +535,10 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         auto const [report, status] = ram_index_round(
             *index, narrow, context, [&](auto const& plan) noexcept { gathers += plan.phase() == phase_t::gather_k; });
         expect_true(succeeded(status));
-        expect_true(gathers >= 2);
         expect_equal(report.reselected_nodes, built);
         expect_true(report.neighborhoods > 1 && report.widest_neighborhood != 0);
-        if constexpr (!index_type_::has_tiles_k) expect_true(report.widest_neighborhood <= narrow_capacity);
+        expect_true(report.widest_neighborhood <= widest);
+        if (widest == narrow_capacity) expect_true(gathers >= 2);
         expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
     }
 
@@ -547,7 +556,7 @@ static void test_ram_index_rounds(make_index_type_ const& make_index, u64_t seed
         auto const [report, status] = ram_index_round(*index, narrow, context, ignore_barriers);
         expect_true(succeeded(status));
         expect_equal(report.reselected_nodes, entries);
-        if constexpr (!index_type_::has_tiles_k) expect_true(report.widest_neighborhood <= narrow_capacity);
+        expect_true(report.widest_neighborhood <= widest);
         expect_true(report.reachability.reachable_nodes >= report.opening.reachable_nodes);
     }
 

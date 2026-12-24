@@ -2962,6 +2962,27 @@ inline void sample_projection(std::span<f32_t const> values, u64_t seed, std::sp
 
 #pragma float_control(pop)
 
+/** Block-scaled @p rows as NumKong's packed products take them: codes read in place, and each
+ *  row's scales copied into @p scales, whose rows sit the code stride divided by the format's
+ *  block bytes apart. */
+template <nk::a_block_scaled_dtype scalar_type_>
+nk::scaled_matrix_view<scalar_type_> scaled_rows(nk::matrix_view<scalar_type_> rows,
+                                                 nk::matrix_span<typename scalar_type_::scale_t> scales) noexcept {
+    using view_t = nk::scaled_matrix_view<scalar_type_>;
+    std::size_t const stride = static_cast<std::size_t>(rows.stride_bytes(0));
+    std::size_t const blocks = rows.extent(1) / view_t::block_size, codes_bytes = blocks * view_t::block_bytes;
+    assert(stride % view_t::block_bytes == 0 && "Rows reach the packed products in place at whole blocks a stride");
+    assert(static_cast<std::size_t>(scales.stride_bytes(0)) * view_t::block_bytes == stride &&
+           rows.extent(0) <= scales.extent(0) && "The scales table strides as the codes do");
+    for (std::size_t row = 0; row != rows.extent(0); ++row)
+        std::memcpy(&scales[row, 0], rows.row(row).byte_data() + codes_bytes, blocks);
+    return {{reinterpret_cast<typename scalar_type_::element_t::raw_t const*>(rows.byte_data()),
+             reinterpret_cast<typename scalar_type_::scale_t::raw_t const*>(scales.data())},
+            rows.extent(0),
+            rows.extent(1),
+            stride};
+}
+
 /** One finalize read two ways: the native dots, and the distances derived from them. */
 template <typename dot_result_type_, std::size_t fan_out_ = quad_lanes_k>
 struct scores_result {
@@ -3762,6 +3783,18 @@ struct e2m3_sapphireamx_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_sapphireamx;
 };
 
+/** nvfp4 tiles kit - Intel AMX-BF16 & AMX-INT8. */
+struct nvfp4_sapphireamx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 16;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_sapphireamx;
+    static constexpr auto pack = nk_dots_pack_nvfp4_sapphireamx;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_sapphireamx;
+};
+
 /** i8 tiles kit - Intel AMX-BF16 & AMX-INT8. */
 struct i8_sapphireamx_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sapphireamx_k;
@@ -3792,6 +3825,7 @@ using e5m2_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 using e4m3_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 using e3m2_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 using e2m3_sapphireamx_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 using i8_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 using u8_sapphireamx_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SAPPHIREAMX
@@ -3901,6 +3935,18 @@ struct e2m3_sme_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_sme;
 };
 
+/** nvfp4 tiles kit - Arm SME. */
+struct nvfp4_sme_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_sme_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 16;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_sme;
+    static constexpr auto pack = nk_dots_pack_nvfp4_sme;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_sme;
+};
+
 /** i8 tiles kit - Arm SME. */
 struct i8_sme_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sme_k;
@@ -3956,6 +4002,7 @@ using e5m2_sme_tiles_kit_t = uncompiled_kit_t;
 using e4m3_sme_tiles_kit_t = uncompiled_kit_t;
 using e3m2_sme_tiles_kit_t = uncompiled_kit_t;
 using e2m3_sme_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_sme_tiles_kit_t = uncompiled_kit_t;
 using i8_sme_tiles_kit_t = uncompiled_kit_t;
 using i4x2_sme_tiles_kit_t = uncompiled_kit_t;
 using u8_sme_tiles_kit_t = uncompiled_kit_t;
@@ -4285,6 +4332,18 @@ struct e2m3_haswell_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_haswell;
 };
 
+/** nvfp4 tiles kit - Intel Haswell AVX2. */
+struct nvfp4_haswell_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_haswell;
+    static constexpr auto pack = nk_dots_pack_nvfp4_haswell;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_haswell;
+};
+
 /** i8 tiles kit - Intel Haswell AVX2. */
 struct i8_haswell_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_haswell_k;
@@ -4352,6 +4411,7 @@ using e5m2_haswell_tiles_kit_t = uncompiled_kit_t;
 using e4m3_haswell_tiles_kit_t = uncompiled_kit_t;
 using e3m2_haswell_tiles_kit_t = uncompiled_kit_t;
 using e2m3_haswell_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_haswell_tiles_kit_t = uncompiled_kit_t;
 using i8_haswell_tiles_kit_t = uncompiled_kit_t;
 using i4x2_haswell_tiles_kit_t = uncompiled_kit_t;
 using u8_haswell_tiles_kit_t = uncompiled_kit_t;
@@ -4433,6 +4493,18 @@ struct e2m3_skylake_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_skylake;
 };
 
+/** nvfp4 tiles kit - Intel Skylake-X AVX-512. */
+struct nvfp4_skylake_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_skylake_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_skylake;
+    static constexpr auto pack = nk_dots_pack_nvfp4_skylake;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_skylake;
+};
+
 #else
 using bf16_skylake_tiles_kit_t = uncompiled_kit_t;
 using f16_skylake_tiles_kit_t = uncompiled_kit_t;
@@ -4440,6 +4512,7 @@ using e5m2_skylake_tiles_kit_t = uncompiled_kit_t;
 using e4m3_skylake_tiles_kit_t = uncompiled_kit_t;
 using e3m2_skylake_tiles_kit_t = uncompiled_kit_t;
 using e2m3_skylake_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_skylake_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SKYLAKE
 
 #if NUMKONG_TARGET_ICELAKE
@@ -4454,6 +4527,18 @@ struct e2m3_icelake_tiles_kit_t {
     static constexpr auto pack_size = nk_dots_pack_size_e2m3_icelake;
     static constexpr auto pack = nk_dots_pack_e2m3_icelake;
     static constexpr auto dots_packed = nk_dots_packed_e2m3_icelake;
+};
+
+/** nvfp4 tiles kit - Intel Ice Lake AVX-512 VNNI. */
+struct nvfp4_icelake_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_icelake_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_icelake;
+    static constexpr auto pack = nk_dots_pack_nvfp4_icelake;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_icelake;
 };
 
 /** i8 tiles kit - Intel Ice Lake AVX-512 VNNI. */
@@ -4518,6 +4603,7 @@ struct u1x8_icelake_tiles_kit_t {
 
 #else
 using e2m3_icelake_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_icelake_tiles_kit_t = uncompiled_kit_t;
 using i8_icelake_tiles_kit_t = uncompiled_kit_t;
 using i4x2_icelake_tiles_kit_t = uncompiled_kit_t;
 using u8_icelake_tiles_kit_t = uncompiled_kit_t;
@@ -4627,6 +4713,18 @@ struct e2m3_sierra_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_sierra;
 };
 
+/** nvfp4 tiles kit - Intel Sierra Forest AVX-VNNI-INT8. */
+struct nvfp4_sierra_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_sierra;
+    static constexpr auto pack = nk_dots_pack_nvfp4_sierra;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_sierra;
+};
+
 /** i8 tiles kit - Intel Sierra Forest AVX-VNNI-INT8. */
 struct i8_sierra_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_sierra_k;
@@ -4653,6 +4751,7 @@ struct u8_sierra_tiles_kit_t {
 
 #else
 using e2m3_sierra_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_sierra_tiles_kit_t = uncompiled_kit_t;
 using i8_sierra_tiles_kit_t = uncompiled_kit_t;
 using u8_sierra_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_SIERRA
@@ -4683,9 +4782,22 @@ struct e4m3_diamond_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e4m3_diamond;
 };
 
+/** nvfp4 tiles kit - Intel Diamond Rapids AVX10.2. */
+struct nvfp4_diamond_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_diamond_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_diamond;
+    static constexpr auto pack = nk_dots_pack_nvfp4_diamond;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_diamond;
+};
+
 #else
 using e5m2_diamond_tiles_kit_t = uncompiled_kit_t;
 using e4m3_diamond_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_diamond_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_DIAMOND
 
 #if NUMKONG_TARGET_NEON
@@ -4714,6 +4826,18 @@ struct f16_neon_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_f16_neon;
 };
 
+/** nvfp4 tiles kit - Arm NEON. */
+struct nvfp4_neon_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_neon_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_neon;
+    static constexpr auto pack = nk_dots_pack_nvfp4_neon;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_neon;
+};
+
 /** u1x8 tiles kit - Arm NEON. */
 struct u1x8_neon_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neon_k;
@@ -4729,6 +4853,7 @@ struct u1x8_neon_tiles_kit_t {
 #else
 using bf16_neon_tiles_kit_t = uncompiled_kit_t;
 using f16_neon_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_neon_tiles_kit_t = uncompiled_kit_t;
 using u1x8_neon_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_NEON
 
@@ -4820,6 +4945,18 @@ struct e2m3_neonsdot_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_neonsdot;
 };
 
+/** nvfp4 tiles kit - Arm NEON SDOT. */
+struct nvfp4_neonsdot_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_neonsdot;
+    static constexpr auto pack = nk_dots_pack_nvfp4_neonsdot;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_neonsdot;
+};
+
 /** i8 tiles kit - Arm NEON SDOT. */
 struct i8_neonsdot_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_neonsdot_k;
@@ -4871,6 +5008,7 @@ struct u4x2_neonsdot_tiles_kit_t {
 #else
 using e3m2_neonsdot_tiles_kit_t = uncompiled_kit_t;
 using e2m3_neonsdot_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_neonsdot_tiles_kit_t = uncompiled_kit_t;
 using i8_neonsdot_tiles_kit_t = uncompiled_kit_t;
 using i4x2_neonsdot_tiles_kit_t = uncompiled_kit_t;
 using u8_neonsdot_tiles_kit_t = uncompiled_kit_t;
@@ -4960,6 +5098,18 @@ struct f16_powervsx_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_f16_powervsx;
 };
 
+/** nvfp4 tiles kit - IBM POWER VSX. */
+struct nvfp4_powervsx_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_powervsx;
+    static constexpr auto pack = nk_dots_pack_nvfp4_powervsx;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_powervsx;
+};
+
 /** i8 tiles kit - IBM POWER VSX. */
 struct i8_powervsx_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_powervsx_k;
@@ -4999,6 +5149,7 @@ struct u1x8_powervsx_tiles_kit_t {
 #else
 using bf16_powervsx_tiles_kit_t = uncompiled_kit_t;
 using f16_powervsx_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_powervsx_tiles_kit_t = uncompiled_kit_t;
 using i8_powervsx_tiles_kit_t = uncompiled_kit_t;
 using u8_powervsx_tiles_kit_t = uncompiled_kit_t;
 using u1x8_powervsx_tiles_kit_t = uncompiled_kit_t;
@@ -5135,6 +5286,18 @@ struct e2m3_v128relaxed_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_v128relaxed;
 };
 
+/** nvfp4 tiles kit - WebAssembly relaxed SIMD. */
+struct nvfp4_v128relaxed_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_v128relaxed;
+    static constexpr auto pack = nk_dots_pack_nvfp4_v128relaxed;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_v128relaxed;
+};
+
 /** i8 tiles kit - WebAssembly relaxed SIMD. */
 struct i8_v128relaxed_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_v128relaxed_k;
@@ -5190,6 +5353,7 @@ using e5m2_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using e4m3_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using e3m2_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using e2m3_v128relaxed_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using i8_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using i4x2_v128relaxed_tiles_kit_t = uncompiled_kit_t;
 using u8_v128relaxed_tiles_kit_t = uncompiled_kit_t;
@@ -5270,6 +5434,18 @@ struct e2m3_rvv_tiles_kit_t {
     static constexpr auto dots_packed = nk_dots_packed_e2m3_rvv;
 };
 
+/** nvfp4 tiles kit - RISC-V RVV. */
+struct nvfp4_rvv_tiles_kit_t {
+    static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
+    using scalar_t = nk::nvfp4_t;
+    static constexpr std::size_t tile_columns_k = 4;
+    static constexpr std::size_t pack_columns_k = 256;
+    static constexpr std::size_t stream_rows_k = 256;
+    static constexpr auto pack_size = nk_dots_pack_size_nvfp4_rvv;
+    static constexpr auto pack = nk_dots_pack_nvfp4_rvv;
+    static constexpr auto dots_packed = nk_dots_packed_nvfp4_rvv;
+};
+
 /** i8 tiles kit - RISC-V RVV. */
 struct i8_rvv_tiles_kit_t {
     static constexpr nk_capability_t capability_k = nk_cap_rvv_k;
@@ -5301,6 +5477,7 @@ using e5m2_rvv_tiles_kit_t = uncompiled_kit_t;
 using e4m3_rvv_tiles_kit_t = uncompiled_kit_t;
 using e3m2_rvv_tiles_kit_t = uncompiled_kit_t;
 using e2m3_rvv_tiles_kit_t = uncompiled_kit_t;
+using nvfp4_rvv_tiles_kit_t = uncompiled_kit_t;
 using i8_rvv_tiles_kit_t = uncompiled_kit_t;
 using u8_rvv_tiles_kit_t = uncompiled_kit_t;
 #endif // NUMKONG_TARGET_RVV
@@ -5442,6 +5619,28 @@ struct tiles_ladder<nk::e2m3_t, caps_> {
         e2m3_v128relaxed_tiles_kit_t,   //
         e2m3_loongsonasx_tiles_kit_t,   //
         e2m3_rvv_tiles_kit_t            //
+        >::type;
+    static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
+};
+
+template <nk_capability_t caps_>
+    requires((caps_ & nk_cap_cpus_k) != 0)
+struct tiles_ladder<nk::nvfp4_t, caps_> {
+    using kit_t = typename highest_kit< //
+        caps_,                          //
+        no_tiles_kit_t,                 //
+        nvfp4_sme_tiles_kit_t,          //
+        nvfp4_sapphireamx_tiles_kit_t,  //
+        nvfp4_diamond_tiles_kit_t,      //
+        nvfp4_icelake_tiles_kit_t,      //
+        nvfp4_sierra_tiles_kit_t,       //
+        nvfp4_skylake_tiles_kit_t,      //
+        nvfp4_haswell_tiles_kit_t,      //
+        nvfp4_neonsdot_tiles_kit_t,     //
+        nvfp4_neon_tiles_kit_t,         //
+        nvfp4_v128relaxed_tiles_kit_t,  //
+        nvfp4_powervsx_tiles_kit_t,     //
+        nvfp4_rvv_tiles_kit_t           //
         >::type;
     static constexpr bool has_tiles_k = !std::is_same_v<kit_t, no_tiles_kit_t>;
 };

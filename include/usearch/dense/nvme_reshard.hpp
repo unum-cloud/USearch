@@ -740,7 +740,6 @@ struct [[nodiscard]] nvme_reshard_plan {
     using arena_t = typename indexes_t::arena_t;
     using scratch_allocator_t = typename indexes_t::scratch_allocator_t;
     using scan_scorer_t = typename indexes_t::scan_scorer_t;
-    using raw_dot_t = typename dot_result_t::raw_t;
     using islands_t = audit_islands<node_id_t>;
     using paths_t = growing_buffer<char, forkunion_allocator_t>;
 
@@ -900,7 +899,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         scored_node_t* nearest = nullptr;
         vector_norms_t* row_norms = nullptr;
         std::span<distance_t> thresholds;
-        nk::matrix_span<raw_dot_t> dots;
+        nk::matrix_span<dot_result_t> dots;
         nk::matrix_span<f32_t> step_distances;
     };
 
@@ -909,7 +908,7 @@ struct [[nodiscard]] nvme_reshard_plan {
      *  and its picks with the norms the diversity rule compares. */
     struct restitch_share_t {
         std::span<distance_t> thresholds;
-        nk::matrix_span<raw_dot_t> dots;
+        nk::matrix_span<dot_result_t> dots;
         nk::matrix_span<f32_t> step_distances;
         scored_node_t* live = nullptr;
         scored_node_t* candidates = nullptr;
@@ -2112,7 +2111,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         return {carve_share_<scored_node_t>(carver, run_rows),
                 carve_share_<vector_norms_t>(carver, run_rows),
                 {carve_share_<distance_t>(carver, hubs), hubs},
-                {carve_share_<raw_dot_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
+                {carve_share_<dot_result_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
                 {carve_share_<f32_t>(carver, step_rows * hubs), step_rows, hubs}};
     }
 
@@ -2121,7 +2120,7 @@ struct [[nodiscard]] nvme_reshard_plan {
         std::size_t const step_rows = scan_scorer_t::step_rows_k, dots_columns = scan_scorer_t::dots_columns_k;
         std::size_t const columns = block_columns_(width), connectivity = connectivity_();
         return {{carve_share_<distance_t>(carver, columns), columns},
-                {carve_share_<raw_dot_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
+                {carve_share_<dot_result_t>(carver, step_rows * dots_columns), step_rows, dots_columns},
                 {carve_share_<f32_t>(carver, step_rows * columns), step_rows, columns},
                 carve_share_<scored_node_t>(carver, connectivity),
                 carve_share_<scored_node_t>(carver, 2 * connectivity),
@@ -2446,7 +2445,7 @@ struct [[nodiscard]] nvme_reshard_plan {
     status_t pack_hubs_(hub_slices_t const& hubs, std::size_t count) const noexcept {
         for (std::size_t rank = 0; rank != count; ++rank)
             hubs.norms[rank] = norms_of_(hubs.rows + rank * value_row_bytes_());
-        return scan_scorer_t::pack(rows_view_(hubs.rows, count), hubs.packs);
+        return scan_scorer_t::pack(rows_view_(hubs.rows, count), hubs.packs, {});
     }
 
     /** Draws the round's hubs by seeded bijection over target part @p task.part, ascending, reads
@@ -2653,7 +2652,7 @@ struct [[nodiscard]] nvme_reshard_plan {
             std::size_t const first = block * block_columns;
             if (status_t const packed = scan_scorer_t::pack(
                     neighborhood[nk::range(first, min_of(first + block_columns, width)), nk::slice],
-                    slices.packs + block * pack_stride);
+                    slices.packs + block * pack_stride, {});
                 failed(packed))
                 return packed;
         }

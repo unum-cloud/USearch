@@ -250,8 +250,8 @@ void ask_contenders(admits_type_& admits, quad<node_id_t> const& nodes, quad<sca
 template <a_quads_kit quads_kit_type_>
 struct quads_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
-    using norms_t = vector_norms<typename scalar_t::dot_result_t>;
-    using raw_dot_t = typename scalar_t::dot_result_t::raw_t;
+    using dot_result_t = typename scalar_t::dot_result_t;
+    using norms_t = vector_norms<dot_result_t>;
 
     /** A quad of rows a task: the most an aggregating predicate gathers between settles. */
     static constexpr std::size_t step_rows_k = quad_lanes_k;
@@ -270,7 +270,10 @@ struct quads_scorer {
     byte_t const* packed;
 
     /** Unused: the kit finalizes its dots in registers. */
-    nk::matrix_span<raw_dot_t> dots;
+    nk::matrix_span<dot_result_t> dots;
+
+    /** Unused: the kit reads each row's scales where they lie. */
+    [[no_unique_address]] block_scales_span<scalar_t> scales;
 
     /** Queries a block of @p columns holds: half of @p cache_bytes in rows of @p row_bytes, the row
      *  block taking the other half, and every one when no cache is named. */
@@ -285,7 +288,9 @@ struct quads_scorer {
     }
 
     /** Packs nothing, as the queries score where they lie. */
-    static status_t pack(nk::matrix_view<scalar_t>, byte_t*) noexcept { return status_code_t::success_k; }
+    static status_t pack(nk::matrix_view<scalar_t>, byte_t*, block_scales_span<scalar_t>) noexcept {
+        return status_code_t::success_k;
+    }
 
     /** Scores @p task against the block into @p step_distances, @b [rows,queries]. */
     void score(nk::matrix_view<scalar_t> task, std::span<norms_t const> row_norms,
@@ -304,9 +309,8 @@ struct tiles_scorer {
     using scalar_t = typename quads_kit_type_::scalar_t;
     using dot_result_t = typename scalar_t::dot_result_t;
     using norms_t = vector_norms<dot_result_t>;
-    using raw_dot_t = typename dot_result_t::raw_t;
     using finalized_vec_t = typename quads_kit_type_::finalized_vec_t;
-    static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(raw_dot_t), "A finalizer takes four dot lanes");
+    static_assert(sizeof(finalized_vec_t) == quad_lanes_k * sizeof(dot_result_t), "A finalizer takes four dot lanes");
 
     /** Rows one engine call streams against a pack: the most an aggregating predicate gathers
      *  between settles. */
@@ -325,8 +329,11 @@ struct tiles_scorer {
     /** The block's pack, which @ref pack wrote. */
     byte_t const* packed;
 
-    /** One task's raw dots, @b [rows,pack], read a quad at a time past the block's last query. */
-    nk::matrix_span<raw_dot_t> dots;
+    /** One task's dots, @b [rows,pack], read a quad at a time past the block's last query. */
+    nk::matrix_span<dot_result_t> dots;
+
+    /** The scales of one task's block-scaled rows, strided as the packed products read them. */
+    [[no_unique_address]] block_scales_span<scalar_t> scales;
 
     /** Queries a block of @p columns holds: one pack, whatever the cache. */
     static std::size_t block_columns(std::size_t columns, std::size_t, std::size_t) noexcept {
@@ -345,13 +352,22 @@ struct tiles_scorer {
         return {blocks * stride, status_code_t::success_k};
     }
 
-    /** Packs the block of @p queries, at most a pack of them, into @p packed. */
-    static status_t pack(nk::matrix_view<scalar_t> queries, byte_t* packed) noexcept {
+    /** Packs the block of @p queries, at most a pack of them, into @p packed, a block-scaled
+     *  scalar's scales copied into @p scales first. */
+    static status_t pack(nk::matrix_view<scalar_t> queries, byte_t* packed,
+                         block_scales_span<scalar_t> scales) noexcept {
         std::size_t const columns = queries.extent(0);
-        if (tiles_kit_type_::pack(queries.raw_values_data(), columns, queries.extent(1),
-                                  static_cast<std::size_t>(queries.stride_bytes(0)), packed, 0, columns,
-                                  nullptr) != nk_success_k)
-            return status_code_t::shape_mismatch_k;
+        nk_status_t packing;
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
+            nk::scaled_matrix_view<scalar_t> const stored = scaled_rows(queries, scales);
+            packing = tiles_kit_type_::pack(&stored.cref(), columns, queries.extent(1), stored.row_stride_bytes(),
+                                            packed, 0, columns, nullptr);
+        }
+        else
+            packing = tiles_kit_type_::pack(queries.raw_values_data(), columns, queries.extent(1),
+                                            static_cast<std::size_t>(queries.stride_bytes(0)), packed, 0, columns,
+                                            nullptr);
+        if (packing != nk_success_k) return status_code_t::shape_mismatch_k;
         return status_code_t::success_k;
     }
 
@@ -360,13 +376,20 @@ struct tiles_scorer {
     void score(nk::matrix_view<scalar_t> task, std::span<norms_t const> row_norms,
                nk::matrix_span<f32_t> step_distances) const noexcept {
         std::size_t const rows = task.extent(0), columns = queries.extent(0);
-        [[maybe_unused]] nk_status_t const scored = tiles_kit_type_::dots_packed(
-            task.raw_values_data(), packed, dots.data(), rows, columns, task.extent(1),
-            static_cast<std::size_t>(task.stride_bytes(0)), static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0,
-            nullptr);
+        [[maybe_unused]] nk_status_t scored;
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
+            nk::scaled_matrix_view<scalar_t> const stored = scaled_rows(task, scales);
+            scored = tiles_kit_type_::dots_packed(&stored.cref(), packed, dots.raw_values_data(), rows, columns,
+                                                  task.extent(1), stored.row_stride_bytes(),
+                                                  static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
+        }
+        else
+            scored = tiles_kit_type_::dots_packed(task.raw_values_data(), packed, dots.raw_values_data(), rows, columns,
+                                                  task.extent(1), static_cast<std::size_t>(task.stride_bytes(0)),
+                                                  static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
         assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != rows; ++row) {
-            raw_dot_t const* const row_dots = &dots[row, 0];
+            dot_result_t const* const row_dots = &dots[row, 0];
             dot_result_t const row_sumsq = row_norms.empty() ? dot_result_t {} : row_norms[row].sumsq;
             f32_t* const distances = &step_distances[row, 0];
             for (std::size_t first = 0; first < columns; first += quad_lanes_k) {
@@ -384,7 +407,8 @@ struct tiles_scorer {
 };
 
 /** The scorer of an exact scan's blocks: the packed kernel's where the class has one for the
- *  scalar, the walk's quads kit otherwise. */
+ *  scalar, the walk's quads kit otherwise, and for block-scaled scalars, whose rows reach the
+ *  packed kernel in place only at some strides, the quads kit wherever a scan cannot choose. */
 template <typename tiles_kit_type_, a_quads_kit quads_kit_type_>
 struct scan_scorer {
     using scorer_t = tiles_scorer<tiles_kit_type_, quads_kit_type_>;
@@ -392,6 +416,12 @@ struct scan_scorer {
 
 template <a_quads_kit quads_kit_type_>
 struct scan_scorer<no_tiles_kit_t, quads_kit_type_> {
+    using scorer_t = quads_scorer<quads_kit_type_>;
+};
+
+template <a_tiles_kit tiles_kit_type_, a_quads_kit quads_kit_type_>
+    requires nk::a_block_scaled_dtype<typename quads_kit_type_::scalar_t>
+struct scan_scorer<tiles_kit_type_, quads_kit_type_> {
     using scorer_t = quads_scorer<quads_kit_type_>;
 };
 
@@ -460,32 +490,39 @@ void scan_block(scorer_type_ const& scorer, nk::matrix_view<typename scorer_type
  *      raise segment s's row of @p maxima, one column per packed query row.
  *
  *  Rows stream through the packed kernel @c stream_rows_k at a time into @p dots, as a
- *  @c tiles_scorer streams them; a packed kernel answers inner products, which MaxSim takes
- *  as they are.
+ *  @c tiles_scorer streams them, a block-scaled scalar's scales copied into @p scales; a packed
+ *  kernel answers inner products, which MaxSim takes as they are.
  */
 template <a_tiles_kit tiles_kit_type_, nk::a_numeric_dtype scalar_type_>
     requires std::same_as<typename tiles_kit_type_::scalar_t, scalar_type_>
 void fold_tiles(nk::matrix_view<scalar_type_> rows, void const* packed, std::span<std::size_t const> segment_ends,
                 nk::matrix_span<typename scalar_type_::dot_result_t> maxima,
-                nk::matrix_span<typename scalar_type_::dot_result_t::raw_t> dots) noexcept {
+                nk::matrix_span<typename scalar_type_::dot_result_t> dots,
+                block_scales_span<scalar_type_> scales) noexcept {
     using dot_result_t = typename scalar_type_::dot_result_t;
-    using raw_dot_t = typename dot_result_t::raw_t;
     std::size_t const rows_count = rows.extent(0), dimensions = rows.extent(1), columns = maxima.extent(1);
     std::size_t segment = 0;
     for (std::size_t offset = 0; offset < rows_count; offset += tiles_kit_type_::stream_rows_k) {
         std::size_t const step_rows = min_of(tiles_kit_type_::stream_rows_k, rows_count - offset);
         nk::matrix_view<scalar_type_> const task = rows[nk::range(offset, offset + step_rows), nk::slice];
-        [[maybe_unused]] nk_status_t const scored = tiles_kit_type_::dots_packed(
-            task.raw_values_data(), packed, dots.data(), step_rows, columns, dimensions,
-            static_cast<std::size_t>(task.stride_bytes(0)), static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0,
-            nullptr);
+        [[maybe_unused]] nk_status_t scored;
+        if constexpr (nk::a_block_scaled_dtype<scalar_type_>) {
+            nk::scaled_matrix_view<scalar_type_> const stored = scaled_rows(task, scales);
+            scored = tiles_kit_type_::dots_packed(&stored.cref(), packed, dots.raw_values_data(), step_rows, columns,
+                                                  dimensions, stored.row_stride_bytes(),
+                                                  static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
+        }
+        else
+            scored = tiles_kit_type_::dots_packed(task.raw_values_data(), packed, dots.raw_values_data(), step_rows,
+                                                  columns, dimensions, static_cast<std::size_t>(task.stride_bytes(0)),
+                                                  static_cast<std::size_t>(dots.stride_bytes(0)), nullptr, 0, nullptr);
         assert(scored == nk_success_k && "A packed kernel scores any call");
         for (std::size_t row = 0; row != step_rows; ++row) {
             while (segment_ends[segment] <= offset + row) ++segment;
-            std::span<raw_dot_t const> const row_dots = to_span(dots.row(row).as_vector());
+            std::span<dot_result_t const> const row_dots = to_span(dots.row(row).as_vector());
             std::span<dot_result_t> const segment_maxima = to_span(maxima.row(segment).as_vector());
             for (std::size_t column = 0; column != columns; ++column)
-                segment_maxima[column] = max_of(segment_maxima[column], dot_result_t::from_raw(row_dots[column]));
+                segment_maxima[column] = max_of(segment_maxima[column], row_dots[column]);
         }
     }
 }
@@ -761,11 +798,11 @@ struct traversal_context {
     using norms_tensor_t = nk::tensor<vector_norms_t, norms_allocator_t, 1>;
 
     using dot_result_t = typename scalar_t::dot_result_t;
-    using raw_dot_t = typename dot_result_t::raw_t;
-    using dots_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<raw_dot_t>;
+    using dots_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<dot_result_t>;
     using distances_allocator_t = typename std::allocator_traits<allocator_t>::template rebind_alloc<f32_t>;
     using bytes_tensor_t = nk::tensor<std::byte, visits_allocator_t, 1>;
-    using dots_tensor_t = nk::tensor<raw_dot_t, dots_allocator_t, 2>;
+    using dots_tensor_t = nk::tensor<dot_result_t, dots_allocator_t, 2>;
+    using block_scales_t = block_scales_of<scalar_t, allocator_t>;
     using distances_tensor_t = nk::tensor<f32_t, distances_allocator_t, 2>;
     using thresholds_tensor_t = nk::tensor<f32_t, distances_allocator_t, 1>;
 
@@ -837,8 +874,12 @@ struct traversal_context {
      *  block of a scan. */
     bytes_tensor_t staged_queries;
 
-    /** The raw dots one task of stored rows scores against a packed block, @b [rows,queries]. */
+    /** The dots one task of stored rows scores against a packed block, @b [rows,queries]. */
     dots_tensor_t step_dots;
+
+    /** One block's scales of a block-scaled scalar, strided as its packed products read them;
+     *  queries packed for a block and the rows then scored against it take it in turn. */
+    [[no_unique_address]] typename block_scales_t::tensor_t step_scales;
 
     /** The distances one task of stored rows scores against a block of an exact scan's queries,
      *  @b [rows,queries]. */
@@ -938,23 +979,43 @@ struct traversal_context {
         return status_code_t::success_k;
     }
 
-    /** Sizes the @p rows by @p columns dots tile a packed kernel answers; geometry is fixed at
-     *  construction, so the tile allocates once per context. */
-    status_t reserve_tiles(std::size_t rows, std::size_t columns) noexcept {
-        if (step_dots.numel() >= rows * columns) return status_code_t::success_k;
-        auto dots = dots_tensor_t::uninitialized({rows, columns}, dots_allocator_t(allocator_));
-        if (!dots) return status_code_t::out_of_memory_k;
-        step_dots = std::move(dots.value);
+    /** Sizes the @p rows by @p columns dots tile a packed kernel answers, and for a block-scaled
+     *  scalar the scales of the larger of them in rows of @p row_bytes; geometry is fixed at
+     *  construction, so each allocates once per context. */
+    status_t reserve_tiles(std::size_t rows, std::size_t columns, std::size_t row_bytes) noexcept {
+        if (step_dots.numel() < rows * columns) {
+            auto dots = dots_tensor_t::uninitialized({rows, columns}, dots_allocator_t(allocator_));
+            if (!dots) return status_code_t::out_of_memory_k;
+            step_dots = std::move(dots.value);
+        }
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) {
+            // The quads scorer stages no dots and reads each row's scales where they lie.
+            if (!columns) return status_code_t::success_k;
+            using scales_tensor_t = typename block_scales_t::tensor_t;
+            std::size_t const table_rows = max_of(rows, columns),
+                              table_width = row_bytes / nk::scaled_matrix_view<scalar_t>::block_bytes;
+            if (step_scales.extent(0) >= table_rows && step_scales.extent(1) == table_width)
+                return status_code_t::success_k;
+            auto scales = scales_tensor_t::uninitialized({table_rows, table_width},
+                                                         typename block_scales_t::allocator_t(allocator_));
+            if (!scales) return status_code_t::out_of_memory_k;
+            step_scales = std::move(scales.value);
+        }
         return status_code_t::success_k;
     }
 
     /** Sizes an exact scan's query norms and thresholds for @p columns queries, the distances one
-     *  task of @p step_rows rows scores against them, and the dots tile of @p dots_columns a row
-     *  a packed kernel answers; each grows to the widest group the context scans. */
-    status_t reserve_scan(std::size_t columns, std::size_t step_rows, std::size_t dots_columns) noexcept {
-        if (failed(reserve_tiles(step_rows, dots_columns))) return status_code_t::out_of_memory_k;
+     *  task of @p step_rows rows scores against them, and the dots tile of @p dots_columns a row a
+     *  packed kernel answers over rows of @p row_bytes, each grown to the widest group it scans. */
+    status_t reserve_scan(std::size_t columns, std::size_t step_rows, std::size_t dots_columns,
+                          std::size_t row_bytes) noexcept {
+        if (failed(reserve_tiles(step_rows, dots_columns, row_bytes))) return status_code_t::out_of_memory_k;
         if (step_distances.extent(0) < step_rows || step_distances.extent(1) < columns) {
-            auto distances = distances_tensor_t::uninitialized({step_rows, columns}, distances_allocator_t(allocator_));
+            // Neither extent shrinks, or a context alternating the short, wide tasks of quads
+            // with the tall, narrow ones of tiles would reallocate for each.
+            auto distances = distances_tensor_t::uninitialized(
+                {max_of(step_rows, step_distances.extent(0)), max_of(columns, step_distances.extent(1))},
+                distances_allocator_t(allocator_));
             if (!distances) return status_code_t::out_of_memory_k;
             step_distances = std::move(distances.value);
         }
@@ -1150,6 +1211,17 @@ struct ram_index {
      *  kit whose finalize subtracts the candidates' row sums. Otherwise the norms chunks stay
      *  empty, and checkpoints hold no norms column. */
     bool stores_norms() const noexcept { return kernel_ != nk_kernel_dot_k || quads_compensated<quads_kit_t>; }
+
+    /** Whether stored rows and @p queries reach the packed products in place: always for plain
+     *  scalars, and for block-scaled ones when the row stride is a whole number of blocks and
+     *  queries viewed in place share it. */
+    bool scans_tiled(rows_view_t queries) const noexcept {
+        if constexpr (!has_tiles_k) return false;
+        else if constexpr (nk::a_block_scaled_dtype<scalar_t>)
+            return padded_row_bytes_() % nk::scaled_matrix_view<scalar_t>::block_bytes == 0 &&
+                   (!queries.template holds<scalar_t>() || queries.stride == padded_row_bytes_());
+        else return true;
+    }
 
     /** Number of published vectors - the visibility watermark. */
     std::size_t size() const noexcept {
@@ -2896,7 +2968,7 @@ struct ram_index {
             std::size_t const offset = gathered_packs_offset_();
             if (packed > (std::numeric_limits<std::size_t>::max)() - offset) return status_code_t::overflow_k;
             if (failed(context.reserve_scan(max_of(hubs, neighborhood_capacity_), scan_scorer_t::step_rows_k,
-                                            scan_scorer_t::dots_columns_k)) ||
+                                            scan_scorer_t::dots_columns_k, index_->padded_row_bytes_())) ||
                 failed(context.reserve_neighborhoods(neighborhood_capacity_, connectivity)) ||
                 failed(context.reserve_queries(offset + packed)) || failed(context.results.reserve(2 * connectivity)))
                 return status_code_t::out_of_memory_k;
@@ -3244,7 +3316,7 @@ struct ram_index {
             for (std::size_t rank = 0; rank != hubs; ++rank)
                 hub_norms_[rank] = gather_(nodes[rank], hub_vectors_.data(), rank);
             neighborhood_offsets_.clear();
-            return index_->pack_queries_(hubs_view_(), hubs_packs_(), cache_bytes_);
+            return index_->pack_queries_(hubs_view_(), hubs_packs_(), cache_bytes_, {});
         }
 
         /** The first gather's hubs as the scorer reads them, and where their packs start. */
@@ -3310,7 +3382,7 @@ struct ram_index {
             for (std::size_t position = 0; position != run.size(); ++position)
                 run_norms[position] = gather_(neighborhood_entries_[run.first + position], gathered, position);
             vectors_view_t const hubs_view = gathered_view_(gathered + gathered_hubs_offset_(), hubs);
-            if (status_t const packed = index_->pack_queries_(hubs_view, packs, cache_bytes_); failed(packed))
+            if (status_t const packed = index_->pack_queries_(hubs_view, packs, cache_bytes_, {}); failed(packed))
                 return packed;
             std::span<distance_t> const thresholds = unreached_thresholds_(context, hubs);
             std::span<scored_node_t> const nearest = nearest_hubs_(context, run.size());
@@ -3362,7 +3434,7 @@ struct ram_index {
             for (std::size_t position = 0; position != count; ++position)
                 norms[position] = gather_(entries[position], gathered, position);
             vectors_view_t const neighborhood = gathered_view_(gathered, count);
-            if (status_t const packed = index_->pack_queries_(neighborhood, packs, cache_bytes_); failed(packed))
+            if (status_t const packed = index_->pack_queries_(neighborhood, packs, cache_bytes_, {}); failed(packed))
                 return packed;
 
             std::span<scored_node_t> const mates {context.neighborhood_mates.data(), count * connectivity};
@@ -6357,8 +6429,14 @@ struct ram_index {
             [[maybe_unused]] bool const kept = context.results.insert(std::move(candidate), expansion_factor);
             return context.results.size() == expansion_factor ? context.results.top().distance : open_threshold_k;
         };
-        if (status_t const scanned = scan_(query, admits, keep, context, config, first_invisible_id); failed(scanned))
-            return {{}, scanned};
+        status_t scanned;
+        if constexpr (nk::a_block_scaled_dtype<scalar_t> && has_tiles_k)
+            scanned = scans_tiled(query)
+                          ? scan_with_<tiles_scorer<tiles_kit_t, quads_kit_t>>(query, admits, keep, context, config,
+                                                                               first_invisible_id)
+                          : scan_with_<scan_scorer_t>(query, admits, keep, context, config, first_invisible_id);
+        else scanned = scan_with_<scan_scorer_t>(query, admits, keep, context, config, first_invisible_id);
+        if (failed(scanned)) return {{}, scanned};
         search_result_t result;
         result.count = context.results.size();
         result.computed_distances = context.computed_distances - computed_distances_before;
@@ -6430,16 +6508,18 @@ struct ram_index {
     }
 
     /** Queries one exact-scan group takes: an even share of @p queries_count over @p threads, so
-     *  every thread passes over the rows once, in whole tasks of the scorer's columns. */
+     *  every thread passes over the rows once, in whole tasks of @p scorer_type_'s columns. */
+    template <typename scorer_type_>
     static constexpr std::size_t scan_width(std::size_t queries_count, std::size_t threads) noexcept {
         std::size_t const share = divide_round_up(queries_count, max_of<std::size_t>(threads, 1));
-        return min_of(round_up_to_multiple(share, scan_scorer_t::step_columns_k), queries_count);
+        return min_of(round_up_to_multiple(share, scorer_type_::step_columns_k), queries_count);
     }
 
     /** Bytes of staged queries one exact-scan group of @p queries imports and packs into, which
-     *  @c scan_ reserves; whatever a caller keeps past them survives the scan. */
+     *  @c scan_with_ reserves; whatever a caller keeps past them survives the scan. */
+    template <typename scorer_type_>
     expected<std::size_t> scan_staged_bytes(std::size_t queries) const noexcept {
-        auto const [packs, size_status] = scan_scorer_t::packs_bytes(queries, dimensions());
+        auto const [packs, size_status] = scorer_type_::packs_bytes(queries, dimensions());
         if (failed(size_status)) return {{}, size_status};
         std::size_t const rows = staged_rows_bytes(vector_dtype_k, queries, dimensions());
         if (packs > (std::numeric_limits<std::size_t>::max)() - rows) return {{}, status_code_t::overflow_k};
@@ -6473,19 +6553,19 @@ struct ram_index {
      *  which go past it, and @p config names the cache each block of rows stays in while every
      *  block of queries scores it.
      */
-    template <typename admits_type_, typename keep_type_>
-    status_t scan_(rows_view_t group, admits_type_&& admits, keep_type_&& keep, traversal_context_t& context,
-                   search_config_t config, node_id_t first_invisible_id) noexcept {
+    template <typename scorer_type_, typename admits_type_, typename keep_type_>
+    status_t scan_with_(rows_view_t group, admits_type_&& admits, keep_type_&& keep, traversal_context_t& context,
+                        search_config_t config, node_id_t first_invisible_id) noexcept {
         if (!first_invisible_id) return status_code_t::success_k;
         // Every kernel takes its width from the geometry, so a narrower group would be over-read.
         if (group.columns != dimensions()) return status_code_t::config_mismatch_k;
-        auto const [staged_bytes, size_status] = scan_staged_bytes(group.rows);
+        auto const [staged_bytes, size_status] = scan_staged_bytes<scorer_type_>(group.rows);
         if (failed(size_status)) return size_status;
         if (failed(context.reserve_queries(staged_bytes))) return status_code_t::out_of_memory_k;
         byte_t* const packs = context.staged_queries.data() +
                               staged_rows_bytes(vector_dtype_k, group.rows, group.columns);
-        return scan_queries_(import_rows_(group, 0, group.rows, context), packs, admits, keep, context,
-                             config.cache_bytes, first_invisible_id);
+        return scan_queries_<scorer_type_>(import_rows_(group, 0, group.rows, context), packs, admits, keep, context,
+                                           config.cache_bytes, first_invisible_id);
     }
 
     /**
@@ -6496,52 +6576,60 @@ struct ram_index {
      *  @p admits sees a row only once it beats some query's worst match, at most once per block of
      *  queries. Zero @p cache_bytes stream each chunk whole against one block of every query.
      */
-    template <typename admits_type_, typename keep_type_>
+    template <typename scorer_type_, typename admits_type_, typename keep_type_>
     status_t scan_queries_(vectors_view_t queries, byte_t* packs, admits_type_& admits, keep_type_& keep,
                            traversal_context_t& context, std::size_t cache_bytes,
                            node_id_t first_invisible_id) noexcept {
         std::size_t const columns = queries.extent(0);
-        if (failed(context.reserve_scan(columns, scan_scorer_t::step_rows_k, scan_scorer_t::dots_columns_k)))
+        if (failed(context.reserve_scan(columns, scorer_type_::step_rows_k, scorer_type_::dots_columns_k,
+                                        padded_row_bytes_())))
             return status_code_t::out_of_memory_k;
         std::span<vector_norms_t> const query_norms {context.query_norms.data(), columns};
         std::span<distance_t> const thresholds {context.thresholds.data(), columns};
         for (std::size_t column = 0; column != columns; ++column)
             query_norms[column] = norms(queries.row(column).as_vector()), thresholds[column] = open_threshold_k;
-        if (status_t const packed = pack_queries_(queries, packs, cache_bytes); failed(packed)) return packed;
-        return scan_rows_({0, first_invisible_id}, queries, query_norms, packs, thresholds, admits, keep, context,
-                          cache_bytes);
+        block_scales_span<scalar_t> scales {};
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) scales = context.step_scales.span();
+        if (status_t const packed = pack_queries_<scorer_type_>(queries, packs, cache_bytes, scales); failed(packed))
+            return packed;
+        return scan_rows_<scorer_type_>({0, first_invisible_id}, queries, query_norms, packs, thresholds, admits, keep,
+                                        context, cache_bytes);
     }
 
     /** Bytes a stored row takes in the chunks, padded to whole kit tasks. */
     std::size_t padded_row_bytes_() const noexcept { return padded_row_values(geometry_) * sizeof(scalar_t); }
 
     /** Queries one packed block of @p columns holds under @p cache_bytes. */
+    template <typename scorer_type_ = scan_scorer_t>
     std::size_t block_columns_(std::size_t columns, std::size_t cache_bytes) const noexcept {
-        return scan_scorer_t::block_columns(columns, cache_bytes, padded_row_bytes_());
+        return scorer_type_::block_columns(columns, cache_bytes, padded_row_bytes_());
     }
 
     /** Stored rows one block streams past a packed block of @p columns queries under
      *  @p cache_bytes, sharing the cache with it and never below a task; zero with no cache named,
      *  where each chunk streams whole. */
+    template <typename scorer_type_ = scan_scorer_t>
     std::size_t block_rows_(std::size_t columns, std::size_t cache_bytes) const noexcept {
         if (!cache_bytes) return 0;
         std::size_t const row_bytes = padded_row_bytes_();
-        std::size_t const block_bytes = block_columns_(columns, cache_bytes) * row_bytes;
-        return max_of((cache_bytes - min_of(cache_bytes, block_bytes)) / row_bytes, scan_scorer_t::step_rows_k);
+        std::size_t const block_bytes = block_columns_<scorer_type_>(columns, cache_bytes) * row_bytes;
+        return max_of((cache_bytes - min_of(cache_bytes, block_bytes)) / row_bytes, scorer_type_::step_rows_k);
     }
 
     /** Packs @p queries a block at a time into @p packs, once for every thread that scans against
-     *  them. */
-    status_t pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes) const noexcept {
+     *  them, each block of a block-scaled scalar's scales copied into @p scales first. */
+    template <typename scorer_type_ = scan_scorer_t>
+    status_t pack_queries_(vectors_view_t queries, byte_t* packs, std::size_t cache_bytes,
+                           block_scales_span<scalar_t> scales) const noexcept {
         std::size_t const columns = queries.extent(0);
         if (!columns) return status_code_t::success_k;
-        std::size_t const block_columns = block_columns_(columns, cache_bytes);
-        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions());
+        std::size_t const block_columns = block_columns_<scorer_type_>(columns, cache_bytes);
+        auto const [pack_stride, size_status] = scorer_type_::packs_bytes(block_columns, dimensions());
         if (failed(size_status)) return size_status;
         for (std::size_t first_column = 0, block = 0; first_column < columns; first_column += block_columns, ++block)
-            if (status_t const packed = scan_scorer_t::pack(
+            if (status_t const packed = scorer_type_::pack(
                     queries[nk::range(first_column, min_of(first_column + block_columns, columns)), nk::slice],
-                    packs + block * pack_stride);
+                    packs + block * pack_stride, scales);
                 failed(packed))
                 return packed;
         return status_code_t::success_k;
@@ -6555,16 +6643,18 @@ struct ram_index {
      *  The @p query_norms and @p thresholds are the caller's, so threads scanning other rows may
      *  hand in copies of one set; the context's task buffers must fit one task against a block.
      */
-    template <typename admits_type_, typename keep_type_>
+    template <typename scorer_type_ = scan_scorer_t, typename admits_type_, typename keep_type_>
     status_t scan_rows_(iota_view<node_id_t> rows, vectors_view_t queries, std::span<vector_norms_t const> query_norms,
                         byte_t const* packs, std::span<distance_t> thresholds, admits_type_& admits, keep_type_& keep,
                         traversal_context_t& context, std::size_t cache_bytes) noexcept {
         std::size_t const columns = queries.extent(0), dimensions = this->dimensions();
-        std::size_t const block_columns = block_columns_(columns, cache_bytes);
+        std::size_t const block_columns = block_columns_<scorer_type_>(columns, cache_bytes);
         std::size_t const blocks = divide_round_up(columns, block_columns);
-        auto const [pack_stride, size_status] = scan_scorer_t::packs_bytes(block_columns, dimensions);
+        auto const [pack_stride, size_status] = scorer_type_::packs_bytes(block_columns, dimensions);
         if (failed(size_status)) return size_status;
-        std::size_t const block_rows = block_rows_(columns, cache_bytes);
+        std::size_t const block_rows = block_rows_<scorer_type_>(columns, cache_bytes);
+        block_scales_span<scalar_t> scales {};
+        if constexpr (nk::a_block_scaled_dtype<scalar_t>) scales = context.step_scales.span();
         for (std::size_t first = rows.first; first < rows.bound;) {
             location_t const chunk_start = chunk_schedule_t::locate(static_cast<node_id_t>(first));
             std::size_t const chunk = chunk_start.chunk;
@@ -6591,10 +6681,12 @@ struct ram_index {
                     auto keep_column = [&](std::size_t column, scored_node_t candidate) noexcept {
                         return keep(first_column + column, candidate);
                     };
-                    scan_scorer_t const scorer {kernel_,
-                                                queries[nk::range(first_column, first_column + width), nk::slice],
-                                                query_norms.subspan(first_column, width), packs + block * pack_stride,
-                                                context.step_dots.span()};
+                    scorer_type_ const scorer {kernel_,
+                                               queries[nk::range(first_column, first_column + width), nk::slice],
+                                               query_norms.subspan(first_column, width),
+                                               packs + block * pack_stride,
+                                               context.step_dots.span(),
+                                               scales};
                     scan_block(scorer, stored, static_cast<node_id_t>(first + block_first), row_norms,
                                thresholds.subspan(first_column, width), context.step_distances.span(), admits,
                                keep_column);

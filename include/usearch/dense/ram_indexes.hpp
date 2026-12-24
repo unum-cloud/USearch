@@ -1435,7 +1435,8 @@ struct ram_indexes {
         };
         // A scan with packed dots reads the shards once per block of queries, a block a thread.
         std::size_t const threads = max_of<std::size_t>(traversals.size(), 1);
-        std::size_t const block_queries = index_t::has_tiles_k && nominating == traversal_t::scan_k
+        std::size_t const block_queries = index_t::has_tiles_k && nominating == traversal_t::scan_k &&
+                                                  shards_[0].index->scans_tiled(queries)
                                               ? divide_round_up(queries_count, threads)
                                               : 1;
         // A walking query resolves its hints once, a landmark row of them per shard its rows walk.
@@ -1447,8 +1448,8 @@ struct ram_indexes {
             std::size_t const taking = min_of(block_queries, queries_count - first);
             std::size_t const rows = query_offsets[first + taking] - query_offsets[first];
             if (capacity_of(rows) > stride) return {{}, status_code_t::config_mismatch_k};
-            auto const [block_bytes, size_status] = maxsim_staged_bytes_(queries.columns, rows, taking, nominating,
-                                                                         walks, capacity_of(rows), hint_slots);
+            auto const [block_bytes, size_status] = maxsim_staged_bytes_(queries, rows, taking, nominating, walks,
+                                                                         capacity_of(rows), hint_slots);
             if (failed(size_status)) return {{}, size_status};
             staged_bytes = max_of(staged_bytes, block_bytes);
         }
@@ -2099,6 +2100,7 @@ struct ram_indexes {
             keys_ = carve_<key_t>(staged, block_capacity_ + 1);
             maxima_ = {carve_<dot_result_t>(staged, (block_capacity_ + 1) * columns_).data(), block_capacity_ + 1,
                        columns_};
+            if constexpr (nk::a_block_scaled_dtype<scalar_t>) scales_ = traversal.step_scales.span();
         }
 
         /** Packs @p query_rows, the rows the fold was opened for, a pack of columns at a time. */
@@ -2106,11 +2108,10 @@ struct ram_indexes {
             for (std::size_t first = 0; first < columns_; first += tiles_kit_t::pack_columns_k) {
                 std::size_t const width = min_of(tiles_kit_t::pack_columns_k, columns_ - first);
                 vectors_view_t const pack_rows = query_rows[nk::range(first, first + width), nk::slice];
-                if (tiles_kit_t::pack(pack_rows.raw_values_data(), width, owner_.dimensions(),
-                                      static_cast<std::size_t>(pack_rows.stride_bytes(0)),
-                                      packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, 0, width,
-                                      nullptr) != nk_success_k)
-                    return status_code_t::shape_mismatch_k;
+                byte_t* const pack = packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_;
+                if (status_t const packed = tiles_scorer<tiles_kit_t, quads_kit_t>::pack(pack_rows, pack, scales_);
+                    failed(packed))
+                    return packed;
             }
             return status_code_t::success_k;
         }
@@ -2149,6 +2150,7 @@ struct ram_indexes {
         std::span<std::size_t> ends_;
         std::span<key_t> keys_;
         nk::matrix_span<dot_result_t> maxima_;
+        [[no_unique_address]] block_scales_span<scalar_t> scales_;
         std::size_t gathered_ = 0, segments_ = 0;
 
         /** Folds the block's rows into its first @p segments maxima rows against every pack, then
@@ -2161,7 +2163,7 @@ struct ram_indexes {
                 fold_tiles<tiles_kit_t>(
                     rows, packs_ + first / tiles_kit_t::pack_columns_k * pack_bytes_, ends_.first(segments),
                     maxima_[nk::range(std::size_t {0}, segments), nk::range(first, first + width), nk::slice],
-                    traversal_.step_dots.span());
+                    traversal_.step_dots.span(), scales_);
             }
             traversal_.computed_distances += gathered_ * columns_;
             for (std::size_t segment = 0; segment != segments_; ++segment)
@@ -2257,16 +2259,16 @@ struct ram_indexes {
         }
     }
 
-    /** Bytes a MaxSim block of @p queries_count queries over @p rows rows of @p columns stages,
+    /** Bytes a MaxSim block of @p queries_count queries over @p rows rows of @p queries stages,
      *  each ranking up to @p capacity keys, with @p hint_slots nodes its query's hints resolve to
      *  and as many counts, laid out as @c maxsim_block_ carves them, and from a tile's columns of
-     *  rows on, the @c tiled_fold_t past them. */
-    expected<std::size_t> maxsim_staged_bytes_(std::size_t columns, std::size_t rows, std::size_t queries_count,
+     *  rows on, where the rows reach the packed kernel in place, the @c tiled_fold_t past them. */
+    expected<std::size_t> maxsim_staged_bytes_(rows_view_t queries, std::size_t rows, std::size_t queries_count,
                                                traversal_t nominating, search_config_t config, std::size_t capacity,
                                                std::size_t hint_slots) const noexcept {
         using slice_t = arena_allocator<byte_t>;
         std::size_t const width = nominating == traversal_t::walk_k ? config.expansion_factor : 0;
-        std::size_t const bytes = staged_rows_bytes(vector_dtype_k, rows, columns) +
+        std::size_t const bytes = staged_rows_bytes(vector_dtype_k, rows, queries.columns) +
                                   slice_t::reserved_bytes(rows * sizeof(vector_norms_t)) +
                                   slice_t::reserved_bytes(rows * sizeof(dot_result_t)) +
                                   slice_t::reserved_bytes(queries_count * capacity * sizeof(maxsim_ranked<total_t>)) +
@@ -2281,7 +2283,7 @@ struct ram_indexes {
                                   slice_t::reserved_bytes(hint_slots * sizeof(node_id_t)) +
                                   slice_t::reserved_bytes(hint_slots * sizeof(std::size_t));
         if constexpr (index_t::has_tiles_k)
-            if (rows >= tiles_kit_t::tile_columns_k) {
+            if (rows >= tiles_kit_t::tile_columns_k && shards_[0].index->scans_tiled(queries)) {
                 auto const [pack_stride, size_status] = pack_stride_();
                 if (failed(size_status)) return {{}, size_status};
                 std::size_t const packs = divide_round_up(rows, tiles_kit_t::pack_columns_k);
@@ -2493,8 +2495,9 @@ struct ram_indexes {
         };
 
         if constexpr (index_t::has_tiles_k)
-            if (rows >= tiles_kit_t::tile_columns_k) {
-                if (failed(traversal.reserve_tiles(tiles_kit_t::stream_rows_k, tiles_kit_t::pack_columns_k)))
+            if (rows >= tiles_kit_t::tile_columns_k && shards_[0].index->scans_tiled(queries)) {
+                if (failed(traversal.reserve_tiles(tiles_kit_t::stream_rows_k, tiles_kit_t::pack_columns_k,
+                                                   packed_bytes(vector_dtype_k, dimensions()))))
                     return status_code_t::out_of_memory_k;
                 auto const [pack_bytes, size_status] = pack_stride_();
                 if (failed(size_status)) return size_status;
@@ -3015,9 +3018,21 @@ struct ram_indexes {
     expected<search_result_t> scan_rows_(rows_view_t queries, executor_t& executor, traversals_t traversals,
                                          search_config_t config, sink_type_ const& sink,
                                          predicate_type_&& predicate) noexcept {
+        if constexpr (nk::a_block_scaled_dtype<scalar_t> && index_t::has_tiles_k)
+            if (shards_[0].index->scans_tiled(queries))
+                return scan_with_<tiles_scorer<tiles_kit_t, quads_kit_t>>(queries, executor, traversals, config, sink,
+                                                                          predicate);
+        return scan_with_<typename index_t::scan_scorer_t>(queries, executor, traversals, config, sink, predicate);
+    }
+
+    /** The body of @ref scan_rows_, every shard scoring its blocks through @p scorer_type_. */
+    template <typename scorer_type_, typename sink_type_, typename predicate_type_>
+    expected<search_result_t> scan_with_(rows_view_t queries, executor_t& executor, traversals_t traversals,
+                                         search_config_t config, sink_type_ const& sink,
+                                         predicate_type_&& predicate) noexcept {
         std::size_t const queries_count = queries.rows;
-        std::size_t const width = index_t::scan_width(queries_count, executor.size());
-        auto const [group_bytes, size_status] = shards_[0].index->scan_staged_bytes(width);
+        std::size_t const width = index_t::template scan_width<scorer_type_>(queries_count, executor.size());
+        auto const [group_bytes, size_status] = shards_[0].index->template scan_staged_bytes<scorer_type_>(width);
         if (failed(size_status)) return {{}, size_status};
         auto const [scan_bytes, align_status] = checked_round_up_to_multiple<std::size_t>(group_bytes,
                                                                                           default_alignment_k);
@@ -3036,14 +3051,14 @@ struct ram_indexes {
                 };
                 status_t scanned = status_code_t::success_k;
                 if constexpr (std::is_same_v<std::decay_t<predicate_type_>, dummy_predicate_t>)
-                    scanned = slot.index->scan_(group_queries, dummy_predicate_t {}, keep, traversal, config,
-                                                watermarks[shard]);
+                    scanned = slot.index->template scan_with_<scorer_type_>(group_queries, dummy_predicate_t {}, keep,
+                                                                            traversal, config, watermarks[shard]);
                 else {
                     keyed_t const& shard_keys = slot.index->keys();
                     auto const key_of = [&shard_keys](node_id_t node) noexcept { return shard_keys[node]; };
-                    scanned = slot.index->scan_(group_queries,
-                                                node_predicate {thread_predicate(predicate, thread), key_of}, keep,
-                                                traversal, config, watermarks[shard]);
+                    scanned = slot.index->template scan_with_<scorer_type_>(
+                        group_queries, node_predicate {thread_predicate(predicate, thread), key_of}, keep, traversal,
+                        config, watermarks[shard]);
                 }
                 if (failed(scanned)) return scanned;
                 if (status_t const closed = sink.close_shard(first, group_queries, slot, traversal, staged);
@@ -3054,7 +3069,7 @@ struct ram_indexes {
         };
         return for_each_row_(divide_round_up(queries_count, width), executor, traversals, search_config_t {},
                              scan_bytes + sink.staged_bytes(width), scan_group, sink.counts, predicate,
-                             index_t::scan_scorer_t::step_rows_k);
+                             scorer_type_::step_rows_k);
     }
 
     /** The hint keys a query takes, at most one per landmark a walk draws, with one cleared byte

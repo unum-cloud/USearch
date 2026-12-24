@@ -2035,7 +2035,6 @@ struct nvme_indexes {
 
     /** The scorer every block of a scan's queries takes, from the kits the class picked. */
     using scan_scorer_t = typename scan_scorer<tiles_kit_t, quads_kit_t>::scorer_t;
-    using raw_dot_t = typename dot_result_t::raw_t;
 
     /** One thread's share of a scan, from its own arena: every query's ranking as a max-heap of
      *  keys beside their distances, @b [queries,wanted], each query's kept count and worst kept
@@ -2046,7 +2045,7 @@ struct nvme_indexes {
         std::span<u32_t> kept;
         std::span<distance_t> thresholds;
         std::span<vector_norms_t> row_norms;
-        nk::matrix_span<raw_dot_t> dots;
+        nk::matrix_span<dot_result_t> dots;
         nk::matrix_span<f32_t> step_distances;
     };
 
@@ -2109,7 +2108,7 @@ struct nvme_indexes {
                                         slice_t::reserved_bytes(queries_count * sizeof(u32_t)) +
                                         slice_t::reserved_bytes(queries_count * sizeof(distance_t)) +
                                         slice_t::reserved_bytes(run_rows_limit * sizeof(vector_norms_t)) +
-                                        slice_t::reserved_bytes(step_rows * dots_columns * sizeof(raw_dot_t)) +
+                                        slice_t::reserved_bytes(step_rows * dots_columns * sizeof(dot_result_t)) +
                                         slice_t::reserved_bytes(step_rows * block_columns * sizeof(f32_t));
         std::size_t const first_arena_bytes = slice_t::reserved_bytes(staged_bytes) +
                                               slice_t::reserved_bytes(blocks * pack_stride) +
@@ -2138,7 +2137,7 @@ struct nvme_indexes {
             std::size_t const first = block * block_columns;
             if (status_t const packed = scan_scorer_t::pack(
                     queries[nk::range(first, min_of(first + block_columns, queries_count)), nk::slice],
-                    packs + block * pack_stride);
+                    packs + block * pack_stride, {});
                 failed(packed))
                 return {{}, packed};
         }
@@ -2151,7 +2150,8 @@ struct nvme_indexes {
             auto* const thresholds = reinterpret_cast<distance_t*>(carve(arena, queries_count * sizeof(distance_t)));
             auto* const row_norms = reinterpret_cast<vector_norms_t*>(
                 carve(arena, run_rows_limit * sizeof(vector_norms_t)));
-            auto* const dots = reinterpret_cast<raw_dot_t*>(carve(arena, step_rows * dots_columns * sizeof(raw_dot_t)));
+            auto* const dots = reinterpret_cast<dot_result_t*>(
+                carve(arena, step_rows * dots_columns * sizeof(dot_result_t)));
             auto* const step_distances = reinterpret_cast<f32_t*>(
                 carve(arena, step_rows * block_columns * sizeof(f32_t)));
             if (!kept_keys || !kept_distances || !kept || !thresholds || !row_norms || !dots || !step_distances)

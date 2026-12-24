@@ -23,6 +23,8 @@ static void run_ram_nvfp4_cases(gpu_device_t const&) {
     run_test_case("test_ram_indexes_configuration<nk_nvfp4_k, nk_kernel_angular_k>",
                   test_ram_indexes_configuration<nk_nvfp4_k, nk_kernel_angular_k>, seed);
     run_test_case("test_dense_nvfp4", test_dense_nvfp4<ram_indexes_for<nk_nvfp4_k, cpu_class_t::serial_k>>, seed);
+    run_test_case("test_ram_scan_configuration<nk_nvfp4_k, nk_kernel_dot_k, cpu_class_t::intel_sapphire_k>",
+                  test_ram_scan_configuration<nk_nvfp4_k, nk_kernel_dot_k, cpu_class_t::intel_sapphire_k>, seed);
 }
 
 static bool const ram_nvfp4_registered = (registered_suites({gpu_vendor_t::unknown_k, &run_ram_nvfp4_cases}), true);

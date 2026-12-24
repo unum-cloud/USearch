@@ -67,12 +67,25 @@ if (NOT usearch_arch_per_target_)
 endif ()
 
 # Host tuning is for the tests and benchmarks that opt in, never the distributable libraries.
-# It applies only while USEARCH_MARCH is empty, the host is the target and the compiler has a spelling for it; elsewhere
-# the suites run on the floor and the SIMD variants report themselves skipped.
+# It applies only while USEARCH_MARCH is empty, for the host when it is the target and the compiler has a spelling for
+# it, or for the CPU a cross toolchain's emulator runs; elsewhere the suites run on the floor and the SIMD variants
+# report themselves skipped.
 # Apple Clang's `-march=native` advertises only a subset of the host's features, while `-mcpu=native` is the complete
 # AArch64 knob.
 set(usearch_host_tuning_ "")
-if (USEARCH_MARCH OR MSVC OR CMAKE_CROSSCOMPILING)
+if (CMAKE_CROSSCOMPILING AND NOT USEARCH_MARCH AND PPC_QEMU_CPU MATCHES "^power[0-9]+$")
+    # Cross-compiled tests run under the toolchain's emulator, so they tune for the CPU it emulates, unless its
+    # properties switch features off.
+    set(usearch_host_tuning_ -mcpu=${PPC_QEMU_CPU})
+elseif (CMAKE_CROSSCOMPILING AND NOT USEARCH_MARCH AND LOONGARCH_QEMU_CPU MATCHES "^la[0-9]+$")
+    set(usearch_host_tuning_ -march=${LOONGARCH_QEMU_CPU})
+elseif (CMAKE_CROSSCOMPILING AND NOT USEARCH_MARCH
+        AND RISCV_QEMU_CPU MATCHES "^(rva23s64|max)(,(vlen=(128|256|512|1024|2048|4096)|zacas=true|zicbom=false))*$"
+)
+    # The user-mode profile of the RVA23 CPU QEMU emulates, which its `max` CPU covers too, while its vectors stay at
+    # least 128 bits wide; `zicbom=false` only drops cache-block instructions no compiler emits on its own.
+    set(usearch_host_tuning_ -march=rva23u64)
+elseif (USEARCH_MARCH OR MSVC OR CMAKE_CROSSCOMPILING)
     # The floor already says what the suites run on.
 elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|AARCH64|arm64|ARM64)$")
     set(usearch_host_tuning_ -mcpu=native)
