@@ -11,24 +11,24 @@
  */
 #pragma once
 
-#include <cmath> // `std::sqrt`, `std::floor`, `std::ceil`, `std::fmin`, `std::fmax`
+#include <cmath> // `std::sqrt`, `std::floor`, `std::ceil`, `std::fmin`, `std::fmax` - rounding & distances
 
 #include <array>       // `std::array` - a quad of stored observations, a sight line's points
 #include <bit>         // `std::bit_cast` - the C key struct & `us::util::uuid128_t` share sixteen bytes
 #include <span>        // `std::span` - a quad's entries and verdicts
 #include <string_view> // `std::string_view` - tokens and paths
 
-#include "usearch/geospatial/ram_metric.hpp"
-#include "usearch/shapes/ram_metric.hpp" // `us::shapes::status_of` - NumKong's statuses crossing
+#include "usearch/geospatial/ram_metric.hpp" // `chord_metric`, `geospatial_ladder` - the CPU kits
+#include "usearch/shapes/ram_metric.hpp"     // `us::shapes::status_of` - NumKong's statuses crossing
 #if USEARCH_ARCH_CUDA_
-#include "usearch/geospatial/vram_nvidia_metric.cuh"
+#include "usearch/geospatial/vram_nvidia_metric.cuh" // `geospatial_ladder` - the NVIDIA kits
 #endif
 #if USEARCH_ARCH_ROCM_
-#include "usearch/geospatial/vram_amd_metric.hip"
+#include "usearch/geospatial/vram_amd_metric.hip" // `geospatial_ladder` - the AMD kits
 #endif
 
-#include "geospatial_kits.hpp"       // `geospatial_vram_kit`, `geospatial_nvidia_fatbin_t` & kin
-#include "basic_specializations.cuh" // the basic variants, `lib.hpp` under them
+#include "geospatial_kits.hpp"       // `geospatial_vram_kit`, `geospatial_nvidia_fatbin_t` - what a build compiles
+#include "basic_specializations.cuh" // `basic_sample_inputs_t` - the basic variants, `lib.hpp` under them
 
 #pragma region Geospatial Variants
 
@@ -1228,6 +1228,9 @@ struct geospatial_vram_nvidia_variant {
         : index(util::forkunion_allocator_t {util::no_memory_domain_k}, geospatial_vram_nvidia_build_t {}),
           device(device) {}
 
+    /** Selects the device the terrain is freed on, as no call leaves it current. */
+    ~geospatial_vram_nvidia_variant() noexcept { cuda_set_device(gpu_drivers().cuda, device); }
+
     geospatial_geometry_t geometry;
 
     /** The CUDA device the judging kernel and the terrain load on, the one the shard sits on. */
@@ -1350,8 +1353,9 @@ struct geospatial_vram_nvidia_variant {
         for (face_t const& shard : index.live_shards()) {
             if (failed(stored.resize_uninitialized(shard.size()))) return util::status_code_t::out_of_memory_k;
             if (stored.empty()) continue;
-            if (cuda_copy(shard.api(), stored.data(), shard.storage().values, stored.size() * sizeof(value_t)) !=
-                util::cuda_success_k)
+            if (cuda_set_device(shard.api(), shard.device_specs().ordinal) != util::cuda_success_k ||
+                cuda_copy(shard.api(), stored.data(), shard.storage().values, stored.size() * sizeof(value_t)) !=
+                    util::cuda_success_k)
                 return util::status_code_t::device_k;
             for (value_t const& value : stored)
                 raise_to<fu::standard_atomic_ref>(largest_deviation_metres, util::u32_t {value.deviation_metres});
@@ -1772,6 +1776,9 @@ struct geospatial_vram_amd_variant {
         : index(util::forkunion_allocator_t {util::no_memory_domain_k}, geospatial_vram_amd_build<gpu_class_> {}),
           device(device) {}
 
+    /** Selects the device the terrain is freed on, as no call leaves it current. */
+    ~geospatial_vram_amd_variant() noexcept { hip_set_device(gpu_drivers().hip, device); }
+
     geospatial_geometry_t geometry;
 
     /** The HIP device the judging kernel and the terrain load on, the one the shard sits on. */
@@ -1895,7 +1902,8 @@ struct geospatial_vram_amd_variant {
         for (face_t const& shard : index.live_shards()) {
             if (failed(stored.resize_uninitialized(shard.size()))) return util::status_code_t::out_of_memory_k;
             if (stored.empty()) continue;
-            if (shard.api().copy(stored.data(), shard.storage().values, stored.size() * sizeof(value_t),
+            if (hip_set_device(shard.api(), shard.device_specs().ordinal) != util::hip_success_k ||
+                shard.api().copy(stored.data(), shard.storage().values, stored.size() * sizeof(value_t),
                                  util::hip_copy_default_k) != util::hip_success_k)
                 return util::status_code_t::device_k;
             for (value_t const& value : stored)

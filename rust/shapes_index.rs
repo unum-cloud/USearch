@@ -1368,6 +1368,7 @@ pub trait ShapesVerbs<'index>: Copy {
         arena: &'arena mut Arena<'_>,
     ) -> Result<Deferrable<'index, Self, ShapesGet<'arena, Value>>> {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(ShapesGet {
             handles: Handles::of(index, executor),
             key,
@@ -1445,6 +1446,7 @@ pub trait ShapesVerbs<'index>: Copy {
         Self::Completion: Accepts<Tape<'config, [Value; 3], Offset>> + Accepts<ShapesSearchConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let mut matches = Matches::new(arena);
         matches.queries = queries.count();
         Self::Completion::answer(ShapesSearch {
@@ -1512,6 +1514,7 @@ pub trait ShapesVerbs<'index>: Copy {
             return Err(fail(Status::InvalidArgument, "every shown key needs its coordinates"));
         }
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(ShapesSample {
             handles: Handles::of(index, executor),
             wanted,
@@ -1546,6 +1549,7 @@ pub trait ShapesVerbs<'index>: Copy {
     {
         let (index, executor) = self.handles();
         let DenseSaveBufferConfig { arena, progress, progress_steps } = config.into();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(ShapesSaveBuffer {
             handles: Handles::of(index, executor),
             progress,
@@ -1632,6 +1636,7 @@ impl<'index> ShapesCursor<'index> {
         wanted: usize,
         arena: &'arena mut Arena<'_>,
     ) -> Result<DenseBatch<'arena>> {
+        let arena = arena.serving(executor)?;
         let mut batch = DenseBatch {
             arena,
             keys: usearch_keys_view_t::default(),

@@ -11,6 +11,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.AddressLayout;
+import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
@@ -287,6 +288,27 @@ final class Library {
                 return 0;
             }
             return (int) free.invokeExact(address);
+        } catch (Throwable failure) {
+            throw rethrow(failure);
+        }
+    }
+
+    /** Calls {@code usearch_arena_residency}. */
+    static int residency(MethodHandle query, MemorySegment arena) {
+        try {
+            return (int) query.invokeExact(arena);
+        } catch (Throwable failure) {
+            throw rethrow(failure);
+        }
+    }
+
+    /** The Arrow device type {@code usearch_arena_export_device} answers. */
+    static int deviceType(MethodHandle query, MemorySegment arena) {
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment type = scratch.allocate(ValueLayout.JAVA_INT);
+            MemorySegment ordinal = scratch.allocate(ValueLayout.JAVA_LONG);
+            query.invokeExact(arena, type, ordinal);
+            return type.get(ValueLayout.JAVA_INT, 0);
         } catch (Throwable failure) {
             throw rethrow(failure);
         }

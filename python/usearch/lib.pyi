@@ -21,7 +21,6 @@ from _typeshed import structseq
 __all__: list[str] = [
     "Arena",
     "ArenaBuffer",
-    "ArenaDescription",
     "Batch",
     "CPUClass",
     "CancelledError",
@@ -56,7 +55,6 @@ __all__: list[str] = [
     "GeospatialRefinePlan",
     "GeospatialRelation",
     "GeospatialReshardPlan",
-    "HostAccess",
     "InputOutputError",
     "InternalError",
     "InvalidArgumentError",
@@ -114,10 +112,6 @@ __all__: list[str] = [
 
 __version__: str
 
-def _refuse_host_read(description: ArenaDescription, /) -> None:
-    """The host-read guard, applied to a hand-built description: raises `DeviceError` unless READABLE. Python-only."""
-    ...
-
 version: Final[str]
 """The library's semantic version. Calls `usearch_version_name`."""
 
@@ -132,7 +126,7 @@ gpu_devices: tuple[GPUDevice, ...]
 """Every GPU this process can drive, NVIDIA devices first, then AMD, then Apple, computed on each read.
 
 A read opens every GPU listed and raises if a vendor's runtime refuses; without a GPU it answers an empty
-tuple. Calls `usearch_gpu_devices`.
+tuple. An executor opens only the GPUs it names. Calls `usearch_gpu_devices`.
 
 Example:
   >>> for device in usearch.gpu_devices:
@@ -143,8 +137,8 @@ Example:
 def device_from_name(name: str, /) -> int:
     """The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N` or `metal:N`.
 
-    Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive `DeviceError`.
-    Calls `usearch_device_from_name`.
+    No GPU is opened. Any other spelling raises `InvalidArgumentError`, and a GPU this process cannot drive
+    `DeviceError`. Calls `usearch_device_from_name`.
     """
     ...
 
@@ -190,7 +184,7 @@ class _ArrowOutput:
         ...
 
     def __arrow_c_device_array__(self, requested_schema: _Capsule | None = None) -> tuple[_Capsule, _Capsule]:
-        """Exports rows wherever they live as an Arrow schema and device array capsule."""
+        """Exports rows as an Arrow schema and device array capsule, page-locked ones as the CPU's."""
         ...
 
     def __arrow_c_stream__(self, requested_schema: _Capsule | None = None) -> _Capsule:
@@ -314,14 +308,6 @@ class GPUVendor(IntEnum):
     """AMD, through the HIP runtime."""
     APPLE = 3
     """Apple, through Metal."""
-
-class HostAccess(IntEnum):
-    """Whether host code may read an arena's outputs."""
-
-    REFUSED = 0
-    """Device memory the host must not dereference; read it through `__dlpack__`."""
-    READABLE = 1
-    """Host, page-locked, managed or Apple's shared memory."""
 
 class Traversal(IntEnum):
     """How a search reaches the entries it scores."""
@@ -642,53 +628,42 @@ class Executor:
 
 @final
 class Arena:
-    """The memory outputs land in, rewound by each call handed it; a verb given none makes one its result owns.
+    """The memory outputs land in, rewound by each call handed it; a verb given none makes one in RAM its result owns.
 
     A result of an earlier call raises `ValueError` once a later call rewound the arena, and a call naming it while
     a view of a result is exported raises `ContendedError`. It holds its executor, whose threads live as long as it does.
     """
 
-    def __new__(cls, executor: Executor | None = None, /) -> Self:
-        """Makes one where `executor` computes, or host pages for the calling thread."""
+    @overload
+    def __new__(cls, executor: None = None, /, *, residency: Residency | None = None) -> Self:
+        """Makes host pages for the calling thread, which `Residency.RAM` names too.
+
+        Without an executor `Residency.VRAM` raises `DeviceError`, and `Residency.NVME` `InvalidArgumentError`.
+        """
+        ...
+
+    @overload
+    def __new__(cls, executor: Executor, /, *, residency: Residency) -> Self:
+        """Makes memory for the calls of `executor`, in the residency it names.
+
+        `Residency.RAM` is host pages, page-locked for a GPU executor, which NumPy reads in place, and
+        `Residency.VRAM` leaves a GPU executor's outputs on the device.
+        """
         ...
 
     def close(self) -> None:
-        """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory."""
+        """Refuses later calls naming the arena, waits out the calls writing it, and frees its memory.
+
+        Reading an earlier result in it raises `UninitializedError`, while a NumPy view, `memoryview` or
+        DLPack tensor taken before the close keeps pointing at the freed memory, so release it first.
+        Raises `DeviceError`, the arena closed all the same, if page-locked memory could not be
+        freed, and leaves the arena open if its stream could not wait for a dropped export's consumer.
+        """
         ...
-
-    def describe(self) -> ArenaDescription:
-        """Where its outputs live, as the executor that made it decided."""
-        ...
-
-@final
-class ArenaDescription(structseq[Any], tuple[Residency, int | None, GPUVendor | None, int | None, HostAccess]):
-    """Where an `Arena`'s outputs live."""
-
-    __match_args__: Final = ("residency", "device", "vendor", "vendor_ordinal", "host_access")
 
     @property
     def residency(self) -> Residency:
-        """RAM for host pages, VRAM for one device's memory."""
-        ...
-
-    @property
-    def device(self) -> int | None:
-        """The position in `gpu_devices`, as `Executor.for_vram` takes it; None for host pages."""
-        ...
-
-    @property
-    def vendor(self) -> GPUVendor | None:
-        """Whose memory it is; None for host pages."""
-        ...
-
-    @property
-    def vendor_ordinal(self) -> int | None:
-        """The vendor's own device number, which DLPack and Arrow name; None for host pages."""
-        ...
-
-    @property
-    def host_access(self) -> HostAccess:
-        """Whether host code may read the outputs."""
+        """The residency it was made with, RAM or VRAM."""
         ...
 
 @final
@@ -739,7 +714,7 @@ class ArenaBuffer:
 
     def __new__(cls, *args: object, **keywords: object) -> NoReturn: ...
     def __buffer__(self, flags: int, /) -> memoryview:
-        """Memory the host may read only, as `Arena.describe().host_access` says. Python-only."""
+        """Memory the host may read only, so any but CUDA's and ROCm's own. Python-only."""
         ...
 
     def __len__(self) -> int:

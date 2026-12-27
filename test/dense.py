@@ -45,7 +45,6 @@ import numkong as nk
 import usearch
 from usearch import (
     Arena,
-    ArenaDescription,
     CancelledError,
     CapacityOverflowError,
     ConfigMismatchError,
@@ -68,7 +67,6 @@ from usearch import (
     GPUClass,
     GPUDevice,
     GPUVendor,
-    HostAccess,
     InvalidArgumentError,
     Key,
     Match,
@@ -94,7 +92,6 @@ from usearch import (
 )
 from usearch.eval import index_keys, random_vectors, self_recall
 from usearch.keys import integers_to_keys, keys_to_integers
-from usearch.lib import _refuse_host_read
 
 # region Construction
 
@@ -289,7 +286,7 @@ def test_executor_is_viewed_for_the_call(executor, seed: int):
     """A verb uses the workers for its call and never retains them, so a temporary one serves."""
     index, vectors = build_index(16, 8, Executor.for_ram(), seed=seed)
     assert len(index) == 16
-    assert len(index.on(executor).search(vectors[:1], 1, Arena(executor))) == 1
+    assert len(index.on(executor).search(vectors[:1], 1, Arena(executor, residency=Residency.RAM))) == 1
 
 
 def test_one_executor_serves_several_indexes(executor, seed: int):
@@ -297,7 +294,7 @@ def test_one_executor_serves_several_indexes(executor, seed: int):
     first, vectors = build_index(16, 8, executor, seed=seed)
     second, _ = build_index(16, 8, executor, seed=stream_key(seed, "second"))
     assert len(first) == len(second) == 16
-    assert len(first.on(executor).search(vectors[:2], 1, Arena(executor))) == 2
+    assert len(first.on(executor).search(vectors[:2], 1, Arena(executor, residency=Residency.RAM))) == 2
 
 
 def test_concurrent_searches_take_one_executor_apiece(executor, spawn_executor, seed: int):
@@ -308,7 +305,7 @@ def test_concurrent_searches_take_one_executor_apiece(executor, spawn_executor, 
 
     def resolve(thread_index: int):
         pool = pools[thread_index]
-        answers[thread_index] = index.on(pool).search(vectors[:8], 4, Arena(pool))
+        answers[thread_index] = index.on(pool).search(vectors[:8], 4, Arena(pool, residency=Residency.RAM))
 
     threads = [Thread(target=resolve, args=(thread_index,)) for thread_index in range(len(pools))]
     for thread in threads:
@@ -322,26 +319,141 @@ def test_concurrent_searches_take_one_executor_apiece(executor, spawn_executor, 
 
 
 def test_arena_is_made_by_an_executor_or_none():
-    """An executor makes an arena where it computes, none makes one for the calling thread, and nothing else does."""
+    """An executor makes an arena in the residency named, none makes host pages, and nothing else makes one."""
     with Executor.for_ram(threads=1) as pool:
-        assert isinstance(Arena(pool), Arena)
-        assert isinstance(Arena(), Arena)
-        assert Arena(pool).describe() == (Residency.RAM, None, None, None, HostAccess.READABLE) == Arena().describe()
+        assert Arena(pool, residency=Residency.RAM).residency is Residency.RAM is Arena().residency
+        with pytest.raises(InvalidArgumentError):
+            Arena(pool)
+        with pytest.raises(DeviceError):
+            Arena(pool, residency=Residency.VRAM)
     with pytest.raises(UninitializedError):
-        Arena(pool)
+        Arena(pool, residency=Residency.RAM)
     with pytest.raises(TypeError):
         Arena(2)
+    with pytest.raises(InvalidArgumentError):
+        Arena(residency=Residency.NVME)
 
 
-@pytest.mark.parametrize(("host_access", "refused"), [(HostAccess.REFUSED, True), (HostAccess.READABLE, False)])
-def test_host_reads_follow_the_description(host_access: HostAccess, refused: bool):
-    """The host-read guard refuses device memory the host may not read and passes the rest, as the description says."""
-    description = ArenaDescription((Residency.VRAM, 0, GPUVendor.NVIDIA, 0, host_access))
-    if refused:
-        with pytest.raises(DeviceError):
-            _refuse_host_read(description)
-    else:
-        _refuse_host_read(description)
+@pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
+def test_gpu_results_land_where_their_arena_lives(seed: int):
+    """NumPy reads a GPU's page-locked results in place, and nothing on the host reads its device memory."""
+    vectors = np.random.default_rng(seed).random((64, 16), dtype=np.float32)
+    executor = Executor.for_vram(devices=[0])
+    index = DenseIndex.init_vram(dimensions=16, devices=[0])
+    index.on(executor).insert(np.arange(64), vectors)
+    pinned = Arena(executor, residency=Residency.RAM)
+    assert pinned.residency is Residency.RAM
+    with pytest.raises(DeviceError):
+        index.on(Executor.for_vram(devices=[0])).search(vectors[:4], 1, pinned)
+    landed = index.on(executor).search(vectors[:4], 1, pinned)
+    assert keys_to_integers(landed.keys).ravel().tolist() == [0, 1, 2, 3]
+    assert np.array(np.asarray(landed.distances, dtype=np.float32), copy=True).shape == (4, 1)
+    assert landed.distances.__dlpack_device__() == (1, 0)
+    landed.distances.__dlpack__(dl_device=(1, 0))
+    with pytest.raises(BufferError):
+        landed.distances.__dlpack__(dl_device=(3, 0))
+    pinned.close()
+    with pytest.raises(UninitializedError):
+        index.on(Executor.for_vram(devices=[0])).search(vectors[:4], 1, pinned)
+    unnamed = index.on(executor).search(vectors[:4], 1)
+    assert keys_to_integers(unnamed.keys).ravel().tolist() == [0, 1, 2, 3]
+    device_arena = Arena(executor, residency=Residency.VRAM)
+    assert device_arena.residency is Residency.VRAM
+    resident = index.on(executor).search(vectors[:4], 1, device_arena)
+    device_type, ordinal = resident.distances.__dlpack_device__()
+    if device_type != 1:
+        with pytest.raises(BufferError):
+            memoryview(resident.distances)
+        with pytest.raises(DeviceError) as refused:
+            resident[0]
+        name = f"{'cuda' if device_type == 2 else 'rocm'}:{ordinal}"
+        assert str(refused.value) == f"DEVICE: the host may not read the memory of {name}; read `__dlpack__`"
+    rows = index.on(executor).get(0, Arena(executor, residency=Residency.RAM))
+    assert len(rows.__arrow_c_array__()) == 2
+
+
+def test_closed_arenas_refuse_every_read(executor, seed: int):
+    """A result reads under an export of its arena, which a closed one refuses, so none reaches freed memory."""
+    vectors = np.random.default_rng(seed).random((16, 16), dtype=np.float32)
+    index = DenseIndex.init_ram(dimensions=16)
+    index.on(executor).insert(np.arange(16), vectors)
+    arena = Arena()
+    matches = index.search(vectors[:4], 3, arena)
+    distances = matches.distances
+    arena.close()
+    for read in (
+        lambda: matches[0],
+        lambda: memoryview(distances),
+        lambda: distances.__dlpack__(),
+        lambda: distances.__dlpack_device__(),
+        lambda: distances.__cuda_array_interface__,
+        lambda: distances.__arrow_c_array__(),
+        lambda: matches.__arrow_c_array__(),
+    ):
+        with pytest.raises(UninitializedError) as refused:
+            read()
+        assert str(refused.value) == "UNINITIALIZED: the arena is closed"
+
+
+@pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
+def test_torch_takes_page_locked_results_in_place():
+    """PyTorch refuses DLPack's page-locked device types, so a GPU's results in RAM reach it as host memory."""
+    torch = pytest.importorskip("torch", reason="PyTorch is not installed")
+    executor = Executor.for_vram(devices=[0])
+    index = DenseIndex.init_vram(dimensions=16, devices=[0])
+    index.on(executor).insert(np.arange(4), np.eye(4, 16, dtype=np.float32))
+    distances = index.on(executor).search(np.eye(4, 16, dtype=np.float32), 2).distances
+    tensor = torch.from_dlpack(distances)
+    assert tensor.data_ptr() == np.asarray(distances).ctypes.data
+    assert np.array_equal(tensor.numpy(), np.asarray(distances))
+
+
+@pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
+def test_pyarrow_takes_page_locked_results_in_place():
+    """PyArrow registers no page-locked device type, so a GPU's results in RAM reach it as host memory."""
+    pa = pytest.importorskip("pyarrow", reason="PyArrow is not installed")
+    executor = Executor.for_vram(devices=[0])
+    index = DenseIndex.init_vram(dimensions=16, devices=[0])
+    index.on(executor).insert(np.arange(4), np.eye(4, 16, dtype=np.float32))
+    distances = index.on(executor).search(np.eye(4, 16, dtype=np.float32), 2).distances
+    values = pa.array(distances).values
+    _, data = values.buffers()
+    assert data.address == np.asarray(distances).ctypes.data
+    assert np.array_equal(values.to_numpy().reshape(4, 2), np.asarray(distances))
+
+
+@pytest.mark.skipif(
+    not any(device.vendor == GPUVendor.NVIDIA and device.gpu_class for device in usearch.gpu_devices),
+    reason="no NVIDIA GPU device",
+)
+def test_gpu_calls_leave_the_callers_cuda_context(seed: int):
+    """Blocking, deferred and refused calls and every close give the thread back the context it had, none here."""
+    cuda = ctypes.CDLL("libcuda.so.1")
+    vectors = np.random.default_rng(seed).random((64, 16), dtype=np.float32)
+    executor = Executor.for_vram(devices=["cuda:0"])
+    index = DenseIndex.init_vram(dimensions=16, devices=["cuda:0"])
+    arena = Arena(executor, residency=Residency.VRAM)
+    calls: dict[str, Callable[[], object]] = {
+        "insert": lambda: index.on(executor).insert(np.arange(64), vectors),
+        "search": lambda: index.on(executor).search(vectors[:4], 1, arena),
+        "deferred search": lambda: index.deferred(executor).search(vectors[:4], 1, arena).wait(),
+        "refused sample": lambda: index.on(executor).sample(8, arena),
+        "refine": lambda: index.on(executor).refine(),
+        "load": lambda: DenseIndex.load_vram_buffer(
+            index.on(executor).save_buffer(), devices=["cuda:0"], executor=executor
+        ).close(),
+        "drain": executor.drain,
+        "arena close": arena.close,
+        "index close": index.close,
+        "executor": lambda: Executor.for_vram(devices=["cuda:0"]).close(),
+    }
+    assert cuda.cuCtxSetCurrent(None) == 0
+    for name, call in calls.items():
+        with pytest.raises(UnsupportedError) if name == "refused sample" else contextlib.nullcontext():
+            call()
+        current = ctypes.c_void_p()
+        assert cuda.cuCtxGetCurrent(ctypes.byref(current)) == 0
+        assert current.value is None, name
 
 
 def test_devices_are_positions_names_or_listed_gpus():
@@ -388,7 +500,7 @@ def test_output_verbs_make_their_own_arena(executor, seed: int):
 def test_reusing_an_arena_under_a_live_view_raises(executor, seed: int):
     """A NumPy view pins its arena against the next call, while a copy leaves it free to reuse."""
     index, vectors = build_index(8, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     viewed = np.asarray(index.on(executor).search(vectors[:1], 1, arena).distances)
     with pytest.raises(ContendedError) as raised:
         index.on(executor).search(vectors[1:2], 1, arena)
@@ -402,7 +514,7 @@ def test_reusing_an_arena_under_a_live_view_raises(executor, seed: int):
 def test_a_result_of_a_rewound_arena_raises(executor, seed: int):
     """A result made before its arena served a later call refuses every read rather than show that call's data."""
     index, vectors = build_index(8, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     stale = index.on(executor).search(vectors[:1], 1, arena)
     index.on(executor).search(vectors[1:2], 1, arena)
     for read in (lambda: stale[0], lambda: stale.keys, lambda: stale.distances, lambda: stale.__arrow_c_array__()):
@@ -413,7 +525,7 @@ def test_a_result_of_a_rewound_arena_raises(executor, seed: int):
 def test_a_deferred_call_answered_after_a_later_rewind_raises(executor, seed: int):
     """A deferred call final but unanswered when a later call rewinds its arena answers `ValueError`, not that call's data."""
     index, vectors = build_index(8, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     earlier = index.deferred(executor).search(vectors[:1], 1, arena)
     while earlier.status is Status.DEFERRED:
         pass
@@ -439,7 +551,7 @@ def test_closing_an_executor_stops_its_verbs_and_keeps_results(seed: int):
 def test_a_deferred_call_naming_the_arena_makes_earlier_results_stale(executor, seed: int):
     """A deferred call takes its arena as it is submitted, so an earlier result over the arena reads as stale at once."""
     index, vectors = build_index(8, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     earlier = index.on(executor).search(vectors[:1], 1, arena)
     pending = index.deferred(executor).search(vectors[1:2], 1, arena)
     with pytest.raises(ValueError):
@@ -457,8 +569,10 @@ def test_receivers_answer_alike(executor, seed: int):
     """The receiver chooses where the call runs and the verb stays, so all three answer the same matches."""
     index, vectors = build_index(64, 16, executor, seed=seed)
     on_caller = keys_to_integers(index.search(vectors[:4], 5, Arena()).keys)
-    on_executor = keys_to_integers(index.on(executor).search(vectors[:4], 5, Arena(executor)).keys)
-    call = index.deferred(executor).search(vectors[:4], 5, Arena(executor))
+    on_executor = keys_to_integers(
+        index.on(executor).search(vectors[:4], 5, Arena(executor, residency=Residency.RAM)).keys
+    )
+    call = index.deferred(executor).search(vectors[:4], 5, Arena(executor, residency=Residency.RAM))
     assert isinstance(call, Deferred)
     deferred = keys_to_integers(call.wait().keys)
     assert np.array_equal(on_caller, on_executor)
@@ -493,7 +607,7 @@ def test_deferred_call_raises_at_wait(executor, seed: int):
     index, vectors = build_index(16, 8, executor, seed=seed)
     with pytest.raises(ShapeMismatchError):
         index.deferred(executor).insert([1, 2, 3], vectors[:2])
-    call = index.deferred(executor).search(vectors[:1, :4], 1, Arena(executor))
+    call = index.deferred(executor).search(vectors[:1, :4], 1, Arena(executor, residency=Residency.RAM))
     assert call.status in (Status.DEFERRED, Status.SHAPE_MISMATCH)
     for _ in range(2):
         with pytest.raises(ShapeMismatchError) as raised:
@@ -507,7 +621,7 @@ def test_deferred_call_awaits(executor, seed: int):
     index, vectors = build_index(32, 8, executor, seed=seed)
 
     async def search() -> Matches:
-        call = index.deferred(executor).search(vectors[:2], 3, Arena(executor))
+        call = index.deferred(executor).search(vectors[:2], 3, Arena(executor, residency=Residency.RAM))
         return await call
 
     matches = asyncio.run(search())
@@ -522,7 +636,9 @@ def test_awaiting_leaves_the_loop_a_turn_per_poll(seed: int):
     released = Event()
 
     async def main() -> tuple[int, Matches]:
-        call = index.deferred(pool).search(vectors[:1], 1, Arena(pool), predicate=lambda key: released.wait(10))
+        call = index.deferred(pool).search(
+            vectors[:1], 1, Arena(pool, residency=Residency.RAM), predicate=lambda key: released.wait(10)
+        )
         awaiting = asyncio.ensure_future(call)
         turns = 0
         while not awaiting.done():
@@ -553,7 +669,9 @@ def test_held_executor_answers_contended(seed: int):
     index, vectors = build_index(16, 8, Executor.for_ram(threads=1), seed=seed)
     pool = Executor.for_ram(threads=2)
     released = Event()
-    first = index.deferred(pool).search(vectors[:1], 1, Arena(pool), predicate=lambda key: released.wait(10))
+    first = index.deferred(pool).search(
+        vectors[:1], 1, Arena(pool, residency=Residency.RAM), predicate=lambda key: released.wait(10)
+    )
     second = index.deferred(pool).count(4)
     assert second.status is Status.CONTENDED
     with pytest.raises(ContendedError):
@@ -578,7 +696,9 @@ def test_dropped_deferred_in_a_cycle_is_collected_once_final(executor, seed: int
     witness = type("Witness", (), {})()
     alive = weakref.ref(witness)
     cycle: list = [witness]
-    call = index.deferred(executor).search(vectors[:1], 1, Arena(executor), predicate=lambda key, cycle=cycle: True)
+    call = index.deferred(executor).search(
+        vectors[:1], 1, Arena(executor, residency=Residency.RAM), predicate=lambda key, cycle=cycle: True
+    )
     cycle.append(call)
     del witness, cycle, call
     executor.drain()
@@ -589,7 +709,7 @@ def test_dropped_deferred_in_a_cycle_is_collected_once_final(executor, seed: int
 def test_deferred_call_views_its_arena(executor, seed: int):
     """A deferred call uses its arena as a blocking one does, refusing a second call until it is final."""
     index, vectors = build_index(4, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     entered, released = Event(), Event()
     call = index.deferred(executor).search(
         vectors[:1], 1, arena, predicate=lambda key: (entered.set(), released.wait(10))[1]
@@ -783,7 +903,7 @@ def test_search_shapes(executor, ndim: int, seed: int):
     """The three outputs are shaped by the batch and the "k" that was asked for."""
     index, vectors = build_index(64, ndim, executor, seed=seed)
     stats = DenseTraversalStats()
-    matches: Matches = index.on(executor).search(vectors[:3], 5, Arena(executor), stats=stats)
+    matches: Matches = index.on(executor).search(vectors[:3], 5, Arena(executor, residency=Residency.RAM), stats=stats)
 
     assert np.asarray(matches.keys).shape == (3, 5, 16)
     assert np.asarray(matches.distances).shape == (3, 5)
@@ -795,7 +915,7 @@ def test_search_shapes(executor, ndim: int, seed: int):
 def test_search_queries_are_matches(executor, seed: int):
     """A query's result is a tuple of scored entries, nearest first."""
     index, vectors = build_index(64, 32, executor, seed=seed)
-    matches = index.on(executor).search(vectors[:1], 4, Arena(executor))
+    matches = index.on(executor).search(vectors[:1], 4, Arena(executor, residency=Residency.RAM))
     found = matches[0]
     assert all(isinstance(match, Match) for match in found)
     assert isinstance(found[0].key, Key)
@@ -805,7 +925,7 @@ def test_search_queries_are_matches(executor, seed: int):
 def test_search_reports_fewer_matches_than_asked(executor, seed: int):
     """A count bounds its own row, so an index holding less than `wanted` still answers."""
     index, vectors = build_index(3, 8, executor, seed=seed)
-    matches = index.on(executor).search(vectors[:1], 10, Arena(executor))
+    matches = index.on(executor).search(vectors[:1], 10, Arena(executor, residency=Residency.RAM))
     counts = np.asarray(matches.counts)
     assert counts[0] <= 3
     assert len(matches[0]) == counts[0]
@@ -835,10 +955,12 @@ class ArrowStreamColumn:
 def test_insert_reads_its_own_arrow_columns(executor, column: type, seed: int):
     """Rows exported as Arrow insert through the converter, with no Arrow library loaded."""
     source, _ = build_index(1, 8, executor, seed=seed)
-    exported = source.on(executor).get(0, Arena(executor))
+    exported = source.on(executor).get(0, Arena(executor, residency=Residency.RAM))
     target = DenseIndex.init_ram(dimensions=8, quantization=Scalar.BF16)
     target.on(executor).insert([41], column(exported))
-    assert np.array_equal(np.asarray(target.on(executor).get(41, Arena(executor))), np.asarray(exported))
+    assert np.array_equal(
+        np.asarray(target.on(executor).get(41, Arena(executor, residency=Residency.RAM))), np.asarray(exported)
+    )
 
 
 def test_arrow_columns_read_as_pyarrow_writes_them(executor, seed: int):
@@ -853,7 +975,7 @@ def test_arrow_columns_read_as_pyarrow_writes_them(executor, seed: int):
     index.on(executor).insert(identifiers, embedding)
     assert len(index) == 6
 
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     queries = pa.FixedSizeListArray.from_arrays(pa.array(rows[:2].ravel()), 8)
     matches = index.on(executor).search(queries, 2, arena)
     compacted = pa.array(matches)
@@ -865,7 +987,7 @@ def test_arrow_columns_read_as_pyarrow_writes_them(executor, seed: int):
 def test_search_reuses_one_arena(executor, seed: int):
     """One arena serves a whole sweep, each call rewinding what the one before it wrote."""
     index, vectors = build_index(64, 16, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     first = keys_to_integers(index.on(executor).search(vectors[:2], 4, arena).keys)
     second = index.on(executor).search(vectors[4:6], 4, arena)
     assert not np.array_equal(first, keys_to_integers(second.keys))
@@ -876,7 +998,7 @@ def test_search_rejects_an_overflowing_request(executor, seed: int):
     """An output matrix that cannot fit memory is refused rather than silently wrapped."""
     index, vectors = build_index(4, 8, executor, seed=seed)
     with pytest.raises((CapacityOverflowError, OutOfMemoryError)):
-        index.on(executor).search(vectors[:2], 2**62, Arena(executor))
+        index.on(executor).search(vectors[:2], 2**62, Arena(executor, residency=Residency.RAM))
 
 
 @pytest.mark.parametrize("ndim", [97, 256])
@@ -893,7 +1015,7 @@ def test_recall_against_the_reference(executor, ndim: int, metric: DenseMetric, 
 def test_recall_survives_quantization(executor, quantization: Scalar, seed: int):
     """Every stored scalar type still finds what it should, at its own floor."""
     index, _ = build_index(512, 96, executor, quantization=quantization, seed=seed)
-    recall = self_recall(index.on(executor), Arena(executor)).mean_recall
+    recall = self_recall(index.on(executor), Arena(executor, residency=Residency.RAM)).mean_recall
     assert recall >= recall_floor(quantization), f"{quantization} recall collapsed to {recall}"
 
 
@@ -902,9 +1024,13 @@ def test_self_recall_samples_supplied_vectors_with_their_keys(executor):
     keys, vectors = integers_to_keys(np.arange(8)), np.eye(8, dtype=np.float32)
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
-    stats = self_recall(index.on(executor), Arena(executor), sample=0.5, keys=keys, vectors=vectors)
+    stats = self_recall(
+        index.on(executor), Arena(executor, residency=Residency.RAM), sample=0.5, keys=keys, vectors=vectors
+    )
     assert (stats.count_queries, stats.mean_recall) == (4, 1.0)
-    stats = self_recall(index.on(executor), Arena(executor), sample=1, keys=keys, vectors=vectors)
+    stats = self_recall(
+        index.on(executor), Arena(executor, residency=Residency.RAM), sample=1, keys=keys, vectors=vectors
+    )
     assert (stats.count_queries, stats.mean_recall) == (1, 1.0)
 
 
@@ -914,9 +1040,9 @@ def test_self_recall_refuses_vectors_it_cannot_pair(executor):
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
     with pytest.raises(ValueError):
-        self_recall(index.on(executor), Arena(executor), vectors=vectors)
+        self_recall(index.on(executor), Arena(executor, residency=Residency.RAM), vectors=vectors)
     with pytest.raises(ValueError):
-        self_recall(index.on(executor), Arena(executor), keys=keys[:6], vectors=vectors)
+        self_recall(index.on(executor), Arena(executor, residency=Residency.RAM), keys=keys[:6], vectors=vectors)
 
 
 def test_self_recall_walks_every_identity(executor):
@@ -927,8 +1053,10 @@ def test_self_recall_walks_every_identity(executor):
     index = DenseIndex.init_ram(dimensions=8)
     index.on(executor).insert(keys, vectors)
     index.on(executor).insert(keys[:1], vectors[:1])
-    assert np.array_equal(index_keys(index.on(executor), Arena(executor)), index_keys(index, Arena()))
-    for receiver, arena in ((index.on(executor), Arena(executor)), (index, Arena())):
+    assert np.array_equal(
+        index_keys(index.on(executor), Arena(executor, residency=Residency.RAM)), index_keys(index, Arena())
+    )
+    for receiver, arena in ((index.on(executor), Arena(executor, residency=Residency.RAM)), (index, Arena())):
         stats = self_recall(receiver, arena)
         assert (stats.count_queries, stats.mean_recall) == (9, 1.0)
 
@@ -938,7 +1066,7 @@ def test_distances_agree_with_the_reference(executor, quantization: Scalar, seed
     """A reported distance matches what NumKong computes for the same pair, within tolerance."""
     index, vectors = build_index(128, 64, executor, quantization=quantization, seed=seed)
     queries = vectors[:8]
-    matches = index.on(executor).search(queries, 1, Arena(executor))
+    matches = index.on(executor).search(queries, 1, Arena(executor, residency=Residency.RAM))
     found, reported = keys_to_integers(matches.keys), np.asarray(matches.distances)
     truth = np.asarray(nk.cdist(queries, vectors, "angular", out_dtype="float64"))
     expected = truth[np.arange(len(queries)), found[:, 0]]
@@ -966,7 +1094,7 @@ def test_expansion_rides_the_call(executor, seed: int):
     index, vectors = build_index(512, 64, executor, seed=seed)
     queries = vectors[:32]
     narrow, wide = DenseTraversalStats(), DenseTraversalStats()
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     index.on(executor).search(queries, 10, arena, expansion_factor=16, stats=narrow)
     index.on(executor).search(queries, 10, arena, expansion_factor=256, stats=wide)
     assert wide.computed_distances > narrow.computed_distances
@@ -977,7 +1105,7 @@ def test_telemetry_is_a_per_call_reading(executor, seed: int):
     index, vectors = build_index(128, 16, executor, seed=seed)
     queries = vectors[:8]
     stats, total = DenseTraversalStats(), DenseTraversalStats()
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
 
     index.on(executor).search(queries, 5, arena, stats=stats)
     first = stats.computed_distances
@@ -993,7 +1121,9 @@ def test_telemetry_is_a_per_call_reading(executor, seed: int):
 def test_filtered_search_admits_only_approved_keys(executor, seed: int):
     """A predicate narrows the answer without collapsing the walk that produced it."""
     index, vectors = build_index(128, 32, executor, seed=seed)
-    matches = index.on(executor).search(vectors[:4], 8, Arena(executor), predicate=lambda key: int(key) % 2 == 0)
+    matches = index.on(executor).search(
+        vectors[:4], 8, Arena(executor, residency=Residency.RAM), predicate=lambda key: int(key) % 2 == 0
+    )
     found = keys_to_integers(matches.keys)
     counts = np.asarray(matches.counts)
     for query_index in range(len(counts)):
@@ -1009,7 +1139,7 @@ def test_filtered_search_rejects_what_a_raising_predicate_was_asked(executor, un
     def broken(key):
         raise failure
 
-    matches = index.on(executor).search(vectors[:2], 4, Arena(executor), predicate=broken)
+    matches = index.on(executor).search(vectors[:2], 4, Arena(executor, residency=Residency.RAM), predicate=broken)
     assert np.asarray(matches.counts).tolist() == [0, 0]
     assert unraisable
     assert all(reported.exc_value is failure for reported in unraisable)
@@ -1018,7 +1148,7 @@ def test_filtered_search_rejects_what_a_raising_predicate_was_asked(executor, un
 def test_scan_finds_every_row_itself(executor, seed: int):
     """A scan scores every entry exactly, so each self-query finds itself first."""
     index, vectors = build_index(64, 16, executor, seed=seed)
-    matches = index.on(executor).search(vectors, 4, Arena(executor), traversal=Traversal.SCAN)
+    matches = index.on(executor).search(vectors, 4, Arena(executor, residency=Residency.RAM), traversal=Traversal.SCAN)
     assert [int(found[0].key) for found in matches] == list(range(64))
 
 
@@ -1073,9 +1203,9 @@ def test_get_leaves_unformattable_kinds_as_bytes(executor, seed: int):
 
 
 def test_outputs_export_dlpack_in_place(executor, seed: int):
-    """An output exports a DLPack tensor over its arena's own memory, on the device the arena describes."""
+    """An output exports a DLPack tensor over its arena's own memory, on the device the arena sits on."""
     index, _ = build_index(4, 8, executor, seed=seed)
-    rows = index.on(executor).get(1, Arena(executor))
+    rows = index.on(executor).get(1, Arena(executor, residency=Residency.RAM))
     assert rows.__dlpack_device__() == (1, 0)
     tensor = np.from_dlpack(rows)
     assert np.array_equal(tensor, np.asarray(rows))
@@ -1086,7 +1216,7 @@ def test_outputs_export_dlpack_in_place(executor, seed: int):
 def test_arena_refuses_calls_while_an_export_lives(executor, protocol: str, seed: int):
     """A live DLPack or Arrow export pins its arena: the next call on it raises `ContendedError` until it is released."""
     index, _ = build_index(4, 8, executor, seed=seed)
-    arena = Arena(executor)
+    arena = Arena(executor, residency=Residency.RAM)
     rows = index.on(executor).get(1, arena)
     exported = getattr(rows, protocol)()
     with pytest.raises(ContendedError):
@@ -1114,7 +1244,7 @@ def test_inputs_arrive_through_dlpack(executor, seed: int):
     """A tensor exporting only DLPack reaches an index in place, its producer asked for no stream."""
     index, vectors = build_index(16, 8, executor, seed=seed)
     queries = DLPackOnly(vectors[:2])
-    found = keys_to_integers(index.on(executor).search(queries, 1, Arena(executor)).keys)
+    found = keys_to_integers(index.on(executor).search(queries, 1, Arena(executor, residency=Residency.RAM)).keys)
     assert found[:, 0].tolist() == [0, 1]
     assert queries.requests
     assert all(requested["stream"] is None for requested in queries.requests)
@@ -1212,7 +1342,7 @@ def test_search_stream_yields_nearest_first(executor, seed: int):
     """A search stream is resumable, ordered by what the walk has reached, where the build serves one."""
     index, vectors = build_index(128, 24, executor, seed=seed)
     try:
-        stream, arena = index.on(executor).search_stream(vectors[0]), Arena(executor)
+        stream, arena = index.on(executor).search_stream(vectors[0]), Arena(executor, residency=Residency.RAM)
     except UnsupportedError:
         return
     streamed = []
@@ -1355,7 +1485,7 @@ def test_saves_and_loads_a_file(executor, tmp_path, seed: int):
 def test_save_load_through_buffers(executor, seed: int):
     """`save_buffer` returns the monolith a `load_ram_buffer` reads back."""
     index, _ = build_index(64, 16, executor, seed=seed)
-    buffer = index.on(executor).save_buffer(Arena(executor))
+    buffer = index.on(executor).save_buffer(Arena(executor, residency=Residency.RAM))
     assert isinstance(buffer, Monolith)
     assert memoryview(buffer).nbytes > 0
     assert DenseIndex.metadata_read_buffer(buffer).dimensions == 16
@@ -1384,7 +1514,7 @@ def test_view_serves_in_place_and_refuses_mutation(executor, tmp_path, seed: int
     except UnsupportedError:
         return
     assert len(viewed) == 32
-    assert len(viewed.on(executor).search(vectors[:2], 3, Arena(executor))) == 2
+    assert len(viewed.on(executor).search(vectors[:2], 3, Arena(executor, residency=Residency.RAM))) == 2
     with pytest.raises(ReadOnlyError) as raised:
         viewed.on(executor).insert([99], vectors[:1])
     assert raised.value.status is Status.READ_ONLY
@@ -1426,7 +1556,7 @@ def test_refine_reports_a_sweep_and_leaves_the_index_standing(executor, seed: in
     assert isinstance(report, RefineReport)
     assert report.changed <= report.reselected, "a sweep changes only the nodes it re-selected"
     assert report.reachability.audited == len(index) == 64
-    assert len(index.on(executor).search(vectors[:4], 5, Arena(executor))) == 4
+    assert len(index.on(executor).search(vectors[:4], 5, Arena(executor, residency=Residency.RAM))) == 4
 
 
 def test_refine_reports_telemetry(executor, seed: int):
@@ -1492,8 +1622,8 @@ def test_reshard_partitions_every_entry_and_empties_the_source(executor, seed: i
 def test_sample_grows_a_superset_as_wanted_grows(executor, seed: int):
     """Equal seeds over an unchanged index draw equally, so a larger draw extends a smaller one."""
     index, _ = build_index(64, 16, executor, seed=seed)
-    smaller = index.on(executor).sample(8, Arena(executor), seed=seed)
-    larger = index.on(executor).sample(16, Arena(executor), seed=seed)
+    smaller = index.on(executor).sample(8, Arena(executor, residency=Residency.RAM), seed=seed)
+    larger = index.on(executor).sample(16, Arena(executor, residency=Residency.RAM), seed=seed)
     assert isinstance(smaller, Sample)
     assert len(smaller.keys) == 8
     assert len(larger.keys) == 16
@@ -1542,7 +1672,9 @@ def test_maxsim_sizes_its_outputs_over_documents(executor, seed: int):
     index, tokens = late_interaction_index(executor, seed)
     queries = 2
     stats = DenseTraversalStats()
-    documents = scored_documents(index.on(executor), tokens, queries, 4, Arena(executor), stats=stats)
+    documents = scored_documents(
+        index.on(executor), tokens, queries, 4, Arena(executor, residency=Residency.RAM), stats=stats
+    )
     offsets = np.asarray(documents.offsets)
 
     assert isinstance(documents, DenseProducts)
@@ -1558,7 +1690,7 @@ def test_maxsim_sizes_its_outputs_over_documents(executor, seed: int):
 def test_maxsim_scores_each_document_once(executor, seed: int):
     """The reduction groups by key, so a document holding many token rows still yields one entry."""
     index, tokens = late_interaction_index(executor, seed)
-    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
+    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor, residency=Residency.RAM))
     begin, end = np.asarray(documents.offsets).tolist()
     found = keys_to_integers(documents.keys)
     assert end > begin
@@ -1568,7 +1700,7 @@ def test_maxsim_scores_each_document_once(executor, seed: int):
 def test_maxsim_orders_by_summed_maxima(executor, seed: int):
     """Summed maxima are a similarity, so a query's run descends where a search's distances ascend."""
     index, tokens = late_interaction_index(executor, seed)
-    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor))
+    documents = scored_documents(index.on(executor), tokens, 1, 4, Arena(executor, residency=Residency.RAM))
     begin, end = np.asarray(documents.offsets).tolist()
     scores = np.asarray(documents.scores)
     scored = scores[begin:end].tolist()
@@ -1586,7 +1718,12 @@ def test_maxsim_scores_only_admitted_documents(executor, seed: int):
     """A predicate is asked before any of a document's vectors score, so a rejected one is never written."""
     index, tokens = late_interaction_index(executor, seed)
     documents = scored_documents(
-        index.on(executor), tokens, 2, 4, Arena(executor), predicate=lambda key: int(key) % 2 == 0
+        index.on(executor),
+        tokens,
+        2,
+        4,
+        Arena(executor, residency=Residency.RAM),
+        predicate=lambda key: int(key) % 2 == 0,
     )
     found = keys_to_integers(documents.keys)
     for begin, end in pairwise(np.asarray(documents.offsets).tolist()):
@@ -1599,11 +1736,17 @@ def test_maxsim_keeps_every_scored_document_when_wanted_is_zero(executor, seed: 
     and a bound cuts what is kept but not what `required` counts."""
     index, tokens = late_interaction_index(executor, seed)
     receiver = index.on(executor)
-    every = np.diff(np.asarray(scored_documents(receiver, tokens, 2, 0, Arena(executor)).offsets))
-    bounded = np.diff(np.asarray(scored_documents(receiver, tokens, 2, 2, Arena(executor)).offsets))
-    scanned = scored_documents(receiver, tokens, 2, 0, Arena(executor), traversal=Traversal.SCAN)
+    every = np.diff(
+        np.asarray(scored_documents(receiver, tokens, 2, 0, Arena(executor, residency=Residency.RAM)).offsets)
+    )
+    bounded = np.diff(
+        np.asarray(scored_documents(receiver, tokens, 2, 2, Arena(executor, residency=Residency.RAM)).offsets)
+    )
+    scanned = scored_documents(
+        receiver, tokens, 2, 0, Arena(executor, residency=Residency.RAM), traversal=Traversal.SCAN
+    )
     scanned = np.diff(np.asarray(scanned.offsets))
-    cut = scored_documents(receiver, tokens, 2, 2, Arena(executor), traversal=Traversal.SCAN)
+    cut = scored_documents(receiver, tokens, 2, 2, Arena(executor, residency=Residency.RAM), traversal=Traversal.SCAN)
     assert np.all(every >= bounded)
     assert scanned.tolist() == [_LATE_INTERACTION_DOCUMENTS] * 2, "a scan nominates every document"
     assert cut.required == 2 * _LATE_INTERACTION_DOCUMENTS, "every scanned document counts, kept or not"
@@ -1620,7 +1763,7 @@ def test_maxsim_reports_telemetry(executor, seed: int):
     """The walk reports into the `DenseTraversalStats` a caller passes, as every other walk does."""
     index, tokens = late_interaction_index(executor, seed)
     stats = DenseTraversalStats()
-    scored_documents(index.on(executor), tokens, 1, 4, Arena(executor), stats=stats)
+    scored_documents(index.on(executor), tokens, 1, 4, Arena(executor, residency=Residency.RAM), stats=stats)
     assert stats.computed_distances > 0
 
 
@@ -1633,7 +1776,7 @@ def test_multiplication_reports_every_scored_pair(executor, seed: int):
     """A walk scores many more pairs than a search reports, and this verb hands them all back."""
     index, vectors = build_index(64, 32, executor, metric=DenseMetric.INNER, seed=seed)
     rows = vectors[:4]
-    products = index.on(executor).multiply(rows, 0, Arena(executor))
+    products = index.on(executor).multiply(rows, 0, Arena(executor, residency=Residency.RAM))
     offsets = np.asarray(products.offsets)
     named = keys_to_integers(products.keys)
     scores = np.asarray(products.scores)
@@ -1659,7 +1802,7 @@ def test_multiplication_reports_every_scored_pair(executor, seed: int):
 def test_multiply_reports_what_wanted_cut(executor, seed: int):
     """A bound keeps the first pairs per left row, and `required` still counts every pair scored."""
     index, vectors = build_index(64, 16, executor, metric=DenseMetric.INNER, seed=seed)
-    products = index.on(executor).multiply(vectors[:2], 4, Arena(executor))
+    products = index.on(executor).multiply(vectors[:2], 4, Arena(executor, residency=Residency.RAM))
     assert np.diff(np.asarray(products.offsets)).tolist() == [4, 4]
     assert products.required > 8, "both rows scored more pairs than were kept"
 

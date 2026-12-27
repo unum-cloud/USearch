@@ -19,15 +19,15 @@
 
 #include <array>       // `std::array` - the devices a GPU executor spans
 #include <charconv>    // `std::to_chars`, `std::from_chars` - the metadata a checkpoint records as text
-#include <span>        // `std::span`
+#include <span>        // `std::span` - runs of values a caller lends
 #include <string_view> // `std::string_view` - entries, tokens and paths
-#include <type_traits> // `std::type_identity_t`
+#include <type_traits> // `std::type_identity_t` - which kind a template takes
 #include <utility>     // `std::in_range` - an offset this host addresses
 #include <variant>     // `std::monostate` - a verb a modality takes no input for
 
 #include "usearch/utilities/safegraphs_format.hpp" // `safegraphs_read_index_metadata` - a checkpoint's fields
 
-#include "lib.hpp"
+#include "lib.hpp" // `propagate_error`, `vendored_residency_t` - the helpers under every verb
 
 #pragma region Crossings
 
@@ -97,6 +97,21 @@ inline void write_output_tape(void const* data, std::size_t const* offsets, usea
     if constexpr (sizeof(std::size_t) == sizeof(util::u64_t))
         tape.offsets.u64 = reinterpret_cast<util::u64_t const*>(offsets);
     else tape.layout = usearch_tape_u32_k, tape.offsets.u32 = reinterpret_cast<util::u32_t const*>(offsets);
+}
+
+/** Publishes the @p count entries of the @p tape a get wrote on @p arena 's host pages where the
+ *  arena hands outputs out, @p value_bytes per value its offsets count. */
+inline util::status_t publish_tape(usearch_arena_handle_t& arena, usearch_tape_view_t& tape, std::size_t count,
+                                   std::size_t value_bytes) noexcept {
+    if (!arena.device_memory || !count) return util::status_code_t::success_k;
+    std::size_t const* const offsets = tape.layout == usearch_tape_u64_k
+                                           ? reinterpret_cast<std::size_t const*>(tape.offsets.u64)
+                                           : reinterpret_cast<std::size_t const*>(tape.offsets.u32);
+    auto const [data, data_status] = publish(arena, static_cast<util::byte_t const*>(tape.data),
+                                             offsets[count] * value_bytes);
+    auto const [published, offsets_status] = publish(arena, offsets, count + 1);
+    write_output_tape(data, published, tape.scalar, tape);
+    return uploaded(arena, first_failure({data_status, offsets_status}));
 }
 
 /** Raises @p word to @p value, if it is larger, from any thread, through the CPU class's reference;
@@ -633,6 +648,13 @@ struct sequence_traits_t {
     static usearch_tape_view_t* output_of(arguments_type_ const& arguments) noexcept {
         return arguments.sequences;
     }
+
+    /** Moves the @p written strings of a get to where @p arena hands outputs out. */
+    template <typename arguments_type_>
+    static util::status_t publish_values(usearch_arena_handle_t& arena, arguments_type_ const& arguments,
+                                         std::size_t written) noexcept {
+        return publish_tape(arena, *arguments.sequences, written, 1);
+    }
 };
 
 #pragma endregion Sequence Traits
@@ -820,6 +842,14 @@ struct shapes_traits_t {
     template <typename arguments_type_>
     static usearch_tape_view_t* output_of(arguments_type_ const& arguments) noexcept {
         return arguments.shapes;
+    }
+
+    /** Moves the @p written clouds of a get to where @p arena hands outputs out. */
+    template <typename arguments_type_>
+    static util::status_t publish_values(usearch_arena_handle_t& arena, arguments_type_ const& arguments,
+                                         std::size_t written) noexcept {
+        return publish_tape(arena, *arguments.shapes, written,
+                            3 * nk_dtype_bits(nk_dtype_of(arguments.outputs_scalar)) / 8);
     }
 };
 
@@ -1018,6 +1048,15 @@ struct geospatial_traits_t {
     template <typename arguments_type_>
     static usearch_geospatial_observation_t const** output_of(arguments_type_ const& arguments) noexcept {
         return arguments.observations;
+    }
+
+    /** Moves the @p written observations of a get to where @p arena hands outputs out. */
+    template <typename arguments_type_>
+    static util::status_t publish_values(usearch_arena_handle_t& arena, arguments_type_ const& arguments,
+                                         std::size_t written) noexcept {
+        auto const [published, status] = publish(arena, *arguments.observations, written);
+        *arguments.observations = published;
+        return uploaded(arena, status);
     }
 };
 

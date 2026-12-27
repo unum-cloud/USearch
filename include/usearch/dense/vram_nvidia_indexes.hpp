@@ -234,8 +234,11 @@ struct vram_nvidia_indexes {
     vram_nvidia_indexes(vram_nvidia_indexes const&) = delete;
     vram_nvidia_indexes& operator=(vram_nvidia_indexes const&) = delete;
 
-    /** Every member is RAII, so the shards die with the index and nothing leaks. */
-    ~vram_nvidia_indexes() noexcept = default;
+    /** Drops every shard with its own device current, which what it holds frees on. */
+    ~vram_nvidia_indexes() noexcept {
+        for (std::size_t shard = 0; shard != shards_.size(); ++shard)
+            if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
+    }
 
     /** Exchanges two indexes whole, every shard's keys with it. */
     void swap(vram_nvidia_indexes& other) noexcept {
@@ -2127,7 +2130,9 @@ struct vram_nvidia_indexes {
         auto [residency, status] = gate_load_(executor);
         if (failed(status)) return {{}, status};
         cuda_api_t const& api = shards_[0].index->api();
-        auto copy = [&api, device = source.device](bytes_span_t host, bytes_view_t bytes) noexcept {
+        // Unified addressing reads any device under a shard's context, as the columns' copies do.
+        auto copy = [&api, device = shards_[0].index->device_specs().ordinal](bytes_span_t host,
+                                                                              bytes_view_t bytes) noexcept {
             return cuda_set_device(api, device) == cuda_success_k &&
                            cuda_copy(api, host.data(), bytes.data(), bytes.size()) == cuda_success_k
                        ? status_code_t::success_k

@@ -15,22 +15,22 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 #include <cstring> // `std::memcpy` - an entry in an NVMe read's buffer, kept past the read
 
 #include <array>       // `std::array` - the one key a view scans for
 #include <bit>         // `std::bit_cast` - the C key struct & `us::util::uuid128_t` share sixteen bytes
 #include <limits>      // `std::numeric_limits` - a GPU index's sentinel node ID
 #include <memory>      // `std::make_obj_using_allocator` - values built from the index's allocator
-#include <span>        // `std::span`
+#include <span>        // `std::span` - runs of values a caller lends
 #include <string_view> // `std::string_view` - entries, tokens and paths
 #include <type_traits> // `std::type_identity`, `std::invoke_result_t` - the predicate a thread asks
 
-#include "usearch/utilities/ram_sorts.hpp" // `partial_sort` - a key's entries in insertion order
-#include "usearch/utilities/safegraphs_format.hpp"
-#include "usearch/basic/ram_indexes.hpp"       // `basic::ram_indexes` - every RAM variant's shards
-#include "usearch/basic/shard_checkpoints.hpp" // `basic::save`, `basic::load` - every RAM variant's checkpoints
-#include "usearch/basic/nvme_indexes.hpp" // `basic::nvme_indexes` and SmashTable's row kits, through its directories
+#include "usearch/utilities/ram_sorts.hpp"         // `partial_sort` - a key's entries in insertion order
+#include "usearch/utilities/safegraphs_format.hpp" // `save_config_t` - a checkpoint's settings
+#include "usearch/basic/ram_indexes.hpp"           // `basic::ram_indexes` - every RAM variant's shards
+#include "usearch/basic/shard_checkpoints.hpp"     // `basic::save`, `basic::load` - every RAM variant's checkpoints
+#include "usearch/basic/nvme_indexes.hpp" // `st::serial_row_kit_t` - the index on drives, with SmashTable's row kits
 #if USEARCH_ARCH_CUDA_
 #include "usearch/basic/vram_nvidia_indexes.hpp" // `basic::vram_nvidia_indexes` - every GPU variant's shards
 #endif
@@ -41,7 +41,7 @@
 #include "usearch/basic/vram_apple_indexes.hpp" // `basic::vram_apple_indexes` - every Apple GPU variant's shards
 #endif
 
-#include "basic_punned.cuh"
+#include "basic_punned.cuh" // `basic_verbs`, `variant_bodies` - the erased index
 
 namespace util = unum::usearch::utilities;
 
@@ -1064,6 +1064,8 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
                                                        static_cast<std::size_t>(graph.device_specs().ordinal));
             if (stream == executor.size()) return {0, util::status_code_t::config_mismatch_k};
             util::cuda_api_t const& api = graph.api();
+            if (cuda_set_device(api, graph.device_specs().ordinal) != util::cuda_success_k)
+                return {0, util::status_code_t::device_k};
             // Each node's extent comes off the device's offsets column, so the tape is sized first.
             util::u64_t const* const stored_offsets = graph.storage().offsets;
             std::size_t tape_bytes = 0, sized = first;
@@ -1083,8 +1085,6 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
             if (util::status_t const reserved = util::reserve_scratch(executor.stream(stream), staging_bytes, 1);
                 failed(reserved))
                 return {0, reserved};
-            if (cuda_set_device(api, graph.device_specs().ordinal) != util::cuda_success_k)
-                return {0, util::status_code_t::device_k};
             util::cuda_scratch_t::traversal_context_t& context = executor.stream(stream).memory.contexts[0];
             util::byte_t* const staging = context.allocator().allocate(staging_bytes);
             util::u64_t* const host_offsets = carve<util::u64_t>(memory, count + 1);
@@ -1263,6 +1263,8 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
         std::size_t const stream = util::stream_on(executor, static_cast<std::size_t>(graph.device_specs().ordinal));
         if (stream == executor.size()) return {0, util::status_code_t::config_mismatch_k};
         util::hip_api_t const& api = graph.api();
+        if (hip_set_device(api, graph.device_specs().ordinal) != util::hip_success_k)
+            return {0, util::status_code_t::device_k};
         // Each node's extent comes off the device's offsets column, so the tape is sized first.
         util::u64_t const* const stored_offsets = graph.storage().offsets;
         std::size_t tape_bytes = 0;
@@ -1283,8 +1285,6 @@ util::expected<std::size_t> get_entries(variant_type_& variant, usearch_key_t ke
         if (util::status_t const reserved = util::reserve_scratch(executor.stream(stream), staging_bytes, 1);
             failed(reserved))
             return {0, reserved};
-        if (hip_set_device(api, graph.device_specs().ordinal) != util::hip_success_k)
-            return {0, util::status_code_t::device_k};
         std::span<util::hip_scratch_t::traversal_context_t> const stream_traversals = util::to_writable_span(
             executor.stream(stream).memory.contexts);
         util::hip_scratch_t::traversal_context_t& context = stream_traversals[0];

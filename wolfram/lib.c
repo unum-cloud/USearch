@@ -41,12 +41,12 @@
  *  @section wolfram_arenas Arenas
  *
  *  Every verb whose outputs scale with the call - @c DenseSearch, @c DenseMaxsim, @c DenseGet,
- *  @c DenseMultiply and @c DenseSaveBuffer - takes the ID of an @c Arena, made by @c ArenaInit
- *  where its executor computes, and refuses a released one. The call rewinds and refills it, and
- *  its outputs are copied into Wolfram tensors before the verb returns, since LibraryLink cannot
- *  alias memory it did not allocate, so no result ever reads an arena a later call rewound. An
- *  arena made by a VRAM executor holds device memory the kernel cannot read, so the verbs refuse
- *  it as @c device.
+ *  @c DenseMultiply and @c DenseSaveBuffer - takes the ID of an @c Arena, made by @c ArenaInit in
+ *  the residency named, and refuses a released one. The call rewinds and refills it, and its
+ *  outputs are copied into Wolfram tensors before the verb returns, since LibraryLink cannot alias
+ *  memory it did not allocate, so no result ever reads an arena a later call rewound. An arena in
+ *  the device memory of a VRAM executor is one the kernel cannot read, so the verbs refuse it as
+ *  @c device, while a "ram" one of the same executor serves them.
  *
  *  @section wolfram_failures Failures
  *
@@ -74,11 +74,12 @@
 #include <WolframLibrary.h>             // `WolframLibraryData`, `mint` - the kernel's callbacks & integers
 #include <WolframNumericArrayLibrary.h> // `MNumericArray` - packed arrays of any scalar
 
+#include "usearch/arrow_abi.h"        // `ARROW_DEVICE_CUDA` - the device an array names
 #include "usearch/dense_index.h"      // `usearch_dense_init_ram` - the dense verbs
 #include "usearch/geospatial_index.h" // `usearch_geospatial_init_ram` - the geospatial verbs
 #include "usearch/sequence_index.h"   // `usearch_sequence_init_ram` - the sequence verbs
 #include "usearch/shapes_index.h"     // `usearch_shapes_init_ram` - the shapes verbs
-#include "usearch/types.h"            // `usearch_arena_describe`, `usearch_outcome_wait` - arenas & outcomes
+#include "usearch/types.h"            // `usearch_outcome_wait` - arenas & outcomes
 
 _Static_assert(sizeof(size_t) == sizeof(mint), "counts land in integer tensors cell for cell");
 
@@ -333,6 +334,9 @@ static char empty_slot_marker;
 static void* const empty_slot = &empty_slot_marker;
 
 static handles_t indexes, sequences, shapes, geospatials, executors, arenas, plans, deferreds;
+
+/** The GPU executor whose calls alone an arena serves, by the arena's ID, empty for the others. */
+static handles_t arena_executors;
 
 /**
  *  @brief Gives a fresh expression its slot, holding @p content; an ID left without one names
@@ -699,20 +703,25 @@ static usearch_status_t call_observations(WolframLibraryData library_data, call_
     return usearch_status_success_k;
 }
 
-/** The arena an ID names for the call, refusing a released one and one holding memory the kernel
- *  cannot copy out of. */
+/** The arena an ID names for the call, refusing a released one, one holding memory the kernel
+ *  cannot copy out of, and one only another GPU executor fills. */
 static usearch_arena_t call_arena(call_t* call, MArgument argument) {
     if (!call_ready(call)) return NULL;
-    usearch_arena_t const arena = (usearch_arena_t)handles_find(&arenas, MArgument_getInteger(argument));
+    mint const arena_id = MArgument_getInteger(argument);
+    usearch_arena_t const arena = (usearch_arena_t)handles_find(&arenas, arena_id);
     if (!arena) return call_refuse(call, usearch_status_uninitialized_k, "the Arena was released"), NULL;
-    usearch_arena_description_t description = {0};
-    usearch_outcome_t described = {usearch_status_success_k, NULL};
-    usearch_arena_describe(
-        &(usearch_arena_describe_t) {.arena = arena, .outcome = &described, .description = &description});
-    if (described.status != usearch_status_success_k)
-        return call_refuse(call, described.status, described.message), NULL;
-    if (description.host_access != usearch_host_access_readable_k)
+    // Only the export tells a closed arena, which still names the device it lived on
+    usearch_status_t const opened = usearch_arena_export_open(arena);
+    if (opened == usearch_status_uninitialized_k) return call_refuse(call, opened, "the Arena was closed"), NULL;
+    if (opened == usearch_status_success_k) usearch_arena_export_close(arena);
+    int32_t device_type = 0;
+    int64_t device_id = 0;
+    usearch_arena_export_device(arena, &device_type, &device_id);
+    if (device_type == ARROW_DEVICE_CUDA || device_type == ARROW_DEVICE_ROCM)
         return call_refuse(call, usearch_status_device_k, "the outputs are memory the host may not read"), NULL;
+    void* const served = handles_find(&arena_executors, arena_id);
+    if (served && served != call->executor)
+        return call_refuse(call, usearch_status_device_k, "the Arena serves another Executor's calls"), NULL;
     return arena;
 }
 
@@ -895,8 +904,12 @@ static void manage_executor(WolframLibraryData library_data, mbool mode, mint id
 /** Frees a released arena and every output in it; the kernel copies every output and opens no Arrow
  *  export, so none outlives it. */
 static void manage_arena(WolframLibraryData library_data, mbool mode, mint id) {
-    if (!mode) handles_admit(&arenas, id, empty_slot);
-    else usearch_arena_free((usearch_arena_t)handles_release(&arenas, id));
+    if (!mode) {
+        handles_admit(&arenas, id, empty_slot);
+        return;
+    }
+    handles_release(&arena_executors, id);
+    usearch_arena_free((usearch_arena_t)handles_release(&arenas, id));
 }
 
 /** Boxes a new plan, empty until a call opens it; a released box leaks a plan still live, as an
@@ -953,6 +966,7 @@ EXTERN_C DLLEXPORT void WolframLibrary_uninitialize(WolframLibraryData library_d
         for (mint id = 0; id < released[kind]->capacity; ++id) manage[kind](library_data, 1, id);
         handles_free(released[kind]);
     }
+    handles_free(&arena_executors);
     for (mint id = 0; id < executors.capacity; ++id) manage_executor(library_data, 1, id);
     handles_free(&executors);
 }
@@ -1208,10 +1222,15 @@ EXTERN_C DLLEXPORT int ExecutorClose(WolframLibraryData library_data, mint argum
 }
 
 /** Calls @c usearch_arena_close: later calls naming the arena refuse as "uninitialized", and its
- *  memory is released; the kernel frees the small handle left. */
+ *  memory is released, or answers "device" where some could not be freed, the arena closed all the
+ *  same; the kernel frees the small handle left. */
 EXTERN_C DLLEXPORT int ArenaClose(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                   MArgument result) {
-    usearch_arena_close((usearch_arena_t)handles_find(&arenas, MArgument_getInteger(arguments[0])));
+    mint const arena_id = MArgument_getInteger(arguments[0]);
+    handles_release(&arena_executors, arena_id);
+    usearch_status_t const released = usearch_arena_close((usearch_arena_t)handles_find(&arenas, arena_id));
+    if (released != usearch_status_success_k)
+        return answer_failure(library_data, released, "the arena's page-locked memory could not be freed", result);
     return answer_nothing(library_data, result);
 }
 
@@ -1284,41 +1303,52 @@ EXTERN_C DLLEXPORT int DeviceFromName(WolframLibraryData library_data, mint argu
 }
 
 /** Calls @c usearch_arena_init: @c arena → @c executor, a zero ID making host pages for the
- *  kernel's own thread. */
+ *  kernel's own thread → @c residency, a name every executor needs, or empty. */
 EXTERN_C DLLEXPORT int ArenaInit(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
                                  MArgument result) {
-    void** const slot = handles_fresh(&arenas, MArgument_getInteger(arguments[0]));
+    mint const arena_id = MArgument_getInteger(arguments[0]);
+    void** const slot = handles_fresh(&arenas, arena_id);
     if (!slot) return answer_failure(library_data, usearch_status_invalid_argument_k, "the Arena is not fresh", result);
     usearch_executor_t executor;
     if (!executor_from_argument(arguments[1], &executor))
         return answer_failure(library_data, usearch_status_uninitialized_k, "the Executor was released", result);
+    char* residency_text = MArgument_getUTF8String(arguments[2]);
+    usearch_residency_t residency = usearch_residency_unknown_k;
+    for (int spelled = usearch_residency_ram_k; spelled <= usearch_residency_nvme_k; ++spelled)
+        if (!strcmp(residency_text, usearch_residency_name((usearch_residency_t)spelled)))
+            residency = (usearch_residency_t)spelled;
+    int const named = !*residency_text || residency != usearch_residency_unknown_k;
+    library_data->UTF8String_disown(residency_text);
+    if (!named)
+        return answer_failure(library_data, usearch_status_invalid_argument_k,
+                              "the residency names nothing the library spells", result);
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_arena_t arena = NULL;
-    usearch_arena_init(&(usearch_arena_init_t) {.arena = &arena, .executor = executor, .outcome = &outcome});
+    usearch_arena_init(
+        &(usearch_arena_init_t) {.arena = &arena, .executor = executor, .residency = residency, .outcome = &outcome});
+    // Only a GPU executor answers a stream, and only its arenas serve its calls alone.
+    if (executor && outcome.status == usearch_status_success_k) {
+        void* stream = NULL;
+        usearch_outcome_t streamed = {usearch_status_success_k, NULL};
+        usearch_executor_stream(
+            &(usearch_executor_stream_t) {.executor = executor, .outcome = &streamed, .stream = &stream});
+        if (streamed.status == usearch_status_success_k && !handles_admit(&arena_executors, arena_id, executor))
+            outcome = (usearch_outcome_t) {usearch_status_out_of_memory_k, "the kernel could not hold the Executor"};
+    }
     if (outcome.status == usearch_status_success_k) *slot = arena;
     else usearch_arena_free(arena);
     return answer_outcome(library_data, &outcome, result);
 }
 
-/** Calls @c usearch_arena_describe: @c arena → @c Residency, its canonical name, @c Device and
- *  @c VendorOrdinal, -1 for host pages, @c Vendor and @c HostAccess, "readable" or "refused". */
-EXTERN_C DLLEXPORT int ArenaDescribe(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
-                                     MArgument result) {
+/** Calls @c usearch_arena_residency: @c arena → @c Residency, its canonical name. */
+EXTERN_C DLLEXPORT int ArenaResidency(WolframLibraryData library_data, mint arguments_count, MArgument* arguments,
+                                      MArgument result) {
     usearch_arena_t const arena = (usearch_arena_t)handles_find(&arenas, MArgument_getInteger(arguments[0]));
     if (!arena) return answer_failure(library_data, usearch_status_uninitialized_k, "the Arena was released", result);
-    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    usearch_arena_description_t description = {0};
-    usearch_arena_describe(
-        &(usearch_arena_describe_t) {.arena = arena, .outcome = &outcome, .description = &description});
-    if (outcome.status != usearch_status_success_k) return answer_outcome(library_data, &outcome, result);
     int const answered = answer_nothing(library_data, result);
     if (answered != LIBRARY_NO_ERROR) return answered;
-    DataStore const store = MArgument_getDataStore(result);
-    store_text(library_data, store, "Residency", usearch_residency_name(description.residency));
-    library_data->ioLibraryFunctions->DataStore_addNamedInteger(store, "Device", description.device);
-    store_text(library_data, store, "Vendor", usearch_gpu_vendor_name(description.vendor));
-    library_data->ioLibraryFunctions->DataStore_addNamedInteger(store, "VendorOrdinal", description.vendor_ordinal);
-    store_text(library_data, store, "HostAccess", usearch_host_access_name(description.host_access));
+    store_text(library_data, MArgument_getDataStore(result), "Residency",
+               usearch_residency_name(usearch_arena_residency(arena)));
     return LIBRARY_NO_ERROR;
 }
 

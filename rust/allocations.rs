@@ -198,7 +198,7 @@ fn main() -> Result<()> {
     let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
     index.insert([Key::from(1u64), Key::from(2u64)], &rows(&SLAB, 4)?)?;
     let executor = Executor::for_ram(&[], None, 0, 0)?;
-    let mut arena = Arena::new_in(&executor)?;
+    let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 
     round(&index, &executor, &mut arena)?;
     let (binding_before, heap_before) = (ALLOCATIONS.load(Ordering::Relaxed), HEAP_ALLOCATIONS.load(Ordering::Relaxed));
@@ -216,10 +216,10 @@ fn main() -> Result<()> {
     );
 
     // Making an arena allocates in the library, by contract, and nothing in the binding.
-    drop(Arena::new_in(&executor)?);
+    drop(Arena::new_in(&executor, Residency::Ram)?);
     let before = ALLOCATIONS.load(Ordering::Relaxed);
     for _ in 0..50 {
-        drop(Arena::new_in(&executor)?);
+        drop(Arena::new_in(&executor, Residency::Ram)?);
     }
     let binding = ALLOCATIONS.load(Ordering::Relaxed) - before;
     assert_eq!(binding, 0, "50 arenas allocated {binding} times in the binding");

@@ -48,7 +48,7 @@ func TestQuickstart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestQuickstart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	localArena, err := usearch.NewArena(nil)
+	localArena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func ExampleDenseIndex() {
 		log.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func ExampleDenseIndexOn_Deferred() {
 		log.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(executor)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestSequenceSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestShapesSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestGeospatialSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	arena, err := usearch.NewArena(nil)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -39,47 +39,47 @@
 #pragma once
 
 #include <cmath>   // `std::fabs`, `std::log2`, `std::sqrt` - the score tolerance, the ranking discounts, rooted truths
-#include <cstddef> // `std::size_t`
-#include <cstdint> // `std::int32_t`, `std::uint32_t`, `std::uint64_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
+#include <cstdint> // `std::int32_t`, `std::uint32_t`, `std::uint64_t` - fixed-width values
 #include <cstdio>  // `std::remove`, `stdout`, `std::fopen` - the round-tripped checkpoints, the terminal probe, io.stat
-#include <cstdlib> // `std::exit`, `std::strtod`, `std::getenv`
+#include <cstdlib> // `std::exit`, `std::getenv` - exits & settings
 #include <cstring> // `std::memcpy`, `std::memcmp` - the counters, the keys
 
 #if !USEARCH_OS_WINDOWS_
-#include <unistd.h> // `isatty`
+#include <unistd.h> // `isatty` - writes & reads of raw files
 #endif
 
-#include <algorithm>        // `std::equal`, `std::find`, `std::minmax_element`, `std::nth_element`, `std::sort`
-#include <array>            // `std::array`
-#include <bit>              // `std::bit_cast` - keys between the C struct and `uuid128_t`; `std::countr_zero`
-#include <charconv>         // `std::from_chars`
-#include <chrono>           // `std::chrono::milliseconds`, `std::chrono::steady_clock`
-#include <filesystem>       // `std::filesystem::temp_directory_path` - where an NVMe benchmark saves
+#include <algorithm>  // `std::equal`, `std::find`, `std::nth_element`, `std::sort` - searches & sorts of short lists
+#include <array>      // `std::array` - small fixed lists
+#include <bit>        // `std::bit_cast` - keys between the C struct and `uuid128_t`; `std::countr_zero`
+#include <charconv>   // `std::from_chars` - numbers in names
+#include <chrono>     // `std::chrono::steady_clock` - deadlines
+#include <filesystem> // `std::filesystem::temp_directory_path` - where an NVMe benchmark saves
 #include <initializer_list> // `std::initializer_list` - the flag groups a parse joins
-#include <limits>           // `std::numeric_limits`
-#include <optional>         // `std::optional`
+#include <limits>           // `std::numeric_limits` - sentinels & the widest values
+#include <optional>         // `std::optional` - values a caller may leave out
 #include <ranges>           // `std::views::transform` - how each NVMe path reads
 #include <source_location>  // `std::source_location` - where a check failed
-#include <span>             // `std::span`
-#include <string_view>      // `std::string_view`
-#include <system_error>     // `std::errc`
+#include <span>             // `std::span` - runs of values a caller lends
+#include <string_view>      // `std::string_view` - names & paths
+#include <system_error>     // `std::errc` - whether a number parsed
 #include <type_traits>      // `std::is_same_v` - the metadata a geometry carries
-#include <utility>          // `std::exchange`, `std::move`
+#include <utility>          // `std::exchange`, `std::move` - moved owners
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - printed reports
 #include <fmt/ranges.h> // `fmt::join` - the devices, the shard sizes
 
 #include <forkunion/forkunion.h> // `fu_topology_new`, `fu_memory_domain_id_at_index` - the domains shards repeat over
-#include <smashtable/basic_vector.hpp> // `st::vector`
-#include <stringzilla/string.hpp>      // `sz::string_t`
+#include <smashtable/basic_vector.hpp> // `st::vector` - lists on a caller's allocator
+#include <stringzilla/string.hpp>      // `sz::string_t` - owned text
 
-#include "usearch/usearch.h"
+#include "usearch/usearch.h"                    // `usearch_scalar_t`, `usearch_tape_view_t` - every modality's verbs
 #include "usearch/utilities/blocking_files.hpp" // `mapped_file_t` - the dataset parts, the compared checkpoints
 #include "usearch/utilities/nvme_device.hpp"    // `file_medium_t`, `block_bytes_of`, `reads_directly` - views' reads
-#include "usearch/utilities/types.hpp"          // `uuid128_t`, `u64_t`
+#include "usearch/utilities/types.hpp"          // `uuid128_t`, `u64_t` - the shared scalars & answers
 #include "usearch/utilities/vram_device.hpp"    // `cuda_device_of`, `hip_device_of` - device outputs read back
 
-#include "arguments.hpp" // `flag_t`, `count_t`, `parse_or_exit`, `bytes_view`, `formatted`, `exit_out_of_memory`
+#include "arguments.hpp" // `flag_t`, `count_t`, `parse_or_exit`, `bytes_view`, `formatted` - the command line
 
 namespace unum::usearch::tools {
 
@@ -735,6 +735,7 @@ inline session_t open_session(settings_t const& settings, usearch_cpu_class_t cp
     usearch_arena_init_t arena {
         .arena = &session.arena,
         .executor = session.residency == usearch_residency_vram_k ? session.executor : nullptr,
+        .residency = session.residency == usearch_residency_vram_k ? usearch_residency_vram_k : usearch_residency_ram_k,
         .outcome = &outcome,
     };
     usearch_arena_init(&arena);
@@ -783,9 +784,12 @@ util::expected<executor_type_> spawn_harness_executor(std::span<int const> devic
  *  when the copy failed. */
 inline bool download(void* destination, void const* source, std::size_t bytes) noexcept {
     if (!bytes) return true;
-    util::gpu_drivers_t const& drivers = gpu_drivers();
-    if (util::cuda_device_of(drivers.cuda, source) >= 0)
-        return util::cuda_copy(drivers.cuda, destination, source, bytes) == util::cuda_success_k;
+    util::gpu_drivers_t& drivers = gpu_drivers();
+    // No call leaves a context of the library's current, and the driver copies nothing without one
+    if (int const device = util::cuda_device_of(drivers.cuda, source); device >= 0)
+        return drivers.cuda.retain_device(device) == util::cuda_success_k &&
+               util::cuda_set_device(drivers.cuda, device) == util::cuda_success_k &&
+               util::cuda_copy(drivers.cuda, destination, source, bytes) == util::cuda_success_k;
     if (util::hip_device_of(drivers.hip, source) >= 0)
         return drivers.hip.copy(destination, source, bytes, util::hip_copy_device_to_host_k) == util::hip_success_k;
     std::memcpy(destination, source, bytes);

@@ -60,7 +60,7 @@ import cloud.unum.usearch.Types.Verb;
  *
  * <pre>{@code
  * try (Executor pool = Executor.forRam(new int[0], null, 0);
- *         Arena arena = new Arena(pool);
+ *         Arena arena = new Arena(pool, Residency.RAM);
  *         ShapesIndex index = ShapesIndex.initRam(new ShapesOptions(), new int[0])) {
  *     Tape shapes = Tape.ofPoints(new float[] {0, 0, 0, 1, 0, 0}, new float[] {0, 0, 0, 0, 2, 0, 0, 0, 2});
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, shapes);

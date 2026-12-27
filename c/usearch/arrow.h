@@ -31,8 +31,8 @@
 #ifndef UNUM_USEARCH_ARROW_H
 #define UNUM_USEARCH_ARROW_H
 
-#include "usearch/arrow_abi.h" // `ArrowSchema`, `ArrowArray`, `ArrowDeviceArray`
-#include "usearch/types.h"
+#include "usearch/arrow_abi.h" // `ArrowSchema`, `ArrowArray`, `ArrowDeviceArray` - Arrow's C data interface
+#include "usearch/types.h"     // `usearch_arena_t`, `usearch_keys_view_t` - what every modality shares
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,14 +91,17 @@ USEARCH_EXPORT usearch_status_t usearch_tape_view_from_arrow(struct ArrowSchema 
  *
  *  The array holds an export of @p arena open, as @c usearch_arena_export_open does, until its
  *  @c release, so no call rewinds the arena meanwhile. Arenas on host pages export as
- *  @c ARROW_DEVICE_CPU, and those of a VRAM executor as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM
- *  or @c ARROW_DEVICE_METAL with the vendor's ordinal of their device and no @c sync_event, as the
- *  call that filled one drained its uploads. The schema's @c name is empty, for the caller to point
- *  at its own. Schema and array release apart, each freeing only its own nodes, and a consumer may
- *  move their children out before either release.
+ *  @c ARROW_DEVICE_CPU, VRAM ones as @c ARROW_DEVICE_CUDA, @c ARROW_DEVICE_ROCM or
+ *  @c ARROW_DEVICE_METAL, and the RAM ones of a GPU executor as @c ARROW_DEVICE_CUDA_HOST,
+ *  @c ARROW_DEVICE_ROCM_HOST or, on Apple, @c ARROW_DEVICE_CPU, each with the vendor's ordinal of
+ *  its device, if any, and no @c sync_event, as the call that filled the arena drained its copies.
+ *  In CUDA and ROCm device memory an empty column's buffers are null. The schema's @c name is
+ *  empty, for the caller to point at its own. Schema and array release apart, each freeing only its
+ *  own nodes, and a consumer may move their children out before either release.
  *
  *  @par Statuses:
  *  - @c usearch_status_contended_k A call holds @p arena.
+ *  - @c usearch_status_uninitialized_k A @c NULL or closed @p arena.
  *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
  *  - @c usearch_status_invalid_argument_k An output is missing, or the keys lie outside @p arena.
  *  - @c usearch_status_unsupported_layout_k The keys are not packed.

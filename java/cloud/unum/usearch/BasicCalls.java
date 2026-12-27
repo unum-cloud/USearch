@@ -265,7 +265,8 @@ final class BasicCalls {
     /**
      * Reads the code of the enumerator {@code reader} spells as {@code name}.
      *
-     * @throws USearchException INVALID_ARGUMENT on a name the library does not spell.
+     * @throws USearchException INVALID_ARGUMENT on a name the library does not spell, and DEVICE on
+     *     a GPU this process cannot drive.
      */
     static int fromName(MethodHandle reader, String name) {
         byte[] encoded = name.getBytes(StandardCharsets.UTF_8);

@@ -36,6 +36,7 @@ from usearch import (
     Phase,
     RefineReport,
     RefineVerdict,
+    Residency,
     Sample,
     SequenceIndex,
     SequenceIndexDescription,
@@ -418,7 +419,7 @@ def test_cursor_walks_every_entry_through_either_receiver(modality: type, execut
     through_executor = index.on(executor).cursor()
     assert type(through_executor) is On
     assert sorted(walked(index.cursor(), Arena())) == list(range(64))
-    assert walked(through_executor, Arena(executor)) == walked(index.cursor(), Arena())
+    assert walked(through_executor, Arena(executor, residency=Residency.RAM)) == walked(index.cursor(), Arena())
     assert not hasattr(index.deferred(executor), "cursor")
 
 
@@ -441,7 +442,7 @@ def test_closing_an_index_refuses_it_and_its_cursors(modality: type, executor, s
 def test_sample_draws_stored_keys(modality: type, executor, seed: int):
     """Every draw names a stored key, placed in three dimensions, and the same seed draws the same keys."""
     index = build(modality, 64, executor, seed=seed)
-    drawn = index.on(executor).sample(16, Arena(executor), seed=seed)
+    drawn = index.on(executor).sample(16, Arena(executor, residency=Residency.RAM), seed=seed)
     keys = keys_to_integers(drawn.keys).tolist()
     assert isinstance(drawn, Sample)
     assert 0 < len(keys) <= 16

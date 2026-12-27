@@ -43,6 +43,7 @@ from usearch.library import Library
 from usearch.types import (
     Address,
     Arena,
+    ArenaHandle,
     ArenaRead,
     BytesView,
     Call,
@@ -1843,7 +1844,7 @@ struct _DenseGetCall[dtype: DType, kind: ScalarKind, origin: MutOrigin](Call):
     comptime Result = DenseVectors[Self.dtype, Self.origin]
     comptime symbol: StaticString = "usearch_dense_get"
     var key: Key
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1858,11 +1859,11 @@ struct _DenseGetCall[dtype: DType, kind: ScalarKind, origin: MutOrigin](Call):
             KeyBytes.of(self.key),
             Pointer(to=outputs[].vectors),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             Self.kind,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseGetOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2113,7 +2114,7 @@ struct _DenseSampleCall[origin: MutOrigin](Call):
     var wanted: Int
     var seed: UInt64
     var progress: ProgressArguments
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -2135,7 +2136,7 @@ struct _DenseSampleCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].parents),
             Pointer(to=outputs[].coordinates),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             self.seed,
             c_size_t(0),
@@ -2146,7 +2147,7 @@ struct _DenseSampleCall[origin: MutOrigin](Call):
     def lengths_agree(self) -> Bool:
         return self.shown_coordinates_count == 3 * self.shown_count
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSampleOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2164,7 +2165,7 @@ struct _DenseSearchCall[origin: MutOrigin](Call):
     var queries: RowsViewArguments
     var count: Int
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
     var expansion_factor: Int
     var traversal: Traversal
     var predicate: PredicateArguments
@@ -2184,7 +2185,7 @@ struct _DenseSearchCall[origin: MutOrigin](Call):
             c_size_t(self.count),
             self.queries,
             outputs,
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             c_size_t(self.expansion_factor),
             self.traversal,
@@ -2194,7 +2195,7 @@ struct _DenseSearchCall[origin: MutOrigin](Call):
             self.stats,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: MatchesViewArguments, viewing: ArenaRead) -> Self.Result:
@@ -2213,7 +2214,7 @@ struct _DenseMaxsimCall[origin: MutOrigin](Call):
     var rows: Int
     var rows_per_query: Int
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
     var expansion_factor: Int
     var progress: ProgressArguments
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
@@ -2235,7 +2236,7 @@ struct _DenseMaxsimCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].products),
             Pointer(to=outputs[].written),
             Pointer(to=outputs[].required),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             c_size_t(self.expansion_factor),
             Traversal.WALK,
@@ -2248,7 +2249,7 @@ struct _DenseMaxsimCall[origin: MutOrigin](Call):
     def lengths_agree(self) -> Bool:
         return self.rows_per_query > 0 and self.rows % self.rows_per_query == 0
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseMultiplyOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2266,7 +2267,7 @@ struct _DenseMultiplyCall[origin: MutOrigin](Call):
     comptime symbol: StaticString = "usearch_dense_multiply"
     var left: RowsViewArguments
     var count: Int
-    var arena: Address
+    var arena: ArenaHandle
     var wanted: Int
     var expansion_factor: Int
     var progress: ProgressArguments
@@ -2287,7 +2288,7 @@ struct _DenseMultiplyCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].products),
             Pointer(to=outputs[].written),
             Pointer(to=outputs[].required),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             c_size_t(self.expansion_factor),
             Traversal.WALK,
@@ -2296,7 +2297,7 @@ struct _DenseMultiplyCall[origin: MutOrigin](Call):
             self.stats,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseMultiplyOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2332,16 +2333,24 @@ struct _DenseSaveBufferCall[origin: MutOrigin](Call):
     comptime Outputs = DenseSaveBufferOutputs
     comptime Result = Monolith[Self.origin]
     comptime symbol: StaticString = "usearch_dense_save_buffer"
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
         return library.symbols().dense_save_buffer
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
-        return {head.index, head.executor, head.outcome, head.completion, outputs, self.arena, ProgressArguments()}
+        return {
+            head.index,
+            head.executor,
+            head.outcome,
+            head.completion,
+            outputs,
+            self.arena.address,
+            ProgressArguments(),
+        }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSaveBufferOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2359,7 +2368,7 @@ struct _DenseCursorNextCall[origin: MutOrigin](Call):
     var cursor: Address
     var links: Bool
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -2375,11 +2384,11 @@ struct _DenseCursorNextCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseCursorNextOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2396,7 +2405,7 @@ struct _DenseSearchStreamNextCall[origin: MutOrigin](Call):
     comptime symbol: StaticString = "usearch_dense_search_stream_next"
     var stream: Address
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -2410,11 +2419,11 @@ struct _DenseSearchStreamNextCall[origin: MutOrigin](Call):
             head.completion,
             self.stream,
             outputs,
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: MatchesViewArguments, viewing: ArenaRead) -> Self.Result:
@@ -3242,7 +3251,7 @@ trait DenseVerbs:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key, or
             `UNSUPPORTED` off RAM.
         """
-        return self._route(_sample_call[origin_of(arena)](wanted, arena._address, config))
+        return self._route(_sample_call[origin_of(arena)](wanted, arena._handle, config))
 
     def search[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -3274,7 +3283,7 @@ trait DenseVerbs:
         Raises:
             `Error` if the shapes disagree, or a predicate is passed to a VRAM handle.
         """
-        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._address, config))
+        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._handle, config))
 
     def count(self, key: Key) raises Error -> Int:
         """How many entries the index stores under one key. Calls `usearch_dense_count`.
@@ -3313,7 +3322,7 @@ trait DenseVerbs:
             `Error` if the engine refuses the export.
         """
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
-        return self._route(_DenseGetCall[dtype, kind, origin_of(arena)](key, arena._address))
+        return self._route(_DenseGetCall[dtype, kind, origin_of(arena)](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_dense_save`.
@@ -3347,7 +3356,7 @@ trait DenseVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_DenseSaveBufferCall[origin_of(arena)](arena._address))
+        return self._route(_DenseSaveBufferCall[origin_of(arena)](arena._handle))
 
     def multiply[
         left_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -3380,7 +3389,7 @@ trait DenseVerbs:
         Raises:
             `Error` with `CONFIG_MISMATCH` if the graph was frozen under a distance kind.
         """
-        return self._route(_multiply_call[origin_of(arena)](left, arena._address, config))
+        return self._route(_multiply_call[origin_of(arena)](left, arena._handle, config))
 
     def maxsim[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -3418,7 +3427,7 @@ trait DenseVerbs:
             `Error` with `SHAPE_MISMATCH` if `rows_per_query` does not divide the rows; with
             `CONFIG_MISMATCH` if the graph was frozen under a distance kind.
         """
-        return self._route(_maxsim_call[origin_of(arena)](queries, rows_per_query, wanted, arena._address, config))
+        return self._route(_maxsim_call[origin_of(arena)](queries, rows_per_query, wanted, arena._handle, config))
 
 
 struct DenseIndexOn[origin: ImmOrigin](DenseVerbs, ImplicitlyCopyable):
@@ -3507,7 +3516,7 @@ def _sample_call[
     origin: MutOrigin, shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin
 ](
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin],
 ) -> _DenseSampleCall[origin]:
     """Lowers a sample's viewed inputs into its crossing."""
@@ -3532,7 +3541,7 @@ def _search_call[
 ](
     queries: RowsView[queries_origin],
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseSearchConfig[stats_origin],
 ) -> _DenseSearchCall[origin]:
     """Lowers a search's viewed inputs into its crossing."""
@@ -3555,7 +3564,7 @@ def _maxsim_call[
     queries: RowsView[queries_origin],
     rows_per_query: Int,
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseMaxsimConfig[stats_origin],
 ) -> _DenseMaxsimCall[origin]:
     """Lowers a late-interaction call's viewed inputs into its crossing."""
@@ -3573,7 +3582,9 @@ def _maxsim_call[
 
 def _multiply_call[
     origin: MutOrigin, left_origin: ImmOrigin, stats_origin: MutOrigin
-](left: RowsView[left_origin], arena: Address, config: DenseMultiplyConfig[stats_origin]) -> _DenseMultiplyCall[origin]:
+](
+    left: RowsView[left_origin], arena: ArenaHandle, config: DenseMultiplyConfig[stats_origin]
+) -> _DenseMultiplyCall[origin]:
     """Lowers a product's viewed inputs into its crossing."""
     return _DenseMultiplyCall[origin](
         left.arguments(),
@@ -3687,7 +3698,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_sample`."""
         return {
             self.index[].library,
-            _sample_call[origin_of(arena)](wanted, arena._address, config),
+            _sample_call[origin_of(arena)](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3708,7 +3719,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_search`."""
         return {
             self.index[].library,
-            _search_call[origin_of(arena)](queries, wanted, arena._address, config),
+            _search_call[origin_of(arena)](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3725,7 +3736,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
         return {
             self.index[].library,
-            _DenseGetCall[dtype, kind, origin_of(arena)](key, arena._address),
+            _DenseGetCall[dtype, kind, origin_of(arena)](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3749,7 +3760,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """
         return {
             self.index[].library,
-            _DenseSaveBufferCall[origin_of(arena)](arena._address),
+            _DenseSaveBufferCall[origin_of(arena)](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3769,7 +3780,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_multiply`."""
         return {
             self.index[].library,
-            _multiply_call[origin_of(arena)](left, arena._address, config),
+            _multiply_call[origin_of(arena)](left, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3791,7 +3802,7 @@ struct DenseIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_dense_maxsim`."""
         return {
             self.index[].library,
-            _maxsim_call[origin_of(arena)](queries, rows_per_query, wanted, arena._address, config),
+            _maxsim_call[origin_of(arena)](queries, rows_per_query, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -3877,7 +3888,7 @@ struct DenseCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _DenseCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._address), NULL_ADDRESS
+            _DenseCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._handle), NULL_ADDRESS
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
@@ -3895,7 +3906,7 @@ struct DenseCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _DenseCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._address), NULL_ADDRESS
+            _DenseCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._handle), NULL_ADDRESS
         )
 
     def on(ref self, ref executor: Executor) -> DenseCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))]:
@@ -3956,7 +3967,7 @@ struct DenseCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _DenseCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._address), self.executor
+            _DenseCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._handle), self.executor
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
@@ -3974,7 +3985,7 @@ struct DenseCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _DenseCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._address), self.executor
+            _DenseCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._handle), self.executor
         )
 
 
@@ -4060,7 +4071,7 @@ struct DenseSearchStream[origin: ImmOrigin]:
         """
         return _block(
             self.library,
-            _DenseSearchStreamNextCall[origin_of(arena)](self.address, wanted, arena._address),
+            _DenseSearchStreamNextCall[origin_of(arena)](self.address, wanted, arena._handle),
             self.index,
             self.executor,
         )

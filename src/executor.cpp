@@ -5,7 +5,7 @@
  *  @brief The executor, arena and outcome verbs every modality shares, as one forward apiece, kept
  *      apart from the dense exports so a core replacing those still links them.
  */
-#include "executor.cuh" // `serve_gpu_devices`, `device_from_name` - the bodies of the verbs
+#include "executor.cuh" // `serve_arena_init`, `serve_gpu_devices`, `device_from_name` - the bodies of the verbs
 
 extern "C" {
 
@@ -19,7 +19,7 @@ USEARCH_EXPORT usearch_status_t usearch_outcome_status(usearch_outcome_t* outcom
 
 USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments) { run_alone<&serve_arena_init>(arguments); }
 
-USEARCH_EXPORT void usearch_arena_close(usearch_arena_t arena) { close_arena(arena); }
+USEARCH_EXPORT usearch_status_t usearch_arena_close(usearch_arena_t arena) { return close_arena(arena); }
 
 USEARCH_EXPORT void usearch_arena_free(usearch_arena_t arena) { free_arena(arena); }
 
@@ -29,8 +29,14 @@ USEARCH_EXPORT void usearch_arena_export_close(usearch_arena_t arena) { close_ar
 
 USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena) { return arena_generation(arena); }
 
-USEARCH_EXPORT void usearch_arena_describe(usearch_arena_describe_t* arguments) {
-    run_alone<&serve_arena_describe>(arguments);
+USEARCH_EXPORT usearch_residency_t usearch_arena_residency(usearch_arena_t arena) {
+    return arena ? arena->outputs_residency : usearch_residency_unknown_k;
+}
+
+USEARCH_EXPORT void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id) {
+    arrow_device_t const device = arena ? arena->arrow_device : arrow_device_t {};
+    *device_type = device.type;
+    *device_id = device.ordinal;
 }
 
 USEARCH_EXPORT void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {

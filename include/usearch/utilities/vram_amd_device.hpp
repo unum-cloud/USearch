@@ -157,6 +157,8 @@ struct hip_api_t {
     hip_result_t (*get_pci_bus_id)(char*, int, int) = nullptr;
     hip_result_t (*get_device_memory)(std::size_t*, int) = nullptr;
     hip_result_t (*can_access_peer)(int*, int, int) = nullptr;
+    hip_result_t (*get_current_device)(int*) = nullptr;
+    hip_result_t (*get_primary_context_state)(int, unsigned*, int*) = nullptr;
     hip_result_t (*set_device)(int) = nullptr;
     hip_result_t (*pointer_attribute)(void*, int, void const*) = nullptr;
     hip_result_t (*malloc_async)(void**, std::size_t, hip_stream_handle_t) = nullptr;
@@ -222,6 +224,8 @@ struct hip_api_t {
             library.resolve("hipDeviceGetPCIBusId", runtime.get_pci_bus_id) &&
             library.resolve("hipDeviceTotalMem", runtime.get_device_memory) &&
             library.resolve("hipDeviceCanAccessPeer", runtime.can_access_peer) &&
+            library.resolve("hipGetDevice", runtime.get_current_device) &&
+            library.resolve("hipDevicePrimaryCtxGetState", runtime.get_primary_context_state) &&
             library.resolve("hipSetDevice", runtime.set_device) &&
             library.resolve("hipPointerGetAttribute", runtime.pointer_attribute) &&
             library.resolve("hipMallocAsync", runtime.malloc_async) &&
@@ -272,6 +276,30 @@ inline hip_result_t hip_set_device(hip_api_t const& api, int ordinal) noexcept {
     if (!api) return hip_error_not_initialized_k;
     return api.set_device(ordinal);
 }
+
+/** The device the calling thread had current, which is current again once this dies, so a call may
+ *  select its own devices without moving its caller off theirs - the twin of
+ *  @c cuda_caller_context_t. A device not yet in use is left alone, as selecting it would open it,
+ *  and a thread that never picked one reads as on device 0. */
+class hip_caller_device_t {
+  public:
+    explicit hip_caller_device_t(hip_api_t const& api) noexcept {
+        unsigned flags = 0;
+        int active = 0;
+        if (api && api.get_current_device(&device_) == hip_success_k &&
+            api.get_primary_context_state(device_, &flags, &active) == hip_success_k && active)
+            api_ = &api;
+    }
+    hip_caller_device_t(hip_caller_device_t const&) = delete;
+    hip_caller_device_t& operator=(hip_caller_device_t const&) = delete;
+    ~hip_caller_device_t() noexcept {
+        if (api_) api_->set_device(device_);
+    }
+
+  private:
+    int device_ = 0;
+    hip_api_t const* api_ = nullptr;
+};
 
 /** One device's ordering identity: a non-blocking stream an executor opens or adopts and drains and
  *  destroys when it dies, or the device's null legacy stream, which owns nothing. */
@@ -432,6 +460,7 @@ struct hip_module_t {
     static expected<hip_module_t> load(hip_api_t const& api, int device, bytes_view_t code_object) noexcept {
         hip_module_t module;
         module.api_ = &api;
+        hip_caller_device_t const caller {api};
         if (code_object.empty() || hip_set_device(api, device) != hip_success_k ||
             api.module_load_data(&module.handle_, code_object.data()) != hip_success_k)
             return {{}, {status_code_t::device_k, "The runtime refused a code object"}};
@@ -1240,8 +1269,25 @@ struct hip_device_arena_t {
     /** Whether @p address lies in memory handed out since the last @ref clear. */
     bool contains(void const* address) const noexcept { return memory_.contains(address); }
 
-    /** Rewinds the arena, so the previous call's outputs die. */
-    void clear() noexcept { memory_.clear(); }
+    /** What the calling thread has current, which is current again once the answer dies: every
+     *  other entry leaves the arena's device current. */
+    hip_caller_device_t caller() const noexcept { return hip_caller_device_t {stream_->api()}; }
+
+    /** Rewinds the arena, so the previous call's outputs die, or answers @c device_k, keeping them,
+     *  where the device cannot be selected. */
+    status_t clear() noexcept {
+        if (hip_set_device(stream_->api(), device_) != hip_success_k) return status_code_t::device_k;
+        memory_.clear();
+        return {};
+    }
+
+    /** Frees every chunk, or answers @c device_k as @ref clear does; no chunks select no device. */
+    status_t release() noexcept {
+        if (!memory_.capacity()) return {};
+        if (hip_set_device(stream_->api(), device_) != hip_success_k) return status_code_t::device_k;
+        memory_.reset();
+        return {};
+    }
 
     /** Queues a copy of @p bytes of host memory at @p source to @p destination in the arena behind
      *  the call's work; @p source must stay alive until @ref wait. */
@@ -1482,10 +1528,10 @@ struct hip_traversal_context {
     hip_traversal_context(hip_traversal_context const&) = delete;
     hip_traversal_context& operator=(hip_traversal_context const&) = delete;
 
-    /** Every owned resource frees in stream order, so a move is a member-wise steal and destruction
-     *  needs no drain. */
+    /** Every owned resource frees in stream order on the context's device, so a move is a
+     *  member-wise steal and destruction needs no drain. */
     hip_traversal_context(hip_traversal_context&&) noexcept = default;
-    ~hip_traversal_context() noexcept = default;
+    ~hip_traversal_context() noexcept { hip_set_device(api(), device()); }
 
     hip_api_t const& api() const noexcept { return allocator_.api(); }
     hip_stream_handle_t stream() const noexcept { return allocator_.stream(); }
@@ -1962,6 +2008,11 @@ struct hip_executor_t {
     hip_executor_t& operator=(hip_executor_t&& other) noexcept { return swap(other), *this; }
     hip_executor_t(hip_executor_t const&) = delete;
     hip_executor_t& operator=(hip_executor_t const&) = delete;
+    ~hip_executor_t() noexcept {
+        if (!streams_count_) return;
+        hip_caller_device_t const caller {streams_[0]->handle.api()};
+        for (auto& opened : streams_) opened.reset();
+    }
 
     /** Exchanges the stream records, the ceiling and the host arena, none of which moves in
      *  memory; the hold stays, since a move with a call in flight is misuse. */
@@ -2028,6 +2079,8 @@ struct hip_executor_t {
     /** Waits for everything queued on every stream - the fleet's completion - marking each stream
      *  with its device bound, then sleeping on each mark in turn. */
     status_t wait() noexcept {
+        if (!streams_count_) return {};
+        hip_caller_device_t const caller {streams_[0]->handle.api()};
         for (std::size_t index = 0; index != streams_count_; ++index) {
             stream_t& opened = *streams_[index];
             if (status_t const bound = opened.bind(); bound.failed()) return bound;
@@ -2053,6 +2106,7 @@ struct hip_executor_t {
                                           memory_arguments_&... memory_arguments) noexcept {
         if (devices.empty() || devices.size() > gpu_devices_capacity_k)
             return {{}, {status_code_t::invalid_argument_k, "An executor names one to a listing's devices"}};
+        hip_caller_device_t const caller {api};
         hip_executor_t executor;
         for (int const device : devices) {
             if (hip_set_device(api, device) != hip_success_k)

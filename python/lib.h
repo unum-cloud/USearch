@@ -36,7 +36,7 @@
  *  TensorFlow tensor reaches the index without a NumPy round-trip and NumPy itself is never a
  *  build-time dependency. Every output whose length scales with the call lands in the @c Arena the
  *  caller passes and leaves as zero-copy results over it. A result uses its arena until the next
- *  call on that arena rewinds it, as a C view does, and @c Arena.describe says where it lives.
+ *  call on that arena rewinds it, as a C view does.
  *
  *  @section python_arrow Arrow PyCapsule Interface
  *
@@ -57,20 +57,21 @@
 /*  CPython defines preprocessor macros that reach into the standard headers, so it leads rather
  *  than joining the third-party group; every unit here includes this file before anything else. */
 #define PY_SSIZE_T_CLEAN
-#include <Python.h>
+#include <Python.h> // `PyObject` - Python's C interface
+
+#include <string.h> // `memcpy`, `memset` - copied & cleared records, for every unit
 
 #include <stdarg.h>    // `va_list` - the cause-preserving raise
-#include <stdatomic.h> // `atomic_load_explicit`, `atomic_compare_exchange_strong`
-#include <stddef.h>    // `size_t`
-#include <stdint.h>    // `uint8_t`, `uint64_t`
-#include <string.h>    // `memcpy`, `memset`
+#include <stdatomic.h> // `atomic_load`, `atomic_exchange` - words threads share, for every unit
+#include <stddef.h>    // `size_t` - counts & byte offsets
+#include <stdint.h>    // `uint64_t` - fixed-width values
 
-#include "usearch/arrow.h"
-#include "usearch/dense_index.h"
-#include "usearch/geospatial_index.h"
-#include "usearch/sequence_index.h"
-#include "usearch/shapes_index.h"
-#include "usearch/types.h"
+#include "usearch/arrow.h"            // `usearch_rows_view_from_arrow` - Arrow's arrays, for every unit
+#include "usearch/dense_index.h"      // `usearch_dense_search` - the dense verbs, for every unit
+#include "usearch/geospatial_index.h" // `usearch_geospatial_search` - the geospatial verbs, for every unit
+#include "usearch/sequence_index.h"   // `usearch_sequence_search` - the sequence verbs, for every unit
+#include "usearch/shapes_index.h"     // `usearch_shapes_search` - the shapes verbs, for every unit
+#include "usearch/types.h"            // `usearch_outcome_t`, `usearch_executor_t` - what every modality shares
 
 #ifdef __cplusplus
 extern "C" {
@@ -197,7 +198,6 @@ extern PyTypeObject MatchType;
 extern PyTypeObject MatchesType;
 extern PyTypeObject ExecutorType;
 extern PyTypeObject ArenaType;
-extern PyTypeObject ArenaDescriptionType;
 extern PyTypeObject GPUDeviceType;
 extern PyTypeObject ArenaBufferType;
 extern PyTypeObject DenseVectorsType;
@@ -242,7 +242,6 @@ extern PyTypeObject GeospatialCursorType;
 
 /** The layouts of the struct sequences, which `lib.c` readies through their own initializer. */
 extern PyStructSequence_Desc usearch_py_match_desc;
-extern PyStructSequence_Desc usearch_py_arena_description_desc;
 extern PyStructSequence_Desc usearch_py_gpu_device_desc;
 extern PyStructSequence_Desc usearch_py_dense_metadata_desc;
 extern PyStructSequence_Desc usearch_py_sequence_metadata_desc;
@@ -262,6 +261,9 @@ typedef struct Executor {
     /** The library's executor this object frees as it dies, which no verb, arena or result can
      *  race, as each holds the object. */
     usearch_executor_t owned;
+
+    /** The residency of the indexes it drives; the arenas of a VRAM one serve its calls alone. */
+    usearch_residency_t residency;
 } Executor;
 
 struct arena_buffer_dlpack_t;
@@ -275,6 +277,10 @@ typedef struct Arena {
     /** The @c Executor that made it, held until the arena is freed; NULL for the calling thread's
      *  host pages. */
     Executor* executor;
+
+    /** That @c Executor when it drives GPUs, whose calls alone it serves; NULL for others, and once
+     *  closed, which the library then refuses first. */
+    _Atomic(Executor*) vram_executor;
 
     /** Dropped DLPack exports still open, whose consumers' streams the arena's stream must follow
      *  before its next call rewinds the memory, each closed once followed. */
@@ -300,8 +306,7 @@ typedef struct usearch_py_enum_t {
 extern usearch_py_enum_t usearch_py_status, usearch_py_mood, usearch_py_dense_metric, usearch_py_scalar,
     usearch_py_residency, usearch_py_traversal, usearch_py_cpu_class, usearch_py_gpu_class, usearch_py_nvme_class;
 extern usearch_py_enum_t usearch_py_sequence_metric, usearch_py_shapes_metric, usearch_py_geospatial_relation,
-    usearch_py_refine_verdict, usearch_py_phase, usearch_py_predicate_cost, usearch_py_gpu_vendor,
-    usearch_py_host_access;
+    usearch_py_refine_verdict, usearch_py_phase, usearch_py_predicate_cost, usearch_py_gpu_vendor;
 
 /**
  *  @brief Builds every mirrored enum's class from `enum.IntEnum` and adds it to @p module, one
@@ -620,7 +625,7 @@ int usearch_py_path_from_object(PyObject* object, usearch_bytes_view_t* path, Py
 int usearch_py_register_error_types(PyObject* module);
 
 /**
- *  @brief Reads a sequence of NUMA node IDs into a caller-freed array.
+ *  @brief Reads a sequence of integers, such as NUMA node IDs, into a caller-freed array.
  *
  *  Residency variants view their arrays only for the duration of the factory call, so the
  *  allocation lives no longer than the constructor that made it.
@@ -726,13 +731,6 @@ int usearch_py_executor_from_object(PyObject* object, usearch_executor_t* execut
  *  an exception set. */
 int usearch_py_optional_executor_from_object(PyObject* object, usearch_executor_t* executor);
 
-/** Asks the library where the outputs of the @c Arena @p arena live; 0, or -1 with an exception. */
-int usearch_py_arena_describe(PyObject* arena, usearch_arena_description_t* description);
-
-/** Whether host code may read the outputs of the @c Arena @p arena: 1 or 0, or -1 with an
- *  exception set. */
-int usearch_py_host_readable(PyObject* arena);
-
 /** Raises @c DeviceError when host code may not read the outputs of @p arena; 0, or -1 with an
  *  exception set. Guards every accessor that dereferences an output on the host. */
 int usearch_py_refuse_host_read(PyObject* arena);
@@ -742,7 +740,8 @@ usearch_arena_t usearch_py_arena_handle(PyObject* arena);
 
 /**
  *  @brief The @c Arena a call through @p receiver writes into: @p object, or, for NULL or None, a
- *      fresh one where the receiver's executor computes, which only the call's result holds.
+ *      fresh one in RAM, made for the receiver's executor, which only the call's result holds. A
+ *      GPU executor's arena given to a call on another raises @c DeviceError.
  *  @return A new reference, or NULL with an exception set.
  */
 PyObject* usearch_py_arena_for_call(usearch_py_receiver_t const* receiver, PyObject* object);
@@ -767,7 +766,11 @@ void* usearch_py_call_arena(usearch_py_receiver_t const* receiver, usearch_py_ca
  */
 int usearch_py_view_export_open(PyObject* view);
 
-/** Closes one export @c usearch_py_view_export_open opened on the arena @p view reads. */
+/** Opens an export as @c usearch_py_view_export_open does for host code to read @p view under,
+ *  refusing memory it may not as @c usearch_py_refuse_host_read does; 0, or -1 raising. */
+int usearch_py_view_host_open(PyObject* view);
+
+/** Closes one export either opened on the arena @p view reads. */
 void usearch_py_view_export_close(PyObject* view);
 
 /** Opens the result of @p type, a report the library writes into, as the answer of @p call; NULL
@@ -865,11 +868,9 @@ PyObject* usearch_py_matches_new(PyObject* arena, uint64_t generation, usearch_m
 PyObject* usearch_py_products_new(PyObject* arena, uint64_t generation, usearch_matches_tape_view_t const* products,
                                   size_t queries, size_t pairs, size_t required);
 
-extern char const doc_refuse_host_read[];
 extern char const doc_device_from_name[];
 extern char const doc_getattr[];
 
-PyObject* api_refuse_host_read(PyObject* self, PyObject* description);
 PyObject* api_device_from_name(PyObject* self, PyObject* name);
 PyObject* api_getattr(PyObject* self, PyObject* name);
 

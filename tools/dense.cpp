@@ -23,28 +23,28 @@
  *  record, so a run failing anywhere leaves parts and no checkpoint. Ranks agree on their slices
  *  from the world size alone, and talk only to stop together and to gather the parts.
  */
-#include <cstdint> // `std::uint64_t`, `std::int32_t`
-#include <cstdio>  // `stderr`
-#include <cstdlib> // `EXIT_SUCCESS`, `EXIT_FAILURE`
+#include <cstdint> // `std::uint64_t`, `std::int32_t` - fixed-width values
+#include <cstdio>  // `stderr` - reports
+#include <cstdlib> // `EXIT_SUCCESS`, `EXIT_FAILURE` - exits & settings
 #include <cstring> // `std::memcpy` - the rows of queries
 
-#include <fcntl.h>    // `open`, `O_RDONLY`
-#include <sys/stat.h> // `fstat`
-#include <unistd.h>   // `pread`, `close`
+#include <fcntl.h>    // `open`, `O_RDONLY` - opened files
+#include <sys/stat.h> // `fstat` - the size of a file
+#include <unistd.h>   // `pread`, `close` - writes & reads of raw files
 
-#include <array>       // `std::array`
-#include <limits>      // `std::numeric_limits`
-#include <string_view> // `std::string_view`
+#include <array>       // `std::array` - small fixed lists
+#include <limits>      // `std::numeric_limits` - sentinels & the widest values
+#include <string_view> // `std::string_view` - names & paths
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - printed reports
 
-#include <forkunion/forkunion.h> // `fu_topology_new`, `fu_memory_domain_id_at_index`
+#include <forkunion/forkunion.h> // `fu_topology_new`, `fu_memory_domain_id_at_index` - memory domains
 
-#include "usearch/arrow.h"
-#include "usearch/dense_index.h"
+#include "usearch/arrow.h"       // `usearch_rows_view_to_arrow` - rows written as Arrow
+#include "usearch/dense_index.h" // `usearch_dense_insert`, `usearch_dense_get` - the dense verbs
 
-#include "abi.hpp"   // `count_t`, `devices_from_environment`, `session_t`, `handle`
-#include "world.hpp" // `world_t`, `parse_verb`, `checkpoint_save`, `checkpoint_reshard`
+#include "abi.hpp"   // `count_t`, `devices_from_environment`, `session_t`, `handle` - the tool's calls
+#include "world.hpp" // `world_t`, `parse_verb`, `checkpoint_save`, `checkpoint_reshard` - the tool's verbs
 
 namespace unum::usearch::tools {
 
@@ -476,6 +476,7 @@ static bool dense_insert_setup(world_t const& world, dense_settings_t const& set
     usearch_arena_init_t arena {
         .arena = &session.arena,
         .executor = session.residency == usearch_residency_vram_k ? session.executor : nullptr,
+        .residency = session.residency,
         .outcome = &outcome,
     };
     usearch_arena_init(&arena);

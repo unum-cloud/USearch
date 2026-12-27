@@ -70,15 +70,15 @@
  *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
  *  creation froze.
  *
- *  The executor, not the handle, is what orders: a handle admits any number of concurrent
- *  callers, while calls on one executor run in the order they were submitted. Device inputs are
- *  read in place and only pageable host inputs pass through the executor's pinned bounce buffer,
- *  as the staging rules beside @c usearch_executor_t describe.
+ *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
+ *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
+ *  @c usearch_status_contended_k without running. The host reads every input, so none may lie in
+ *  device memory, as the staging rules beside @c usearch_executor_t describe.
  */
 #ifndef UNUM_USEARCH_GEOSPATIAL_INDEX_H
 #define UNUM_USEARCH_GEOSPATIAL_INDEX_H
 
-#include "usearch/types.h"
+#include "usearch/types.h" // `usearch_outcome_t`, `usearch_executor_t` - what every modality shares
 
 #ifdef __cplusplus
 extern "C" {
@@ -1275,7 +1275,6 @@ typedef struct usearch_geospatial_get_t {
  *  - @c usearch_status_device_k An arena or an executor on another residency or device.
  *  - @c usearch_status_contended_k The arena serves another call, or another call holds an NVMe
  *    view's executor or its pool.
- *  - @c usearch_status_unsupported_k The handle lives on a GPU, whose index exports nothing yet.
  *  - @c usearch_status_uninitialized_k An NVMe view's executor holds no pool workers.
  *  - @c usearch_status_config_mismatch_k An NVMe medium the engines cannot read.
  */

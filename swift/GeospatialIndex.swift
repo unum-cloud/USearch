@@ -1154,6 +1154,7 @@ struct GeospatialCall {
     }
 
     func get(_ key: Key, arena: Arena) throws(USearchError) -> Submission<GeospatialObservations> {
+        try arena.serves(executor)
         let entries = callState.slots(GeospatialObservations(arena: ArenaWrite(arena), endIndex: 0))
         var arguments = usearch_geospatial_get_t(
             index: index.raw,
@@ -1259,6 +1260,7 @@ struct GeospatialCall {
         config: DenseSearchConfig
     ) throws(USearchError) -> Submission<Matches> {
         callState.stats = config.stats
+        try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.count))
         try callState.pass(queries) { (passedQueries) throws(USearchError) in
             var arguments = usearch_geospatial_search_t(
@@ -1292,6 +1294,7 @@ struct GeospatialCall {
         config: GeospatialWithinConfig
     ) throws(USearchError) -> Submission<DenseProducts> {
         callState.stats = config.stats
+        try arena.serves(executor)
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: queries.count))
         try callState.pass(queries) { (passedQueries) throws(USearchError) in
             var arguments = usearch_geospatial_within_t(
@@ -1375,6 +1378,7 @@ struct GeospatialCall {
             throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
+        try arena.serves(executor)
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         try callState.pass(config.shown) { (shown) throws(USearchError) in
@@ -1426,6 +1430,7 @@ struct GeospatialCall {
     }
 
     func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+        try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_geospatial_save_buffer_t(
             index: index.raw,
@@ -1482,7 +1487,7 @@ public final class GeospatialCursor {
     /// Copies up to `wanted` next keys into `arena`, each with the keys it links to.
     public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
-        return (keys, DenseLinks(arena: ArenaWrite(arena), links: links, endIndex: keys.count))
+        return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
 
     /// The receiver whose pulls block on `executor`, named again for every pull. Binding-only.
@@ -1497,6 +1502,7 @@ public final class GeospatialCursor {
         _ executor: Executor?
     ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
+        try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_geospatial_cursor_next_t(
@@ -1533,6 +1539,6 @@ public struct GeospatialCursorOn {
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
     public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
-        return (keys, DenseLinks(arena: ArenaWrite(arena), links: links, endIndex: keys.count))
+        return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
 }

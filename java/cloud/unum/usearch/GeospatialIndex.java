@@ -64,7 +64,7 @@ import cloud.unum.usearch.Types.Verb;
  *
  * <pre>{@code
  * try (Executor pool = Executor.forRam(new int[0], null, 0);
- *         Arena arena = new Arena(pool);
+ *         Arena arena = new Arena(pool, Residency.RAM);
  *         GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0])) {
  *     Observation[] stops = {Observation.at(51.5308, -0.1238), Observation.at(51.5033, -0.1196)};
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, stops);

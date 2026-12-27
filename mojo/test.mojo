@@ -22,7 +22,6 @@ from usearch import (
     GPUClass,
     GPUDevice,
     GPUVendor,
-    HostAccess,
     SequenceCosts,
     SequenceIndex,
     SequenceMetric,
@@ -36,7 +35,6 @@ from usearch import (
     sequence_reshard,
     sequence_reshard_plan_finish_deferred,
     Arena,
-    ArenaDescription,
     Continuation,
     DenseIndex,
     DenseInsertConfig,
@@ -321,7 +319,7 @@ def test_engine_round_trips_when_present() raises:
     )
 
     var query = [Float32(1), 0, 0]
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var matches = on.search(RowsView.of(query, 3), 2, arena, DenseSearchConfig(stats=Pointer(to=stats)))
     assert_equal(len(matches), 1, "one query answered")
     assert_equal(len(matches.query_keys(0)), 2, "the one query filled its own output")
@@ -378,9 +376,6 @@ def test_names_round_trip_through_the_library_and_refuse_strangers() raises:
     assert_equal(library.mood_name(Mood.SPINNING), "spinning", "a mood")
     assert_true(library.mood_from_name("parked") == Mood.PARKED, "and back")
     assert_equal(library.residency_name(Residency.VRAM), "vram", "a residency")
-    assert_true(library.residency_from_name("nvme") == Residency.NVME, "and back")
-    assert_equal(library.host_access_name(HostAccess.READABLE), "readable", "a host access")
-    assert_equal(library.host_access_name(HostAccess.REFUSED), "refused", "and the other")
     assert_equal(library.traversal_name(Traversal.SCAN), "scan", "a traversal")
     assert_true(library.traversal_from_name("walk") == Traversal.WALK, "and back")
     assert_equal(library.dense_metric_name(DenseMetric.JACCARD), "jaccard", "a metric")
@@ -442,9 +437,7 @@ def test_arena_is_reused_and_results_outlive_the_call() raises:
     var index = _basis(library)
     var arena = Arena(library)
     var other = Arena(library)
-    var described = arena.describe()
-    assert_true(described.residency == Residency.RAM and described.device == -1, "an inline arena is host pages")
-    assert_true(described.vendor_ordinal == -1 and described.host_access == HostAccess.READABLE, "which the host reads")
+    assert_true(arena.residency() == Residency.RAM, "an inline arena is host pages")
 
     var first = index.get[DType.float32](Key(integer=0), arena)
     var second = index.get[DType.float32](Key(integer=1), other)
@@ -455,16 +448,8 @@ def test_arena_is_reused_and_results_outlive_the_call() raises:
     assert_equal(reused[0][1], Float32(1), "the third call refilled the first arena")
 
 
-def test_host_reads_follow_host_access() raises:
+def test_gpu_arenas_live_where_their_residency_says() raises:
     """Memory the host may not read is refused as `DEVICE`; Apple's shared memory reads fine."""
-    var device = ArenaDescription(Residency.VRAM, Int32(0), GPUVendor.NVIDIA, Int32(0), HostAccess.REFUSED)
-    var refusal = Status.SUCCESS
-    try:
-        device.host()
-    except error:
-        refusal = error.status
-    assert_true(refusal == Status.DEVICE, "a host read of device memory is refused as a device failure")
-    ArenaDescription(Residency.VRAM, Int32(0), GPUVendor.APPLE, Int32(0), HostAccess.READABLE).host()
     if not _library_is_present():
         _skipped(library_missing_k)
         return
@@ -475,13 +460,35 @@ def test_host_reads_follow_host_access() raises:
     except:
         _skipped("no GPU device")
         return
-    refusal = Status.SUCCESS
-    var access = HostAccess.REFUSED
+    var refusal = Status.SUCCESS
     try:
-        access = Arena(gpu).describe().host_access
+        _ = Arena(gpu, Residency.UNKNOWN)
     except error:
         refusal = error.status
-    assert_true(refusal == Status.DEVICE or access == HostAccess.READABLE, "only an arena the host reads is made")
+    assert_true(refusal == Status.INVALID_ARGUMENT, "an executor's arena names its residency")
+    var devices = List[GPUDevice]()
+    devices.append(GPUDevice())
+    _ = library.gpu_devices(devices)
+    var empty = DenseIndex.init_vram(library, DenseOptions(2))
+    var device = Arena(gpu, Residency.VRAM)
+    var query = [Float32(1), 0]
+    var matches = empty.on(gpu).search(RowsView.of(query, 2), 1, device)
+    refusal = Status.SUCCESS
+    try:
+        _ = matches.query_keys(0)
+    except error:
+        refusal = error.status
+    var expected = Status.SUCCESS if devices[0].vendor == GPUVendor.APPLE else Status.DEVICE
+    assert_true(refusal == expected, "only a result the host may read is read")
+    var pinned = Arena(gpu, Residency.RAM)
+    assert_true(pinned.residency() == Residency.RAM, "page-locked memory is RAM")
+    var index = DenseIndex.init_ram(library, DenseOptions(2))
+    refusal = Status.SUCCESS
+    try:
+        _ = index.get[DType.float32](Key(integer=1), pinned)
+    except error:
+        refusal = error.status
+    assert_true(refusal == Status.DEVICE, "a GPU executor's arena serves its calls alone")
 
 
 def test_gpu_devices_answer_to_their_names() raises:
@@ -548,7 +555,7 @@ def test_caller_thread_executor_drives_every_verb() raises:
     assert_equal(on.count(Key(integer=2)), 1, "the inline lookup sees the entry")
 
     var query = [Float32(4), 4]
-    var arena = Arena(inline)
+    var arena = Arena(inline, Residency.RAM)
     var matches = on.search(RowsView.of(query, 2), 1, arena)
     assert_true(matches.key(0, 0) == Key(integer=2), "the inline walk still finds the nearest entry")
     inline.drain(Mood.SPINNING)
@@ -567,7 +574,7 @@ def test_buffers_round_trip_through_the_arena() raises:
     var keys = [Key(integer=5), Key(integer=6)]
     index.insert(keys, RowsView.of(rows, 2))
 
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var monolith = index.on(executor).save_buffer(arena)
     assert_true(len(monolith.bytes()) != 0, "the monolith holds bytes")
     var frozen = dense_metadata_read_buffer(executor, monolith.bytes())
@@ -601,7 +608,7 @@ def test_search_stream_pulls_in_distance_order() raises:
         _skipped("search streaming is refused on this machine")
         return
     var stream = index.on(executor).search_stream(RowsView.of(query, 2))
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     assert_true(stream.next(1, arena).key(0, 0) == Key(integer=2), "the first pull lands the nearest")
     assert_true(stream.next(1, arena).key(0, 0) == Key(integer=1), "the second resumes to the farther")
     assert_equal(len(stream.next(1, arena).query_keys(0)), 0, "then the stream is drained")
@@ -616,7 +623,7 @@ def test_cursor_walks_every_row_once() raises:
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
     var cursor = index.cursor()
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var batch = cursor.on(executor).next_links(1, arena)
     assert_equal(len(batch), 1, "the first batch holds one entry")
     assert_true(batch.key(0) == Key(integer=0), "the first key")
@@ -934,7 +941,7 @@ def test_deferred_calls_wait_until_final() raises:
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
     var query = [Float32(0), 1]
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var call = index.deferred(executor).search(RowsView.of(query, 2), 1, arena)
     assert_true(
         call.status() == Status.DEFERRED or call.status() == Status.SUCCESS,
@@ -954,7 +961,7 @@ def test_a_later_call_ends_earlier_results() raises:
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
     var query = [Float32(0), 1]
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var first = index.on(executor).search(RowsView.of(query, 2), 1, arena)
     assert_true(first.key(0, 0) == Key(integer=1), "the latest call's result reads")
     _ = index.on(executor).search(RowsView.of(query, 2), 1, arena)
@@ -975,7 +982,7 @@ def test_deferred_failures_repeat() raises:
     var executor = Executor.for_ram(library, threads=2)
     var index = _basis(library)
     var narrow = [Float32(1), 0, 0]
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var call = index.deferred(executor).search(RowsView.of(narrow, 3), 1, arena)
     for _ in range(2):
         var status = Status.SUCCESS
@@ -1045,7 +1052,7 @@ def test_deferred_results_view_the_callers_arena() raises:
     var deferred = index.deferred(executor)
     var inserted = deferred.insert(keys, RowsView.of(rows, 2))
     _ = inserted.wait()  # one call holds the executor at a time
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var gate = _Gate()
     var query = [Float32(1), 1]
     var searched = deferred.search(
@@ -1082,8 +1089,8 @@ async def _search_both[
     queries: RowsView[queries_origin],
 ) raises -> UInt64:
     """Searches two shards at once, each on its own executor and arena, and adds their nearest keys."""
-    var east_arena = Arena(east_executor)
-    var west_arena = Arena(west_executor)
+    var east_arena = Arena(east_executor, Residency.RAM)
+    var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).search(queries, 1, east_arena)
     var west_call = west.deferred(west_executor).search(queries, 1, west_arena)
     _ = await east_call
@@ -1113,7 +1120,7 @@ async def _search_once[
     queries_origin: ImmOrigin, //
 ](index: DenseIndex, executor: Executor, queries: RowsView[queries_origin]) raises -> Int:
     """Awaits one deferred search and answers the status code it failed with, or zero when it succeeded."""
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var call = index.deferred(executor).search(queries, 1, arena)
     try:
         ref matches = await call
@@ -1148,7 +1155,7 @@ def test_arenas_free_before_their_executor() raises:
     var library = Library()
     var index = _basis(library)
     var executor = Executor.for_ram(library, threads=2)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var query = [Float32(0), 1]
     for _ in range(2):
         var matches = index.search(RowsView.of(query, 2), 1, arena)
@@ -1171,7 +1178,7 @@ def test_multiplication_reports_every_scored_pair() raises:
     var on = index.on(executor)
 
     var left = [Float32(1), 0]
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var every = on.multiply(RowsView.of(left, 2), arena)
     assert_equal(len(every.keys()), 2, "both columns are scored")
     assert_equal(len(every.query_keys(0)), 2, "and the one row spans both")
@@ -1424,7 +1431,7 @@ def test_sequence_saves_and_loads_a_buffer() raises:
         return
     var executor = Executor.for_ram(library, threads=2)
     var index = _sequences(library, executor, 16)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var monolith = index.on(executor).save_buffer(arena)
     var frozen = sequence_metadata_read_buffer(executor, monolith.bytes())
     assert_true(frozen.metric == SequenceMetric.UTF8_CONTAINMENT, "the header names the metric")
@@ -1646,7 +1653,7 @@ def test_shapes_search_get_and_count() raises:
     assert_equal(Int(described.size), 3, "three clouds stored")
     assert_equal(Int(described.total_points), 27, "with every point counted")
 
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var offsets = Span(clouds.offsets)
     var query = TapeView.of[width=3](Span(clouds.elements), offsets[2:4])
     var matches = index.on(executor).search(query, 1, arena)
@@ -1679,7 +1686,7 @@ def test_shapes_checkpoints_refine_and_reshard() raises:
         return
     var executor = Executor.for_ram(library, threads=2)
     var index = _shapes(library, executor, 16)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var monolith = index.on(executor).save_buffer(arena)
     var frozen = shapes_metadata_read_buffer(executor, monolith.bytes())
     assert_true(frozen.metric == ShapesMetric.CHAMFER and frozen.quantization == ScalarKind.F32, "the header")
@@ -1824,7 +1831,7 @@ def test_geospatial_search_within_get_and_count() raises:
     index.on(executor).insert(_keys(1, 3), stops)
     assert_equal(Int(index.describe().size), 3, "three observations stored")
 
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var stop_rows = Span(stops)
     var matches = index.on(executor).search(stop_rows[1:2], 1, arena)
     assert_true(matches.key(0, 0) == Key(integer=2), "the observation finds itself first")
@@ -1855,7 +1862,7 @@ def test_geospatial_checkpoints_refine_and_reshard() raises:
         return
     var executor = Executor.for_ram(library, threads=2)
     var index = _places(library, executor, 16)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var monolith = index.on(executor).save_buffer(arena)
     assert_true(Int(geospatial_metadata_read_buffer(executor, monolith.bytes()).connectivity) > 0, "the header")
     var restored = GeospatialIndex.load_ram_buffer(executor, monolith.bytes())
@@ -1972,7 +1979,8 @@ def main() raises:
     suite.test[test_get_exports_every_entry_under_a_key]()
     suite.test[test_get_exports_nvfp4_blocks]()
     suite.test[test_arena_is_reused_and_results_outlive_the_call]()
-    suite.test[test_host_reads_follow_host_access]()
+    suite.test[test_gpu_devices_answer_to_their_names]()
+    suite.test[test_gpu_arenas_live_where_their_residency_says]()
     suite.test[test_arena_survives_a_failed_call]()
     suite.test[test_caller_thread_executor_drives_every_verb]()
     suite.test[test_buffers_round_trip_through_the_arena]()

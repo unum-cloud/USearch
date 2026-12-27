@@ -25,7 +25,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 	if err := index.Insert(keys, usearch.RowsOf([]float32{1, 0, 0, 0, 0, 1, 0, 0}, 4), nil); err != nil {
 		t.Fatalf("the batch must insert: %v", err)
 	}
-	arena, err := usearch.NewArena(nil)
+	arena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestArrowColumnsRoundTrip(t *testing.T) {
 		t.Fatalf("viewed %d rows of %d %v, %v", rows.Rows(), rows.Dimensions(), rows.Scalar(), err)
 	}
 	// The rows live in arena, which the search would rewind under them, so it writes into another.
-	searched, err := usearch.NewArena(nil)
+	searched, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}

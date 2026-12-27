@@ -20,17 +20,17 @@
 #include <string_view>      // `std::string_view` - checkpoint paths
 #include <type_traits>      // `std::is_same_v` - the residency options' host allocator
 #include <utility>          // `std::move` - a submitted call's device claim
-#include <variant>          // `std::variant`, `std::visit`
+#include <variant>          // `std::variant`, `std::visit` - one of several executors or kinds
 
 #include <forkunion/forkunion.h> // `fu_topology_new` - the executor factories' discovery
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the cursors' busy bits
 #include <forkunion/locks.hpp>   // `fu::spin_mutex` - the ticks' lock
 #include <numkong/cast.h>        // `nk_cast_best` - converting foreign scalar rows at the boundary
 
-#include "dense_punned.cuh"
+#include "dense_punned.cuh"                  // `punned_dense_index`, `dense_verbs` - the erased index
 #include "usearch/utilities/nvme_walks.hpp"  // `nvme_read_metadata` - an NVMe view's own header read
 #include "usearch/utilities/ram_device.hpp"  // `forkunion_allocator`, `no_memory_domain_k` - the handles' host tables
-#include "usearch/utilities/vram_device.hpp" // `gpu_devices`
+#include "usearch/utilities/vram_device.hpp" // `gpu_devices` - any vendor's GPUs
 
 #pragma region Sharded Index
 
@@ -71,7 +71,7 @@ struct usearch_dense_index_handle_t {
     /** Destroys the index, keeping the shell that refuses later calls; the close does it once. */
     void release() noexcept {
         if (index)
-            std::visit([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(index, nullptr)); }, tables);
+            visit_tables([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(index, nullptr)); }, tables);
     }
 };
 
@@ -82,7 +82,7 @@ using dense_index_ptr_t = util::allocated_pointer<usearch_dense_index_handle_t, 
  *  <tt>visitor(punned_dense_index<residency>)</tt>. */
 template <typename visitor_type_>
 inline static void visit_punned(usearch_dense_index_handle_t const& handle, visitor_type_&& visitor) noexcept {
-    std::visit(
+    visit_tables(
         [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
             visitor(punned_dense_index<residency_> {*verbs, handle.index});
         },
@@ -197,6 +197,7 @@ inline static dense_index_ptr_t make_dense_handle(usearch_dense_metadata_t const
     util::connectivity_t const connectivity = geometry.connectivity
                                                   ? static_cast<util::connectivity_t>(geometry.connectivity)
                                                   : util::connectivity_32_k;
+    [[maybe_unused]] auto const caller = caller_of<typename dense_verbs<residency_>::executor_t>();
     void* const created = verbs.create(kernel, {geometry.dimensions, connectivity}, host_allocator_of(options));
     if (!created)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the index"), nullptr;
@@ -471,17 +472,17 @@ inline static bool match_dense_rows(punned_dense_index<residency_> punned, usear
                                 outcome, sink);
 }
 
-/** Submits the search @p arguments name into @p outputs and leaves the call to the stream that runs
- *  it last, when that stream may finish it: an executor's NVIDIA or AMD index on one device,
- *  outputs in device memory there, no stats, hints, predicate or progress handler, queries in one
- *  window in a scalar the device casts, and on AMD a walk. Every condition is decided before
- *  anything is submitted: false, submitting nothing, for every other call, which searches and
- *  waits, and once a search is submitted it never runs again. */
+/** Submits the search @p arguments name into @p outputs, their transfer to @p published behind it,
+ *  and leaves the call to the stream that runs both last, when that stream may finish it: an
+ *  executor's NVIDIA or AMD index on one device, outputs in device memory there, no stats, hints,
+ *  predicate or progress handler, queries in one window in a scalar the device casts, and on AMD a
+ *  walk. Every condition is decided before anything is submitted: false, submitting nothing, for
+ *  every other call, which searches and waits, and a search once submitted never runs again. */
 template <vendored_residency_t residency_>
 inline static bool hands_search_to_stream(punned_dense_index<residency_> punned,
-                                          usearch_dense_search_t const& arguments, usearch_arena_handle_t const& arena,
-                                          matches_outputs_t const& outputs, ranked_hints_view_t hints,
-                                          prepared_call_t& prepared) noexcept {
+                                          usearch_dense_search_t const& arguments, usearch_arena_handle_t& arena,
+                                          matches_outputs_t const& outputs, matches_outputs_t const& published,
+                                          ranked_hints_view_t hints, prepared_call_t& prepared) noexcept {
     if (!arguments.executor || !arena.device_memory || arguments.stats || arguments.progress.callback ||
         arguments.predicate.callback || !hints.counts.empty())
         return false;
@@ -499,10 +500,13 @@ inline static bool hands_search_to_stream(punned_dense_index<residency_> punned,
         search_config_of(arguments.expansion_factor, arguments.traversal), *executor);
     if (status == util::status_code_t::unsupported_k) return false;
     if (failed(status)) return propagate_error(status, outcome), true;
+    // The shards share the arena's device, so the transfers ride the stream that finishes the call
+    if (util::status_t const queued = transfer_matches(arena, published, outputs, count); failed(queued))
+        return propagate_error(drained(arena, queued), outcome), true;
     holding_call_t& holding = arguments.executor->holding_call;
     holding.device_claim = std::move(submitted.claim);
     holding.watch = submitted.watch;
-    *arguments.matches = outputs.view();
+    *arguments.matches = published.view();
     prepared = {{usearch_status_success_k, nullptr}, submitted.lead};
     return true;
 }
@@ -540,7 +544,7 @@ struct usearch_dense_cursor_handle_t {
     usearch_dense_cursor_handle_t(usearch_dense_cursor_handle_t const&) = delete;
     usearch_dense_cursor_handle_t& operator=(usearch_dense_cursor_handle_t const&) = delete;
     ~usearch_dense_cursor_handle_t() noexcept {
-        if (walk) std::visit([&](auto const* verbs) noexcept { verbs->cursor_free(walk); }, tables);
+        if (walk) visit_tables([&](auto const* verbs) noexcept { verbs->cursor_free(walk); }, tables);
     }
 };
 
@@ -769,11 +773,17 @@ inline static util::expected<products_tape_t> carve_products_tape(usearch_arena_
     return {tape, drained(arena, arena.device_memory.upload(offsets, &base, sizeof(base)))};
 }
 
-/** The C tape over @p tape once every query published: the pairs @p written across the queries,
- *  no keys or scores for none. */
-inline static usearch_matches_tape_view_t tape_view_of(products_tape_t const& tape, std::size_t written) noexcept {
-    return {written ? reinterpret_cast<usearch_key_t const*>(tape.keys.data()) : nullptr,
-            written ? tape.scores.data() : nullptr, tape.offsets.data()};
+/** The C tape over @p tape once every query published, where @p arena hands outputs out: the pairs
+ *  @p written across the queries, no keys or scores for none, once its transfers drained. */
+inline static util::expected<usearch_matches_tape_view_t> publish_products_tape(usearch_arena_handle_t& arena,
+                                                                                products_tape_t const& tape,
+                                                                                std::size_t written) noexcept {
+    auto const [offsets, offsets_status] = publish(arena, tape.offsets.data(), tape.offsets.size());
+    auto const [keys, keys_status] = publish(arena, written ? tape.keys.data() : nullptr, written);
+    auto const [scores, scores_status] = publish(arena, written ? tape.scores.data() : nullptr, written);
+    util::status_t published = first_failure({offsets_status, keys_status, scores_status});
+    if (offsets != tape.offsets.data()) published = drained(arena, published);
+    return {{reinterpret_cast<usearch_key_t const*>(keys), scores, offsets}, published};
 }
 
 #pragma region Lifetime
@@ -884,7 +894,7 @@ inline static prepared_call_t serve_dense_reserve(usearch_dense_reserve_t& argum
     usearch_outcome_t* const outcome = &prepared.outcome;
     if (rejects_index(arguments.index, outcome)) return prepared;
     usearch_dense_index_handle_t const& handle = *arguments.index;
-    std::visit(
+    visit_tables(
         [&](auto const* verbs) noexcept { propagate_error(verbs->reserve(handle.index, arguments.capacity), outcome); },
         handle.tables);
     return prepared;
@@ -895,8 +905,8 @@ inline static prepared_call_t serve_dense_clear(usearch_dense_clear_t& arguments
     usearch_outcome_t* const outcome = &prepared.outcome;
     if (rejects_index(arguments.index, outcome)) return prepared;
     usearch_dense_index_handle_t const& handle = *arguments.index;
-    std::visit([&](auto const* verbs) noexcept { propagate_error(verbs->clear(handle.index), outcome); },
-               handle.tables);
+    visit_tables([&](auto const* verbs) noexcept { propagate_error(verbs->clear(handle.index), outcome); },
+                 handle.tables);
     return prepared;
 }
 
@@ -1093,7 +1103,7 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
             if (!wanted || !punned.verbs.size(punned.index)) {
                 // No walk serves zero matches or an empty index, whose shards may not have grown
                 // on any device yet; the counts are zeros staged on the host.
-                auto const [zeros, carve_status] = carve_matches(arena->memory, count, 0);
+                auto const [zeros, carve_status] = carve_matches(host_pages_t {*arena}, count, 0);
                 if (failed(carve_status)) return propagate_error(carve_status, outcome), void();
                 for (std::size_t query = 0; query != count; ++query) zeros.counts[query] = 0;
                 auto const [matches, publish_status] = publish_matches(*arena, zeros, count);
@@ -1101,12 +1111,14 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
                 *arguments.matches = matches;
                 return propagate_error(usearch_status_success_k, outcome, nullptr), void();
             }
-            // A VRAM arena's matches are carved on its device, where the shards' rankings
-            // merge in place.
+            // A device's matches are carved on it, where the shards' rankings merge in place, and
+            // page-locked room before anything is submitted, as pinning waits on the device.
             auto [outputs, carve_status] = arena->device_memory ? carve_matches(arena->device_memory, count, wanted)
                                                                 : carve_matches(arena->memory, count, wanted);
             if (failed(carve_status)) return propagate_error(carve_status, outcome), void();
-            if (hands_search_to_stream(punned, arguments, *arena, outputs, hints, prepared)) return;
+            auto const [published, published_status] = carve_published_matches(*arena, outputs, count);
+            if (failed(published_status)) return propagate_error(published_status, outcome), void();
+            if (hands_search_to_stream(punned, arguments, *arena, outputs, published, hints, prepared)) return;
             bool const searched = match_dense_rows(
                 punned, arguments.executor, count, arguments.queries, 1, hints, outputs,
                 search_config_of(arguments.expansion_factor, arguments.traversal), arguments.progress, arguments.stats,
@@ -1116,7 +1128,11 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
                     return punned.verbs.search(punned.index, rows, chunk_hints, matches, config, predicate, executor);
                 });
             if (!searched) return;
-            *arguments.matches = outputs.view();
+            if (published.counts != outputs.counts)
+                if (util::status_t const copied = drained(*arena, transfer_matches(*arena, published, outputs, count));
+                    failed(copied))
+                    return propagate_error(copied, outcome), void();
+            *arguments.matches = published.view();
             propagate_error(usearch_status_success_k, outcome, nullptr);
         });
     return prepared;
@@ -1149,11 +1165,12 @@ inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) no
                 return propagate_error(counted, outcome), void();
             if (!entries) return propagate_error(usearch_status_success_k, outcome, nullptr), void();
             std::size_t const row_bytes = us::dense::packed_bytes(target_dtype, dimensions);
-            // Every residency casts into the rows itself, a device gathering into its arena.
+            // Every residency casts into the rows itself, a device gathering into its arena, or
+            // copying to the arena's page-locked memory behind its gather.
             if (util::wraps_on_multiply(entries, row_bytes))
                 return propagate_error(usearch_status_overflow_k, outcome, "The entries overflow the address space"),
                        void();
-            std::byte* const rows = arena->device_memory ? carve<std::byte>(arena->device_memory, entries * row_bytes)
+            std::byte* const rows = arena->device_memory ? carve_room<std::byte>(*arena, entries * row_bytes)
                                                          : carve<std::byte>(arena->memory, entries * row_bytes);
             if (!rows)
                 return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to grow the arena"), void();
@@ -1204,7 +1221,8 @@ inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_
         util::allocate_unique<usearch_dense_cursor_handle_t>(st::default_allocator_t {}, handle.tables, &handle);
     if (!opened)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the cursor"), prepared;
-    util::status_t const placed = std::visit(
+    util::status_t placed;
+    visit_tables(
         [&](auto const* verbs) noexcept {
             using key_t = util::uuid128_t;
             static_assert(sizeof(key_t) == sizeof(usearch_key_t), "Start keys cross as the walk reads them");
@@ -1213,7 +1231,7 @@ inline static prepared_call_t serve_dense_cursor_init(usearch_dense_cursor_init_
             auto const [walk, status] = verbs->cursor_init(
                 handle.index, starts, util::forkunion_allocator_t {memory_domain_of(arguments.executor)});
             opened->walk = walk;
-            return status;
+            placed = status;
         },
         handle.tables);
     if (failed(placed)) return propagate_error(placed, outcome), prepared;
@@ -1253,7 +1271,7 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
             typename punned_dense_index<residency_>::executor_t* const executor = executor_of(
                 punned, arguments.executor, call_executor, outcome);
             if (!executor) return;
-            usearch_key_t* const keys = carve<usearch_key_t>(arena->memory, wanted);
+            usearch_key_t* const keys = carve<usearch_key_t>(host_pages_t {*arena}, wanted);
             if (!keys)
                 return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to grow the arena"), void();
             std::span<key_t> const identities {reinterpret_cast<key_t*>(keys), wanted};
@@ -1265,7 +1283,7 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
             if (failed(read_status)) return propagate_error(read_status, outcome), void();
             auto const [published_keys, published_keys_status] = publish(*arena, keys, read);
             auto const [published_links, published_links_status] = publish_links(*arena, links);
-            if (util::status_t const drained_status = drained(
+            if (util::status_t const drained_status = uploaded(
                     *arena, first_failure({published_keys_status, published_links_status}));
                 failed(drained_status))
                 return propagate_error(drained_status, outcome), void();
@@ -1290,7 +1308,7 @@ inline static prepared_call_t serve_dense_reshard(usearch_dense_reshard_t& argum
     // A live plan reads its own lists and keeps the table it was opened with.
     usearch_dense_reshard_plan_t const live = arguments.plan ? *arguments.plan : nullptr;
     usearch_dense_index_t const first = live ? nullptr : arguments.sources[0];
-    std::visit(
+    visit_tables(
         [&]<vendored_residency_t residency_>(dense_verbs<residency_> const* verbs) noexcept {
             punned_dense_index<residency_> const punned {*verbs, first ? first->index : nullptr};
             if (first && !accepts_dense_reshard(punned, arguments, outcome)) return;
@@ -1422,7 +1440,9 @@ inline static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arg
             std::size_t written = 0, required = 0;
             for (std::size_t const query_scored : std::span {scored, count})
                 written += util::min_of(query_scored, width), required += query_scored;
-            *arguments.products = tape_view_of(tape, written);
+            auto const [products, publish_status] = publish_products_tape(*arena, tape, written);
+            if (failed(publish_status)) return propagate_error(publish_status, outcome), void();
+            *arguments.products = products;
             if (arguments.written) *arguments.written = written;
             if (arguments.required) *arguments.required = required;
             propagate_error(usearch_status_success_k, outcome, nullptr);
@@ -1535,7 +1555,9 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
         std::size_t written = 0, required = 0;
         for (std::size_t const query_scored : std::span {scored, count})
             written += util::min_of(query_scored, stride), required += query_scored;
-        *arguments.matches = tape_view_of(tape, written);
+        auto const [matches, publish_status] = publish_products_tape(*arena, tape, written);
+        if (failed(publish_status)) return propagate_error(publish_status, outcome), void();
+        *arguments.matches = matches;
         if (arguments.written) *arguments.written = written;
         if (arguments.required) *arguments.required = required;
         propagate_error(usearch_status_success_k, outcome, nullptr);

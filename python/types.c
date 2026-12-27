@@ -252,8 +252,6 @@ static char const* spell_refine_verdict(int value) {
 
 static char const* spell_gpu_vendor(int value) { return usearch_gpu_vendor_name((usearch_gpu_vendor_t)value); }
 
-static char const* spell_host_access(int value) { return usearch_host_access_name((usearch_host_access_t)value); }
-
 static char const* spell_phase(int value) { return usearch_phase_name((usearch_phase_t)value); }
 static char const* spell_predicate_cost(int value) {
     return usearch_predicate_cost_name((usearch_predicate_cost_t)value);
@@ -288,8 +286,6 @@ usearch_py_enum_t usearch_py_refine_verdict = {"RefineVerdict", usearch_refine_n
                                                spell_refine_verdict, NULL};
 usearch_py_enum_t usearch_py_gpu_vendor = {"GPUVendor", usearch_gpu_vendor_nvidia_k, usearch_gpu_vendor_apple_k,
                                            spell_gpu_vendor, NULL};
-usearch_py_enum_t usearch_py_host_access = {"HostAccess", usearch_host_access_refused_k, usearch_host_access_readable_k,
-                                            spell_host_access, NULL};
 usearch_py_enum_t usearch_py_phase = {"Phase", usearch_phase_none_k, usearch_phase_done_k, spell_phase, NULL};
 usearch_py_enum_t usearch_py_predicate_cost = {"PredicateCost", usearch_predicate_cost_cheap_k,
                                                usearch_predicate_cost_expensive_k, spell_predicate_cost, NULL};
@@ -335,7 +331,7 @@ int usearch_py_register_enums(PyObject* module) {
         &usearch_py_cpu_class,       &usearch_py_gpu_class,     &usearch_py_nvme_class,
         &usearch_py_sequence_metric, &usearch_py_shapes_metric, &usearch_py_geospatial_relation,
         &usearch_py_refine_verdict,  &usearch_py_phase,         &usearch_py_predicate_cost,
-        &usearch_py_gpu_vendor,      &usearch_py_host_access};
+        &usearch_py_gpu_vendor};
     PyObject* const enum_module = PyImport_ImportModule("enum");
     PyObject* const int_enum = enum_module ? PyObject_GetAttrString(enum_module, "IntEnum") : NULL;
     PyObject* keywords = int_enum ? PyDict_New() : NULL;
@@ -939,21 +935,15 @@ static int matrix_from_arrow(PyObject* capsule, usearch_scalar_t scalar_hint, us
 
 #pragma region DLPack
 
-/** The DLPack device of memory @p description places, per the one table every engine shares: CUDA
- *  device, managed and page-locked memory as @c kDLCUDA, @c kDLCUDAManaged and @c kDLCUDAHost; ROCm
- *  device and page-locked memory as @c kDLROCM and @c kDLROCMHost; and everything else, Apple's
- *  shared memory included until Metal exchange lands, as @c kDLCPU. */
-static DLDevice usearch_py_dlpack_device(usearch_arena_description_t const* description) {
-    int32_t const ordinal = description->vendor_ordinal;
-    int const on_device = description->residency == usearch_residency_vram_k;
-    int const readable = description->host_access == usearch_host_access_readable_k;
-    if (description->device < 0) return (DLDevice) {kDLCPU, 0};
-    switch (description->vendor) {
-    case usearch_gpu_vendor_nvidia_k:
-        return (DLDevice) {!on_device ? kDLCUDAHost : readable ? kDLCUDAManaged : kDLCUDA, ordinal};
-    case usearch_gpu_vendor_amd_k: return (DLDevice) {on_device ? kDLROCM : kDLROCMHost, ordinal};
-    default: return (DLDevice) {kDLCPU, 0};
-    }
+/** The DLPack device of the outputs of @p arena : CUDA and ROCm memory by the numbers DLPack shares
+ *  with Arrow, and all the host may read as @c kDLCPU, page-locked memory included, as PyTorch
+ *  refuses @c kDLCUDAHost. */
+static DLDevice arena_dlpack_device(PyObject* arena) {
+    int32_t type = 0;
+    int64_t ordinal = 0;
+    usearch_arena_export_device(((Arena*)arena)->handle, &type, &ordinal);
+    if (type != ARROW_DEVICE_CUDA && type != ARROW_DEVICE_ROCM) return (DLDevice) {kDLCPU, 0};
+    return (DLDevice) {(DLDeviceType)type, (int32_t)ordinal};
 }
 
 /** A new tuple of @p first and @p second, as DLPack spells devices and versions; NULL with an
@@ -1962,7 +1952,7 @@ static int ordinal_from_item(PyObject* item, char const* field, int32_t* ordinal
     return 0;
 }
 
-/** Looks a GPU up by its vendor's @p name , without the GIL, as the first call opens every GPU. */
+/** Looks a GPU up by its vendor's @p name , without the GIL, as the first call loads drivers. */
 static usearch_status_t position_from_name(char const* name, Py_ssize_t length, int32_t* position) {
     usearch_status_t status;
     Py_BEGIN_ALLOW_THREADS;
@@ -2183,6 +2173,7 @@ static int arena_export_open(PyObject* arena, uint64_t generation) {
     // A call holding the arena has already moved it past every earlier result
     if (status == usearch_status_contended_k)
         return PyErr_SetString(PyExc_ValueError, "the arena was reused by a later call"), -1;
+    if (status == usearch_status_uninitialized_k) return usearch_py_raise(status, "the arena is closed");
     if (status != usearch_status_success_k) return usearch_py_raise(status, "the arena could not count another export");
     if (usearch_arena_generation(handle) == generation) return 0;
     usearch_arena_export_close(handle);
@@ -2820,10 +2811,10 @@ static char const doc_Executor[] =                                              
     "  >>> pool.drain(usearch.Mood.PARKED)";
 
 /**
- *  @brief Wraps a fresh handle, or frees it when the wrapper cannot be allocated.
+ *  @brief Wraps a fresh handle for indexes in @p residency, or frees it when no memory is left.
  *  @return A new reference, or NULL with an exception set.
  */
-static PyObject* executor_adopt(PyTypeObject* type, usearch_executor_t handle) {
+static PyObject* executor_adopt(PyTypeObject* type, usearch_executor_t handle, usearch_residency_t residency) {
     Executor* const executor = (Executor*)type->tp_alloc(type, 0);
     if (!executor) {
         usearch_executor_free(handle);
@@ -2831,6 +2822,7 @@ static PyObject* executor_adopt(PyTypeObject* type, usearch_executor_t handle) {
     }
     atomic_init(&executor->handle, handle);
     executor->owned = handle;
+    executor->residency = residency;
     return (PyObject*)executor;
 }
 
@@ -2944,7 +2936,7 @@ static PyObject* Executor_for_ram(PyTypeObject* type, PyObject* const* args, Py_
     PyMem_Free(memory_domains);
 
     if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
-    return executor_adopt(type, handle);
+    return executor_adopt(type, handle, usearch_residency_ram_k);
 }
 
 static char const doc_Executor_for_vram[] =                                                          //
@@ -2967,7 +2959,7 @@ static char const doc_Executor_for_vram[] =                                     
     "    bytes, per device, past which a call raises out of memory; 0 lets it grow.\n"               //
     "\n"                                                                                             //
     "Example:\n"                                                                                     //
-    "  >>> pool = usearch.Executor.for_vram(devices=[0, 1])   # doctest: +SKIP";
+    "  >>> pool = usearch.Executor.for_vram(devices=['cuda:0', 'cuda:1'])   # doctest: +SKIP";
 
 static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py_ssize_t positional_args_count,
                                    PyObject* args_names_tuple) {
@@ -3001,7 +2993,7 @@ static PyObject* Executor_for_vram(PyTypeObject* type, PyObject* const* args, Py
     PyMem_Free(devices);
 
     if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
-    return executor_adopt(type, handle);
+    return executor_adopt(type, handle, usearch_residency_vram_k);
 }
 
 static char const doc_Executor_for_nvme[] =                                                                //
@@ -3078,7 +3070,7 @@ static PyObject* Executor_for_nvme(PyTypeObject* type, PyObject* const* args, Py
     PyMem_Free(memory_domains);
 
     if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
-    return executor_adopt(type, handle);
+    return executor_adopt(type, handle, usearch_residency_nvme_k);
 }
 
 static char const doc_Executor_drain[] =                                                   //
@@ -3150,27 +3142,31 @@ PyTypeObject ExecutorType = {
 #pragma region Arenas
 
 static char const doc_Arena[] =                                                                 //
-    "Arena(executor=None, /)\n"                                                                 //
+    "Arena() or Arena(executor, /, *, residency)\n"                                             //
     "\n"                                                                                        //
     "The memory every output whose length scales with a call lands in - matches, rows,\n"       //
     "products, monoliths - and each call handed it rewinds, so a steady loop allocates once.\n" //
-    "A verb given none makes a fresh one its result owns; passing one opts into reuse.\n"       //
+    "A verb given none makes a fresh one in RAM its result owns; passing one reuses it.\n"      //
     "\n"                                                                                        //
-    "The executor makes it where its calls compute, host pages or the memory of its GPU, and\n" //
-    "none makes host pages for calls on the calling thread; a call of another residency\n"      //
-    "raises `DeviceError`. Results are zero-copy views over it until the next call handed it\n" //
-    "rewinds it, after which reading one raises `ValueError`, so a result to keep is copied\n"  //
-    "first. While a view of a result is exported - a `memoryview` or NumPy array, a DLPack\n"   //
-    "tensor, an Arrow array, a read `__cuda_array_interface__` - a call naming the arena\n"     //
-    "raises `ContendedError`, a `BufferError`, as does one naming it while another writes\n"    //
-    "it. `describe` says where results live. It holds the executor that made it, whose\n"       //
-    "threads live as long as the arena; a GPU arena serves only that executor's calls, any\n"   //
-    "other or none raising `DeviceError`.\n"                                                    //
+    "An arena of an executor names its `residency`: `Residency.RAM` makes host pages,\n"        //
+    "page-locked for a GPU executor, whose calls copy their outputs into them before they\n"    //
+    "are final, so NumPy reads them in place, and `Residency.VRAM` leaves them in the memory\n" //
+    "of its GPU. A GPU arena serves its executor's calls alone. Results are zero-copy views\n"  //
+    "over it until the next call handed it rewinds it, after which reading one raises\n"        //
+    "`ValueError`, so a result to keep is copied first. While a view of a result is exported\n" //
+    "- a `memoryview` or NumPy array, a DLPack tensor, an Arrow array, a read\n"                //
+    "`__cuda_array_interface__` - a call naming the arena raises `ContendedError`, a\n"         //
+    "`BufferError`, as does one naming it while another writes it. `residency` says where\n"    //
+    "results live. It holds the executor that made it, whose threads live as long as the\n"     //
+    "arena; a GPU arena serves only that executor's calls, any other or none raising\n"         //
+    "`DeviceError`.\n"                                                                          //
     "Calls `usearch_arena_init`.\n"                                                             //
     "\n"                                                                                        //
     "Args:\n"                                                                                   //
-    "  executor (Executor, optional): The executor whose calls it serves; None serves the\n"    //
-    "    calling thread.\n"                                                                     //
+    "  executor (Executor): The executor whose calls it serves; without one, the arena is\n"    //
+    "    host pages for the calling thread.\n"                                                  //
+    "  residency (Residency): Where the outputs land, which every executor needs named;\n"      //
+    "    `Residency.VRAM` needs a GPU executor.\n"                                              //
     "\n"                                                                                        //
     "Example:\n"                                                                                //
     "  >>> from array import array\n"                                                           //
@@ -3183,24 +3179,18 @@ static char const doc_Arena[] =                                                 
     "  >>> memoryview(index.get(2, arena)).shape\n"                                             //
     "  (1, 2)";
 
-int usearch_py_arena_describe(PyObject* arena, usearch_arena_description_t* description) {
-    usearch_outcome_t outcome = {0};
-    usearch_arena_describe_t arguments = {.arena = ((Arena*)arena)->handle,
-                                          .outcome = &outcome,
-                                          .description = description};
-    usearch_arena_describe(&arguments);
-    return usearch_py_raise_on_outcome(&outcome);
-}
-
-/** A new @c Arena where the @c Executor @p executor_object computes, holding it, or host pages for
- *  the calling thread under None; NULL with an exception set. */
-static PyObject* arena_new(PyObject* executor_object) {
+/** A new @c Arena on the @p residency side of the @c Executor @p executor_object, holding it, or
+ *  host pages for the calling thread under None; NULL with an exception set. */
+static PyObject* arena_new(PyObject* executor_object, usearch_residency_t residency) {
     usearch_executor_t executor = NULL;
     if (executor_object != Py_None && usearch_py_executor_from_object(executor_object, &executor) != 0) return NULL;
 
     usearch_arena_t handle = NULL;
     usearch_outcome_t outcome = {0};
-    usearch_arena_init_t arguments = {.arena = &handle, .executor = executor, .outcome = &outcome};
+    usearch_arena_init_t arguments = {.arena = &handle,
+                                      .executor = executor,
+                                      .residency = residency,
+                                      .outcome = &outcome};
     usearch_arena_init(&arguments);
     if (usearch_py_raise_on_outcome(&outcome) != 0) return NULL;
     Arena* const arena = (Arena*)ArenaType.tp_alloc(&ArenaType, 0);
@@ -3211,16 +3201,22 @@ static PyObject* arena_new(PyObject* executor_object) {
     arena->handle = handle;
     // Its memory is the executor's to place and free, so the executor lives while it does.
     if (executor) arena->executor = (Executor*)Py_NewRef(executor_object);
+    if (executor && arena->executor->residency == usearch_residency_vram_k)
+        atomic_init(&arena->vram_executor, arena->executor);
     return (PyObject*)arena;
 }
 
 static PyObject* Arena_tp_new(PyTypeObject* type, PyObject* args, PyObject* keywords) {
     Py_ssize_t const positional_args_count = PyTuple_GET_SIZE(args);
-    if (positional_args_count > 1 || (keywords && PyDict_GET_SIZE(keywords) != 0)) {
-        PyErr_SetString(PyExc_TypeError, "Arena() takes one optional positional argument, the executor");
+    PyObject* const residency_object = keywords ? PyDict_GetItemString(keywords, "residency") : NULL;
+    if (positional_args_count > 1 || (keywords && PyDict_GET_SIZE(keywords) != (residency_object != NULL))) {
+        PyErr_SetString(PyExc_TypeError, "Arena() takes nothing, or an executor and its residency");
         return NULL;
     }
-    return arena_new(positional_args_count ? PyTuple_GET_ITEM(args, 0) : Py_None);
+    int residency = usearch_residency_unknown_k;
+    if (usearch_py_class_from_object(residency_object, "residency", &usearch_py_residency, &residency) != 0)
+        return NULL;
+    return arena_new(positional_args_count ? PyTuple_GET_ITEM(args, 0) : Py_None, (usearch_residency_t)residency);
 }
 
 /** The rank of a ranked run's keys, queries by columns by sixteen bytes, and so of every output in
@@ -3308,82 +3304,51 @@ static void Arena_dealloc(Arena* self) {
         PyErr_WriteUnraisable(NULL);
         PyErr_SetRaisedException(pending);
     }
-    // Every other export holds this object, so none is open and the free cannot be refused.
+    // Every other export holds this object, so none is open
     Py_BEGIN_ALLOW_THREADS;
-    (void)usearch_arena_free(self->handle);
+    usearch_arena_free(self->handle);
     Py_END_ALLOW_THREADS;
     Py_XDECREF((PyObject*)self->executor);
     Py_TYPE(self)->tp_free((PyObject*)self);
 }
 
-static char const doc_ArenaDescription[] =                                                              //
-    "ArenaDescription(residency, device, vendor, vendor_ordinal, host_access)\n"                        //
-    "\n"                                                                                                //
-    "Where an `Arena`'s outputs live, as `Arena.describe` reports it.\n"                                //
-    "\n"                                                                                                //
-    "Attributes:\n"                                                                                     //
-    "  residency (Residency): RAM for host pages, VRAM for one device's memory.\n"                      //
-    "  device (int | None): The position in `gpu_devices`, as `Executor.for_vram` takes it; None for\n" //
-    "    host pages.\n"                                                                                 //
-    "  vendor (GPUVendor | None): Whose memory it is; None for host pages.\n"                           //
-    "  vendor_ordinal (int | None): The vendor's own device number, which DLPack and Arrow\n"           //
-    "    name; None for host pages.\n"                                                                  //
-    "  host_access (HostAccess): Whether host code may read the outputs.";
-
-static PyStructSequence_Field ArenaDescription_fields[] = {
-    {"residency", "RAM for host pages, VRAM for one device's memory."},
-    {"device", "The position in `gpu_devices`, as `Executor.for_vram` takes it; None for host pages."},
-    {"vendor", "Whose memory it is; None for host pages."},
-    {"vendor_ordinal", "The vendor's own device number, which DLPack and Arrow name; None for host pages."},
-    {"host_access", "Whether host code may read the outputs."},
-    {NULL, NULL},
-};
-
-PyStructSequence_Desc usearch_py_arena_description_desc = {"usearch.ArenaDescription", doc_ArenaDescription,
-                                                           ArenaDescription_fields, 5};
-
-PyTypeObject ArenaDescriptionType;
-
-static char const doc_Arena_describe[] =                              //
-    "describe(self, /) -> ArenaDescription\n"                         //
-    "\n"                                                              //
-    "Where its outputs live, as the executor that made it decided.\n" //
-    "Calls `usearch_arena_describe`.\n"                               //
-    "\n"                                                              //
-    "Returns:\n"                                                      //
-    "  ArenaDescription: The residency, the device and its vendor, and whether the host reads it.";
-
-static PyObject* Arena_describe(Arena* self, PyObject* unused) {
-    usearch_arena_description_t description = {0};
-    if (usearch_py_arena_describe((PyObject*)self, &description) != 0) return NULL;
-    // Each field reads as C reports it, None standing for its own "none" value.
-    PyObject* fields[5] = {
-        usearch_py_enum_to_object(&usearch_py_residency, description.residency),
-        description.device >= 0 ? PyLong_FromLong(description.device) : Py_NewRef(Py_None),
-        usearch_py_class_to_object(&usearch_py_gpu_vendor, description.vendor),
-        description.vendor_ordinal >= 0 ? PyLong_FromLong(description.vendor_ordinal) : Py_NewRef(Py_None),
-        usearch_py_enum_to_object(&usearch_py_host_access, description.host_access),
-    };
-    return usearch_py_struct_sequence_steal(&ArenaDescriptionType, fields, 5);
-}
-
-static char const doc_Arena_close[] =                                                            //
-    "close() -> None\n"                                                                          //
-    "\n"                                                                                         //
-    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n" //
-    "memory, which every result viewing it reads; closing twice is safe. Release every DLPack\n" //
-    "export of its outputs first. Calls `usearch_arena_close`.";
+static char const doc_Arena_close[] =                                                              //
+    "close() -> None\n"                                                                            //
+    "\n"                                                                                           //
+    "Refuses every later call naming the arena, waits out the calls writing it, and frees its\n"   //
+    "memory, so reading an earlier result raises `UninitializedError`; closing twice is safe.\n"   //
+    "Release every NumPy view, `memoryview` and DLPack export of its outputs first, as they\n"     //
+    "keep pointing at the freed memory. Raises `DeviceError`, the arena closed all the same, if\n" //
+    "page-locked memory could not be freed, and leaves the arena open if its stream could not\n"   //
+    "wait for a dropped export's consumer. Calls `usearch_arena_close`.";
 
 static PyObject* Arena_close(Arena* self, PyObject* unused) {
+    // Dropped exports still open wait for their consumers' kernels, which may still read them
+    usearch_status_t const followed = arena_follow_unfollowed(self);
+    if (followed != usearch_status_success_k)
+        return usearch_py_raise(followed, "the arena's stream could not wait for a dropped export's consumer"), NULL;
+    usearch_status_t released;
     // The close waits for calls whose callbacks may need the GIL
     Py_BEGIN_ALLOW_THREADS;
-    usearch_arena_close(self->handle);
+    released = usearch_arena_close(self->handle);
     Py_END_ALLOW_THREADS;
+    atomic_store(&self->vram_executor, NULL);
+    if (released != usearch_status_success_k)
+        return usearch_py_raise(released, "the arena's page-locked memory could not be freed"), NULL;
     Py_RETURN_NONE;
 }
 
+static PyObject* Arena_get_residency(Arena* self, void* closure) {
+    return usearch_py_enum_to_object(&usearch_py_residency, usearch_arena_residency(self->handle));
+}
+
+static PyGetSetDef Arena_getset[] = {
+    {"residency", (getter)Arena_get_residency, NULL,
+     "The residency it was made with, RAM or VRAM. Calls `usearch_arena_residency`.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
 static PyMethodDef Arena_methods[] = {
-    {"describe", (PyCFunction)Arena_describe, METH_NOARGS, doc_Arena_describe},
     {"close", (PyCFunction)Arena_close, METH_NOARGS, doc_Arena_close},
     {NULL, NULL, 0, NULL},
 };
@@ -3397,6 +3362,7 @@ PyTypeObject ArenaType = {
     .tp_new = Arena_tp_new,
     .tp_dealloc = (destructor)Arena_dealloc,
     .tp_methods = Arena_methods,
+    .tp_getset = Arena_getset,
 };
 
 usearch_arena_t usearch_py_arena_handle(PyObject* arena) { return arena ? ((Arena*)arena)->handle : NULL; }
@@ -3408,6 +3374,9 @@ PyObject* usearch_py_arena_for_call(usearch_py_receiver_t const* receiver, PyObj
             PyErr_Format(PyExc_TypeError, "the 'arena' argument must be an Arena, got %S", Py_TYPE(object));
             return NULL;
         }
+        Executor const* const served = atomic_load(&((Arena*)object)->vram_executor);
+        if (served && served != receiver->executor_object)
+            return usearch_py_raise(usearch_status_device_k, "the arena serves another executor's calls"), NULL;
         // Dropped exports still open wait for their consumers' kernels, which may still read them
         usearch_status_t const followed = arena_follow_unfollowed((Arena*)object);
         if (followed != usearch_status_success_k)
@@ -3416,9 +3385,9 @@ PyObject* usearch_py_arena_for_call(usearch_py_receiver_t const* receiver, PyObj
         arena = Py_NewRef(object);
     }
     else {
-        // A call naming no arena makes its own where it computes, and only its result holds it.
+        // A call naming no arena makes one in RAM, which its result alone holds
         int const on = Py_IS_TYPE(receiver->origin, &OnType) || Py_IS_TYPE(receiver->origin, &DeferredOnType);
-        arena = arena_new(on ? (PyObject*)((On*)receiver->origin)->executor : Py_None);
+        arena = arena_new(on ? (PyObject*)((On*)receiver->origin)->executor : Py_None, usearch_residency_ram_k);
         if (!arena) return NULL;
     }
     return arena;
@@ -3453,50 +3422,36 @@ void usearch_py_view_export_close(PyObject* view) {
     usearch_arena_export_close(((Arena*)((ArenaBuffer const*)view)->arena)->handle);
 }
 
-int usearch_py_host_readable(PyObject* arena) {
-    usearch_arena_description_t description = {0};
-    if (usearch_py_arena_describe(arena, &description) != 0) return -1;
-    return description.host_access == usearch_host_access_readable_k;
-}
-
-/** Raises @c DeviceError unless @p description lets host code read the pages; 0, or -1. */
-static int refuse_host_read_of(usearch_arena_description_t const* description) {
-    if (description->host_access == usearch_host_access_readable_k) return 0;
-    return usearch_py_raise(usearch_status_device_k, "the host may not read this memory; read `__dlpack__`");
-}
+/** What names the GPUs of @p device before their ordinal, as in "cuda:1". */
+static char const* dlpack_vendor_name(DLDevice device) { return device.device_type == kDLCUDA ? "cuda" : "rocm"; }
 
 int usearch_py_refuse_host_read(PyObject* arena) {
-    usearch_arena_description_t description = {0};
-    if (usearch_py_arena_describe(arena, &description) != 0) return -1;
-    return refuse_host_read_of(&description);
+    DLDevice const device = arena_dlpack_device(arena);
+    if (device.device_type == kDLCPU) return 0;
+    return usearch_py_raise(usearch_status_device_k, "the host may not read the memory of %s:%d; read `__dlpack__`",
+                            dlpack_vendor_name(device), device.device_id);
 }
 
-char const doc_refuse_host_read[] =                                                               //
-    "_refuse_host_read(description, /) -> None\n"                                                 //
-    "\n"                                                                                          //
-    "The host-read guard every accessor runs, applied to a hand-built `ArenaDescription`, so a\n" //
-    "host with no GPU tests it. Raises `DeviceError` unless `host_access` is READABLE.\n"         //
-    "Python-only.";
-
-PyObject* api_refuse_host_read(PyObject* self, PyObject* description_object) {
-    if (!PyObject_TypeCheck(description_object, &ArenaDescriptionType))
-        return PyErr_Format(PyExc_TypeError, "expected an ArenaDescription, got %S", Py_TYPE(description_object));
-    long const host_access = PyLong_AsLong(PyStructSequence_GetItem(description_object, 4));
-    if (host_access == -1 && PyErr_Occurred()) return NULL;
-    usearch_arena_description_t const description = {.host_access = (usearch_host_access_t)host_access};
-    if (refuse_host_read_of(&description) != 0) return NULL;
-    Py_RETURN_NONE;
+int usearch_py_view_host_open(PyObject* view) {
+    if (usearch_py_view_export_open(view) != 0) return -1;
+    if (usearch_py_refuse_host_read(((ArenaBuffer const*)view)->arena) == 0) return 0;
+    usearch_py_view_export_close(view);
+    return -1;
 }
 
 static int ArenaBuffer_getbuffer(ArenaBuffer* self, Py_buffer* view, int flags) {
-    // Memory the host may not read has no host address, so the buffer protocol refuses it.
     view->obj = NULL;
-    int const readable = usearch_py_host_readable(self->arena);
-    if (readable < 0) return -1;
-    if (!readable)
-        return PyErr_SetString(PyExc_BufferError, "the host may not read this memory; read `__dlpack__`"), -1;
     // The arena refuses every call until the view is released, so no rewind reaches its memory.
     if (usearch_py_view_export_open((PyObject*)self) != 0) return -1;
+    // Memory the host may not read has no host address, so the buffer protocol refuses it.
+    DLDevice const device = arena_dlpack_device(self->arena);
+    if (device.device_type != kDLCPU) {
+        usearch_py_view_export_close((PyObject*)self);
+        PyErr_Format(PyExc_BufferError,
+                     "the host may not read the memory of %s:%d; read `__dlpack__` or land it in a RAM arena",
+                     dlpack_vendor_name(device), device.device_id);
+        return -1;
+    }
     Py_ssize_t bytes = self->item_bytes;
     for (int axis = 0; axis != self->rank; ++axis) bytes *= self->shape[axis];
     view->obj = Py_NewRef((PyObject*)self);
@@ -3532,26 +3487,34 @@ static PyObject* extents_to_tuple(Py_ssize_t const* extents, int rank) {
     return tuple;
 }
 
-/** The DLPack device of @p buffer, where the library placed its arena; 0, or -1 with an exception
- *  set. */
-static int arena_buffer_dlpack_device(ArenaBuffer const* buffer, DLDevice* device) {
-    usearch_arena_description_t description = {0};
-    if (usearch_py_arena_describe(buffer->arena, &description) != 0) return -1;
-    *device = usearch_py_dlpack_device(&description);
+/** Where a buffer of no bytes points, since a call with nothing to report leaves its output null
+ *  while a host consumer expects an address. */
+static char const empty_output_k[1] = {0};
+
+/** The address of @p buffer on @p device: NULL for no bytes anywhere but in host memory. */
+static void* arena_buffer_address_on(ArenaBuffer const* buffer, DLDevice device) {
+    return device.device_type != kDLCPU && buffer->data == empty_output_k ? NULL : (void*)buffer->data;
+}
+
+/** Writes the DLPack device of @p buffer ; 0, or -1 raising once its arena is closed or reused. */
+static int arena_buffer_dlpack_device(ArenaBuffer* buffer, DLDevice* device) {
+    if (usearch_py_view_export_open((PyObject*)buffer) != 0) return -1;
+    *device = arena_dlpack_device(buffer->arena);
+    usearch_py_view_export_close((PyObject*)buffer);
     return 0;
 }
 
 static PyObject* ArenaBuffer_get_cuda_array_interface(ArenaBuffer* self, void* closure) {
     DLDevice device;
     if (arena_buffer_dlpack_device(self, &device) != 0) return NULL;
-    // The interface is CUDA's own, so it describes CUDA device and managed memory alone.
-    if (device.device_type != kDLCUDA && device.device_type != kDLCUDAManaged) {
-        PyErr_SetString(PyExc_AttributeError, "only CUDA device and managed memory export `__cuda_array_interface__`");
+    // The interface is CUDA's own, so it describes CUDA device memory alone.
+    if (device.device_type != kDLCUDA) {
+        PyErr_SetString(PyExc_AttributeError, "only CUDA device memory exports `__cuda_array_interface__`");
         return NULL;
     }
     char const kind = strchr("bhilqn", *self->format) ? 'i' : strchr("efd", *self->format) ? 'f' : 'u';
     char const typestr[3] = {self->item_bytes == 1 ? '|' : '<', kind, (char)('0' + self->item_bytes)};
-    PyObject* const address = PyLong_FromVoidPtr((void*)self->data);
+    PyObject* const address = PyLong_FromVoidPtr(arena_buffer_address_on(self, device));
     PyObject* const data = address ? PyTuple_Pack(2, address, Py_False) : NULL;
     Py_XDECREF(address);
     PyObject* const array_interface = data ? PyDict_New() : NULL;
@@ -3655,7 +3618,7 @@ static int dlpack_stream_check(PyObject* stream, PyObject* arena, DLDevice devic
     long long const handle = PyLong_AsLongLongAndOverflow(stream, &overflowed);
     if (handle == -1 && PyErr_Occurred()) return -1;
     if (handle == -1 && !overflowed) return 0;
-    int const cuda = device.device_type == kDLCUDA || device.device_type == kDLCUDAManaged;
+    int const cuda = device.device_type == kDLCUDA;
     int const rocm = device.device_type == kDLROCM;
     if (!overflowed && !(cuda && handle > 0) && !(rocm && handle >= 0)) {
         PyErr_Format(PyExc_ValueError, "stream %S names no stream on DLPack device (%d, %d)", stream,
@@ -3711,10 +3674,9 @@ static PyObject* ArenaBuffer_dlpack(ArenaBuffer* self, PyObject* const* args, Py
                                    usearch_py_table_size_(arguments)) != 0)
         return NULL;
     DLDevice device;
+    if (arena_buffer_dlpack_device(self, &device) != 0) return NULL;
     void* consumer_stream = NULL;
-    if (arena_buffer_dlpack_device(self, &device) != 0 ||
-        dlpack_stream_check(stream_object, self->arena, device, &consumer_stream) != 0)
-        return NULL;
+    if (dlpack_stream_check(stream_object, self->arena, device, &consumer_stream) != 0) return NULL;
     if (copy_object && copy_object != Py_None) {
         int const copy = PyObject_IsTrue(copy_object);
         if (copy < 0) return NULL;
@@ -3752,7 +3714,7 @@ static PyObject* ArenaBuffer_dlpack(ArenaBuffer* self, PyObject* const* args, Py
     }
     DLTensor* const tensor = versioned ? &export->managed.versioned.dl_tensor : &export->managed.legacy.dl_tensor;
     *tensor = (DLTensor) {
-        .data = (void*)self->data,
+        .data = arena_buffer_address_on(self, device),
         .device = device,
         .ndim = self->rank,
         .dtype = arena_buffer_dlpack_type(self),
@@ -3782,8 +3744,6 @@ static PyObject* ArenaBuffer_dlpack(ArenaBuffer* self, PyObject* const* args, Py
 }
 
 static PyObject* ArenaBuffer_dlpack_device(ArenaBuffer* self, PyObject* unused) {
-    if (usearch_py_view_export_open((PyObject*)self) != 0) return NULL;
-    usearch_py_view_export_close((PyObject*)self);
     DLDevice device;
     if (arena_buffer_dlpack_device(self, &device) != 0) return NULL;
     return integer_pair_to_tuple((long)device.device_type, (long)device.device_id);
@@ -3841,7 +3801,7 @@ static PyObject* ArenaOutput_arrow_c_stream(PyObject* self, PyObject* const* arg
 
 static char const doc_ArenaOutput_arrow_c_array[] = "Exports host rows as an Arrow schema and array capsule.";
 static char const doc_ArenaOutput_arrow_c_device_array[] =
-    "Exports rows wherever they live as an Arrow schema and device array capsule.";
+    "Exports rows as an Arrow schema and device array capsule, page-locked ones as the CPU's.";
 static char const doc_ArenaOutput_arrow_c_stream[] = "Exports host rows as an Arrow stream of one chunk.";
 
 static PyMethodDef ArenaOutput_methods[] = {
@@ -3892,9 +3852,7 @@ PyTypeObject MonolithType = {
 
 /** Lays @p data out as a C-contiguous run of @p rank extents in @p shape for every protocol. */
 static void arena_buffer_lay(ArenaBuffer* buffer, void const* data, Py_ssize_t const* shape, int rank) {
-    // A call with nothing to report leaves its output null, which no exporter may hand out.
-    static char const empty_output = 0;
-    buffer->data = data ? data : &empty_output;
+    buffer->data = data ? data : empty_output_k;
     buffer->rank = rank;
     Py_ssize_t stride = buffer->item_bytes;
     for (int axis = rank - 1; axis >= 0; --axis) {
@@ -3994,7 +3952,7 @@ static PyObject* Matches_item(Matches* self, Py_ssize_t query_index) {
         PyErr_SetString(PyExc_IndexError, "query index out of range");
         return NULL;
     }
-    if (usearch_py_refuse_host_read(self->arena) != 0 || usearch_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (usearch_py_view_host_open((PyObject*)self) != 0) return NULL;
     usearch_matches_view_t const* const view = &self->view;
     // A count is the engine's word, and the sibling `multiply` verb documents counts that
     // exceed the column width outright - so it bounds a read here rather than defining one.
@@ -4145,7 +4103,7 @@ static PyObject* DenseProducts_query(DenseProducts* self, PyObject* query_object
         PyErr_SetString(PyExc_IndexError, "query index out of range");
         return NULL;
     }
-    if (usearch_py_refuse_host_read(self->arena) != 0 || usearch_py_view_export_open((PyObject*)self) != 0) return NULL;
+    if (usearch_py_view_host_open((PyObject*)self) != 0) return NULL;
     size_t const begin = self->view.offsets[query], end = self->view.offsets[query + 1];
     usearch_py_view_export_close((PyObject*)self);
     Py_ssize_t const keys_shape[2] = {(Py_ssize_t)(end - begin), (Py_ssize_t)sizeof(usearch_key_t)};
@@ -4240,8 +4198,9 @@ static usearch_status_t arena_output_to_arrow(PyObject* self, usearch_arena_t ar
 }
 
 /** Exports @p self into @p schema and @p device_array in place, holding its arena, which leads
- *  every result as it leads an @c ArenaBuffer, until @p device_array's release; answers 0, or -1
- *  with a Python exception set. */
+ *  every result as it leads an @c ArenaBuffer, until @p device_array's release. Page-locked memory
+ *  goes out as the CPU's, as PyArrow refuses its own device types. Answers 0, or -1 with an
+ *  exception set in Python. */
 static int arena_output_export(PyObject* self, struct ArrowSchema* schema, struct ArrowDeviceArray* device_array) {
     PyObject* const arena = ((ArenaBuffer const*)self)->arena;
     arrow_hold_t* const hold = (arrow_hold_t*)PyMem_RawMalloc(sizeof(arrow_hold_t));
@@ -4254,6 +4213,8 @@ static int arena_output_export(PyObject* self, struct ArrowSchema* schema, struc
         PyMem_RawFree(hold);
         return usearch_py_raise(status, "exporting the output as Arrow failed");
     }
+    if (arrow_host_readable(device_array->device_type))
+        device_array->device_type = ARROW_DEVICE_CPU, device_array->device_id = -1;
     hold->release = device_array->array.release;
     hold->private_data = device_array->array.private_data;
     hold->arena = Py_NewRef(arena);
@@ -4453,7 +4414,7 @@ static PyObject* arrow_capsules_pair(struct ArrowSchema* schema, PyObject* array
 
 /** Refuses device memory, which a host array cannot name; 0, or -1 with the export released. */
 static int arrow_host_only(struct ArrowSchema* schema, struct ArrowDeviceArray* device_array) {
-    if (device_array->device_type == ARROW_DEVICE_CPU) return 0;
+    if (arrow_host_readable(device_array->device_type)) return 0;
     device_array->array.release(&device_array->array);
     schema->release(schema);
     return usearch_py_raise(usearch_status_device_k,
@@ -4667,8 +4628,8 @@ char const doc_device_from_name[] =                                             
     "device_from_name(name, /) -> int\n"                                                       //
     "\n"                                                                                       //
     "The position in `gpu_devices` of the GPU its vendor's runtime calls `cuda:N`, `rocm:N`\n" //
-    "or `metal:N`. Raises `InvalidArgumentError` on any other spelling and `DeviceError` on\n" //
-    "a GPU this process cannot drive. Calls `usearch_device_from_name`.";
+    "or `metal:N`, opening none. Raises `InvalidArgumentError` on any other spelling and\n"    //
+    "`DeviceError` on a GPU this process cannot drive. Calls `usearch_device_from_name`.";
 
 PyObject* api_device_from_name(PyObject* self, PyObject* name) {
     if (!PyUnicode_Check(name)) return PyErr_Format(PyExc_TypeError, "a GPU's name is a str, got %S", Py_TYPE(name));

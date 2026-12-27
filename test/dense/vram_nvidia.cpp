@@ -9,17 +9,17 @@
  *  its class fatbins, but for the attend cells', which the suite's own fatbins hold.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - printed reports
 
 #include <usearch_features.h> // `sequence_metrics_compiled_k` & kin - the members a build keeps
 
 #include <dense/verb_shapes.hpp>      // `a_dense_shard_searcher` & kin - the shapes the cells assert
 #include <dense/vram_attend_sink.cuh> // `dense_vram_attend_sink_t` & kin - the sinks the attend cells fold into
 
-#include "usearch/dense/vram_nvidia_index.cuh"
+#include "usearch/dense/vram_nvidia_index.cuh" // `vram_nvidia_index` - the index under test
 
-#include "vram_index.cuh"
-#include "vram_indexes.cuh"
+#include "vram_index.cuh"   // `dense_expect_vram_attend` - one shard's scenarios
+#include "vram_indexes.cuh" // `run_vram_indexes_cases` - the sharded scenarios
 
 namespace unum::usearch::dense {
 
@@ -84,13 +84,34 @@ void test_dense_vram_attend(u64_t seed, cuda_executor_t& executor) {
     dense_expect_vram_attend<index_t>(make_index, context, records, sink_of, copy, seed, final_ranks_sink_of);
 }
 
+/** A loaded driver table opens no device until something names one, and then only that one, so a
+ *  process holds no memory on the devices it never uses. */
+void test_cuda_lazy_contexts(int ordinal) {
+    cuda_api_t api = cuda_api_t::load();
+    if (!expect_true(static_cast<bool>(api), "The CUDA driver reloads")) return;
+    expect_equal(cuda_set_device(api, ordinal), cuda_error_invalid_device_k);
+    expect_equal(api.retain_device(-1), cuda_error_invalid_device_k);
+    if (!expect_equal(api.retain_device(ordinal), cuda_success_k)) return;
+    expect_equal(api.retain_device(ordinal), cuda_success_k);
+    expect_equal(cuda_set_device(api, ordinal), cuda_success_k);
+    for (std::size_t other = 0; other != gpu_devices_capacity_k; ++other)
+        expect_true((cuda_primary_context(api, other) != nullptr) == (other == static_cast<std::size_t>(ordinal)),
+                    "Only device #{} opens, not #{}", ordinal, other);
+    // Gives back this table's retain, leaving the harness's own.
+    int device = 0;
+    expect_equal(api.get_device(&device, ordinal), cuda_success_k);
+    expect_equal(api.release_primary_context(device), cuda_success_k);
+}
+
 void run_vram_nvidia_cases(gpu_device_t const& device) {
     int const ordinal = static_cast<int>(device.vendor_ordinal);
-    cuda_api_t const& api = test::gpu_drivers().cuda;
-    if (!expect_true(cuda_set_device(api, ordinal) == cuda_success_k, "CUDA device #{} does not answer", ordinal))
+    cuda_api_t& api = test::gpu_drivers().cuda;
+    if (!expect_true(api.retain_device(ordinal) == cuda_success_k && cuda_set_device(api, ordinal) == cuda_success_k,
+                     "CUDA device #{} does not answer", ordinal))
         return;
     fmt::println("- CUDA: {} sm_{}{} #{}, {} SMs, {} MiB", device.name, device.architecture_major,
                  device.architecture_minor, ordinal, device.compute_units, device.memory_bytes >> 20);
+    run_test_case("test_cuda_lazy_contexts", test_cuda_lazy_contexts, ordinal);
     auto [executor, spawn_status] = spawn_harness_executor<cuda_executor_t>(std::span<int const> {&ordinal, 1});
     if (!expect_true(succeeded(spawn_status), "CUDA device #{} opens no stream", ordinal)) return;
     if (dense_nvidia_runs(device)) {

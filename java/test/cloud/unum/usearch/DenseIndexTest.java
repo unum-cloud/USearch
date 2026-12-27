@@ -15,12 +15,12 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
-import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import cloud.unum.usearch.DenseIndex.DenseBatch;
 import cloud.unum.usearch.DenseIndex.DenseCursor;
@@ -42,14 +42,12 @@ import cloud.unum.usearch.DenseIndex.DenseVectors;
 import cloud.unum.usearch.DenseIndex.RefineReport;
 import cloud.unum.usearch.DenseIndex.Sample;
 import cloud.unum.usearch.Types.Arena;
-import cloud.unum.usearch.Types.ArenaDescription;
 import cloud.unum.usearch.Types.BatchPredicate;
 import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.Extents;
 import cloud.unum.usearch.Types.GPUDevice;
 import cloud.unum.usearch.Types.GpuVendor;
-import cloud.unum.usearch.Types.HostAccess;
 import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
@@ -81,6 +79,11 @@ public class DenseIndexTest {
     @AfterAll
     public static void releasePool() {
         POOL.close();
+    }
+
+    /** Asserts {@code action} refuses with {@code status}. */
+    private static void refuses(Status status, Executable action) {
+        assertEquals(status, assertThrows(USearchException.class, action).status());
     }
 
     private static DenseOptions twoDimensional() {
@@ -184,9 +187,6 @@ public class DenseIndexTest {
         assertEquals("spinning", Mood.SPINNING.toString());
         assertEquals("jaccard", DenseMetric.JACCARD.toString());
         assertEquals("vram", Residency.VRAM.toString());
-        assertEquals("refused", HostAccess.REFUSED.toString());
-        assertEquals("readable", HostAccess.READABLE.toString());
-        assertEquals(HostAccess.READABLE, HostAccess.of(HostAccess.READABLE.code()));
         assertEquals("scan", Traversal.SCAN.toString());
     }
 
@@ -221,20 +221,6 @@ public class DenseIndexTest {
     }
 
     @Test
-    public void hostReadsOfDeviceMemoryAreRefused() {
-        ArenaDescription device = new ArenaDescription(
-                Residency.VRAM, OptionalInt.of(0), GpuVendor.NVIDIA, OptionalInt.of(0), HostAccess.REFUSED);
-        assertEquals(Status.DEVICE, assertThrows(USearchException.class, device::host).status());
-        new ArenaDescription(
-                        Residency.VRAM,
-                        OptionalInt.of(0),
-                        GpuVendor.APPLE,
-                        OptionalInt.of(0),
-                        HostAccess.READABLE)
-                .host();
-    }
-
-    @Test
     public void hostReadsOfDeviceArenasAreRefused() {
         Executor gpu;
         try {
@@ -243,16 +229,24 @@ public class DenseIndexTest {
             assumeTrue(false, "no GPU device");
             return;
         }
-        try (gpu) {
-            Arena readable;
-            try {
-                readable = new Arena(gpu);
-            } catch (USearchException refusal) {
-                assertEquals(Status.DEVICE, refusal.status(), "device memory is refused before any call runs");
-                return;
-            }
-            try (readable) {
-                assertEquals(HostAccess.READABLE, readable.describe().hostAccess());
+        try (gpu;
+                Executor stranger = Executor.forVram(new int[] {0}, null, new MemorySegment[0], 0);
+                Arena pinned = new Arena(gpu, Residency.RAM);
+                DenseIndex index = DenseIndex.initVram(twoDimensional(), new int[] {0})) {
+            assertEquals(Residency.RAM, pinned.residency());
+            Key[] keys = {Key.of(7), Key.of(8)};
+            RowsView rows = RowsView.of(new float[] {1, 0, 0, 1}, 2);
+            index.on(gpu).insert(keys, rows);
+            refuses(Status.DEVICE, () -> index.on(stranger).search(rows, 1, pinned));
+            assertEquals(keys[1], index.on(gpu).search(rows, 1, pinned).key(1, 0));
+            pinned.close();
+            assertThrows(IllegalStateException.class, () -> index.on(stranger).search(rows, 1, pinned));
+            if (System.getProperty("os.name").startsWith("Mac")) {
+                try (Arena shared = new Arena(gpu, Residency.VRAM)) {
+                    assertEquals(Residency.VRAM, shared.residency());
+                }
+            } else {
+                refuses(Status.DEVICE, () -> new Arena(gpu, Residency.VRAM));
             }
         }
     }
@@ -316,7 +310,7 @@ public class DenseIndexTest {
     @Test
     public void searchWritesOnlyWhatTheCountsClaim() {
         try (DenseIndex index = populated();
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             Matches matches = index.on(POOL).search(RowsView.of(new float[] {0, 1}, 2), 4, arena);
             assertEquals(1, matches.queries());
             assertEquals(4, matches.columns());
@@ -447,7 +441,7 @@ public class DenseIndexTest {
     @Test
     public void sampleDrawsEveryEntryOfASmallIndex() {
         try (DenseIndex index = populated();
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             Sample sample = index.on(POOL).sample(8, arena, new DenseSampleConfig().seed(42));
             assertEquals(2, sample.written());
             assertEquals(2, sample.parents().queries());
@@ -539,15 +533,8 @@ public class DenseIndexTest {
             assertEquals(3, index.on(POOL).count(Key.of(5)));
             assertFalse(index.contains(Key.of(6)));
 
-            Arena arena = new Arena(POOL);
-            assertEquals(
-                    new ArenaDescription(
-                            Residency.RAM,
-                            OptionalInt.empty(),
-                            GpuVendor.UNKNOWN,
-                            OptionalInt.empty(),
-                            HostAccess.READABLE),
-                    arena.describe());
+            Arena arena = new Arena(POOL, Residency.RAM);
+            assertEquals(Residency.RAM, arena.residency());
             DenseVectors every = index.get(Key.of(5), Scalar.F64, arena);
             assertEquals(3, every.rows());
             assertEquals(2 * Double.BYTES, every.strideBytes());
@@ -564,6 +551,7 @@ public class DenseIndexTest {
             // A closed arena cannot be named again.
             arena.close();
             assertThrows(IllegalStateException.class, () -> index.get(Key.of(5), Scalar.F32, arena));
+            assertThrows(IllegalStateException.class, arena::residency);
         }
     }
 
@@ -650,8 +638,8 @@ public class DenseIndexTest {
     @Test
     public void nvmeExecutorsOpenTheNamedEngine() {
         try (Executor drives = Executor.forNvme(new String[0], null, 1, NVMeClass.POSIX);
-                Arena arena = new Arena(drives)) {
-            assertEquals(Residency.RAM, arena.describe().residency());
+                Arena arena = new Arena(drives, Residency.RAM)) {
+            assertEquals(Residency.RAM, arena.residency());
         }
     }
 
@@ -719,7 +707,7 @@ public class DenseIndexTest {
     public void checkpointsRoundTripThroughAPathAndABuffer() throws Exception {
         File checkpoint = File.createTempFile("usearch", ".safegraphs");
         checkpoint.deleteOnExit();
-        Arena arena = new Arena(POOL);
+        Arena arena = new Arena(POOL, Residency.RAM);
         Monolith monolith;
         try (DenseIndex index = populated()) {
             index.on(POOL).save(checkpoint.getAbsolutePath());
@@ -828,7 +816,7 @@ public class DenseIndexTest {
     @Test
     public void deferredCallsCompleteOnTheirExecutor() {
         try (Executor pool = Executor.forRam(new int[0], null, 2);
-                Arena arena = new Arena(pool);
+                Arena arena = new Arena(pool, Residency.RAM);
                 DenseIndex index = empty(twoDimensional())) {
             index.reserve(2);
             DenseIndex.DeferredOn deferred = index.deferred(pool);
@@ -870,10 +858,10 @@ public class DenseIndexTest {
     @Test
     public void closingAnArenaWaitsForTheDeferredCallsNamingIt() {
         try (DenseIndex index = populated()) {
-            Arena arena = new Arena(POOL);
+            Arena arena = new Arena(POOL, Residency.RAM);
             try (Deferred<DenseVectors> fetched = index.deferred(POOL).get(Key.of(20), Scalar.F32, arena)) {
                 arena.close();
-                assertEquals(Status.SUCCESS, fetched.status());
+                // The status turns final just after the call lets go of its arena.
                 assertThrows(IllegalStateException.class, fetched::join);
             }
         }
@@ -898,7 +886,7 @@ public class DenseIndexTest {
     @Test
     public void cursorsWriteBatchesIntoTheirArena() {
         try (DenseIndex index = populated();
-                Arena arena = new Arena(POOL);
+                Arena arena = new Arena(POOL, Residency.RAM);
                 DenseCursor cursor = index.cursor()) {
             DenseBatch batch = cursor.on(POOL).nextLinks(4, arena);
             assertEquals(2, batch.written());

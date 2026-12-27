@@ -12,17 +12,17 @@
  *  completion, and one that meets a running call on its executor finishes contended. Only the RAM
  *  constructors succeed.
  */
-#include <algorithm> // `std::find`, `std::any_of`
-#include <mutex>     // `std::mutex`, `std::lock_guard`, `std::unique_lock`
-#include <variant>   // `std::visit`
-#include <vector>    // `std::vector`
+#include <algorithm> // `std::find`, `std::any_of` - searches & sorts of short lists
+#include <mutex>     // `std::mutex`, `std::lock_guard`, `std::unique_lock` - one thread at a time
+#include <variant>   // `std::visit` - one of several executors or kinds
+#include <vector>    // `std::vector` - lists a case grows
 
 #include <usearch_features.h> // `dense_dtypes_compiled_k` & kin - generated from `cmake/usearch_features.cmake`
 
-#include "usearch/types.h"
+#include "usearch/types.h"        // `usearch_status_name`, `usearch_arena_close` - the verbs defined here
 #include "usearch/shapes_index.h" // `usearch_shapes_metric_chamfer_k` - the kinds the stand-in scores
 
-#include "lib.hpp"
+#include "lib.hpp" // `propagate_error`, `serial_atomic_ref` - the stub's outcomes & words
 
 /* CMake reads the name off VERSION, so a candidate's suffix reaches it; the macros keep numbers. */
 #if !defined(USEARCH_VERSION_NAME)
@@ -174,16 +174,29 @@ void usearch_arena_init(usearch_arena_init_t* arguments) {
                                              std::memory_order_seq_cst),
                   usearch_status_uninitialized_k, "The executor is closed", outcome))
         return;
+    switch (util::stored_enum_value(arguments->residency)) {
+    case usearch_residency_unknown_k:
+        if (reject_if(arguments->executor, usearch_status_invalid_argument_k,
+                      "An executor's arena must name its residency, RAM or VRAM", outcome))
+            return;
+        break;
+    case usearch_residency_ram_k: break;
+    case usearch_residency_vram_k:
+        return propagate_error(usearch_status_device_k, outcome, "Only a VRAM executor makes an arena in VRAM");
+    default: return propagate_error(usearch_status_invalid_argument_k, outcome, "An arena lives in RAM or VRAM");
+    }
     usearch_arena_handle_t* const arena = new (std::nothrow) usearch_arena_handle_t {};
     if (reject_if(!arena, usearch_status_out_of_memory_k, "The arena could not be allocated", outcome)) return;
     arena->executor = arguments->executor;
     *arguments->arena = arena;
 }
 
-void usearch_arena_close(usearch_arena_t arena) {
-    if (!arena || serial_atomic_ref<util::u32_t> {arena->closed}.exchange(1, std::memory_order_seq_cst)) return;
+usearch_status_t usearch_arena_close(usearch_arena_t arena) {
+    if (!arena || serial_atomic_ref<util::u32_t> {arena->closed}.exchange(1, std::memory_order_seq_cst))
+        return usearch_status_success_k;
     wait_for_calls_using(arena);
-    arena->memory = util::growing_arena<> {util::global_allocator};
+    arena->memory.reset();
+    return usearch_status_success_k;
 }
 
 void usearch_arena_free(usearch_arena_t arena) {
@@ -199,11 +212,12 @@ usearch_status_t usearch_arena_export_open(usearch_arena_t arena) {
     do
         if (counted == (std::numeric_limits<util::u32_t>::max)()) return usearch_status_overflow_k;
     while (!exports.compare_exchange_weak(counted, counted + 1, std::memory_order_seq_cst, std::memory_order_relaxed));
-    // Counted first, then the holder read, so a call taking the arena meanwhile sees this export.
-    if (!serial_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
+    // Counted before the reads, so a call taking the arena meanwhile sees this export.
+    bool const refused = closed(*arena);
+    if (!refused && !serial_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
         return usearch_status_success_k;
     usearch_arena_export_close(arena);
-    return usearch_status_contended_k;
+    return refused ? usearch_status_uninitialized_k : usearch_status_contended_k;
 }
 
 void usearch_arena_export_close(usearch_arena_t arena) {
@@ -219,14 +233,14 @@ uint64_t usearch_arena_generation(usearch_arena_t arena) {
     return arena ? serial_atomic_ref<util::u64_t>(arena->generation).load(std::memory_order_relaxed) : 0;
 }
 
-void usearch_arena_describe(usearch_arena_describe_t* arguments) {
-    deferred_outcome_t outcome(arguments->outcome);
-    if (reject_if(!arguments->arena, usearch_status_uninitialized_k, "The arena must not be null", outcome)) return;
-    if (reject_if(!arguments->description, usearch_status_invalid_argument_k, "The description must not be NULL",
-                  outcome))
-        return;
-    *arguments->description = {usearch_residency_ram_k, -1, usearch_gpu_vendor_unknown_k, -1,
-                               usearch_host_access_readable_k};
+usearch_residency_t usearch_arena_residency(usearch_arena_t arena) {
+    return arena ? usearch_residency_ram_k : usearch_residency_unknown_k;
+}
+
+void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id) {
+    arrow_device_t const device = arena ? arena->arrow_device : arrow_device_t {};
+    *device_type = device.type;
+    *device_id = device.ordinal;
 }
 
 void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {
@@ -414,22 +428,6 @@ char const* usearch_residency_name(usearch_residency_t residency) {
     case usearch_residency_vram_k: return "vram";
     case usearch_residency_nvme_k: return "nvme";
     case usearch_residency_unknown_k: return "unknown";
-    default: return "unrecognized";
-    }
-}
-
-usearch_status_t usearch_residency_from_name(usearch_bytes_view_t name, usearch_residency_t* residency) {
-    if (named(name, "unknown")) return *residency = usearch_residency_unknown_k, usearch_status_success_k;
-    for (int code = usearch_residency_ram_k; code <= usearch_residency_nvme_k; ++code)
-        if (named(name, usearch_residency_name(static_cast<usearch_residency_t>(code))))
-            return *residency = static_cast<usearch_residency_t>(code), usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-char const* usearch_host_access_name(usearch_host_access_t host_access) {
-    switch (host_access) {
-    case usearch_host_access_refused_k: return "refused";
-    case usearch_host_access_readable_k: return "readable";
     default: return "unrecognized";
     }
 }

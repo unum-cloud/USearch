@@ -61,7 +61,7 @@ The details follow the order of the table.
   An entry holding a query's own key at distance zero leaves both, a run's matches stop at the largest `--wanted`, and each depth d prints d-recall at the largest: the share of the true d nearest the run's matches reach, by key or within the true d-th distance, so ties at the cut count either way.
   It refuses queries that differ, and a truth shallower than the largest `--wanted`, so a self-search asks for one match more.
 
-A RAM index lives in the machine's first memory domain, and a VRAM one on device 0, or on the first ordinal `USEARCH_DEVICES` lists.
+A RAM index lives in the machine's first memory domain, and a VRAM one on device 0, or on the first one `USEARCH_DEVICES` lists.
 Either way the index is one shard, so its monolith is one graph.
 
 One reshard naming all `k` checkpoints runs one closing round over every entry, rather than one per checkpoint, and holds every checkpoint at once.
@@ -216,7 +216,7 @@ A view and a VRAM load keep one shard per part, while a RAM load wants one memor
 Every query walks every shard, so fewer and larger shards serve faster; a rank per GPU is the starting point that a later reshard gathers into fewer shards.
 
 GPUs are assigned to the ranks of a node in turn.
-A launcher that hands each task its own GPU, like Slurm's `--gpus-per-task 1`, leaves every rank its device 0, and the `USEARCH_DEVICES` environment variable lists the ordinals a node's ranks take otherwise.
+A launcher that hands each task its own GPU, like Slurm's `--gpus-per-task 1`, leaves every rank its device 0, and the `USEARCH_DEVICES` environment variable lists the positions a node's ranks take otherwise.
 Without a GPU, or with `--residency ram`, the ranks of a node spread over its memory domains, so a dual-socket machine wants two ranks.
 
 On one machine, `mpirun` is enough:

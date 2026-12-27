@@ -50,6 +50,7 @@ from usearch.library import Library
 from usearch.types import (
     Address,
     Arena,
+    ArenaHandle,
     ArenaRead,
     BytesView,
     Call,
@@ -1289,7 +1290,7 @@ struct _GeospatialGetCall[origin: MutOrigin](Call):
     comptime Result = GeospatialObservations[Self.origin]
     comptime symbol: StaticString = "usearch_geospatial_get"
     var key: Key
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1304,10 +1305,10 @@ struct _GeospatialGetCall[origin: MutOrigin](Call):
             KeyBytes.of(self.key),
             Pointer(to=outputs[].observations),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: GeospatialGetOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1536,7 +1537,7 @@ struct _GeospatialSampleCall[origin: MutOrigin](Call):
     var wanted: Int
     var seed: UInt64
     var progress: ProgressArguments
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1558,7 +1559,7 @@ struct _GeospatialSampleCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].parents),
             Pointer(to=outputs[].coordinates),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             self.seed,
             c_size_t(0),
@@ -1569,7 +1570,7 @@ struct _GeospatialSampleCall[origin: MutOrigin](Call):
     def lengths_agree(self) -> Bool:
         return self.shown_coordinates_count == 3 * self.shown_count
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSampleOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1589,7 +1590,7 @@ struct _GeospatialSearchCall[origin: MutOrigin](Call):
     var relation: GeospatialRelation
     var tolerance: GeospatialToleranceArguments
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
     var expansion_factor: Int
     var traversal: Traversal
     var predicate: PredicateArguments
@@ -1611,7 +1612,7 @@ struct _GeospatialSearchCall[origin: MutOrigin](Call):
             self.relation,
             self.tolerance,
             outputs,
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             c_size_t(self.expansion_factor),
             self.traversal,
@@ -1620,7 +1621,7 @@ struct _GeospatialSearchCall[origin: MutOrigin](Call):
             self.stats,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: MatchesViewArguments, viewing: ArenaRead) -> Self.Result:
@@ -1652,7 +1653,7 @@ struct _GeospatialWithinCall[origin: MutOrigin](Call):
     var count: Int
     var relation: GeospatialRelation
     var tolerance: GeospatialToleranceArguments
-    var arena: Address
+    var arena: ArenaHandle
     var traversal: Traversal
     var predicate: PredicateArguments
     var progress: ProgressArguments
@@ -1674,14 +1675,14 @@ struct _GeospatialWithinCall[origin: MutOrigin](Call):
             self.tolerance,
             Pointer(to=outputs[].matches),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             self.traversal,
             self.predicate,
             self.progress,
             self.stats,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: GeospatialWithinOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1717,16 +1718,24 @@ struct _GeospatialSaveBufferCall[origin: MutOrigin](Call):
     comptime Outputs = DenseSaveBufferOutputs
     comptime Result = Monolith[Self.origin]
     comptime symbol: StaticString = "usearch_geospatial_save_buffer"
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
         return library.symbols().geospatial_save_buffer
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
-        return {head.index, head.executor, head.outcome, head.completion, outputs, self.arena, ProgressArguments()}
+        return {
+            head.index,
+            head.executor,
+            head.outcome,
+            head.completion,
+            outputs,
+            self.arena.address,
+            ProgressArguments(),
+        }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSaveBufferOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1744,7 +1753,7 @@ struct _GeospatialCursorNextCall[origin: MutOrigin](Call):
     var cursor: Address
     var links: Bool
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1760,11 +1769,11 @@ struct _GeospatialCursorNextCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseCursorNextOutputs, viewing: ArenaRead) -> Self.Result:
@@ -2511,7 +2520,7 @@ trait GeospatialVerbs:
         Raises:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key.
         """
-        return self._route(_sample_call[origin_of(arena)](wanted, arena._address, config))
+        return self._route(_sample_call[origin_of(arena)](wanted, arena._handle, config))
 
     def search[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -2542,7 +2551,7 @@ trait GeospatialVerbs:
             `Error` with `UNSUPPORTED` for `VISIBLE` on a handle without terrain, or a predicate passed
             to a VRAM handle.
         """
-        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._address, config))
+        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._handle, config))
 
     def within[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -2573,7 +2582,7 @@ trait GeospatialVerbs:
             `Error` with `INVALID_ARGUMENT` for a zero radius, or `UNSUPPORTED` for `VISIBLE` on a
             handle without terrain.
         """
-        return self._route(_within_call[origin_of(arena)](queries, metres, arena._address, config))
+        return self._route(_within_call[origin_of(arena)](queries, metres, arena._handle, config))
 
     def count(self, key: Key) raises Error -> GeospatialKeyStats:
         """How many observations one key holds. Calls `usearch_geospatial_count`.
@@ -2601,9 +2610,9 @@ trait GeospatialVerbs:
             The observations, read in place from the arena; none when the key is absent.
 
         Raises:
-            `Error` with `UNSUPPORTED` for a handle living on a GPU, whose index exports nothing yet.
+            `Error` if the arena belongs to another residency, device or call.
         """
-        return self._route(_GeospatialGetCall[origin_of(arena)](key, arena._address))
+        return self._route(_GeospatialGetCall[origin_of(arena)](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_geospatial_save`.
@@ -2631,7 +2640,7 @@ trait GeospatialVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_GeospatialSaveBufferCall[origin_of(arena)](arena._address))
+        return self._route(_GeospatialSaveBufferCall[origin_of(arena)](arena._handle))
 
 
 struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable):
@@ -2697,7 +2706,7 @@ def _sample_call[
     origin: MutOrigin, shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin
 ](
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin],
 ) -> _GeospatialSampleCall[origin]:
     """Lowers a sample's viewed inputs into its crossing."""
@@ -2722,7 +2731,7 @@ def _search_call[
 ](
     queries: Span[GeospatialObservation, queries_origin],
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: GeospatialSearchConfig[stats_origin],
 ) -> _GeospatialSearchCall[origin]:
     """Lowers a search's viewed inputs into its crossing."""
@@ -2746,7 +2755,7 @@ def _within_call[
 ](
     queries: Span[GeospatialObservation, queries_origin],
     metres: Float64,
-    arena: Address,
+    arena: ArenaHandle,
     config: GeospatialWithinConfig[stats_origin],
 ) -> _GeospatialWithinCall[origin]:
     """Lowers a containment query's viewed inputs into its crossing."""
@@ -2876,7 +2885,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_geospatial_sample`."""
         return {
             self.index[].library,
-            _sample_call[origin_of(arena)](wanted, arena._address, config),
+            _sample_call[origin_of(arena)](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2897,7 +2906,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_geospatial_search`."""
         return {
             self.index[].library,
-            _search_call[origin_of(arena)](queries, wanted, arena._address, config),
+            _search_call[origin_of(arena)](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2918,7 +2927,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_geospatial_within`."""
         return {
             self.index[].library,
-            _within_call[origin_of(arena)](queries, metres, arena._address, config),
+            _within_call[origin_of(arena)](queries, metres, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2932,7 +2941,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """
         return {
             self.index[].library,
-            _GeospatialGetCall[origin_of(arena)](key, arena._address),
+            _GeospatialGetCall[origin_of(arena)](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2956,7 +2965,7 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_geospatial_save_buffer`."""
         return {
             self.index[].library,
-            _GeospatialSaveBufferCall[origin_of(arena)](arena._address),
+            _GeospatialSaveBufferCall[origin_of(arena)](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3038,7 +3047,7 @@ struct GeospatialCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._address), NULL_ADDRESS
+            _GeospatialCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._handle), NULL_ADDRESS
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
@@ -3056,7 +3065,7 @@ struct GeospatialCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._address), NULL_ADDRESS
+            _GeospatialCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._handle), NULL_ADDRESS
         )
 
     def on(ref self, ref executor: Executor) -> GeospatialCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))]:
@@ -3117,7 +3126,7 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._address),
+            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._handle),
             self.executor,
         )
 
@@ -3136,7 +3145,7 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._address),
+            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._handle),
             self.executor,
         )
 

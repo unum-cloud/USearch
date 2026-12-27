@@ -237,13 +237,13 @@ public readonly struct GeospatialIndexDescription
 public readonly unsafe struct GeospatialObservations
 {
     private readonly GeospatialObservation* _observations;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal GeospatialObservations(GeospatialObservation* observations, int count, ArenaDescription description)
+    internal GeospatialObservations(GeospatialObservation* observations, int count, ExportDevice device)
     {
         this._observations = observations;
         this.Count = observations is null ? 0 : count;
-        this._description = description;
+        this._device = device;
     }
 
     /// <summary>How many observations the call wrote; zero for an absent key.</summary>
@@ -254,7 +254,7 @@ public readonly unsafe struct GeospatialObservations
     {
         get
         {
-            this._description.Host();
+            this._device.Host();
             return new(this._observations, this.Count);
         }
     }
@@ -1124,7 +1124,7 @@ public sealed unsafe class GeospatialCursor : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference cursor = HandleReference.Of(this._handle, "cursor");
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, executor);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         nuint written = 0;
         NativeOutcome outcome = default;
@@ -1138,7 +1138,7 @@ public sealed unsafe class GeospatialCursor : IDisposable
         };
         usearch_geospatial_cursor_next(&arguments);
         outcome.ThrowIfFailed();
-        return new DenseBatch(keys, linked, links, (int)written, arena.Description);
+        return new DenseBatch(keys, linked, links, (int)written, arena.Device);
     }
 
     /// <summary>Releases the cursor, then the index it kept alive. Calls
@@ -1275,7 +1275,7 @@ internal unsafe struct GeospatialGetCall(CallHandles handles, Key key, Arena are
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeGeospatialGet arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1291,7 +1291,7 @@ internal unsafe struct GeospatialGetCall(CallHandles handles, Key key, Arena are
     {
         outputs->Outcome.ThrowIfFailed();
         this.Result = new GeospatialObservations(
-            *(GeospatialObservation**)outputs->View, (int)outputs->Written, arena.Description);
+            *(GeospatialObservation**)outputs->View, (int)outputs->Written, arena.Device);
     }
 }
 
@@ -1361,7 +1361,7 @@ internal unsafe struct GeospatialSearchCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeGeospatialSearch arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1385,7 +1385,7 @@ internal unsafe struct GeospatialSearchCall(
     {
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Length, arena.Description);
+        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Length, arena.Device);
     }
 }
 
@@ -1406,7 +1406,7 @@ internal unsafe struct GeospatialWithinCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeGeospatialWithin arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1431,7 +1431,7 @@ internal unsafe struct GeospatialWithinCall(
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
         this.Result = new DenseProducts(
-            *(NativeMatchesTapeView*)outputs->View, queries.Length, outputs->Written, arena.Description);
+            *(NativeMatchesTapeView*)outputs->View, queries.Length, outputs->Written, arena.Device);
     }
 }
 
@@ -1660,7 +1660,7 @@ internal unsafe struct GeospatialSampleCall(CallHandles handles, int wanted, Are
         this._focus = focus.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeGeospatialSample arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1697,7 +1697,7 @@ internal unsafe struct GeospatialSampleCall(CallHandles handles, int wanted, Are
         config.Stats?.Adopt(reports->Stats);
         this.Result = new Sample(
             reports->Keys, reports->EntryOrdinals, *(NativeMatchesView*)outputs->View, reports->Coordinates,
-            (int)outputs->Written, arena.Description);
+            (int)outputs->Written, arena.Device);
     }
 }
 
@@ -1742,7 +1742,7 @@ internal unsafe struct GeospatialSaveBufferCall(CallHandles handles, Arena arena
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeGeospatialSaveBuffer arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1757,7 +1757,7 @@ internal unsafe struct GeospatialSaveBufferCall(CallHandles handles, Arena arena
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Description);
+        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Device);
     }
 }
 

@@ -26,7 +26,7 @@ On Linux the environment pins a glibc 2.34 sysroot, which the MAX runtime `mojo 
 Open the library, build an angular `bf16` index in RAM, insert two vectors, and search for the first of them on an executor:
 
 ```mojo
-from usearch import Arena, DenseIndex, DenseMetric, DenseOptions, Executor, Key, Library, RowsView, ScalarKind
+from usearch import Arena, DenseIndex, DenseMetric, DenseOptions, Executor, Key, Library, Residency, RowsView, ScalarKind
 
 def main() raises:
     var library = Library()
@@ -39,7 +39,7 @@ def main() raises:
     index.insert(keys, RowsView.of(vectors, 3))  # on the calling thread
 
     var executor = Executor.for_ram(library, threads=4)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var query = [Float32(0.2), 0.6, 0.4]
     var matches = index.on(executor).search(RowsView.of(query, 3), 10, arena)  # the same verb, on an executor
     print(matches.key(0, 0), matches.distance(0, 0))  # 00000000-0000-0000-0000-00000000002a 0.0
@@ -396,8 +396,8 @@ from std.runtime._asyncrt import create_raising_task  # Mojo's runtime entry poi
 
 async def search_both(east: DenseIndex, west: DenseIndex, east_executor: Executor, west_executor: Executor,
                       queries: RowsView) raises -> Int:
-    var east_arena = Arena(east_executor)  # holds east_executor's origin until it is freed
-    var west_arena = Arena(west_executor)
+    var east_arena = Arena(east_executor, Residency.RAM)  # holds east_executor's origin until it is freed
+    var west_arena = Arena(west_executor, Residency.RAM)
     var east_call = east.deferred(east_executor).search(queries, 10, east_arena)  # running now
     var west_call = west.deferred(west_executor).search(queries, 10, west_arena)
     ref east_matches = await east_call  # raises the call's failure
@@ -432,18 +432,20 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena(executor)` places it where that executor computes, and `Arena(library)` makes host pages for the calling thread.
+An arena of an executor names its residency, and `Arena(library)` makes host pages for the calling thread.
+`Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final.
 A view's origin keeps its arena alive, and every arena holds the origin of the executor that made it, so Mojo frees the arena before that executor.
-Every result is read in place as a host `Span`, so `Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, while Apple's shared memory passes.
+Assigning a new executor to the variable an arena was made from frees the old one at once, under the arena, so give each executor a variable of its own.
+`Residency.VRAM` leaves them on the device, and as every result is read in place as a host `Span`, reading one in CUDA or ROCm memory raises `Status.DEVICE`, while Apple's shared memory reads.
 
 ```mojo
-var arena = Arena(executor)  # Arena(library) makes host pages for the calling thread
+var arena = Arena(executor, Residency.RAM)  # Arena(library) makes host pages for the calling thread
 for position in range(len(batches)):
     var matches = index.on(executor).search(batches[position], 10, arena)  # rewinds: the last batch's matches are gone
     total += matches.distance(0, 0)
 
-var found = Arena(executor)
-var fetched = Arena(executor)  # two live results, two arenas
+var found = Arena(executor, Residency.RAM)
+var fetched = Arena(executor, Residency.RAM)  # two live results, two arenas
 var hits = index.on(executor).search(query, 10, found)
 for key in hits.query_keys(0):
     rerank(key, index.on(executor).get[DType.float32](key, fetched))

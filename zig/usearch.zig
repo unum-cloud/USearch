@@ -29,8 +29,8 @@
 //! var executor = try usearch.Executor.forRam(.{});
 //! defer executor.deinit();
 //!
-//! // Outputs land in an arena the executor places, reused by every call that takes it.
-//! var arena = try usearch.Arena.init(executor);
+//! // Outputs land in an arena in the residency named, reused by every call that takes it.
+//! var arena = try usearch.Arena.init(executor, .ram);
 //! defer arena.deinit();
 //! const matches = try index.on(executor).search(try .of(f32, &slab, 256), 10, &arena, .{});
 //! const hits = try matches.query(0);
@@ -81,7 +81,6 @@ pub const ExecutorForVramConfig = types.ExecutorForVramConfig;
 pub const ExecutorForNvmeConfig = types.ExecutorForNvmeConfig;
 pub const Executor = types.Executor;
 pub const Arena = types.Arena;
-pub const ArenaDescription = types.ArenaDescription;
 pub const GPUDevice = types.GPUDevice;
 pub const GPUVendor = types.GPUVendor;
 pub const gpuDevices = types.gpuDevices;

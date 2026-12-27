@@ -53,9 +53,9 @@ matches = DenseSearch[index, rows, 5, local]
 matches["Keys"]       (* {{key, key}, {key, key}}, nearest first *)
 matches["Scores"]
 
-(* Spawn the workers the same verbs run on, and an arena where they compute *)
+(* Spawn the workers the same verbs run on, and an arena for their calls *)
 executor = ExecutorForRam[];
-arena = ArenaInit["Executor"->executor];
+arena = ArenaInit["Executor"->executor, "Residency"->"ram"];
 matches = DenseSearch[DenseIndexOn[index, executor], rows, 5, arena];
 
 (* Get and multiply reuse the same arena, and every result is copied out of it *)
@@ -338,12 +338,13 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows, such as matches, rows, products and monoliths, lands in an arena you pass.
-`ArenaInit["Executor"->executor]` places it where that executor computes, and `ArenaInit[]` makes host pages for the kernel's own thread.
+An arena of an executor names its residency, or answers `invalid-argument`, and `ArenaInit[]` makes host pages for the kernel's own thread.
+`"Residency"->"ram"` is host memory, page-locked for a GPU executor, which NVIDIA and AMD need, since every verb copies its results out of the arena.
 An arena made with an executor returns `Arena[arena, executor]`, which holds the executor while it lives.
 Every call copies its outputs into Wolfram arrays, since LibraryLink cannot alias memory it did not allocate, so every result outlives the next call and the arena's release.
 
 ```wolfram
-arena = ArenaInit["Executor"->executor];
+arena = ArenaInit["Executor"->executor, "Residency"->"ram"];
 total = 0;
 Do[
     matches = DenseSearch[DenseIndexOn[index, executor], batch, 10, arena];    (* rewinds, allocates once *)
@@ -355,7 +356,7 @@ vectors = DenseGet[index, #, arena] & /@ First[found["Keys"]];               (* 
 
 The arena is the last required argument, options follow it, and a call without one stays unevaluated.
 Fixed-size reports such as descriptions, audits and counts stay plain values and take no arena.
-`ArenaDescribe` reports its `"HostAccess"`, and an arena whose memory the host may not read is refused with `device`, while Apple's shared memory reads like host pages.
+`ArenaResidency[arena]` says where it lives, and an arena of CUDA or ROCm device memory is refused with `device`, while Apple's shared memory reads like host pages.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

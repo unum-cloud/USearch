@@ -182,10 +182,6 @@ struct VocabularyTests {
         #expect(Mood(name: "parked") == .parked)
         #expect(Mood(name: "asleep") == nil)
         #expect(Residency.vram.description == "vram")
-        #expect(Residency(name: "nvme") == .nvme)
-        #expect(Residency(name: "disk") == nil)
-        #expect(HostAccess.readable.description == "readable")
-        #expect(HostAccess.refused.description == "refused")
         #expect(Traversal.scan.description == "scan")
         #expect(Traversal(name: "walk") == .walk)
         #expect(Traversal(name: "sweep") == nil)
@@ -204,36 +200,32 @@ struct VocabularyTests {
         try Executor.forNvme(threads: 1, nvmeClass: .posix).drain()
         // The streams cross behind a pointer that holds no count, so the binding counts them.
         #expect(failureStatus(of: try Executor.forVram(devices: [0, 1], streams: [nil])) == .shapeMismatch)
-        // An arena lives where its executor computes, and without one in host pages.
-        for arena in [try Arena(on: executor), try Arena()] {
-            let description = try arena.describe()
-            #expect(description.residency == .ram && description.device == nil)
-            #expect(description.vendor == .unknown && description.vendorOrdinal == nil)
-            #expect(description.hostAccess == .readable)
+        // An arena lives in the residency named, and without an executor in host pages.
+        for arena in [try Arena(on: executor, residency: .ram), try Arena()] {
+            #expect(arena.residency == .ram)
         }
     }
 
-    /// A host read of memory the host may not read is refused; Apple's shared memory reads fine.
-    @Test func hostReadsFollowHostAccess() throws {
-        let device = ArenaDescription(
-            residency: .vram,
-            device: 0,
-            vendor: .nvidia,
-            vendorOrdinal: 0,
-            hostAccess: .refused
-        )
-        #expect(failureStatus(of: try device.host()) == .device)
-        let shared = ArenaDescription(
-            residency: .vram,
-            device: 0,
-            vendor: .apple,
-            vendorOrdinal: 0,
-            hostAccess: .readable
-        )
-        try shared.host()
+    /// A GPU executor's outputs land where the arena's residency says, and RAM reads on the host.
+    @Test func gpuArenasLiveWhereTheirResidencySays() throws {
         guard let gpu = try? Executor.forVram(devices: [0]) else { return }
-        let description = try Arena(on: gpu).describe()
-        #expect(description.residency == .vram && description.device == 0 && description.vendor != .unknown)
+        #expect(try Arena(on: gpu, residency: .vram).residency == .vram)
+        let options = DenseOptions(dimensions: 2, metric: .euclidean, quantization: .bf16)
+        guard let index = try? DenseIndex.initVram(options, devices: [0]) else { return }
+        try index.on(gpu).insert(keys: [1, 2], vectors: try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2))
+        let pinned = try Arena(on: gpu, residency: .ram)
+        #expect(pinned.residency == .ram)
+        let matches = try index.on(gpu).search(
+            try rows([Float](arrayLiteral: 0, 1), columns: 2),
+            wanted: 1,
+            arena: pinned
+        )
+        #expect(matches[0].first?.key == 2)
+        let stranger = try Executor.forVram(devices: [0])
+        let query = try rows([Float](arrayLiteral: 0, 1), columns: 2)
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .device)
+        try pinned.close()
+        #expect(failureStatus(of: try index.on(stranger).search(query, wanted: 1, arena: pinned)) == .uninitialized)
     }
 
     @Test func theLibraryNamesItsCapabilities() {
@@ -315,7 +307,11 @@ struct MarshallingTests {
         )
 
         // A row reads back packed at its logical width, without the padding it arrived in.
-        let exported = try index.on(executor).get(key: 2, as: Float.self, arena: try Arena(on: executor))
+        let exported = try index.on(executor).get(
+            key: 2,
+            as: Float.self,
+            arena: try Arena(on: executor, residency: .ram)
+        )
         #expect(Array(exported.joined()) == [0, 1, 0, 0])
     }
 
@@ -440,7 +436,7 @@ struct StreamingTests {
     @Test func cursorWalksASnapshot() throws {
         let index = try triangle()
         let executor = try executor()
-        let arena = try Arena(on: executor)
+        let arena = try Arena(on: executor, residency: .ram)
 
         let cursor = try index.cursor()
         var walked: [Key] = []
@@ -461,7 +457,7 @@ struct StreamingTests {
     @Test func searchStreamYieldsMatchesLazily() throws {
         let index = try triangle()
         let executor = try executor()
-        let arena = try Arena(on: executor)
+        let arena = try Arena(on: executor, residency: .ram)
         let query = try rows([Float](arrayLiteral: 1, 0), columns: 2)
         do {
             let stream = try index.on(executor).searchStream(query)
@@ -516,7 +512,7 @@ struct LifetimeTests {
         let index = try triangle()
         let executor = try executor()
 
-        let monolith = try index.on(executor).saveBuffer(arena: try Arena(on: executor))
+        let monolith = try index.on(executor).saveBuffer(arena: try Arena(on: executor, residency: .ram))
         let restored = try monolith.withUnsafeBytes { (bytes) throws(USearchError) in
             try DenseIndex.loadRamBuffer(bytes.bytes, config: DenseLoadRamBufferConfig(executor: executor))
         }
@@ -614,9 +610,17 @@ struct DeferredTests {
         let index = try triangle()
         let executor = try executor()
         let queries = try rows([Float](arrayLiteral: 1, 0, 0, 1), columns: 2)
-        let blocking = try index.on(executor).search(queries, wanted: 3, arena: try Arena(on: executor))
+        let blocking = try index.on(executor).search(
+            queries,
+            wanted: 3,
+            arena: try Arena(on: executor, residency: .ram)
+        )
 
-        let call = try index.deferred(executor).search(queries, wanted: 3, arena: try Arena(on: executor))
+        let call = try index.deferred(executor).search(
+            queries,
+            wanted: 3,
+            arena: try Arena(on: executor, residency: .ram)
+        )
         #expect(call.status == .deferred || call.status == .success)
         let deferred = try call.wait()
         #expect(call.status == .success)
@@ -641,7 +645,11 @@ struct DeferredTests {
         let index = try triangle()
         let executor = try executor()
         let query = try rows([Float](arrayLiteral: 1, 0), columns: 2)
-        let call = try index.deferred(executor).search(query, wanted: 1, arena: try Arena(on: executor))
+        let call = try index.deferred(executor).search(
+            query,
+            wanted: 1,
+            arena: try Arena(on: executor, residency: .ram)
+        )
         let matches = try await call.value
         #expect(matches[0].map(\.key) == [1])
     }
@@ -656,7 +664,7 @@ struct DeferredTests {
             failureStatus(of: try index.deferred(executor).insert(keys: [4, 5], vectors: vectors)) == .shapeMismatch
         )
 
-        let call = try index.deferred(executor).multiply(vectors, arena: try Arena(on: executor))
+        let call = try index.deferred(executor).multiply(vectors, arena: try Arena(on: executor, residency: .ram))
         #expect(failureStatus(of: try call.wait()) == .configMismatch)
         #expect(call.status == .configMismatch)
     }
@@ -670,7 +678,7 @@ struct DeferredTests {
         let held = try index.deferred(executor).search(
             try rows([Float](arrayLiteral: 1, 0), columns: 2),
             wanted: 1,
-            arena: try Arena(on: executor),
+            arena: try Arena(on: executor, residency: .ram),
             config: DenseSearchConfig(progress: { _, _ in
                 gate.wait()
                 return .continue
@@ -689,7 +697,7 @@ struct DeferredTests {
     @Test func aDeferredCallViewsItsArena() throws {
         let index = try triangle()
         let executor = try executor()
-        let arena = try Arena(on: executor)
+        let arena = try Arena(on: executor, residency: .ram)
         let (entered, gate) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
         let held = DenseSearchConfig(progress: { _, _ in
             entered.signal()

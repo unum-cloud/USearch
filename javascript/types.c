@@ -12,6 +12,8 @@
 #include <stdlib.h> // `malloc`, `calloc`, `free` - a call's records
 #include <string.h> // `memset`, `strlen` - cleared records & names
 
+#include "usearch/arrow_abi.h" // `ARROW_DEVICE_CUDA` - the device an array names
+
 #include "lib.h" // `usearch_js_throw`, `usearch_js_call_t` - errors & calls in flight
 
 #pragma region Naming
@@ -53,6 +55,12 @@ static int usearch_js_traversal_parse(char const* name) {
     return usearch_traversal_from_name(usearch_js_name_view(name), &traversal) == usearch_status_success_k
                ? (int)traversal
                : -1;
+}
+
+static int usearch_js_residency_parse(char const* name) {
+    for (int residency = usearch_residency_ram_k; residency <= usearch_residency_nvme_k; ++residency)
+        if (!strcmp(name, usearch_residency_name((usearch_residency_t)residency))) return residency;
+    return -1;
 }
 
 static int usearch_js_cpu_class_parse(char const* name) {
@@ -685,8 +693,10 @@ static napi_value usearch_js_executor_construct(napi_env env, napi_callback_info
     return self;
 }
 
-/** Wraps the handle a factory just made, or throws its outcome; frees the handle on failure. */
-static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t const* outcome, usearch_executor_t handle) {
+/** Wraps the handle a factory for indexes in @p residency just made, or throws its outcome; frees
+ *  the handle on failure. */
+static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t const* outcome, usearch_executor_t handle,
+                                            usearch_residency_t residency) {
     if (!usearch_js_succeeded(env, outcome)) return NULL;
     usearch_js_addon_t* const addon = usearch_js_addon(env);
     napi_value const instance = addon ? usearch_js_instantiate(env, addon->executor_class) : NULL;
@@ -699,6 +709,7 @@ static napi_value usearch_js_executor_adopt(napi_env env, usearch_outcome_t cons
         return NULL;
     }
     executor->handle = handle;
+    executor->residency = residency;
     return instance;
 }
 
@@ -741,7 +752,7 @@ static napi_value usearch_js_executor_for_ram(napi_env env, napi_callback_info i
     for_ram.ram.memory_domains = ordinals;
     usearch_executor_for_ram(&for_ram);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle);
+    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_ram_k);
 }
 
 /** <tt>forVram({devices, streams, scratchLimit, gpuClassCeiling})</tt> → one stream per device. */
@@ -798,7 +809,7 @@ static napi_value usearch_js_executor_for_vram(napi_env env, napi_callback_info 
     usearch_executor_for_vram(&for_vram);
     free(streams);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle);
+    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_vram_k);
 }
 
 /** Unwraps an @c Executor that was not freed yet; @c NULL after throwing. */
@@ -851,7 +862,7 @@ static napi_value usearch_js_executor_for_nvme(napi_env env, napi_callback_info 
     usearch_executor_for_nvme(&for_nvme);
     usearch_js_paths_release(&paths);
     free(ordinals);
-    return usearch_js_executor_adopt(env, &outcome, handle);
+    return usearch_js_executor_adopt(env, &outcome, handle, usearch_residency_nvme_k);
 }
 
 /** @c drain(mood) - waits until no call holds the executor, then idles in @p mood; absent parks. */
@@ -963,18 +974,20 @@ static void usearch_js_arena_finalize(napi_env env, void* data, void* hint) {
     free(arena);
 }
 
-/** @c Arena(executor) - empty memory where @p executor computes; host pages for the calling thread
- *  when absent. */
+/** <tt>Arena(executor, residency)</tt> - an empty arena for the executor's calls in the residency
+ *  they need named, RAM or VRAM, or host pages for the calling thread without either. */
 static napi_value usearch_js_arena_construct(napi_env env, napi_callback_info info) {
-    size_t arguments_count = 1;
-    napi_value self = NULL, argument = NULL;
-    if (napi_get_cb_info(env, info, &arguments_count, &argument, &self, NULL) != napi_ok) {
+    size_t arguments_count = 2;
+    napi_value self = NULL, arguments[2] = {NULL, NULL};
+    if (napi_get_cb_info(env, info, &arguments_count, arguments, &self, NULL) != napi_ok) {
         usearch_js_throw(env, usearch_status_internal_k, "Could not read the Arena arguments");
         return NULL;
     }
     usearch_js_executor_t* executor = NULL;
-    if (arguments_count && !usearch_js_value_absent(env, argument) &&
-        !(executor = usearch_js_executor_live(env, argument)))
+    int residency = usearch_residency_unknown_k;
+    if ((!usearch_js_value_absent(env, arguments[0]) && !(executor = usearch_js_executor_live(env, arguments[0]))) ||
+        (!usearch_js_value_absent(env, arguments[1]) &&
+         !usearch_js_name_from_value(env, arguments[1], "residency", usearch_js_residency_parse, &residency)))
         return NULL;
     usearch_js_arena_t* const arena = (usearch_js_arena_t*)calloc(1, sizeof(usearch_js_arena_t));
     if (!arena) {
@@ -984,23 +997,17 @@ static napi_value usearch_js_arena_construct(napi_env env, napi_callback_info in
     usearch_outcome_t outcome = {usearch_status_success_k, NULL};
     usearch_arena_init_t init = {.arena = &arena->handle,
                                  .executor = executor ? executor->handle : NULL,
+                                 .residency = (usearch_residency_t)residency,
                                  .outcome = &outcome};
     usearch_arena_init(&init);
     if (!usearch_js_succeeded(env, &outcome)) {
         free(arena);
         return NULL;
     }
-    usearch_arena_description_t description = {.residency = usearch_residency_ram_k, .device = -1};
-    usearch_arena_describe_t describe = {.arena = arena->handle, .outcome = &outcome, .description = &description};
-    usearch_arena_describe(&describe);
-    if (!usearch_js_succeeded(env, &outcome)) {
-        usearch_arena_free(arena->handle);
-        free(arena);
-        return NULL;
-    }
+    if (executor && executor->residency == usearch_residency_vram_k) arena->vram_executor = executor->handle;
     // An executor is freed after its arenas, so the arena holds it until freed.
     if (executor) {
-        if (napi_create_reference(env, argument, 1, &arena->executor_reference) != napi_ok) {
+        if (napi_create_reference(env, arguments[0], 1, &arena->executor_reference) != napi_ok) {
             usearch_arena_free(arena->handle);
             free(arena);
             usearch_js_throw(env, usearch_status_internal_k, "Could not hold the Executor");
@@ -1017,35 +1024,15 @@ static napi_value usearch_js_arena_construct(napi_env env, napi_callback_info in
     return self;
 }
 
-/** @c describe() → @c {residency, device, vendor, vendorOrdinal, hostAccess}: the canonical
- *  residency name, the device's USearch and vendor ordinals, each @c null for host pages, its
- *  vendor, "unknown" for host pages, and whether host code may read the outputs. */
-static napi_value usearch_js_arena_describe(napi_env env, napi_callback_info info) {
+/** @c residency → the canonical name of the residency the arena was made with. */
+static napi_value usearch_js_arena_residency(napi_env env, napi_callback_info info) {
     usearch_js_arena_t const* const arena = (usearch_js_arena_t const*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!arena) return NULL;
-    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    usearch_arena_description_t description = {.residency = usearch_residency_ram_k, .device = -1};
-    usearch_arena_describe_t describe = {.arena = arena->handle, .outcome = &outcome, .description = &description};
-    usearch_arena_describe(&describe);
-    if (!usearch_js_succeeded(env, &outcome)) return NULL;
-    napi_value object = NULL, device = NULL, vendor_ordinal = NULL;
-    if (napi_create_object(env, &object) != napi_ok) {
-        usearch_js_throw(env, usearch_status_internal_k, "Could not publish the arena description");
+    if (!arena->handle) {
+        usearch_js_throw(env, usearch_status_uninitialized_k, "The Arena was already freed");
         return NULL;
     }
-    if (description.device < 0) napi_get_null(env, &device);
-    else device = usearch_js_number(env, (size_t)description.device);
-    if (description.vendor_ordinal < 0) napi_get_null(env, &vendor_ordinal);
-    else vendor_ordinal = usearch_js_number(env, (size_t)description.vendor_ordinal);
-    napi_set_named_property(env, object, "residency",
-                            usearch_js_static_string(env, usearch_residency_name(description.residency)));
-    napi_set_named_property(env, object, "device", device);
-    napi_set_named_property(env, object, "vendor",
-                            usearch_js_static_string(env, usearch_gpu_vendor_name(description.vendor)));
-    napi_set_named_property(env, object, "vendorOrdinal", vendor_ordinal);
-    napi_set_named_property(env, object, "hostAccess",
-                            usearch_js_static_string(env, usearch_host_access_name(description.host_access)));
-    return object;
+    return usearch_js_static_string(env, usearch_residency_name(usearch_arena_residency(arena->handle)));
 }
 
 /** @c free() - detaches every view still held over the outputs, then releases the memory once every
@@ -1058,18 +1045,25 @@ static napi_value usearch_js_arena_release(napi_env env, napi_callback_info info
     usearch_arena_free(arena->handle);
     usearch_js_arena_unbind(env, arena);
     arena->handle = NULL;
+    arena->vram_executor = NULL;
     return usearch_js_undefined(env);
 }
 
 /** @c close() - detaches every view still held over the outputs, refuses every later call naming
- *  the arena, waits out the calls writing it, and releases its memory; the collector frees the
- *  shell, and closing again does nothing. */
+ *  the arena, waits out the calls writing it, and releases its memory, throwing where some could
+ *  not be freed, the arena closed all the same; closing again does nothing, and the collector frees
+ *  the shell that is left. */
 static napi_value usearch_js_arena_close(napi_env env, napi_callback_info info) {
     usearch_js_arena_t* const arena = (usearch_js_arena_t*)usearch_js_self(env, info, NULL, NULL, NULL);
     if (!arena) return NULL;
     if (!arena->handle) return usearch_js_undefined(env);
     usearch_js_arena_detach(env, arena);
-    usearch_arena_close(arena->handle);
+    usearch_status_t const released = usearch_arena_close(arena->handle);
+    arena->vram_executor = NULL;
+    if (released != usearch_status_success_k) {
+        usearch_js_throw(env, released, "the arena's page-locked memory could not be freed");
+        return NULL;
+    }
     return usearch_js_undefined(env);
 }
 
@@ -1081,25 +1075,27 @@ static usearch_js_arena_t* usearch_js_arena_unwrap(napi_env env, napi_value valu
                  : NULL;
 }
 
-bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_arena_t* handle) {
+bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_executor_t executor, usearch_arena_t* handle) {
     usearch_js_arena_t* const arena = usearch_js_arena_unwrap(env, value);
     if (!arena) return false;
+    if (arena->vram_executor && arena->vram_executor != executor) {
+        usearch_js_throw(env, usearch_status_device_k, "the arena serves another executor's calls");
+        return false;
+    }
     usearch_js_arena_detach(env, arena);
     *handle = arena->handle;
     return true;
 }
 
-/** Whether host code may read @p arena's outputs, as @c usearch_arena_describe reports; throws
- *  @c usearch_status_device_k and answers @c false over memory the host may not read. */
+/** Whether host code may read @p arena's outputs; throws @c usearch_status_device_k and answers
+ *  @c false over CUDA or ROCm device memory. */
 static bool usearch_js_arena_host(napi_env env, napi_value arena) {
     usearch_js_arena_t const* const unwrapped = usearch_js_arena_unwrap(env, arena);
     if (!unwrapped) return false;
-    usearch_outcome_t outcome = {usearch_status_success_k, NULL};
-    usearch_arena_description_t description = {.residency = usearch_residency_ram_k, .device = -1};
-    usearch_arena_describe_t describe = {.arena = unwrapped->handle, .outcome = &outcome, .description = &description};
-    usearch_arena_describe(&describe);
-    if (!usearch_js_succeeded(env, &outcome)) return false;
-    if (description.host_access == usearch_host_access_readable_k) return true;
+    int32_t device_type = ARROW_DEVICE_CPU;
+    int64_t device_id = -1;
+    usearch_arena_export_device(unwrapped->handle, &device_type, &device_id);
+    if (device_type != ARROW_DEVICE_CUDA && device_type != ARROW_DEVICE_ROCM) return true;
     usearch_js_throw(env, usearch_status_device_k, "the outputs are memory the host may not read");
     return false;
 }
@@ -1181,7 +1177,7 @@ napi_value usearch_js_finish_tape(napi_env env, usearch_js_call_t* call, usearch
 
 napi_value usearch_js_arena_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
-        {"describe", NULL, usearch_js_arena_describe, NULL, NULL, NULL, napi_default_method, NULL},
+        {"residency", NULL, NULL, usearch_js_arena_residency, NULL, NULL, napi_enumerable, NULL},
         {"close", NULL, usearch_js_arena_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"free", NULL, usearch_js_arena_release, NULL, NULL, NULL, napi_default_method, NULL},
     };
@@ -1271,9 +1267,30 @@ static napi_value usearch_js_deferred_wait(napi_env env, napi_callback_info info
     return usearch_js_undefined(env);
 }
 
-/** Builds a final call's answer after publishing its telemetry, or throws its failure. */
+/** Whether @p arena still holds the outputs of @p call ; throws and answers @c false once it was
+ *  closed or freed, or a later call took it. */
+static bool usearch_js_call_current(napi_env env, usearch_js_call_t const* call, napi_value arena) {
+    if (!call->generation) return true;
+    usearch_js_arena_t const* const unwrapped = usearch_js_arena_unwrap(env, arena);
+    if (!unwrapped) return false;
+    usearch_status_t opened = usearch_arena_export_open(unwrapped->handle);
+    if (opened == usearch_status_success_k) {
+        if (usearch_arena_generation(unwrapped->handle) != call->generation) opened = usearch_status_contended_k;
+        usearch_arena_export_close(unwrapped->handle);
+    }
+    if (opened == usearch_status_success_k) return true;
+    usearch_js_throw(env, opened,
+                     opened == usearch_status_uninitialized_k
+                         ? "the arena is closed"
+                         : "a later call took the arena since this one wrote into it");
+    return false;
+}
+
+/** Builds a final call's answer after publishing its telemetry, or throws its failure or the reason
+ *  its outputs are gone. */
 static napi_value usearch_js_call_finish(napi_env env, usearch_js_call_t* call, usearch_js_slots_t const* slots) {
-    if (!usearch_js_succeeded(env, &call->outcome) || !usearch_js_stats_report(env, slots->stats, &call->stats))
+    if (!usearch_js_succeeded(env, &call->outcome) || !usearch_js_stats_report(env, slots->stats, &call->stats) ||
+        !usearch_js_call_current(env, call, slots->arena))
         return NULL;
     return call->finish(env, call, slots);
 }
@@ -1349,6 +1366,9 @@ bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call
                        usearch_js_held_open(env, slots->focus, &held->focus) &&
                        usearch_js_held_open(env, slots->sources, &held->sources) &&
                        usearch_js_held_open(env, slots->targets, &held->targets);
+    // The call brings its arena to the next generation, so a blocking one needs none
+    if (holds && held->arena)
+        call->generation = usearch_arena_generation(usearch_js_arena_unwrap(env, slots->arena)->handle) + 1;
     if (holds && napi_wrap(env, instance, call, usearch_js_deferred_finalize, NULL, NULL) == napi_ok) {
         *deferred = instance;
         return true;

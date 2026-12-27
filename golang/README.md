@@ -67,7 +67,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	localArena, err := usearch.NewArena(nil)
+	localArena, err := usearch.NewArena(nil, usearch.ResidencyRam)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -642,11 +642,12 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`NewArena(executor)` places it where that executor computes, and `NewArena(nil)` makes host pages for the calling goroutine.
+`NewArena(executor, usearch.ResidencyRam)` places it in host memory, and `NewArena(nil, usearch.ResidencyRam)` makes host pages for the calling goroutine.
+Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `usearch.ResidencyVram` leaves them in device memory for the next GPU call.
 A slice an accessor returned is valid only until the arena's next call and goes stale unchecked, so copy what outlives it, while a view read after a later call took its arena fails as `Contended`.
 
 ```go
-arena, err := usearch.NewArena(executor) // NewArena(nil) makes host pages for the calling goroutine
+arena, err := usearch.NewArena(executor, usearch.ResidencyRam) // NewArena(nil, usearch.ResidencyRam) makes host pages for the calling goroutine
 if err != nil {
 	return err
 }
@@ -664,8 +665,8 @@ for _, batch := range batches {
 }
 ```
 
-`Close` on an arena ends every view over it, and a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
-`Describe` reports its `HostAccess`, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
+`Close` on an arena ends every view over it, failing with `StatusDevice` when its page-locked memory could not be freed, and a finalizer frees it once nothing reaches it, an arena keeping the executor that made it alive until then.
+`Residency` reports where its outputs live, and every view over memory the host may not read refuses with `StatusDevice`, while its Arrow exports stay open.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

@@ -2092,7 +2092,7 @@ static char const doc_DenseBatch[] =                                            
  *  of the same step; a new reference, or NULL with an exception set. */
 static PyObject* links_answer(PyObject* keys, usearch_keys_tape_view_t const* links, size_t written) {
     ArenaBuffer const* const viewed = (ArenaBuffer const*)keys;
-    if (usearch_py_refuse_host_read(viewed->arena) != 0 || usearch_py_view_export_open(keys) != 0) return NULL;
+    if (usearch_py_view_host_open(keys) != 0) return NULL;
     Py_ssize_t const linked_count = (Py_ssize_t)links->offsets[written];
     usearch_py_view_export_close(keys);
     Py_ssize_t const offsets_shape[1] = {(Py_ssize_t)written + 1};

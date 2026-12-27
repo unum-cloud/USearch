@@ -66,6 +66,7 @@ import cloud.unum.usearch.Types.Deferred;
 import cloud.unum.usearch.Types.Executor;
 import cloud.unum.usearch.Types.Key;
 import cloud.unum.usearch.Types.Matches;
+import cloud.unum.usearch.Types.Residency;
 import cloud.unum.usearch.Types.RowsView;
 import cloud.unum.usearch.Types.Scalar;
 ```
@@ -79,7 +80,7 @@ public class Main {
     public static void main(String[] arguments) {
         DenseOptions options = new DenseOptions().dimensions(3).metric(DenseMetric.ANGULAR).quantization(Scalar.BF16);
         try (Executor pool = Executor.forRam(new int[0], null, 0);
-                Arena arena = new Arena(pool);
+                Arena arena = new Arena(pool, Residency.RAM);
                 DenseIndex index = DenseIndex.initRam(options, new int[0])) {
 
             index.reserve(100); // Optional capacity hint; inserts grow on demand
@@ -303,7 +304,7 @@ Variable-length entries cross as a `Tape`, the Apache Arrow layout: elements end
 try (Executor pool = Executor.forRam(new int[0], null, 0);
         SequenceIndex words = SequenceIndex.initRam(
                 new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
-        Arena arena = new Arena(pool)) {
+        Arena arena = new Arena(pool, Residency.RAM)) {
     Key[] keys = {Key.of(1), Key.of(2), Key.of(3)};
     words.on(pool).insert(keys, Tape.ofStrings("Kitten", "Sitting", "Mitten"));
     Matches matches = words.on(pool).search(Tape.ofStrings("SITTING"), 1, arena);
@@ -341,7 +342,7 @@ Its tape holds points end to end, `x`, `y` and `z` interleaved, with offsets tha
 try (Executor pool = Executor.forRam(new int[0], null, 0);
         ShapesIndex molecules =
                 ShapesIndex.initRam(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
-        Arena arena = new Arena(pool)) {
+        Arena arena = new Arena(pool, Residency.RAM)) {
     Tape atoms = Tape.ofPoints(new float[] {0, 0, 0, 1.1f, 0, 0}, new float[] {0, 0, 0, 1.5f, 0, 0, 0, 1.5f, 0});
     molecules.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, atoms);
     Tape stored = molecules.on(pool).get(Key.of(2), Scalar.F32, arena);
@@ -362,7 +363,7 @@ An `Observation` is the library's own eleven doubles; a field no device recorded
 ```java
 try (Executor pool = Executor.forRam(new int[0], null, 0);
         GeospatialIndex places = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
-        Arena arena = new Arena(pool)) {
+        Arena arena = new Arena(pool, Residency.RAM)) {
     Observation[] stops = {
         Observation.at(51.5308, -0.1238), Observation.at(51.5320, -0.1233), Observation.at(51.5033, -0.1196)
     };
@@ -437,7 +438,7 @@ A `Deferred` owns its outcome, its argument structure and its inputs until the c
 It uses the index, executor and arena it names exactly as a blocking call does, and `join` answers the same view a blocking call would, over that arena.
 
 ```java
-try (Arena arena = new Arena(pool);
+try (Arena arena = new Arena(pool, Residency.RAM);
         Deferred<Matches> call = index.deferred(pool).search(queries, 10, arena)) {
     if (call.status() == Status.DEFERRED) {
         // other work
@@ -475,11 +476,12 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`new Arena(executor)` places it where that executor computes, and `new Arena()` makes host pages for the calling thread.
+An arena of an executor names its residency, and `new Arena()` makes host pages for the calling thread.
+`new Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final.
 A slice or segment an accessor returned is valid only until the arena's next call, and closing the arena closes every view's segments, so reading one then throws `IllegalStateException`.
 
 ```java
-try (Arena arena = new Arena(pool)) {
+try (Arena arena = new Arena(pool, Residency.RAM)) {
     for (RowsView batch : batches) {
         Matches matches = index.on(pool).search(batch, 10, arena);    // rewinds: last batch's matches are gone
         total += matches.score(0, 0);
@@ -493,7 +495,7 @@ try (Arena found = new Arena(); Arena fetched = new Arena()) {       // two live
 }
 ```
 
-Every result is a host view, so `new Arena(executor)` refuses with `Status.DEVICE` an executor whose memory the host may not read, as CUDA and ROCm device memory, while Apple's shared memory passes.
+Every result is a host view, so `new Arena(executor, Residency.VRAM)` refuses with `Status.DEVICE` memory the host may not read, as that of CUDA and ROCm devices, while Apple's shared memory passes.
 Closing an arena waits for the deferred calls naming it, and joining one of them afterwards throws `IllegalStateException`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
@@ -553,7 +555,7 @@ The package is `@NullMarked`, so a Kotlin caller gets real non-null types across
 ```kotlin
 val index: DenseIndex = DenseIndex.initRam(DenseOptions().dimensions(2).quantization(Scalar.BF16), intArrayOf())
 index.use {
-Arena(pool).use { arena ->
+Arena(pool, Residency.RAM).use { arena ->
     val matches = withContext(Dispatchers.IO) { index.deferred(pool).search(queries, 10, arena).use { it.join() } }
     println(matches.key(0, 0))          // valid until the next call given `arena`, or its close
 }

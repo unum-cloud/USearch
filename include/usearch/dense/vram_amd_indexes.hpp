@@ -234,8 +234,11 @@ struct vram_amd_indexes {
     vram_amd_indexes(vram_amd_indexes const&) = delete;
     vram_amd_indexes& operator=(vram_amd_indexes const&) = delete;
 
-    /** Every member is RAII, so the shards die with the index and nothing leaks. */
-    ~vram_amd_indexes() noexcept = default;
+    /** Drops every shard with its own device current, which what it holds frees on. */
+    ~vram_amd_indexes() noexcept {
+        for (std::size_t shard = 0; shard != shards_.size(); ++shard)
+            if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
+    }
 
     /** Exchanges two indexes whole, every shard's keys with it. */
     void swap(vram_amd_indexes& other) noexcept {

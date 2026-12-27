@@ -11,7 +11,7 @@
 #pragma once
 
 #include <cassert> // `assert` - a per-thread family is opened before it is asked
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 #include <cstring> // `std::memcpy` - strided keys and coordinates packed into the arena
 
 #include <array>            // `std::array` - the predicate's batch
@@ -24,23 +24,23 @@
 #include <thread>           // `std::this_thread::get_id` - the thread running the holding call's body
 #include <type_traits>      // `std::is_same_v`, `std::underlying_type_t` - residencies, C enums read as stored
 #include <utility>          // `std::to_underlying` - the C enums checked against the engine's
-#include <variant>          // `std::variant`, `std::visit`
+#include <variant>          // `std::variant`, `std::visit` - one of several executors or kinds
 
 #include <forkunion/atomics.hpp>      // `fu::standard_atomic_ref` & kin - the classes' atomic references
-#include <forkunion/capabilities.hpp> // `fu::x86_pause_t`, `fu::arm64_wfe_t` & waiter kin
+#include <forkunion/capabilities.hpp> // `fu::x86_pause_t`, `fu::arm64_wfe_t` - how a CPU waits
 #include <forkunion/locks.hpp>        // `fu::spin_mutex_t` - the ticks' lock, `fu::lifetime_t` - every handle's
 #include <numkong/capabilities.h>     // `nk_capability_t`, `nk_configure_thread_cpu` - compute masks, AMX grant
 #include <smashtable/shared.hpp>      // `st::default_allocator_t` - the heap behind every handle
 #include <stringzilla/capabilities.h> // `sz_capability_t` - the basic modalities' kit masks
 
-#include "usearch/usearch.h"                       // every modality's argument structures
-#include "usearch/dense/types.hpp"                 // `dense::search_config_t` & kin - the configs every verb lowers
-#include "usearch/utilities/nvme_device.hpp"       // `nvme_executor`, `default_io_queue`, `io_queue_config_t`
-#include "usearch/utilities/ram_device.hpp"        // `ram_executor`, `forkunion_allocator_t`, `no_memory_domain_k`
-#include "usearch/utilities/ram_shards.hpp"        // `epoch_watch_t` - the epoch a read its stream finishes began under
-#include "usearch/utilities/sample.hpp"            // `sample_inputs`, `sample_outputs` - what SAMPLE reads and writes
+#include "usearch/usearch.h"       // `usearch_outcome_t`, `usearch_key_t` - every modality's argument structures
+#include "usearch/dense/types.hpp" // `dense::search_config_t` & kin - the configs every verb lowers
+#include "usearch/utilities/nvme_device.hpp" // `nvme_executor`, `default_io_queue`, `io_queue_config_t` - drives
+#include "usearch/utilities/ram_device.hpp"  // `ram_executor`, `forkunion_allocator_t`, `no_memory_domain_k` - host
+#include "usearch/utilities/ram_shards.hpp"  // `epoch_watch_t` - the epoch a read its stream finishes began under
+#include "usearch/utilities/sample.hpp"      // `sample_inputs`, `sample_outputs` - what SAMPLE reads and writes
 #include "usearch/utilities/safegraphs_format.hpp" // `checkpoint_source_t` - a checkpoint on a device
-#include "usearch/utilities/vram_device.hpp"       // `gpu_executor_t`, `gpu_arena_t`
+#include "usearch/utilities/vram_device.hpp"       // `gpu_executor_t`, `gpu_arena_t` - any vendor's GPUs
 
 #include "classes.hpp"    // `cpu_class_t`, `gpu_class_t` & the ladders - the classes every verb dispatches over
 #include "dense_kits.hpp" // `dense_dtypes_t`, `nk_dtype_of` - the dtypes a verb dispatches over
@@ -1060,12 +1060,14 @@ using util::kernel_tables;
 
 /** The GPU side of the process, built at its first VRAM call: every vendor's driver, every device
  *  they report, NVIDIA first, then AMD, then Apple, a device's position here being its ordinal in
- *  the C interface, the classes whose bundles loaded on each, and every vendor's kernels, loaded
- *  once per device and shared by every executor there. A device no class runs on is listed too and
- *  refuses all work. */
+ *  the C interface, the classes whose bundles load on each, probed when it is first asked about,
+ *  and every vendor's kernels, loaded once per device and shared by every executor there. A device
+ *  no class runs on is listed too and refuses all work. */
 struct gpu_runtime_t {
     util::gpu_drivers_t drivers;
     util::gpu_device_t devices[3 * util::gpu_devices_capacity_k];
+
+    /** The classes whose bundles load on each device, zero until probed, and where none does. */
     gpu_class_mask_t loaded[3 * util::gpu_devices_capacity_k] = {};
     kernel_tables<util::cuda_module_t> cuda_kernels;
     kernel_tables<util::hip_module_t> hip_kernels;
@@ -1084,16 +1086,31 @@ inline gpu_runtime_t& gpu_runtime() noexcept {
 /** Every vendor's driver, loaded at the first VRAM call. */
 inline util::gpu_drivers_t& gpu_drivers() noexcept { return gpu_runtime().drivers; }
 
+/** What the calling thread had current in the runtime of the vendor of @p executor_type_ , which is
+ *  current again once the answer dies; a host executor opens no driver. */
+template <typename executor_type_>
+util::caller_t<executor_type_> caller_of() noexcept {
+    if constexpr (util::a_gpu_executor<executor_type_>)
+        return util::caller_of(gpu_drivers(), std::type_identity<executor_type_> {});
+    else return {};
+}
+
+/** Applies @p visitor to the verb table @p tables hold, as @c std::visit does, and leaves the
+ *  calling thread the device it had current, as the entries select their own. */
+template <typename visitor_type_, typename tables_type_>
+void visit_tables(visitor_type_&& visitor, tables_type_ const& tables) noexcept {
+    std::visit(
+        [&]<typename verbs_type_>(verbs_type_ const* verbs) noexcept {
+            [[maybe_unused]] auto const caller = caller_of<typename verbs_type_::executor_t>();
+            visitor(verbs);
+        },
+        tables);
+}
+
 /** Every GPU the drivers report, as the ABI numbers them. */
 inline std::span<util::gpu_device_t const> gpu_devices() noexcept {
     gpu_runtime_t const& runtime = gpu_runtime();
     return {runtime.devices, runtime.devices_count};
-}
-
-/** The classes whose bundles load on each device @ref gpu_devices lists, asked once at listing. */
-inline std::span<gpu_class_mask_t const> gpu_classes_loaded() noexcept {
-    gpu_runtime_t const& runtime = gpu_runtime();
-    return {runtime.loaded, runtime.devices_count};
 }
 
 #pragma endregion Shared VRAM
@@ -1156,12 +1173,13 @@ inline util::bytes_view_t gpu_class_probe_of(gpu_class_t gpu_class) noexcept {
  *  class's device code only where some code it holds runs there, and an Apple class runs from the
  *  Apple family it needs on. */
 inline bool gpu_class_serves(gpu_class_t gpu_class, util::gpu_device_t const& device,
-                             util::gpu_drivers_t const& drivers) noexcept {
+                             util::gpu_drivers_t& drivers) noexcept {
     if (gpu_vendor_of(gpu_class) != device.vendor || !gpu_class_compiled(gpu_class)) return false;
     int const ordinal = static_cast<int>(device.vendor_ordinal);
     switch (device.vendor) {
     case util::gpu_vendor_t::nvidia_k:
-        return succeeded(util::cuda_module_t::load(drivers.cuda, ordinal, gpu_class_probe_of(gpu_class)).status);
+        return drivers.cuda.retain_device(ordinal) == util::cuda_success_k &&
+               succeeded(util::cuda_module_t::load(drivers.cuda, ordinal, gpu_class_probe_of(gpu_class)).status);
     case util::gpu_vendor_t::amd_k:
         return succeeded(util::hip_module_t::load(drivers.hip, ordinal, gpu_class_probe_of(gpu_class)).status);
     case util::gpu_vendor_t::apple_k: return device.architecture_major >= apple_family_of(gpu_class);
@@ -1170,7 +1188,7 @@ inline bool gpu_class_serves(gpu_class_t gpu_class, util::gpu_device_t const& de
 }
 
 /** Lists every device the drivers reach, but a vendor whose optional entries USearch's storage
- *  needs are missing, and keeps the classes whose bundles each one's loader takes. */
+ *  needs are missing, probing none, so the listing opens no context on any device. */
 inline gpu_runtime_t::gpu_runtime_t() noexcept {
     util::gpu_device_t listed[3 * util::gpu_devices_capacity_k];
     std::size_t const listed_count = util::list_gpu_devices(drivers, listed);
@@ -1179,18 +1197,39 @@ inline gpu_runtime_t::gpu_runtime_t() noexcept {
         if ((device.vendor == util::gpu_vendor_t::nvidia_k && !drivers.extensions.cuda) ||
             (device.vendor == util::gpu_vendor_t::amd_k && !drivers.extensions.hip))
             continue;
-        for (usearch_gpu_class_t const gpu_class : gpu_classes_k)
-            if (gpu_class_serves(static_cast<gpu_class_t>(gpu_class), device, drivers))
-                loaded[devices_count] |= gpu_class_bit(static_cast<gpu_class_t>(gpu_class));
         devices[devices_count++] = device;
     }
 }
 
+/** The classes whose bundles load on the device at listing @p position, probed until one does, so
+ *  the process opens a context only on devices something asks about. */
+inline gpu_class_mask_t gpu_classes_loaded(std::size_t position) noexcept {
+    gpu_runtime_t& runtime = gpu_runtime();
+    fu::standard_atomic_ref<gpu_class_mask_t> const loaded(runtime.loaded[position]);
+    if (gpu_class_mask_t const kept = loaded.load(std::memory_order_acquire)) return kept;
+    gpu_class_mask_t found = 0;
+    for (usearch_gpu_class_t const gpu_class : gpu_classes_k)
+        if (gpu_class_serves(static_cast<gpu_class_t>(gpu_class), runtime.devices[position], runtime.drivers))
+            found |= gpu_class_bit(static_cast<gpu_class_t>(gpu_class));
+    // Racing first asks probe the same device alike, so either store stands.
+    loaded.store(found, std::memory_order_release);
+    return found;
+}
+
 /** Resolves the devices @p vram names against this process's listing, under
- *  @p gpu_class_ceiling. */
+ *  @p gpu_class_ceiling, probing only those devices. */
 inline util::expected<gpu_placement_t> resolve_placement(usearch_vram_options_t const& vram,
                                                          usearch_gpu_class_t const& gpu_class_ceiling) noexcept {
-    return resolve_placement(gpu_devices(), gpu_classes_loaded(), vram, gpu_class_ceiling);
+    std::span<util::gpu_device_t const> const listed = gpu_devices();
+    gpu_class_mask_t loaded[3 * util::gpu_devices_capacity_k];
+    std::span<gpu_class_mask_t> const masks {loaded, listed.size()};
+    // As if every class loaded, so a bad ceiling, ordinal or vendor mix is refused before a probe.
+    for (gpu_class_mask_t& mask : masks) mask = ~gpu_class_mask_t {0};
+    auto const assumed = resolve_placement(listed, masks, vram, gpu_class_ceiling);
+    if (failed(assumed.status)) return assumed;
+    for (std::int32_t const ordinal : assumed.value.positions)
+        loaded[ordinal] = gpu_classes_loaded(static_cast<std::size_t>(ordinal));
+    return resolve_placement(listed, masks, vram, gpu_class_ceiling);
 }
 
 /** The checkpoint in @p bytes and where it sits: on the NVIDIA or AMD device whose memory holds it,
@@ -1205,19 +1244,25 @@ inline util::checkpoint_source_t checkpoint_source_of(util::bytes_view_t bytes) 
  *  driver whose device holds them, returning once they arrived, as a checkpoint's headers cross. */
 inline util::status_t copy_off_device(util::bytes_span_t destination, util::bytes_view_t source) noexcept {
     if (destination.size() != source.size()) return util::status_code_t::config_mismatch_k;
-    util::gpu_drivers_t const& drivers = gpu_drivers();
-    if (int const nvidia = util::cuda_device_of(drivers.cuda, source.data()); nvidia >= 0)
-        return util::cuda_set_device(drivers.cuda, nvidia) == util::cuda_success_k &&
+    util::gpu_drivers_t& drivers = gpu_drivers();
+    // The bytes may sit on a device only the caller opened so far.
+    if (int const nvidia = util::cuda_device_of(drivers.cuda, source.data()); nvidia >= 0) {
+        util::cuda_caller_context_t const caller {drivers.cuda};
+        return drivers.cuda.retain_device(nvidia) == util::cuda_success_k &&
+                       util::cuda_set_device(drivers.cuda, nvidia) == util::cuda_success_k &&
                        util::cuda_copy(drivers.cuda, destination.data(), source.data(), source.size()) ==
                            util::cuda_success_k
                    ? util::status_code_t::success_k
                    : util::status_code_t::device_k;
-    if (int const amd = util::hip_device_of(drivers.hip, source.data()); amd >= 0)
+    }
+    if (int const amd = util::hip_device_of(drivers.hip, source.data()); amd >= 0) {
+        util::hip_caller_device_t const caller {drivers.hip};
         return util::hip_set_device(drivers.hip, amd) == util::hip_success_k &&
                        drivers.hip.copy(destination.data(), source.data(), source.size(),
                                         util::hip_copy_device_to_host_k) == util::hip_success_k
                    ? util::status_code_t::success_k
                    : util::status_code_t::device_k;
+    }
     return util::status_code_t::device_k;
 }
 
@@ -1237,17 +1282,21 @@ inline std::size_t named_ordinal(usearch_vram_options_t const& vram, std::size_t
  *  taken still shares a class under the ceiling, so the executor spans no devices lacking one. */
 inline util::status_t every_known_gpu(usearch_gpu_class_t ceiling, util::growing_buffer<std::int32_t>& into) noexcept {
     std::span<util::gpu_device_t const> const listed = gpu_devices();
-    std::span<gpu_class_mask_t const> const loaded = gpu_classes_loaded();
     if (failed(into.reserve_exactly(listed.size()))) return util::status_code_t::out_of_memory_k;
     std::size_t first = 0;
-    while (first != listed.size() &&
-           pick_gpu_class(listed[first].vendor, loaded[first], ceiling) == gpu_class_t::unknown_k)
-        ++first;
-    gpu_class_mask_t shared = first != listed.size() ? loaded[first] : 0;
-    for (std::size_t position = first; position != listed.size(); ++position)
-        if (listed[position].vendor == listed[first].vendor &&
-            pick_gpu_class(listed[first].vendor, shared & loaded[position], ceiling) != gpu_class_t::unknown_k)
-            shared &= loaded[position], into.push_back_reserved(static_cast<std::int32_t>(position));
+    gpu_class_mask_t shared = 0;
+    for (; first != listed.size(); ++first) {
+        // A ceiling off this vendor's ladder opens none of its devices.
+        if (pick_gpu_class(listed[first].vendor, ~gpu_class_mask_t {0}, ceiling) == gpu_class_t::unknown_k) continue;
+        shared = gpu_classes_loaded(first);
+        if (pick_gpu_class(listed[first].vendor, shared, ceiling) != gpu_class_t::unknown_k) break;
+    }
+    for (std::size_t position = first; position != listed.size(); ++position) {
+        if (listed[position].vendor != listed[first].vendor) continue;
+        gpu_class_mask_t const loaded = gpu_classes_loaded(position);
+        if (pick_gpu_class(listed[first].vendor, shared & loaded, ceiling) != gpu_class_t::unknown_k)
+            shared &= loaded, into.push_back_reserved(static_cast<std::int32_t>(position));
+    }
     return util::status_code_t::success_k;
 }
 
@@ -1750,13 +1799,46 @@ inline bool accepts_traversal(arena_residency_t residency, usearch_traversal_t c
     return true;
 }
 
+/** The Arrow device an arena's outputs sit on, and the vendor's ordinal of it, or -1 in host pages
+ *  and in Apple's RAM. */
+struct arrow_device_t {
+    ArrowDeviceType type = ARROW_DEVICE_CPU;
+    std::int64_t ordinal = -1;
+};
+
+/** Where an arena on @p device_memory made for @p residency exports its outputs; only Apple's RAM
+ *  and VRAM ones share a memory. */
+inline arrow_device_t arrow_device_of(util::gpu_arena_t const& device_memory, usearch_residency_t residency) noexcept {
+    return std::visit(
+        [&]<typename arena_type_>(arena_type_ const& placed) noexcept -> arrow_device_t {
+            if constexpr (std::is_same_v<arena_type_, std::monostate>) return {};
+            else if constexpr (std::is_same_v<arena_type_, util::cuda_device_arena_t>)
+                return {ARROW_DEVICE_CUDA, placed.device()};
+            else if constexpr (std::is_same_v<arena_type_, util::cuda_pinned_arena_t>)
+                return {ARROW_DEVICE_CUDA_HOST, placed.device()};
+            else if constexpr (std::is_same_v<arena_type_, util::hip_device_arena_t>)
+                return {ARROW_DEVICE_ROCM, placed.device()};
+            else if constexpr (std::is_same_v<arena_type_, util::hip_pinned_arena_t>)
+                return {ARROW_DEVICE_ROCM_HOST, placed.device()};
+            else
+                return residency == usearch_residency_ram_k ? arrow_device_t {}
+                                                            : arrow_device_t {ARROW_DEVICE_METAL, placed.device()};
+        },
+        device_memory.arena);
+}
+
 /** What @c usearch_arena_t owns: memory that one call at a time rewinds and refills, as host pages
- *  or on one device, and the call holding it. */
+ *  or on one device, beside page-locked pages in RAM, and the call holding it. */
 struct usearch_arena_handle_t {
     util::growing_arena<util::forkunion_allocator_t> memory {util::forkunion_allocator_t {util::no_memory_domain_k}};
 
     /** Device memory on the first stream of the executor the arena was made for, or none. */
     util::gpu_arena_t device_memory;
+
+    /** The residency the arena was made with, RAM or VRAM, and the Arrow device its outputs sit on,
+     *  which its close leaves as they were. */
+    usearch_residency_t outputs_residency = usearch_residency_ram_k;
+    arrow_device_t arrow_device;
 
     /** The executor the arena was made with, which counts it until its free. Device memory rides
      *  the first stream of a VRAM one and serves only its calls; host pages serve any. */
@@ -1777,7 +1859,7 @@ struct usearch_arena_handle_t {
      *  writes, through the standard reference; @c usearch_arena_generation reads it. */
     util::u64_t generation = 0;
 
-    /** Where the memory lives: host pages, or a device's VRAM. */
+    /** Where the calls filling the arena compute: on the host, or on a device. */
     arena_residency_t residency() const noexcept {
         return device_memory ? vram_residency(static_cast<std::size_t>(device_memory.device())) : ram_residency_k;
     }
@@ -1812,58 +1894,9 @@ inline void release_arena(usearch_arena_t arena, usearch_outcome_t const* call) 
             .compare_exchange_strong(call, nullptr, std::memory_order_release, std::memory_order_relaxed);
 }
 
-/** Where @p arena 's outputs live: host pages, readable and on no device, or one device's memory,
- *  which host code may read only on Apple's shared memory; the arena keeps its vendor's own
- *  ordinal, and @c usearch_gpu_devices maps it back to a position. */
-inline usearch_arena_description_t arena_description(usearch_arena_handle_t const& arena) noexcept {
-    usearch_arena_description_t described {usearch_residency_ram_k, -1, usearch_gpu_vendor_unknown_k, -1,
-                                           usearch_host_access_readable_k};
-    std::visit(
-        [&]<typename arena_type_>(arena_type_ const& placed) noexcept {
-            if constexpr (!std::is_same_v<arena_type_, std::monostate>) {
-                constexpr util::gpu_vendor_t vendor = std::is_same_v<arena_type_, util::cuda_device_arena_t>
-                                                          ? util::gpu_vendor_t::nvidia_k
-                                                      : std::is_same_v<arena_type_, util::hip_device_arena_t>
-                                                          ? util::gpu_vendor_t::amd_k
-                                                          : util::gpu_vendor_t::apple_k;
-                int const vendor_ordinal = placed.device();
-                described.residency = usearch_residency_vram_k;
-                described.vendor = static_cast<usearch_gpu_vendor_t>(vendor);
-                described.vendor_ordinal = static_cast<std::int32_t>(vendor_ordinal);
-                if (vendor != util::gpu_vendor_t::apple_k) described.host_access = usearch_host_access_refused_k;
-                std::span<util::gpu_device_t const> const listed = gpu_devices();
-                for (std::size_t ordinal = 0; ordinal != listed.size(); ++ordinal)
-                    if (listed[ordinal].vendor == vendor &&
-                        static_cast<int>(listed[ordinal].vendor_ordinal) == vendor_ordinal)
-                        described.device = static_cast<std::int32_t>(ordinal);
-            }
-        },
-        arena.device_memory.arena);
-    return described;
-}
-
 /** Whether @p address lies in memory @p arena handed out, which its next rewind reuses or frees. */
 inline bool arena_contains(usearch_arena_handle_t const& arena, void const* address) noexcept {
     return arena.device_memory ? arena.device_memory.contains(address) : arena.memory.contains(address);
-}
-
-/** The Arrow device an arena's outputs sit on, and the vendor's ordinal of it. */
-struct arrow_device_t {
-    ArrowDeviceType type = ARROW_DEVICE_CPU;
-    std::int64_t ordinal = -1;
-};
-
-inline arrow_device_t arrow_device_of(usearch_arena_handle_t const& arena) noexcept {
-    return std::visit(
-        []<typename arena_type_>(arena_type_ const& device) noexcept -> arrow_device_t {
-            if constexpr (std::is_same_v<arena_type_, std::monostate>) return {};
-            else if constexpr (std::is_same_v<arena_type_, util::cuda_device_arena_t>)
-                return {ARROW_DEVICE_CUDA, device.device()};
-            else if constexpr (std::is_same_v<arena_type_, util::hip_device_arena_t>)
-                return {ARROW_DEVICE_ROCM, device.device()};
-            else return {ARROW_DEVICE_METAL, device.device()};
-        },
-        arena.device_memory.arena);
 }
 
 /** Where @ref claim_arena wants @p arena for a verb filling host pages over an index at
@@ -1875,7 +1908,7 @@ inline arena_residency_t staging_residency(usearch_arena_t arena, arena_residenc
 
 /** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous
  *  call's outputs, so an input of @p inputs still inside it is refused, as is an arena elsewhere
- *  than @p residency or device memory another @p executor made. The router lets go of it before
+ *  than @p residency or a GPU arena in a call with no @p executor . The router lets go of it before
  *  the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            usearch_executor_t executor, arena_residency_t residency,
@@ -1885,9 +1918,8 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
     if (arena->residency() != residency)
         return propagate_error(usearch_status_device_k, outcome, "The arena lives where the call does not compute"),
                nullptr;
-    if (arena->device_memory && arena->executor != executor)
-        return propagate_error(usearch_status_device_k, outcome,
-                               "A device arena serves calls on the executor that made it"),
+    if (arena->device_memory && !executor)
+        return propagate_error(usearch_status_device_k, outcome, "A GPU arena needs the executor that made it"),
                nullptr;
     // A call on an executor took the arena at its entry, which checked the exports and advanced it
     arena_hold_t const hold = hold_arena(arena, call);
@@ -1906,7 +1938,8 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
             return propagate_error(usearch_status_invalid_argument_k, outcome,
                                    "An input lies inside the arena it rewinds"),
                    nullptr;
-    arena->device_memory.clear();
+    if (util::status_t const rewound = arena->device_memory.clear(); util::failed(rewound))
+        return propagate_error(rewound, outcome), nullptr;
     arena->memory.clear();
     return arena;
 }
@@ -1927,17 +1960,69 @@ inline value_type_* carve(util::gpu_arena_t& device_memory, std::size_t count) n
     return device_memory.template allocate<value_type_>(count);
 }
 
-/** Where the @p count values @ref carve put at @p output reach the caller: in place on host pages,
- *  or one upload to the arena's device queued on its executor's first stream, which the call
- *  awaits once through @ref drained, the host pages it reads living until then. */
+/** The pages of a claimed @c arena a verb computing on the host writes its outputs to: the ones the
+ *  caller reads, or the staging of an arena the device writes. */
+struct host_pages_t {
+    usearch_arena_handle_t& arena;
+};
+
+/** Carves @p count values of @p value_type_ on the host @p pages of a claimed arena. */
+template <typename value_type_>
+inline value_type_* carve(host_pages_t pages, std::size_t count) noexcept {
+    if (pages.arena.device_memory.page_locked())
+        return pages.arena.device_memory.template allocate_pinned<value_type_>(count);
+    return carve<value_type_>(pages.arena.memory, count);
+}
+
+/** Whether the @p count values @ref carve put at @p output lie where the caller reads them. */
+inline bool lies_published(usearch_arena_handle_t const& arena, void const* output, std::size_t count) noexcept {
+    return !arena.device_memory || !output || !count ||
+           (arena.device_memory.page_locked() ? arena.device_memory.contains_pinned(output)
+                                              : arena.device_memory.contains(output));
+}
+
+/** Carves @p count values of @p value_type_ where a GPU executor's @p arena hands outputs out, or
+ *  null when it cannot grow. */
+template <typename value_type_>
+inline value_type_* carve_room(usearch_arena_handle_t& arena, std::size_t count) noexcept {
+    return arena.device_memory.page_locked() ? arena.device_memory.template allocate_pinned<value_type_>(count)
+                                             : carve<value_type_>(arena.device_memory, count);
+}
+
+/** Where the @p count values @ref carve put at @p output reach the caller once @ref transfer filled
+ *  it: @p output itself where it lies there already, else room on the other side, null when that
+ *  side of the arena cannot grow. */
+template <typename value_type_>
+inline value_type_* carve_published(usearch_arena_handle_t& arena, value_type_* output, std::size_t count) noexcept {
+    return lies_published(arena, output, count) ? output : carve_room<value_type_>(arena, count);
+}
+
+/** Copies the @p count values at @p output to @p published, where @ref carve_published said: one
+ *  upload or download queued on the first stream of the arena's executor, which the call awaits
+ *  through @ref drained or its stream finishes behind, or a host copy; nothing in place. */
+template <typename value_type_>
+inline util::status_t transfer(usearch_arena_handle_t& arena, value_type_* published, value_type_ const* output,
+                               std::size_t count) noexcept {
+    if (published == output) return util::status_code_t::success_k;
+    if (!published) return util::status_code_t::out_of_memory_k;
+    std::size_t const bytes = count * sizeof(value_type_);
+    if (!arena.device_memory.page_locked()) return arena.device_memory.upload(published, output, bytes);
+    if (arena.device_memory.contains(output)) return arena.device_memory.download(published, output, bytes);
+    std::memcpy(published, output, bytes);
+    return util::status_code_t::success_k;
+}
+
+/** Where the @p count values @ref carve put at @p output reach the caller, their @ref transfer
+ *  queued, the pages it reads living until @ref drained; null for no values in a VRAM arena, whose
+ *  outputs never name the host pages they were staged on. */
 template <typename value_type_>
 inline util::expected<value_type_*> publish(usearch_arena_handle_t& arena, value_type_* output,
                                             std::size_t count) noexcept {
-    if (!arena.device_memory || !output || !count) return {output, util::status_code_t::success_k};
-    using uploaded_t = std::remove_const_t<value_type_>;
-    uploaded_t* const uploaded = carve<uploaded_t>(arena.device_memory, count);
-    if (!uploaded) return {nullptr, util::status_code_t::out_of_memory_k};
-    return {uploaded, arena.device_memory.upload(uploaded, output, count * sizeof(value_type_))};
+    using published_t = std::remove_const_t<value_type_>;
+    if (!count && arena.outputs_residency == usearch_residency_vram_k) return {nullptr, util::status_code_t::success_k};
+    if (lies_published(arena, output, count)) return {output, util::status_code_t::success_k};
+    published_t* const published = carve_room<published_t>(arena, count);
+    return {published, transfer<published_t>(arena, published, output, count)};
 }
 
 /** The first failure of the steps of one call, or success. */
@@ -1947,10 +2032,17 @@ inline util::status_t first_failure(std::initializer_list<util::status_t> status
     return util::status_code_t::success_k;
 }
 
-/** Keeps the first failure of @p status, awaiting @p arena 's uploads either way. */
+/** Keeps the first failure of @p status, awaiting @p arena 's transfers either way. */
 inline util::status_t drained(usearch_arena_handle_t& arena, util::status_t status) noexcept {
     util::status_t const waited = arena.device_memory.wait();
     return util::failed(status) ? status : waited;
+}
+
+/** Keeps the first failure of @p status, awaiting the uploads @ref publish queued of outputs a verb
+ *  computed on the host, on @ref host_pages_t ; those already lie in page-locked pages, so an arena
+ *  of them has nothing to await. */
+inline util::status_t uploaded(usearch_arena_handle_t& arena, util::status_t status) noexcept {
+    return arena.device_memory.page_locked() ? status : drained(arena, status);
 }
 
 /** The arena @p arguments name for their outputs, or null for a verb that names none. */
@@ -1994,7 +2086,7 @@ struct matches_outputs_t {
 /** The outputs of @p count queries of @p wanted matches, carved out of a claimed arena's host pages
  *  or device memory, @p memory; a zero @p wanted carves only the counts. */
 template <typename memory_type_>
-inline util::expected<matches_outputs_t> carve_matches(memory_type_& memory, std::size_t count,
+inline util::expected<matches_outputs_t> carve_matches(memory_type_&& memory, std::size_t count,
                                                        std::size_t wanted) noexcept {
     matches_outputs_t outputs;
     outputs.wanted = wanted;
@@ -2007,17 +2099,36 @@ inline util::expected<matches_outputs_t> carve_matches(memory_type_& memory, std
     return {outputs, carved ? util::status_code_t::success_k : util::status_code_t::out_of_memory_k};
 }
 
-/** The @p count queries @ref carve_matches put in @p outputs as the caller reads them, where
- *  @p arena hands outputs out, once its uploads drained. */
+/** Where the @p count queries @ref carve_matches put in @p outputs reach the caller, as
+ *  @ref carve_published places each run. */
+inline util::expected<matches_outputs_t> carve_published_matches(usearch_arena_handle_t& arena,
+                                                                 matches_outputs_t const& outputs,
+                                                                 std::size_t count) noexcept {
+    std::size_t const entries = count * outputs.wanted;
+    matches_outputs_t const published {carve_published(arena, outputs.keys, entries),
+                                       carve_published(arena, outputs.scores, entries),
+                                       carve_published(arena, outputs.counts, count), outputs.wanted};
+    bool const carved = published.counts && !published.keys == !outputs.keys && !published.scores == !outputs.scores;
+    return {published, carved ? util::status_code_t::success_k : util::status_code_t::out_of_memory_k};
+}
+
+/** Queues the @ref transfer of the @p count queries of @p outputs to @p published. */
+inline util::status_t transfer_matches(usearch_arena_handle_t& arena, matches_outputs_t const& published,
+                                       matches_outputs_t const& outputs, std::size_t count) noexcept {
+    std::size_t const entries = count * outputs.wanted;
+    return first_failure({transfer(arena, published.counts, outputs.counts, count),
+                          transfer(arena, published.keys, outputs.keys, entries),
+                          transfer(arena, published.scores, outputs.scores, entries)});
+}
+
+/** The @p count queries @ref carve_matches put in @p outputs on @ref host_pages_t as the caller
+ *  reads them, where @p arena hands outputs out, once their uploads arrived. */
 inline util::expected<usearch_matches_view_t> publish_matches(usearch_arena_handle_t& arena,
                                                               matches_outputs_t const& outputs,
                                                               std::size_t count) noexcept {
-    std::size_t const entries = count * outputs.wanted;
-    auto const [counts, counts_status] = publish(arena, outputs.counts, count);
-    auto const [keys, keys_status] = publish(arena, outputs.keys, entries);
-    auto const [scores, scores_status] = publish(arena, outputs.scores, entries);
-    util::status_t const published = drained(arena, first_failure({counts_status, keys_status, scores_status}));
-    return {{keys, scores, counts, outputs.wanted}, published};
+    auto const [published, carve_status] = carve_published_matches(arena, outputs, count);
+    if (util::failed(carve_status)) return {{}, carve_status};
+    return {published.view(), uploaded(arena, transfer_matches(arena, published, outputs, count))};
 }
 
 /** Where a cursor pull gathers its entries' links, straight in the call's arena: their keys end to
@@ -2194,15 +2305,15 @@ template <typename save_type_>
 inline void save_into_arena(usearch_arena_handle_t& arena, util::expected<std::size_t> required, save_type_&& save,
                             usearch_bytes_view_t& monolith, usearch_outcome_t* outcome) noexcept {
     if (util::failed(required.status)) return propagate_error(required.status, outcome), void();
-    std::byte* const checkpoint = carve<std::byte>(arena.memory, required.value);
+    std::byte* const checkpoint = carve<std::byte>(host_pages_t {arena}, required.value);
     if (!checkpoint)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to grow the arena"), void();
     if (util::status_t const saved = save(util::bytes_span_t {checkpoint, required.value}); util::failed(saved))
         return propagate_error(saved, outcome), void();
     // A device checkpoint is written on the host, then uploaded to the arena's device.
     auto const [published, publish_status] = publish(arena, checkpoint, required.value);
-    if (util::status_t const uploaded = drained(arena, publish_status); util::failed(uploaded))
-        return propagate_error(uploaded, outcome), void();
+    if (util::status_t const arrived = uploaded(arena, publish_status); util::failed(arrived))
+        return propagate_error(arrived, outcome), void();
     monolith = {reinterpret_cast<uint8_t const*>(published), required.value};
     propagate_error(usearch_status_success_k, outcome, nullptr);
 }
@@ -2375,16 +2486,21 @@ void stream_callback(handle_type_, result_type_ result, void* executor) noexcept
 }
 
 /** Attaches the callback finishing the call holding @p executor to @p stream, answering whether the
- *  driver took it; once it did, the call may already be final. */
+ *  driver took it; once it did, the call may already be final. The body gave the caller its device
+ *  back, so the stream's is bound again. */
 inline bool arm(util::cuda_executor_t::stream_t& stream, usearch_executor_handle_t& executor) noexcept {
-    return stream.handle.api().stream_add_callback(
+    util::cuda_caller_context_t const caller {stream.handle.api()};
+    return stream.bind().succeeded() &&
+           stream.handle.api().stream_add_callback(
                stream.handle, &stream_callback<util::cuda_stream_handle_t, util::cuda_result_t, util::cuda_success_k>,
                &executor, 0) == util::cuda_success_k;
 }
 
 /** @copydoc arm(util::cuda_executor_t::stream_t&, usearch_executor_handle_t&) */
 inline bool arm(util::hip_executor_t::stream_t& stream, usearch_executor_handle_t& executor) noexcept {
-    return stream.handle.api().stream_add_callback(
+    util::hip_caller_device_t const caller {stream.handle.api()};
+    return stream.bind().succeeded() &&
+           stream.handle.api().stream_add_callback(
                stream.handle, &stream_callback<util::hip_stream_handle_t, util::hip_result_t, util::hip_success_k>,
                &executor, 0) == util::hip_success_k;
 }
@@ -2407,7 +2523,8 @@ inline usearch_outcome_t hand_to_stream(prepared_call_t const& prepared, usearch
                 fu::standard_atomic_ref<std::thread::id>(call.body_thread)
                     .store(std::thread::id {}, std::memory_order_relaxed);
                 if (arm(*lead, executor)) return handed_to_stream_k;
-                usearch_outcome_t const verdict = verdict_of(call, lead->wait());
+                usearch_outcome_t const verdict = verdict_of(
+                    call, visit_executor(executor, [](auto& typed) noexcept { return typed.wait(); }));
                 if (verdict.status != usearch_status_success_k) clear_held_outputs(call);
                 return verdict;
             }
@@ -2678,8 +2795,8 @@ struct held_plan {
     ~held_plan() noexcept {
         if (host_outcome_verbs().close(&lifetime)) host_outcome_verbs().settle(&lifetime);
         if (engine_plan)
-            std::visit([&](auto const* verbs) noexcept { plan_verbs_of<operation_>(*verbs).free(engine_plan); },
-                       tables);
+            visit_tables([&](auto const* verbs) noexcept { plan_verbs_of<operation_>(*verbs).free(engine_plan); },
+                         tables);
         for (index_handle_type_* const parent : parents)
             if (host_outcome_verbs().leave_child(&parent->lifetime)) release_index(*parent);
     }
@@ -2876,7 +2993,7 @@ prepared_call_t serve_finish_planned(arguments_type_& arguments) noexcept {
         if (arguments.index != plan->held.opened_on)
             return propagate_error(usearch_status_invalid_argument_k, outcome, "The plan was opened on another index"),
                    prepared;
-    std::visit(
+    visit_tables(
         [&]<typename verbs_type_>(verbs_type_ const* verbs) noexcept {
             using executor_t = typename verbs_type_::executor_t;
             executor_t* const executor = residency_executor<executor_t>(*arguments.executor);

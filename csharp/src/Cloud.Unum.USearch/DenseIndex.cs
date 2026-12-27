@@ -1589,7 +1589,7 @@ internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, S
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseGet arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1604,7 +1604,7 @@ internal unsafe struct DenseGetCall(CallHandles handles, Key key, Arena arena, S
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new DenseVectors(*(NativeRowsView*)outputs->View, (int)outputs->Written, arena.Description);
+        this.Result = new DenseVectors(*(NativeRowsView*)outputs->View, (int)outputs->Written, arena.Device);
     }
 }
 
@@ -1737,7 +1737,7 @@ internal unsafe struct DenseSearchCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseSearch arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1761,7 +1761,7 @@ internal unsafe struct DenseSearchCall(
     {
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Rows, arena.Description);
+        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Rows, arena.Device);
     }
 }
 
@@ -1789,7 +1789,7 @@ internal unsafe struct DenseMaxsimCall(
         this._queries = queries.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseMaxsim arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1814,7 +1814,7 @@ internal unsafe struct DenseMaxsimCall(
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
         this.Result = new DenseProducts(
-            *(NativeMatchesTapeView*)outputs->View, queries.Rows / rowsPerQuery, outputs->Required, arena.Description);
+            *(NativeMatchesTapeView*)outputs->View, queries.Rows / rowsPerQuery, outputs->Required, arena.Device);
     }
 }
 
@@ -1834,7 +1834,7 @@ internal unsafe struct DenseMultiplyCall(
         this._left = left.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseMultiply arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1859,7 +1859,7 @@ internal unsafe struct DenseMultiplyCall(
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
         this.Result = new DenseProducts(
-            *(NativeMatchesTapeView*)outputs->View, left.Rows, outputs->Required, arena.Description);
+            *(NativeMatchesTapeView*)outputs->View, left.Rows, outputs->Required, arena.Device);
     }
 }
 
@@ -2067,7 +2067,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
         this._focus = focus.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseSample arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -2104,7 +2104,7 @@ internal unsafe struct DenseSampleCall(CallHandles handles, int wanted, Arena ar
         config.Stats?.Adopt(reports->Stats);
         this.Result = new Sample(
             reports->Keys, reports->EntryOrdinals, *(NativeMatchesView*)outputs->View, reports->Coordinates,
-            (int)outputs->Written, arena.Description);
+            (int)outputs->Written, arena.Device);
     }
 }
 
@@ -2161,7 +2161,7 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeDenseSaveBuffer arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -2176,7 +2176,7 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Description);
+        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Device);
     }
 }
 
@@ -2191,12 +2191,12 @@ internal unsafe struct DenseSaveBufferCall(CallHandles handles, Arena arena, Pro
 public readonly unsafe struct DenseVectors
 {
     private readonly byte* _data;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal DenseVectors(NativeRowsView view, int rows, ArenaDescription description)
+    internal DenseVectors(NativeRowsView view, int rows, ExportDevice device)
     {
         this._data = (byte*)view.Data;
-        this._description = description;
+        this._device = device;
         this.Rows = rows;
         this.StrideBytes = (int)view.Stride;
         this.Columns = (int)view.Columns;
@@ -2226,7 +2226,7 @@ public readonly unsafe struct DenseVectors
             throw new ArgumentOutOfRangeException(nameof(row));
         }
 
-        this._description.Host();
+        this._device.Host();
         int values = (int)this.Scalar.RowBytes((ulong)this.Columns) / sizeof(TScalar);
         return new ReadOnlySpan<TScalar>(this._data + ((long)row * this.StrideBytes), values);
     }
@@ -2240,12 +2240,12 @@ public readonly unsafe struct DenseVectors
 public readonly unsafe struct DenseProducts
 {
     private readonly NativeMatchesTapeView _view;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal DenseProducts(NativeMatchesTapeView view, int queries, nuint required, ArenaDescription description)
+    internal DenseProducts(NativeMatchesTapeView view, int queries, nuint required, ExportDevice device)
     {
         this._view = view;
-        this._description = description;
+        this._device = device;
         this.Queries = queries;
         this.Required = (ulong)required;
     }
@@ -2275,7 +2275,7 @@ public readonly unsafe struct DenseProducts
             throw new ArgumentOutOfRangeException(nameof(query));
         }
 
-        this._description.Host();
+        this._device.Host();
         return this._view.Offsets[query];
     }
 
@@ -2289,12 +2289,12 @@ public readonly unsafe struct DenseProducts
 public readonly unsafe struct Monolith
 {
     private readonly byte* _data;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal Monolith(NativeBytesView view, ArenaDescription description)
+    internal Monolith(NativeBytesView view, ExportDevice device)
     {
         this._data = (byte*)view.Data;
-        this._description = description;
+        this._device = device;
         this.Length = (long)view.Length;
     }
 
@@ -2308,7 +2308,7 @@ public readonly unsafe struct Monolith
     {
         get
         {
-            this._description.Host();
+            this._device.Host();
             return this.Length <= int.MaxValue
                 ? new ReadOnlySpan<byte>(this._data, (int)this.Length)
                 : throw new USearchException(Status.Overflow, "the monolith exceeds what one span can address");
@@ -2356,13 +2356,13 @@ public readonly unsafe struct Sample
     private readonly nuint* _entryOrdinals;
     private readonly NativeMatchesView _parents;
     private readonly float* _coordinates;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
     internal Sample(
         NativeKeysView keys, nuint* entryOrdinals, NativeMatchesView parents, NativeRowsView coordinates, int count,
-        ArenaDescription description)
+        ExportDevice device)
     {
-        this._description = description;
+        this._device = device;
         this._keys = (Key*)keys.Data;
         this._entryOrdinals = entryOrdinals;
         this._parents = parents;
@@ -2382,14 +2382,14 @@ public readonly unsafe struct Sample
 
     /// <summary>The one shown or earlier draw each draw hangs from and its distance, one query per
     /// draw.</summary>
-    public Matches Parents => new(this._parents, this.Count, this._description);
+    public Matches Parents => new(this._parents, this.Count, this._device);
 
     /// <summary>Where each draw is placed, three values apiece.</summary>
     public ReadOnlySpan<float> Coordinates => this.Read(this._coordinates, this.Count * 3);
 
     private ReadOnlySpan<TValue> Read<TValue>(TValue* values, int count) where TValue : unmanaged
     {
-        this._description.Host();
+        this._device.Host();
         return new(values, count);
     }
 }
@@ -2404,13 +2404,13 @@ public readonly unsafe struct DenseBatch
     private readonly Key* _keys;
     private readonly NativeKeysTapeView _links;
     private readonly bool _linked;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
     internal DenseBatch(
-        NativeKeysView keys, NativeKeysTapeView links, bool linked, int count, ArenaDescription description)
+        NativeKeysView keys, NativeKeysTapeView links, bool linked, int count, ExportDevice device)
     {
         this._keys = (Key*)keys.Data;
-        this._description = description;
+        this._device = device;
         this._links = links;
         this._linked = linked;
         this.Count = count;
@@ -2424,7 +2424,7 @@ public readonly unsafe struct DenseBatch
     {
         get
         {
-            this._description.Host();
+            this._device.Host();
             return new(this._keys, this.Count);
         }
     }
@@ -2445,7 +2445,7 @@ public readonly unsafe struct DenseBatch
             throw new ArgumentOutOfRangeException(nameof(entry));
         }
 
-        this._description.Host();
+        this._device.Host();
         nuint begin = this._links.Offsets[entry];
         return new ReadOnlySpan<Key>(this._links.Keys + begin, (int)(this._links.Offsets[entry + 1] - begin));
     }
@@ -2514,7 +2514,7 @@ public sealed unsafe class DenseCursor : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference cursor = HandleReference.Of(this._handle, "cursor");
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, executor);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         nuint written = 0;
         NativeOutcome outcome = default;
@@ -2534,7 +2534,7 @@ public sealed unsafe class DenseCursor : IDisposable
         };
         usearch_dense_cursor_next(&arguments);
         outcome.ThrowIfFailed();
-        return new DenseBatch(keys, linked, links, (int)written, arena.Description);
+        return new DenseBatch(keys, linked, links, (int)written, arena.Device);
     }
 
     /// <summary>Releases the cursor, then the index it kept alive. Calls
@@ -2568,8 +2568,13 @@ public readonly struct DenseCursorOn
 public sealed unsafe class DenseSearchStream : IDisposable
 {
     private readonly NativeSearchStreamHandle _handle;
+    private readonly Executor? _executor;
 
-    private DenseSearchStream(NativeSearchStreamHandle handle) => this._handle = handle;
+    private DenseSearchStream(NativeSearchStreamHandle handle, Executor? executor)
+    {
+        this._handle = handle;
+        this._executor = executor;
+    }
 
     internal static DenseSearchStream Open(CallHandles handles, RowsView query, ulong expansionFactor)
     {
@@ -2607,7 +2612,7 @@ public sealed unsafe class DenseSearchStream : IDisposable
             outcome.ThrowIfFailed();
         }
 
-        return new DenseSearchStream(new NativeSearchStreamHandle(created, held, pool));
+        return new DenseSearchStream(new NativeSearchStreamHandle(created, held, pool), handles.Executor);
     }
 
     /// <summary>
@@ -2621,7 +2626,7 @@ public sealed unsafe class DenseSearchStream : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference stream = HandleReference.Of(this._handle, "search stream");
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, this._executor);
         NativeOutcome outcome = default;
         NativeMatchesView matches = default;
         NativeDenseSearchStreamNext arguments = new()
@@ -2636,7 +2641,7 @@ public sealed unsafe class DenseSearchStream : IDisposable
         };
         usearch_dense_search_stream_next(&arguments);
         outcome.ThrowIfFailed();
-        return new QueryMatches(matches.Keys, matches.Scores, matches.Counts, arena.Description);
+        return new QueryMatches(matches.Keys, matches.Scores, matches.Counts, arena.Device);
     }
 
     /// <summary>Releases the stream and the walk state it keeps, then the index and executor it kept

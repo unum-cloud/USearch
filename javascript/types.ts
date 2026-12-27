@@ -120,16 +120,6 @@ export interface GpuDevice {
   name: string;
 }
 
-/** Whether host code may read an arena's outputs, as `usearch_host_access_t` names it.
- *  @enum {string}
- *  @readonly */
-export enum HostAccess {
-  /** Device memory: every verb that would view the outputs throws {@link Status.Device}. */
-  Refused = "refused",
-  /** Host, pinned, managed and Apple's shared memory, viewed in place. */
-  Readable = "readable",
-}
-
 /**
  *  How a search reaches the entries it scores.
  *  @enum {string}
@@ -518,18 +508,20 @@ export const Executor = compiled.Executor as ExecutorConstructor;
  *  A deferred call views it as a blocking one does: another call naming it before the first is
  *  final finishes {@link Status.Contended} and leaves the first call's outputs alone, and `free`
  *  waits for it. The collector frees the arena once nothing views it; `free` releases it now, and
- *  every later call naming it is refused with {@link Status.InvalidArgument}.
+ *  every later call naming it is refused with {@link Status.Uninitialized}.
  *
- *  An arena made with an executor keeps it alive until freed, so free the arena first; a `Vram`
- *  arena also grows, fills and frees on that executor's first stream, so it serves only calls on
- *  that executor. */
+ *  An arena made with an executor keeps it alive until freed, so free the arena first; one made
+ *  with a GPU executor also grows, fills and frees on that executor's first stream, so it serves
+ *  only calls on that executor. */
 export interface Arena extends Disposable {
-  /** Where its outputs live, as the executor that made it decided; a verb whose outputs land in an
-   *  arena the host cannot read throws {@link Status.Device} rather than view device memory. */
-  describe(): ArenaDescription;
+  /** The residency it was made with, `Ram` or `Vram`. A verb whose outputs land in CUDA or ROCm
+   *  memory throws {@link Status.Device} rather than view what the host cannot read. */
+  readonly residency: Residency;
 
   /** Detaches every view, refuses every later call naming the arena, waits out the calls writing
-   *  it, and releases its memory; closing again does nothing, and `[Symbol.dispose]` closes it. */
+   *  it, and releases its memory; closing again does nothing, and `[Symbol.dispose]` closes it.
+   *  Throws {@link Status.Device}, the arena closed all the same, if page-locked
+   *  memory could not be freed. */
   close(): void;
 
   /** Releases the memory now, once every deferred call writing it is final; a second call does
@@ -537,28 +529,17 @@ export interface Arena extends Disposable {
   free(): void;
 }
 
-/** Where an arena's outputs live. */
-export interface ArenaDescription {
-  /** `Ram` for host pages, `Vram` for one device's memory. */
-  residency: Residency;
-  /** The device's position in the GPU listing; `null` for host pages. */
-  device: number | null;
-  /** The vendor whose memory it is, as that listing reports; `GpuVendor.Unknown` for host pages. */
-  vendor: GpuVendor;
-  /** The vendor's own device number, which Arrow and DLPack name; `null` for host pages. */
-  vendorOrdinal: number | null;
-  /** Whether host code may read the outputs; when refused, verbs throw rather than view them. */
-  hostAccess: HostAccess;
-}
-
-/** Makes an arena where `executor` computes, or host pages for calls on the calling
- *  thread when absent. */
+/** Makes host pages for calls on the calling thread, or memory for the calls of `executor` in the
+ *  `residency` it needs named, throwing {@link Status.InvalidArgument} without one: `Ram` is host
+ *  memory, page-locked for a GPU executor, which views read, and `Vram` leaves its outputs on the
+ *  device. `Vram` throws {@link Status.Device} without a GPU executor. */
 export interface ArenaConstructor {
-  new (executor?: Executor): Arena;
+  new (): Arena;
+  new (executor: Executor, residency: Residency): Arena;
   readonly prototype: Arena;
 }
 
-/** The native arena class: `new Arena()` or `new Arena(executor)`. */
+/** The native arena class, constructed with nothing or with an executor and a residency. */
 export const Arena = compiled.Arena as unknown as ArenaConstructor;
 
 /** The matches of one query, viewed out of a run rather than copied.

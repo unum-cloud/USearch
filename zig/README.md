@@ -42,7 +42,7 @@ const slab = [_]f32{ 0.2, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.2 };
 try index.insert(&keys, try .of(f32, &slab, 4), .{});
 
 const query = [_]f32{ 0.2, 0.1, 0.2, 0.1 };
-var arena = try usearch.Arena.init(null); // host pages, for calls on the calling thread
+var arena = try usearch.Arena.init(null, .ram); // host pages, for calls on the calling thread
 defer arena.deinit();
 const matches = try index.search(try .of(f32, &query, 4), 10, &arena, .{}); // up to 10 matches per query
 for (matches.query(0).keys) |key| std.debug.print("{f}\n", .{key});
@@ -78,7 +78,7 @@ Arbitrary metrics belong to the C++ baseline tier; the C interface, and so this 
 Every verb has one entry point, its optional knobs riding one config struct named after its C argument structure, such as `DenseSearchConfig`, `DenseInsertConfig` or `DenseMultiplyConfig`.
 
 ```zig
-var arena = try usearch.Arena.init(executor);
+var arena = try usearch.Arena.init(executor, .ram);
 defer arena.deinit();
 var stats: usearch.DenseTraversalStats = .{};
 
@@ -305,7 +305,7 @@ const keys = [_]usearch.Key{ .fromInteger(1), .fromInteger(2), .fromInteger(3) }
 const offsets = [_]u64{ 0, 19, 29, 40 };
 try index.insert(&keys, try .of(u8, u64, "The quick brown foxA lazy dogPack my box", &offsets), .{});
 
-var arena = try usearch.Arena.init(null);
+var arena = try usearch.Arena.init(null, .ram);
 defer arena.deinit();
 const query = [_]u64{ 0, 9 };
 const matches = try index.search(try .of(u8, u64, "BROWN FOX", &query), 1, &arena, .{});
@@ -478,11 +478,12 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena.init(executor)` places it where that executor computes, and `Arena.init(null)` makes host pages for the calling thread, each released by a `defer arena.deinit()` before its executor.
+`Arena.init(executor, .ram)` places it in host memory, and `Arena.init(null, .ram)` makes host pages for the calling thread, each released by a `defer arena.deinit()` before its executor.
+Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `.vram` is refused with `Error.Device` wherever the host can't read the device's memory.
 A view read after a later call took its arena fails as `Contended`, and a slice or segment an accessor returned is valid only until the arena's next call.
 
 ```zig
-var arena = try usearch.Arena.init(executor); // `Arena.init(null)` is host pages for the calling thread
+var arena = try usearch.Arena.init(executor, .ram); // `Arena.init(null, .ram)` is host pages for the calling thread
 defer arena.deinit();
 for (batches) |batch| {
     const matches = try index.on(executor).search(batch, 10, &arena, .{}); // rewinds: the last batch's matches are gone
@@ -490,15 +491,15 @@ for (batches) |batch| {
     total += hits.scores[0];
 }
 
-var found = try usearch.Arena.init(null); // two live results, two arenas
+var found = try usearch.Arena.init(null, .ram); // two live results, two arenas
 defer found.deinit();
-var fetched = try usearch.Arena.init(null);
+var fetched = try usearch.Arena.init(null, .ram);
 defer fetched.deinit();
 const nearest = try index.search(query, 10, &found, .{});
 for (nearest.query(0).keys) |key| rerank(key, try index.get(f32, key, &fetched));
 ```
 
-Every output is a host slice, so `Arena.init` refuses with `error.Device` an executor whose memory the host may not read, and `describe` reports where an arena lives.
+Every output is a host slice, so `Arena.init` refuses `.vram` with `Error.Device` where the host may not read the GPU's memory, and `residency` reports where an arena lives.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

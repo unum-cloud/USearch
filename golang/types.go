@@ -43,8 +43,10 @@ import (
 #cgo nocallback usearch_executor_drain
 #cgo noescape usearch_arena_init
 #cgo nocallback usearch_arena_init
-#cgo noescape usearch_arena_describe
-#cgo nocallback usearch_arena_describe
+#cgo noescape usearch_arena_residency
+#cgo nocallback usearch_arena_residency
+#cgo noescape usearch_arena_export_device
+#cgo nocallback usearch_arena_export_device
 #cgo noescape usearch_arena_export_open
 #cgo nocallback usearch_arena_export_open
 #cgo noescape usearch_arena_export_close
@@ -55,8 +57,6 @@ import (
 #cgo nocallback usearch_status_from_name
 #cgo noescape usearch_scalar_from_name
 #cgo nocallback usearch_scalar_from_name
-#cgo noescape usearch_residency_from_name
-#cgo nocallback usearch_residency_from_name
 #cgo noescape usearch_traversal_from_name
 #cgo nocallback usearch_traversal_from_name
 #cgo noescape usearch_mood_from_name
@@ -717,6 +717,8 @@ func (call *call) callback(slot *cgo.Handle, handler any) unsafe.Pointer {
 type Executor struct {
 	handle C.usearch_executor_t
 	life   *life[C.usearch_executor_t]
+	// drivesGPUs says that its arenas serve its calls alone.
+	drivesGPUs bool
 }
 
 // Residency is where a handle keeps its payload, and where an executor computes and places the
@@ -735,16 +737,6 @@ const (
 // String renders the residency as the library spells it.
 func (residency Residency) String() string {
 	return C.GoString(C.usearch_residency_name(C.usearch_residency_t(residency)))
-}
-
-// ResidencyFromName reads a residency back from the spelling String gives it,
-// failing with StatusInvalidArgument on a name the library does not spell.
-func ResidencyFromName(name string) (Residency, error) {
-	var residency C.usearch_residency_t
-	if status := C.usearch_residency_from_name(view(name), &residency); status != C.usearch_status_success_k {
-		return 0, fail(Status(status), "no residency is spelled \""+name+"\"")
-	}
-	return Residency(residency), nil
 }
 
 // Traversal is how a search reaches the entries it scores.
@@ -1177,7 +1169,11 @@ func ExecutorForVram(
 		scratch_limit:     C.size_t(scratchLimit),
 	}
 	C.usearch_executor_for_vram(arguments)
-	return executorOf(block(&call, nil))
+	executor, err := executorOf(block(&call, nil))
+	if err == nil {
+		executor.drivesGPUs = true
+	}
+	return executor, err
 }
 
 // executorOf wraps the handle an executor factory wrote, freed once nothing reaches it.
@@ -1217,103 +1213,65 @@ func (executor *Executor) Drain(mood Mood) error {
 // handed out is plain memory the next call overwrites, so it is valid only until then. To keep one
 // call's views past the next, give that call another arena. An arena serves one call at a time,
 // and a second overlapping it fails with StatusContended. Deferred verbs view it as blocking ones
-// do, since its finalizer waits for every deferred call naming it. Views over device memory no Go
-// code may read, as Describe reports it, refuse with StatusDevice; Arrow exports of them stay open.
+// do, since its finalizer waits for every deferred call naming it. Views over CUDA or ROCm device
+// memory, which no Go code may read, refuse with StatusDevice; Arrow exports of them stay open.
 type Arena struct {
 	handle C.usearch_arena_t
 	life   *childLife[C.usearch_arena_t, C.usearch_executor_t]
-	// description is where the outputs live, read once as the arena is made, so a view checks it
-	// without crossing into the library.
-	description ArenaDescription
+	// deviceType is the Arrow device type of its exports, read once as the arena is made, so a view
+	// checks it without crossing into the library.
+	deviceType int32
+	// vramExecutor is the GPU executor that made it, whose stream grows and frees it; nil otherwise.
+	vramExecutor C.usearch_executor_t
 }
 
-// NewArena makes an empty arena where executor computes, host pages or the memory of its GPU,
-// decided once; a nil executor makes host pages for calls on the calling goroutine. Nothing is
-// allocated until a call writes into it. An arena keeps the executor that made it alive until the
-// arena itself is freed. A GPU arena grows and frees on its executor's stream, so it serves only
-// calls on that executor, any other or nil finishing StatusDevice.
-func NewArena(executor *Executor) (*Arena, error) {
+// NewArena makes an empty arena for the calls of executor, or of the calling goroutine when nil.
+// ResidencyRam is host pages, page-locked under a GPU executor, whose calls copy their outputs
+// there before they are final. ResidencyVram is a GPU executor's own memory, refused with
+// StatusDevice for any other. ResidencyNvme is refused with StatusInvalidArgument, as an unnamed
+// residency is with an executor. Nothing is allocated until a call writes into it.
+// An arena keeps the executor that made it alive until the arena itself is freed. A GPU arena grows
+// and frees on its executor's stream, so it serves only calls on that executor, any other or nil
+// finishing StatusDevice.
+func NewArena(executor *Executor, residency Residency) (*Arena, error) {
 	handle, err := executor.lower()
 	if err != nil {
 		return nil, err
 	}
 	var call callWithResult[C.usearch_arena_t]
 	arguments := open[C.usearch_arena_init_t](&call)
-	*arguments = C.usearch_arena_init_t{arena: call.result, executor: handle, outcome: call.outcome()}
+	*arguments = C.usearch_arena_init_t{
+		arena:     call.result,
+		executor:  handle,
+		residency: C.usearch_residency_t(residency),
+		outcome:   call.outcome(),
+	}
 	C.usearch_arena_init(arguments)
 	arena, err := block(&call, nil)
 	if err != nil {
 		return nil, err
 	}
-	description, err := described(arena)
-	if err != nil {
-		C.usearch_arena_free(arena)
-		return nil, err
-	}
 	freed := newChildLife(arena, func(arena C.usearch_arena_t) { C.usearch_arena_free(arena) }, executorLife(executor))
-	return &Arena{handle: arena, life: freed, description: description}, nil
-}
-
-// HostAccess says whether Go code may read an arena's pages.
-type HostAccess int32
-
-const (
-	// HostAccessRefused means the pages are device memory no Go code may read.
-	HostAccessRefused HostAccess = C.usearch_host_access_refused_k
-	// HostAccessReadable means host, pinned, managed or Apple's shared memory, which Go code may read.
-	HostAccessReadable HostAccess = C.usearch_host_access_readable_k
-)
-
-// String renders the host access as the library spells it.
-func (access HostAccess) String() string {
-	return C.GoString(C.usearch_host_access_name(C.usearch_host_access_t(access)))
-}
-
-// ArenaDescription is where an arena's outputs live, which decides whether Go code may read them.
-type ArenaDescription struct {
-	// Residency is ResidencyRam for host pages and ResidencyVram for one device's memory.
-	Residency Residency
-	// Device is the GPU's position in the library's device listing, and -1 for host pages.
-	Device int32
-	// Vendor is the maker of that GPU, and GPUVendorUnknown for host pages.
-	Vendor GPUVendor
-	// VendorOrdinal is the vendor's own device number, which Arrow names, and -1 for host pages.
-	VendorOrdinal int32
-	// HostAccess says whether Go code may read the outputs; every view refuses with StatusDevice
-	// when it is HostAccessRefused.
-	HostAccess HostAccess
-}
-
-// Describe reports where the arena's outputs live, as the executor that made it decided.
-func (arena *Arena) Describe() (ArenaDescription, error) {
-	if _, err := arena.lower(); err != nil {
-		return ArenaDescription{}, err
+	var deviceType C.int32_t
+	var deviceID C.int64_t
+	C.usearch_arena_export_device(arena, &deviceType, &deviceID)
+	made := &Arena{handle: arena, life: freed, deviceType: int32(deviceType)}
+	if executor != nil && executor.drivesGPUs {
+		made.vramExecutor = handle
 	}
-	return arena.description, nil
+	return made, nil
 }
 
-// described asks the library where a new arena's outputs live, once, as NewArena makes it.
-func described(handle C.usearch_arena_t) (ArenaDescription, error) {
-	var call callWithResult[C.usearch_arena_description_t]
-	arguments := open[C.usearch_arena_describe_t](&call)
-	*arguments = C.usearch_arena_describe_t{arena: handle, outcome: call.outcome(), description: call.result}
-	C.usearch_arena_describe(arguments)
-	description, err := block(&call, nil)
-	if err != nil {
-		return ArenaDescription{}, err
-	}
-	return ArenaDescription{
-		Residency:     Residency(description.residency),
-		Device:        int32(description.device),
-		Vendor:        GPUVendor(description.vendor),
-		VendorOrdinal: int32(description.vendor_ordinal),
-		HostAccess:    HostAccess(description.host_access),
-	}, nil
+// Residency reports the residency the arena was made with, before and after its close.
+func (arena *Arena) Residency() Residency {
+	defer runtime.KeepAlive(arena)
+	handle, _ := arena.lower()
+	return Residency(C.usearch_arena_residency(handle))
 }
 
 // host refuses a host read of outputs the host may not read.
-func (description ArenaDescription) host() error {
-	if description.HostAccess != HostAccessReadable {
+func (arena *Arena) host() error {
+	if arena != nil && (arena.deviceType == C.ARROW_DEVICE_CUDA || arena.deviceType == C.ARROW_DEVICE_ROCM) {
 		return fail(StatusDevice, "the outputs are memory the host may not read")
 	}
 	return nil
@@ -1343,11 +1301,15 @@ func (write arenaWrite) open() error {
 	if err != nil {
 		return err
 	}
-	if err := write.arena.description.host(); err != nil {
+	if err := write.arena.host(); err != nil {
 		return err
 	}
-	if C.usearch_arena_export_open(handle) != C.usearch_status_success_k {
-		return fail(StatusContended, "a call holds the arena")
+	switch status := Status(C.usearch_arena_export_open(handle)); status {
+	case StatusSuccess:
+	case StatusContended:
+		return fail(status, "a call holds the arena")
+	default:
+		return fail(status, "the arena is closed")
 	}
 	if uint64(C.usearch_arena_generation(handle)) != write.generation {
 		C.usearch_arena_export_close(handle)
@@ -1586,13 +1548,13 @@ func (receiver receiver[Handle]) lower() (Handle, C.usearch_executor_t, error) {
 	return *receiver.handle, executor, err
 }
 
-// lowerInto is lower for a verb writing into arena, refusing a closed one too.
+// lowerInto is lower for a verb writing into arena, refusing one its executor cannot fill too.
 func (receiver receiver[Handle]) lowerInto(arena *Arena) (Handle, C.usearch_executor_t, C.usearch_arena_t, error) {
 	handle, executor, err := receiver.lower()
 	if err != nil {
 		return handle, executor, nil, err
 	}
-	outputs, err := arena.lower()
+	outputs, err := arena.serving(executor)
 	return handle, executor, outputs, err
 }
 
@@ -1628,27 +1590,42 @@ func executorLife(executor *Executor) *life[C.usearch_executor_t] {
 	return executor.life
 }
 
-// lower reports the handle a verb hands across: nil for a nil arena, which the call refuses, and a
-// refusal for a closed one.
+// lower reports the handle a verb hands across: nil for a nil arena, which the call refuses as it
+// does a closed one.
 func (arena *Arena) lower() (C.usearch_arena_t, error) {
 	if arena == nil {
 		return nil, nil
 	}
 	if arena.handle == nil {
-		return nil, fail(StatusUninitialized, "the arena is closed or was never made")
+		return nil, fail(StatusUninitialized, "the arena was never made")
 	}
 	return arena.handle, nil
 }
 
+// serving is lower for a call on executor, refusing a GPU executor's arena given to any other.
+func (arena *Arena) serving(executor C.usearch_executor_t) (C.usearch_arena_t, error) {
+	handle, err := arena.lower()
+	if err == nil && arena != nil && arena.vramExecutor != nil && arena.vramExecutor != executor {
+		return nil, fail(StatusDevice, "the arena serves another executor's calls")
+	}
+	return handle, err
+}
+
 // Close closes the arena, so every later call naming it fails with StatusUninitialized, waits out
-// the calls naming it, and frees its memory, which invalidates every view over it. It never fails
-// and closing again does nothing; the finalizer frees the shell, which keeps the executor that
-// made it reachable until then. Never call it from a callback of a call naming the arena. Calls
+// the calls naming it, and frees its memory, which invalidates every view over it. It fails with
+// StatusDevice, the arena closed all the same, when page-locked memory could not be freed;
+// closing again does nothing. The finalizer frees the shell, which keeps the executor that made it
+// reachable until then. Never call it from a callback of a call naming the arena. Calls
 // usearch_arena_close.
 func (arena *Arena) Close() error {
-	if arena != nil && arena.handle != nil {
-		C.usearch_arena_close(arena.handle)
-		arena.handle = nil
+	if arena == nil {
+		return nil
+	}
+	defer runtime.KeepAlive(arena)
+	status := Status(C.usearch_arena_close(arena.handle))
+	arena.vramExecutor = nil
+	if status != StatusSuccess {
+		return fail(status, "the arena's page-locked memory could not be freed")
 	}
 	return nil
 }

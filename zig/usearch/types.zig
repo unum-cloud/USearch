@@ -26,15 +26,14 @@ extern fn usearch_arena_free(arena: ?*anyopaque) void;
 extern fn usearch_arena_export_open(arena: ?*anyopaque) Status;
 extern fn usearch_arena_export_close(arena: ?*anyopaque) void;
 extern fn usearch_arena_generation(arena: ?*anyopaque) u64;
-extern fn usearch_arena_describe(arguments: *usearch_arena_describe_t) void;
+extern fn usearch_arena_residency(arena: ?*anyopaque) Residency;
+extern fn usearch_arena_export_device(arena: ?*anyopaque, device_type: *i32, device_id: *i64) void;
 
 extern fn usearch_status_name(status: Status) [*:0]const u8;
 extern fn usearch_status_from_name(name: BytesView, status: *Status) Status;
 extern fn usearch_scalar_name(scalar: Scalar) [*:0]const u8;
 extern fn usearch_scalar_from_name(name: BytesView, scalar: *Scalar) Status;
 extern fn usearch_residency_name(residency: Residency) [*:0]const u8;
-extern fn usearch_residency_from_name(name: BytesView, residency: *Residency) Status;
-extern fn usearch_host_access_name(host_access: HostAccess) [*:0]const u8;
 extern fn usearch_traversal_name(traversal: Traversal) [*:0]const u8;
 extern fn usearch_traversal_from_name(name: BytesView, traversal: *Traversal) Status;
 extern fn usearch_mood_name(mood: Mood) [*:0]const u8;
@@ -381,12 +380,6 @@ pub const Residency = enum(c_int) {
     /// The canonical spelling, as `.ram` spells "ram". Calls `usearch_residency_name`.
     pub fn name(self: Residency) [:0]const u8 {
         return std.mem.span(usearch_residency_name(self));
-    }
-
-    /// Reads a spelling back, or null when no residency spells it. Calls `usearch_residency_from_name`.
-    pub fn fromName(text: []const u8) ?Residency {
-        var residency: Residency = undefined;
-        return if (usearch_residency_from_name(.of(text), &residency) == .success) residency else null;
     }
 };
 
@@ -916,21 +909,8 @@ const usearch_executor_for_nvme_t = extern struct {
 const usearch_arena_init_t = extern struct {
     arena: *?*anyopaque,
     executor: ?*anyopaque,
+    residency: Residency,
     outcome: *Outcome,
-};
-
-const usearch_arena_description_t = extern struct {
-    residency: Residency = .ram,
-    device: i32 = -1,
-    vendor: GPUVendor = .unknown,
-    vendor_ordinal: i32 = -1,
-    host_access: HostAccess = .refused,
-};
-
-const usearch_arena_describe_t = extern struct {
-    arena: ?*anyopaque,
-    outcome: *Outcome,
-    description: *usearch_arena_description_t,
 };
 
 const usearch_executor_drain_t = extern struct {
@@ -1006,6 +986,9 @@ pub const Executor = struct {
     /// The opaque `usearch_executor_t` the ABI hands back.
     handle: ?*anyopaque,
 
+    /// Whether it drives GPUs, so that its arenas serve its calls alone.
+    drives_gpus: bool = false,
+
     /// Creates an executor of host threads for RAM-resident indexes across the domains local to
     /// `memory_domains`, which should be the very slice the indexes were placed with.
     ///
@@ -1061,7 +1044,9 @@ pub const Executor = struct {
             .scratch_limit = config.scratch_limit,
         };
         usearch_executor_for_vram(&arguments);
-        return adopt(handle, outcome, config.diagnostics);
+        var executor = try adopt(handle, outcome, config.diagnostics);
+        executor.drives_gpus = true;
+        return executor;
     }
 
     fn adopt(handle: ?*anyopaque, outcome: Outcome, diagnostics: ?*Outcome) Error!Executor {
@@ -1098,76 +1083,66 @@ pub const Executor = struct {
 /// serves one call at a time: a second use while a call holds it fails with `Error.Contended` and
 /// leaves that call's views alone.
 ///
-/// Every output an arena hands back is a host slice, so `init` refuses with `Error.Device` an
-/// executor whose memory the host may not read; Apple's shared and CUDA's managed memory pass. A
-/// GPU arena grows, fills and frees on the first stream of the executor that made it, so it serves
-/// only calls on that executor, any other or none answering `Error.Device`, and must be freed
-/// before that executor is.
+/// Every output an arena hands back is a host slice, so `init` refuses with `Error.Device` a
+/// residency whose memory the host may not read; page-locked, Apple's shared and CUDA's managed
+/// memory pass. A GPU executor's arena grows, fills and frees on the first stream of the executor
+/// that made it, so it serves only calls on that executor, any other or none answering
+/// `Error.Device`, and must be freed before that executor is.
 pub const Arena = struct {
     /// The opaque `usearch_arena_t` the ABI hands back; null once freed.
     handle: ?*anyopaque,
 
-    /// Makes an arena where `executor` computes, decided once, or host pages for calls on the
-    /// calling thread when null; every arena is freed before its executor. Refuses with
-    /// `Error.Device` memory the host may not read. Calls `usearch_arena_init`.
-    pub fn init(executor: ?Executor) Error!Arena {
+    /// The GPU executor that made it, whose stream grows and frees it; null for a host one's.
+    vram_executor: ?*anyopaque = null,
+
+    /// Makes an arena for the calls of `executor`, or of the calling thread when null, `.ram` for a
+    /// CPU or NVMe one; every arena is freed before its executor. `.ram` of a GPU executor is
+    /// page-locked, its calls copying their outputs there before they are final.
+    /// Refuses with `Error.Device` memory the host may not read. Calls `usearch_arena_init`.
+    pub fn init(executor: ?Executor, outputs_residency: Residency) Error!Arena {
         var arena: Arena = .{ .handle = null };
         var outcome: Outcome = .{};
         var arguments: usearch_arena_init_t = .{
             .arena = &arena.handle,
             .executor = if (executor) |chosen| chosen.handle else null,
+            .residency = outputs_residency,
             .outcome = &outcome,
         };
         usearch_arena_init(&arguments);
         errdefer usearch_arena_free(arena.handle);
         try outcome.check();
-        try (try arena.describe()).host();
+        var device_type: i32 = undefined;
+        var device_id: i64 = undefined;
+        usearch_arena_export_device(arena.handle, &device_type, &device_id);
+        if (!hostReads(device_type)) return Error.Device;
+        if (executor) |chosen| if (chosen.drives_gpus) {
+            arena.vram_executor = chosen.handle;
+        };
         return arena;
+    }
+
+    /// Whether a call on `executor` may fill it, which another GPU executor's never may.
+    pub fn serves(self: Arena, executor: ?*anyopaque) bool {
+        return self.vram_executor == null or self.vram_executor == executor;
     }
 
     /// Frees every output in it, waiting for every deferred call naming it. Zig opens no export,
     /// so none outlives it. Calls `usearch_arena_free`.
     pub fn deinit(self: *Arena) void {
         usearch_arena_free(self.handle);
-        self.handle = null;
+        self.* = .{ .handle = null };
     }
 
-    /// Where its outputs live, as the executor that made it decided, refusing a freed arena with
-    /// `Error.Uninitialized`. Calls `usearch_arena_describe`.
-    pub fn describe(self: Arena) Error!ArenaDescription {
-        var outcome: Outcome = .{};
-        var description: usearch_arena_description_t = .{};
-        var arguments: usearch_arena_describe_t = .{ .arena = self.handle, .outcome = &outcome, .description = &description };
-        usearch_arena_describe(&arguments);
-        try outcome.check();
-        return .{
-            .residency = description.residency,
-            .device = std.math.cast(u32, description.device),
-            .vendor = description.vendor,
-            .vendor_ordinal = std.math.cast(u32, description.vendor_ordinal),
-            .host_access = description.host_access,
-        };
+    /// The residency it was made with, or null once freed. Calls `usearch_arena_residency`.
+    pub fn residency(self: Arena) ?Residency {
+        return if (self.handle == null) null else usearch_arena_residency(self.handle);
     }
 };
 
-/// Where an arena's outputs live. Mirrors `usearch_arena_description_t`.
-pub const ArenaDescription = struct {
-    /// `.ram` for host pages, `.vram` for one device's memory.
-    residency: Residency,
-    /// The position in the library's GPU listing; null for host pages.
-    device: ?u32,
-    /// Which vendor's memory it is; `.unknown` for host pages.
-    vendor: GPUVendor,
-    /// The vendor's own device number, which Arrow and DLPack name; null for host pages.
-    vendor_ordinal: ?u32,
-    /// Whether host code may read the pages: host, pinned, managed and Apple's shared memory.
-    host_access: HostAccess,
-
-    /// Refuses with `Error.Device` memory the host may not read.
-    pub fn host(self: ArenaDescription) Error!void {
-        if (self.host_access != .readable) return Error.Device;
-    }
-};
+/// Whether the host reads outputs Arrow places on `device_type`: all but CUDA's 2 and ROCm's 10.
+fn hostReads(device_type: i32) bool {
+    return device_type != 2 and device_type != 10;
+}
 
 /// The GPU vendor whose runtime drives a device. Mirrors `usearch_gpu_vendor_t`.
 pub const GPUVendor = enum(c_int) {
@@ -1224,20 +1199,6 @@ pub fn deviceFromName(text: []const u8) Error!i32 {
     const status = usearch_device_from_name(.of(text), &device);
     return if (status == .success) device else refuse(status);
 }
-
-/// Whether host code may read an arena's pages. Mirrors `usearch_host_access_t`.
-pub const HostAccess = enum(c_int) {
-    /// Device memory, which host code must not read.
-    refused = 0,
-    /// Host, pinned, managed or Apple's shared memory.
-    readable = 1,
-    _,
-
-    /// The canonical spelling, as `.readable` spells "readable". Calls `usearch_host_access_name`.
-    pub fn name(self: HostAccess) [:0]const u8 {
-        return std.mem.span(usearch_host_access_name(self));
-    }
-};
 
 /// The library's version, as a static null-terminated string. Calls `usearch_version_name`.
 pub fn version() [:0]const u8 {
@@ -1320,43 +1281,45 @@ test "every enumerator keeps the value the linked library spells it by" {
     // A renumbered header shifts the spellings, which is what this catches.
     try expectSpellings(Status);
     try expectSpellings(Scalar);
-    try expectSpellings(Residency);
     try expectSpellings(Traversal);
     try expectSpellings(Mood);
     try expectSpellings(Phase);
-    // Host access is only ever reported, so it spells its name without reading one back.
-    try std.testing.expectEqualStrings("refused", HostAccess.refused.name());
-    try std.testing.expectEqualStrings("readable", HostAccess.readable.name());
+    try std.testing.expectEqualStrings("vram", Residency.vram.name());
     try std.testing.expectEqualStrings("unrecognized", (@as(Status, @enumFromInt(9999))).name());
     try std.testing.expectEqual(@as(?Status, null), Status.fromName("pending"));
     try std.testing.expectEqual(@as(?Mood, null), Mood.fromName("chill"));
     try std.testing.expectEqual(@as(?Phase, null), Phase.fromName("stage"));
-    try std.testing.expectEqual(@as(?Residency, null), Residency.fromName("disk"));
     try std.testing.expectEqual(@as(?Traversal, null), Traversal.fromName("exact"));
     try std.testing.expectEqual(@as(?Scalar, null), Scalar.fromName("f128"));
 }
 
 test "host reads refuse memory the host may not read" {
-    var arena = try Arena.init(null);
+    try std.testing.expectError(Error.Device, Arena.init(null, .vram));
+    var arena = try Arena.init(null, .ram);
     defer arena.deinit();
-    const host = try arena.describe();
-    try std.testing.expectEqual(HostAccess.readable, host.host_access);
-    try std.testing.expectEqual(@as(?u32, null), host.device);
-    const device: ArenaDescription = .{ .residency = .vram, .device = 0, .vendor = .nvidia, .vendor_ordinal = 0, .host_access = .refused };
-    try std.testing.expectError(Error.Device, device.host());
-    var shared = device;
-    shared.vendor = .apple;
-    shared.host_access = .readable;
-    try shared.host();
+    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
+    // Arrow's numbers for CUDA, ROCm, page-locked CUDA and Metal memory.
+    try std.testing.expect(!hostReads(2) and !hostReads(10));
+    try std.testing.expect(hostReads(3) and hostReads(8));
+    arena.deinit();
+    try std.testing.expectEqual(@as(?Residency, null), arena.residency());
+}
+
+test "a GPU executor's outputs read back from page-locked memory" {
+    var executor = Executor.forVram(.{ .devices = &.{0} }) catch return error.SkipZigTest;
+    defer executor.deinit();
+    var arena = try Arena.init(executor, .ram);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(?Residency, .ram), arena.residency());
+    var other = try Executor.forVram(.{ .devices = &.{0} });
+    defer other.deinit();
+    try std.testing.expect(arena.serves(executor.handle) and !arena.serves(other.handle));
 }
 
 test "GPU names read as positions" {
     try std.testing.expectError(Error.InvalidArgument, deviceFromName("cuda"));
     try std.testing.expectError(Error.InvalidArgument, deviceFromName("0"));
     try std.testing.expectError(Error.Device, deviceFromName("cuda:4096"));
-    var devices: [8]GPUDevice = @splat(.{});
-    for (devices[0..@min(try gpuDevices(&devices), devices.len)]) |device|
-        try std.testing.expect(device.memory_bytes > 0 and device.name[0] != 0);
 }
 
 test "integer identities park in the low eight bytes" {

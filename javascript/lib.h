@@ -37,17 +37,17 @@
 #ifndef UNUM_USEARCH_JAVASCRIPT_LIB_H
 #define UNUM_USEARCH_JAVASCRIPT_LIB_H
 
-#include <stdbool.h> // `bool`
-#include <stddef.h>  // `size_t`
-#include <stdint.h>  // `uint8_t`, `uint64_t`
+#include <stdbool.h> // `bool` - yes or no answers
+#include <stddef.h>  // `size_t` - counts & byte offsets
+#include <stdint.h>  // `uint64_t` - fixed-width values
 
-#include <node_api.h>
+#include <node_api.h> // `napi_env`, `napi_value` - Node's C interface
 
-#include "usearch/dense_index.h"
-#include "usearch/geospatial_index.h"
-#include "usearch/sequence_index.h"
-#include "usearch/shapes_index.h"
-#include "usearch/types.h"
+#include "usearch/dense_index.h"      // `usearch_dense_search` - the dense verbs, for every unit
+#include "usearch/geospatial_index.h" // `usearch_geospatial_search` - the geospatial verbs, for every unit
+#include "usearch/sequence_index.h"   // `usearch_sequence_search` - the sequence verbs, for every unit
+#include "usearch/shapes_index.h"     // `usearch_shapes_search` - the shapes verbs, for every unit
+#include "usearch/types.h"            // `usearch_outcome_t`, `usearch_executor_t` - what every modality shares
 
 #pragma region Vocabulary
 
@@ -107,6 +107,9 @@ typedef struct usearch_js_executor_t {
     /** The engine handle, freed by @c free or when the JavaScript wrapper is collected. */
     usearch_executor_t handle;
 
+    /** The memory its calls compute in; the arenas of a VRAM one serve its calls alone. */
+    usearch_residency_t residency;
+
 } usearch_js_executor_t;
 
 /** Memory every output whose length scales with a call lands in, and the views handed over it. */
@@ -118,6 +121,10 @@ typedef struct usearch_js_arena_t {
     /** The strong reference keeping its executor's wrapper alive until the arena is freed, as the
      *  engine refuses to free an executor under its arena; @c NULL when made without one. */
     napi_ref executor_reference;
+
+    /** The handle of that executor when it drives a GPU, whose calls alone the arena serves;
+     *  @c NULL once closed or freed, which the engine then refuses first. */
+    usearch_executor_t vram_executor;
 
     /** Weak references to the @c ArrayBuffer of every view over the last call's outputs, detached
      *  once the next call rewinds them or @c free releases them. */
@@ -213,6 +220,10 @@ typedef struct usearch_js_call_t {
 
     /** Strong references to the slots a deferred call views. */
     usearch_js_held_t held;
+
+    /** The generation a deferred call brings its arena to, past which its outputs are gone; 0 for a
+     *  call without one, and for a blocking one, which answers before any later call. */
+    uint64_t generation;
 
     /** Heap blocks the call reads or writes, freed once it is final. */
     void* owned[usearch_js_owned_k];
@@ -521,16 +532,17 @@ bool usearch_js_executor_from_value(napi_env env, napi_value value, usearch_exec
 napi_value usearch_js_arena_define(napi_env env);
 
 /** Unwraps the @c arena a verb's outputs land in, detaching every view over its previous call's
- *  outputs, which this call rewinds; a freed one reads as @c NULL, for the library to refuse. */
-bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_arena_t* handle);
+ *  outputs, which this call rewinds; a freed one reads as @c NULL, for the library to refuse.
+ *  Throws @c usearch_status_device_k over one serving another GPU executor than @p executor. */
+bool usearch_js_arena_from_value(napi_env env, napi_value value, usearch_executor_t executor, usearch_arena_t* handle);
 
 /**
  *  @brief Views @p bytes an arena holds as a @c TypedArray of @p type, without copying.
  *
  *  The backing @c ArrayBuffer references @p arena, so the collector keeps the memory for as long as
  *  any view of it lives, and the arena remembers it, so its next call or its @c free detaches the
- *  view rather than leaving it dangling. An arena whose memory the host cannot read, as
- *  @c Arena.describe names, is refused with @c usearch_status_device_k.
+ *  view rather than leaving it dangling. An arena of CUDA or ROCm memory, which the host cannot
+ *  read, is refused with @c usearch_status_device_k.
  *
  *  @return The view, or @c NULL with an exception pending.
  */
@@ -568,7 +580,9 @@ usearch_js_call_t* usearch_js_call_open(napi_env env, usearch_completion_t compl
 bool usearch_js_call_hold(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
                           usearch_js_slots_t const* slots, napi_value* deferred);
 
-/** Answers a submitted call: a blocking one's finished result, a deferred one's wrapper. */
+/** Answers a submitted call: a blocking one's finished result, a deferred one's wrapper, whose
+ *  result throws @c usearch_status_uninitialized_k once its arena was closed or freed, and
+ *  @c usearch_status_contended_k once a later call took it. */
 napi_value usearch_js_call_answer(napi_env env, usearch_js_call_t* call, usearch_js_call_t const* local,
                                   usearch_js_slots_t const* slots, napi_value deferred);
 

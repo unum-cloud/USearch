@@ -19,18 +19,18 @@
 #error "USearch requires C++23 or later"
 #endif
 
-#include <cassert> // `assert`
-#include <cstddef> // `std::size_t`, `std::ptrdiff_t`
-#include <cstdint> // `std::uint8_t`, `std::uint16_t`, `std::uint32_t`, `std::uint64_t`, `std::int8_t`, `std::int32_t`
+#include <cassert> // `assert` - checks of debug builds
+#include <cstddef> // `std::size_t`, `std::ptrdiff_t` - counts & byte offsets
+#include <cstdint> // `std::uint8_t`, `std::uint64_t`, `std::int8_t`, `std::int32_t` - fixed-width values
 
-#include <concepts>    // `std::invocable`
-#include <coroutine>   // `std::coroutine_handle`
-#include <span>        // `std::span`
-#include <string_view> // `std::string_view`
-#include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v`
-#include <utility>     // `std::exchange`, `std::move`, `std::swap`
+#include <concepts>    // `std::invocable` - what a callback must take
+#include <coroutine>   // `std::coroutine_handle` - awaited calls
+#include <span>        // `std::span` - runs of values a caller lends
+#include <string_view> // `std::string_view` - names & paths
+#include <type_traits> // `std::conditional_t`, `std::is_void_v`, `std::is_nothrow_invocable_r_v` - which kind a template takes
+#include <utility> // `std::exchange`, `std::move`, `std::swap` - moved owners
 
-#include "usearch/types.h" // `usearch_outcome_t`, `usearch_outcome_status`, `usearch_outcome_wait`
+#include "usearch/types.h" // `usearch_outcome_t`, `usearch_outcome_status`, `usearch_outcome_wait` - the C calls
 
 namespace unum::usearch {
 
@@ -633,6 +633,10 @@ class predicate_t {
 class executor_t {
     owner<usearch_executor_t, usearch_executor_free> owner_;
 
+    /** Whether it drives GPUs, so that its arenas serve its calls alone. */
+    bool drives_gpus_ = false;
+    friend class arena_t;
+
   public:
     usearch_executor_t handle() const noexcept { return owner_.handle(); }
 
@@ -649,7 +653,10 @@ class executor_t {
      *  and HIP streams die with the executor, Metal queues are retained and the executor releases
      *  its own reference, and caller @c streams stay the caller's when creation fails. */
     static expected<executor_t> for_vram(usearch_executor_for_vram_t arguments = {}) noexcept {
-        return opened_<executor_t>(usearch_executor_for_vram, arguments, &usearch_executor_for_vram_t::executor);
+        auto [executor, status] = opened_<executor_t>(usearch_executor_for_vram, arguments,
+                                                      &usearch_executor_for_vram_t::executor);
+        executor.drives_gpus_ = status.succeeded();
+        return {std::move(executor), status};
     }
 
     /** Creates an executor of host threads for NVMe-resident indexes, one submission ring
@@ -693,32 +700,55 @@ expected<owner_type_> opened_(void (*verb)(arguments_type_*), arguments_type_ ar
 class arena_t {
     owner<usearch_arena_t, usearch_arena_free> owner_;
 
+    /** The GPU executor that made it, whose stream grows and frees it; null for a host one's. */
+    usearch_executor_t vram_executor_ = nullptr;
+
   public:
     usearch_arena_t handle() const noexcept { return owner_.handle(); }
 
     /** The output field @c make writes the new arena into. */
     usearch_arena_t* handle_field() noexcept { return owner_.handle_field(); }
 
-    /** Creates an empty arena where the executor @p arguments names computes. */
-    static expected<arena_t> make(usearch_arena_init_t arguments = {}) noexcept {
-        return opened_<arena_t>(usearch_arena_init, arguments, &usearch_arena_init_t::arena);
+    /** Creates an empty arena of host pages for calls on the calling thread. */
+    static expected<arena_t> make() noexcept { return make(executor_t {}, usearch_residency_ram_k); }
+
+    /** Creates an empty arena for the calls of @p executor in the @p residency named.
+     *  @c usearch_residency_ram_k is host memory, page-locked for a GPU executor, whose calls copy
+     *  their outputs there before they are final, and @c usearch_residency_vram_k leaves them on
+     *  the device that computed them. */
+    static expected<arena_t> make(executor_t const& executor, usearch_residency_t residency) noexcept {
+        usearch_arena_init_t arguments {.executor = executor.handle(), .residency = residency};
+        auto [arena, status] = opened_<arena_t>(usearch_arena_init, arguments, &usearch_arena_init_t::arena);
+        if (executor.drives_gpus_) arena.vram_executor_ = executor.handle();
+        return {std::move(arena), status};
     }
 
-    /** Reports where the arena's outputs live, which decides whether host code may read them. */
-    expected<usearch_arena_description_t> describe() const noexcept {
-        return answered_<expected<usearch_arena_description_t>>(
-            [&](usearch_outcome_t* outcome, outputs<usearch_arena_description_t>* written) noexcept {
-                usearch_arena_describe_t arguments {.arena = owner_.handle(),
-                                                    .outcome = outcome,
-                                                    .description = &written->value};
-                usearch_arena_describe(&arguments);
-            });
+    /** The residency the arena was made with; @c usearch_residency_unknown_k for an empty one. */
+    usearch_residency_t residency() const noexcept { return usearch_arena_residency(handle()); }
+
+  private:
+    template <typename receiver_type_>
+    friend class dense_index;
+    template <typename receiver_type_>
+    friend class sequence_index;
+    template <typename receiver_type_>
+    friend class shapes_index;
+    template <typename receiver_type_>
+    friend class geospatial_index;
+
+    /** Refuses a call on another @p executor than the GPU one that made the arena; an empty or
+     *  moved-from arena is left for C to refuse as uninitialized. */
+    status_t accept_(usearch_executor_t executor) const noexcept {
+        if (!handle() || !vram_executor_ || vram_executor_ == executor) return {};
+        return {status_code_t::device_k, "The arena serves another executor's calls"};
     }
 };
 
 /** Fills @p devices with the GPUs this process can drive, NVIDIA first, then AMD, then Apple, so a
  *  device's position is what @c executor_t::for_vram names it by, answering how many there are,
- *  which may exceed what @p devices holds. */
+ *  which may exceed what @p devices holds. Filling in the list opens every GPU, while an empty span
+ *  only counts them and opens none, and an executor on the device @ref device_from_name reads from
+ *  "cuda:1" opens only that one. */
 inline expected<std::size_t> gpu_devices(std::span<usearch_gpu_device_t> devices) noexcept {
     return answered_<expected<std::size_t>>([&](usearch_outcome_t* outcome, outputs<std::size_t>* written) noexcept {
         usearch_gpu_devices_t arguments {.outcome = outcome,

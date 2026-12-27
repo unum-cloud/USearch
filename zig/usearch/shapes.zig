@@ -723,7 +723,7 @@ extern fn usearch_shapes_describe(arguments: *usearch_shapes_describe_t) void;
 /// const offsets = [_]u64{ 0, 2, 5 };
 /// try index.insert(&keys, try .of([3]f32, u64, &points, &offsets), .{});
 ///
-/// var arena = try usearch.Arena.init(null);
+/// var arena = try usearch.Arena.init(null, .ram);
 /// defer arena.deinit();
 /// const probe = [_][3]f32{ .{ 0, 0, 0 }, .{ 1, 0, 0 } };
 /// const matches = try index.search(try .of([3]f32, u64, &probe, &.{ 0, 2 }), 1, &arena, .{});
@@ -1198,6 +1198,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `ShapesIndex.get`. Calls `usearch_shapes_get`.
         pub fn get(self: Self, comptime Element: type, key: Key, arena: *Arena) Answer(TapeEntries([3]Element)) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(TapeEntries([3]Element)) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1286,6 +1287,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `ShapesIndex.search`. Calls `usearch_shapes_search`.
         pub fn search(self: Self, queries: TapeView, wanted: usize, arena: *Arena, config: ShapesSearchConfig) Answer(Matches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = queries.entries });
             held.result.write = .stamp(arena.handle);
@@ -1354,6 +1356,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         pub fn sample(self: Self, wanted: usize, arena: *Arena, config: DenseSampleConfig) Answer(DenseDraws) {
             // C reads one count for both runs, so only the binding sees the two lengths disagree.
             if (config.shown.len != config.shown_coordinates.len) return self.refused(.shape_mismatch, "The shown keys and coordinates disagree in length");
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseDraws) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1385,6 +1388,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `ShapesIndex.cursorNext`. Calls `usearch_shapes_cursor_next`.
         pub fn cursorNext(self: Self, cursor: ShapesCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1422,6 +1426,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `ShapesIndex.saveBuffer`. Calls `usearch_shapes_save_buffer`.
         pub fn saveBuffer(self: Self, arena: *Arena, config: DenseSaveBufferConfig) Answer(Monolith) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Monolith) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1545,7 +1550,7 @@ test "shapes of different point counts share one tape, and each finds itself fir
     var outcome: Outcome = .{};
     try std.testing.expectError(Error.ShapeMismatch, index.diagnosed(&outcome).insert(keys[0..2], try .of([3]f32, u64, &cloud, &offsets), .{}));
 
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
     const matches = try index.on(executor).search(try .of([3]f32, u64, &cloud, &offsets), 1, &arena, .{});
     for (keys, 0..) |key, query| {

@@ -48,7 +48,7 @@ int main() {
     if (reserved.failed() || index.insert<float>(keys, {slab, 2, 4}).failed()) return 1;
 
     auto [executor, executor_status] = us::executor_t::for_ram();
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     auto [local_arena, local_arena_status] = us::arena_t::make();
     float const query[4] = {0.2f, 0.1f, 0.2f, 0.1f};
     auto [local, local_status] = index.search<float>({query, 1, 4}, 10, local_arena);          // the calling thread
@@ -492,8 +492,8 @@ Any coroutine type awaits a deferred call, with any loop offering `post(void (*)
 app::task search_both(us::dense_index_t const& east, us::dense_index_t const& west,
                       us::executor_t const& east_executor, us::executor_t const& west_executor,
                       us::rows_view<float> queries, app::loop& loop) {
-    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
-    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
+    auto [east_arena, east_arena_status] = us::arena_t::make(east_executor, usearch_residency_ram_k);
+    auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, usearch_residency_ram_k);
     us::deferred<usearch_matches_view_t> east_call = east.deferred(east_executor).search<float>(queries, 10, east_arena);
     us::deferred<usearch_matches_view_t> west_call = west.deferred(west_executor).search<float>(queries, 10, west_arena);
     auto [east_matches, east_status] = co_await east_call.wait(loop); // both shards were already running
@@ -536,18 +536,20 @@ Your own CUDA or HIP streams in `streams`, or Metal command queues on Apple, one
 Two threads that genuinely overlap take one executor apiece, while index handles stay freely shared.
 Destroying an executor drains it, so every arena it made is destroyed first.
 `us::gpu_devices(devices)` fills a span of `usearch_gpu_device_t` and answers how many GPUs the process can drive, a device's position there being what `for_vram` names it by, while `us::version_name()` spells the linked library's version.
+Filling in the list opens every GPU, while an executor on one named device opens only that one.
 `us::device_from_name("rocm:0")` reads that position from the vendor's own name for a device.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
 
 Every output whose length only the call knows lands in an `arena_t` you pass, and the verb answers a view over it without copying.
-`arena_t::make({.executor = executor.handle()})` places it where that executor computes, and `arena_t::make()` makes host pages for the calling thread.
+`arena_t::make(executor, residency)` makes an arena for the calls of an executor, and `arena_t::make()` makes host pages for the calling thread.
+`usearch_residency_ram_k` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `usearch_residency_vram_k` leaves them on the device.
 Nothing in C++ retires a stale view at compile time, so a view read after its arena's next call reads whatever that call wrote: copy what you keep instead of holding a span across calls.
 RAII orders the teardown: destroy every arena before the executor that made it, and every cursor and plan before its index.
 
 ```cpp
-auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()}); // make() is host pages
+auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k); // make() is host pages
 for (us::rows_view<float> const& batch : batches) {
     auto [matches, status] = index.on(executor).search<float>(batch, 10, arena); // rewinds: the last batch's matches are gone
     if (!status.failed()) total += matches.scores[0];
@@ -562,7 +564,7 @@ for (std::size_t rank = 0; rank != found.counts[0]; ++rank) {
 }
 ```
 
-`arena.describe()` answers where its outputs live, and its `host_access` decides whether host code may read them: refused for CUDA and HIP device memory, readable for Apple's shared memory.
+`arena.residency()` answers where its outputs live: the host reads those in RAM, and of those in VRAM only Apple's, whose memory is shared.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

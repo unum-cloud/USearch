@@ -1855,6 +1855,7 @@ struct DenseCall {
         as value: Value.Type,
         arena: Arena
     ) throws(USearchError) -> Submission<DenseVectors<Value>> {
+        try arena.serves(executor)
         let vectors = callState.slots(DenseVectors<Value>(arena: ArenaWrite(arena), endIndex: 0))
         var arguments = usearch_dense_get_t(
             index: index.raw,
@@ -1966,6 +1967,7 @@ struct DenseCall {
     ) throws(USearchError) -> Submission<Matches> {
         callState.hold(queries)
         callState.stats = config.stats
+        try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: queries.rows))
         var arguments = usearch_dense_search_t(
             index: index.raw,
@@ -1998,6 +2000,7 @@ struct DenseCall {
         let count = try wholeQueries(queries, rowsPerQuery)
         callState.hold(queries)
         callState.stats = config.stats
+        try arena.serves(executor)
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: count))
         var arguments = usearch_dense_maxsim_t(
             index: index.raw,
@@ -2031,6 +2034,7 @@ struct DenseCall {
     ) throws(USearchError) -> Submission<DenseProducts> {
         callState.hold(left)
         callState.stats = config.stats
+        try arena.serves(executor)
         let products = callState.slots(DenseProducts(arena: ArenaWrite(arena), endIndex: left.rows))
         var arguments = usearch_dense_multiply_t(
             index: index.raw,
@@ -2139,6 +2143,7 @@ struct DenseCall {
             throw USearchError(status: .shapeMismatch, message: "the shown keys need three coordinates apiece")
         }
         callState.stats = config.stats
+        try arena.serves(executor)
         let draws = callState.slots(DenseDraws(arena: ArenaWrite(arena)))
         let progress = callState.pass(config.progress, steps: config.progressSteps)
         func view(_ keys: UnsafePointer<Key>?) -> usearch_keys_view_t {
@@ -2201,6 +2206,7 @@ struct DenseCall {
     }
 
     func saveBuffer(arena: Arena, config: DenseSaveBufferConfig) throws(USearchError) -> Submission<Monolith> {
+        try arena.serves(executor)
         let monolith = callState.slots(Monolith(arena: ArenaWrite(arena)))
         var arguments = usearch_dense_save_buffer_t(
             index: index.raw,
@@ -2316,7 +2322,7 @@ public final class DenseCursor {
     /// means the walk is exhausted. The vectors themselves come from `get`.
     public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try pull(wanted, true, arena, nil)
-        return (keys, DenseLinks(arena: ArenaWrite(arena), links: links, endIndex: keys.count))
+        return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
 
     /// The receiver whose pulls block on `executor`, named again for every pull. Binding-only.
@@ -2331,6 +2337,7 @@ public final class DenseCursor {
         _ executor: Executor?
     ) throws(USearchError) -> (keys: DenseKeys, links: usearch_keys_tape_view_t) {
         let callState = CallState()
+        try arena.serves(executor)
         let keys = callState.slots(DenseKeys(arena: ArenaWrite(arena), endIndex: 0))
         let links = callState.slots(usearch_keys_tape_view_t())
         var arguments = usearch_dense_cursor_next_t(
@@ -2367,7 +2374,7 @@ public struct DenseCursorOn {
     /// Copies up to `wanted` next keys into `arena` on the executor, with the keys each links to.
     public func nextLinks(wanted: Int, arena: Arena) throws(USearchError) -> (keys: DenseKeys, links: DenseLinks) {
         let (keys, links) = try cursor.pull(wanted, true, arena, executor)
-        return (keys, DenseLinks(arena: ArenaWrite(arena), links: links, endIndex: keys.count))
+        return (keys, DenseLinks(arena: keys.arena, links: links, endIndex: keys.count))
     }
 }
 
@@ -2399,6 +2406,7 @@ public final class DenseSearchStream {
     /// an empty query means the traversal is drained.
     public func next(wanted: Int, arena: Arena) throws(USearchError) -> Matches {
         let callState = CallState()
+        try arena.serves(executor)
         let matches = callState.slots(Matches(arena: ArenaWrite(arena), endIndex: 1))
         var arguments = usearch_dense_search_stream_next_t(
             index: index.raw,

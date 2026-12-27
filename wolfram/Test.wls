@@ -23,12 +23,10 @@ $uuid = FromDigits[StringDelete["5f9c2b71-8e4d-4a63-b2f1-0c7a9d3e6b58", "-"], 16
 
 $executor = ExecutorForRam[]
 Print["New Executor: ", $executor]
-$arena = ArenaInit["Executor" -> $executor]
+$arena = ArenaInit["Executor" -> $executor, "Residency" -> "ram"]
 $local = ArenaInit[]
-Expect["a host arena", ArenaDescribe[$arena],
-    <|"Residency" -> "ram", "Device" -> None, "Vendor" -> "unknown", "VendorOrdinal" -> None, "HostAccess" -> "readable"|>]
-Expect["an arena for the calling thread", ArenaDescribe[$local],
-    <|"Residency" -> "ram", "Device" -> None, "Vendor" -> "unknown", "VendorOrdinal" -> None, "HostAccess" -> "readable"|>]
+Expect["a host arena", ArenaResidency[$arena], "ram"]
+Expect["an arena for the calling thread", ArenaResidency[$local], "ram"]
 Expect["an unknown mood", First[ExecutorDrain[$executor, "chill"]], "invalid-argument"]
 
 Expect["an unknown quantization", First[DenseInitRam["inner", "f24", 5]], "unknown-kind"]
@@ -56,11 +54,17 @@ Expect["the calling thread", DenseSearch[$index, $rows, 10, $local]["Keys"], $ma
 Expect["a result outlives its arena's next call", DenseSearch[$index, {Last[$rows]}, 1, $arena]["Keys"], {{43}}]
 Expect["the earlier result", $matches["Keys"], {{$uuid, 43}, {43, $uuid}}]
 Expect["no arena", Head[DenseSearch[$index, $rows, 10]], DenseSearch]
+Expect["an executor's arena without a residency", ArenaInit["Executor" -> $executor][[1]], "invalid-argument"]
 (* Memory the host may not read is never copied out: a search into such an arena is refused. *)
 $gpu = ExecutorForVram[]
-If[!FailureQ[$gpu], With[{arena = ArenaInit["Executor" -> $gpu]},
-    If[ArenaDescribe[arena]["HostAccess"] === "refused",
-        Expect["a host read of device memory", First[DenseSearch[$index, $rows, 1, arena]], "device"]]]]
+If[!FailureQ[$gpu], With[{arena = ArenaInit["Executor" -> $gpu, "Residency" -> "vram"]},
+    Expect["device memory", ArenaResidency[arena], "vram"];
+    Expect["a host read of device memory", First[DenseSearch[$index, $rows, 1, arena]], "device"]]]
+If[!FailureQ[$gpu], Expect["a host arena of a GPU executor",
+    ArenaResidency[ArenaInit["Executor" -> $gpu, "Residency" -> "ram"]], "ram"]]
+If[!FailureQ[$gpu], Expect["a GPU arena without its executor",
+    First[DenseSearch[$index, $rows, 1, ArenaInit["Executor" -> $gpu, "Residency" -> "ram"]]], "device"]]
+Expect["device memory without a GPU executor", First[ArenaInit["Residency" -> "vram"]], "device"]
 Expect["a GPU name without a number", First[DeviceFromName["cuda"]], "invalid-argument"]
 Expect["a GPU listing", ListQ[GPUDevices[]], True]
 Expect["a negative wanted", First[DenseSearch[$index, $rows, -1, $arena]], "invalid-argument"]
@@ -369,6 +373,6 @@ Expect["a cut empties its source into its targets", {AssociationQ[DenseReshard[D
     DenseDescribe[$left]["Size"] + DenseDescribe[$right]["Size"]}, {True, 0, 2}]
 
 ClearAll[nucleotides, $sequences, $shapes, $geospatial, $nearby, $found, $points, $stops, $plan, $loaded, $viewed,
-    $nvme, $source, $gathered, $cut, $left, $right, $arena, $local, $scanned, $index, $executor, $gpu]
+    $nvme, $source, $gathered, $cut, $crowded, $left, $right, $arena, $local, $scanned, $index, $executor, $gpu]
 DeleteFile[$checkpoint]
 Print["Handles Released"]

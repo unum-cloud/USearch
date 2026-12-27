@@ -13,7 +13,6 @@ export {
   Deferred,
   Executor,
   GpuVendor,
-  HostAccess,
   Matches,
   QueryMatches,
   Monolith,
@@ -33,7 +32,6 @@ export {
 } from "./types";
 export type {
   ArenaConstructor,
-  ArenaDescription,
   ExecutorConstructor,
   ExecutorForNvmeConfig,
   ExecutorForRamConfig,
@@ -165,7 +163,6 @@ import {
   Deferred,
   Executor,
   GpuVendor,
-  HostAccess,
   Matches,
   QueryMatches,
   Monolith,
@@ -280,7 +277,6 @@ const usearch = {
   GeospatialRelation,
   GeospatialReshardPlan,
   GpuVendor,
-  HostAccess,
   Matches,
   Monolith,
   Mood,

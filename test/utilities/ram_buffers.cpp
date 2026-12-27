@@ -19,30 +19,32 @@
  *  candidates that cascading single-element inserts would reject.
  */
 #undef NDEBUG // ! A test's oracle must stay live in every build
-#include <cmath>
-#include <cstdint>
+#include <cmath>   // `std::isnan` - a distance no walk scored
+#include <cstdint> // `std::uintptr_t` - the alignment of an address
+#include <cstdlib> // `std::malloc`, `std::free` - the stand-in driver's page-locked chunks
 
-#include <algorithm>
-#include <array>
+#include <algorithm>     // `std::sort`, `std::find` - the oracles
+#include <array>         // `std::array` - small fixed inputs
 #include <limits>        // `std::numeric_limits` - the saturating helpers' ceiling
 #include <memory>        // `std::allocator` - every container names its allocator
-#include <unordered_set> // The reference oracle of the hash-set growth-parity audit
-#include <vector>
+#include <unordered_set> // `std::unordered_set` - the oracle of the growing hash set
+#include <vector>        // `std::vector` - drawn inputs
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::print` - what a case measured
 
 #include <forkunion/atomics.hpp>   // `fu::standard_atomic_ref` - the flags and counters threads share
 #include <forkunion/forkunion.hpp> // `fu::topology_t`, `fu::pool_t` - the threads a case races
 
-#include "usearch/dense/types.hpp" // `closer_scored_node_t` - the attend frontier's order, NaN last
-#include "usearch/utilities/ram_buffers.hpp"
-#include "usearch/utilities/ram_device.hpp" // `memory_domain_near_drives`, `no_memory_domain_k`
-#include "usearch/utilities/ram_sorts.hpp"
-#include "usearch/utilities/ram_tables.hpp"
-#include "usearch/utilities/ram_walks.hpp"
-#include "usearch/utilities/vram_walks.hpp" // `gpu_walk_visits`, `gpu_arena_shape` - the saturated slices
+#include "usearch/dense/types.hpp"           // `closer_scored_node_t` - the attend frontier's order, NaN last
+#include "usearch/utilities/ram_buffers.hpp" // `growing_arena`, `sorted_buffer` - the buffers under test
+#include "usearch/utilities/ram_device.hpp"  // `memory_domain_near_drives`, `no_memory_domain_k` - placement
+#include "usearch/utilities/ram_sorts.hpp"   // `network_sort`, `push_farthest` - the sorts under test
+#include "usearch/utilities/ram_tables.hpp"  // `growing_hash_set`, `membership_t` - the tables under test
+#include "usearch/utilities/ram_walks.hpp"   // `ram_head_groups_frontier` - the frontier under test
+#include "usearch/utilities/vram_device.hpp" // `gpu_arena_t` - its page-locked chunks
+#include "usearch/utilities/vram_walks.hpp"  // `gpu_walk_visits`, `gpu_arena_shape` - the saturated slices
 
-#include "harness.hpp"
+#include "harness.hpp" // `run_test_case`, `expect_true` - the cases & their checks
 
 namespace unum::usearch::test::utilities {
 
@@ -608,6 +610,27 @@ void test_wrapping_sizes_refused() noexcept {
     expect_equal(ledger.live_bytes, 0);
 }
 
+/** Reservations that hand out little keep doubling, so they never run out of chunks; one past the
+ *  limit frees nothing, one of no bytes takes nothing, and an abandoned arena serves again. */
+void test_arena_reservations() noexcept {
+    allocation_ledger_t ledger;
+    {
+        growing_arena<counting_allocator_t> arena {counting_allocator_t(ledger), 1u << 20};
+        expect_true(succeeded(arena.reserve(0)) && ledger.allocations == 0u);
+        for (std::size_t round = 0; round != 1'000; ++round)
+            expect_true(succeeded(arena.reserve(100)) && arena.allocate(1, 1));
+        std::ptrdiff_t const held = ledger.live_bytes;
+        expect_equal(arena.reserve(1u << 20), status_code_t::out_of_memory_k);
+        expect_equal(ledger.live_bytes, held);
+    }
+    expect_equal(ledger.live_bytes, 0);
+    std::array<std::byte, 64> memory;
+    growing_arena<caller_span_allocator<>> arena {caller_span_allocator<> {memory}};
+    expect_true(succeeded(arena.reserve(64)) && arena.allocate(1, 1) == memory.data());
+    arena.abandon();
+    expect_true(!arena.contains(memory.data()) && succeeded(arena.reserve(64)));
+}
+
 /** Sums and products past the largest @c u32_t stick at it, while those up to it stay exact. */
 void test_saturating_sizes() noexcept {
     constexpr u32_t max_k = (std::numeric_limits<u32_t>::max)();
@@ -633,6 +656,184 @@ void test_saturating_sizes() noexcept {
     constexpr u32_t largest_slice_k = max_k & ~15u;
     expect_equal(gpu_arena_shape(0u, 0u, largest_slice_k).slice_bytes<u32_t>(), largest_slice_k);
     expect_equal(gpu_arena_shape(0u, 0u, largest_slice_k + 1u).slice_bytes<u32_t>(), max_k);
+}
+
+/** What the stand-in driver answered: the chunks still page-locked and those on a device, the waits
+ *  asked of it, the context the thread has current, the streams, by device, refusing a wait, and
+ *  the newest page-locked chunk. */
+static struct {
+    std::size_t chunks = 0, device_chunks = 0, waits = 0;
+    std::uintptr_t current_context = 0;
+    std::array<bool, 2> refusing {};
+    void* newest_chunk = nullptr;
+} stand_in;
+
+/** An NVIDIA driver of two devices without one, whose streams and contexts are their devices'
+ *  numbers past one, whose page-locked chunks are pages of the heap, each under 4 GiB and freed in
+ *  any context but none, and which takes, frees and copies device memory, pages of the heap as
+ *  well, in the stream's own context alone. */
+static cuda_api_t stand_in_driver() noexcept {
+    cuda_api_t api;
+    for (auto& domain : api.memory_domains) domain = no_memory_domain_k;
+    api.get_device = [](int* device, int ordinal) { return *device = ordinal, cuda_success_k; };
+    api.retain_primary_context = [](cuda_context_handle_t* context, int device) {
+        return *context = reinterpret_cast<cuda_context_handle_t>(std::uintptr_t(device) + 1), cuda_success_k;
+    };
+    api.get_current_context = [](cuda_context_handle_t* context) {
+        return *context = reinterpret_cast<cuda_context_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.set_current_context = [](cuda_context_handle_t context) {
+        return stand_in.current_context = reinterpret_cast<std::uintptr_t>(context), cuda_success_k;
+    };
+    api.stream_create = [](cuda_stream_handle_t* stream, unsigned) {
+        return *stream = reinterpret_cast<cuda_stream_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.stream_destroy = [](cuda_stream_handle_t) { return cuda_success_k; };
+    api.stream_synchronize = [](cuda_stream_handle_t stream) {
+        return ++stand_in.waits, stand_in.refusing[reinterpret_cast<std::uintptr_t>(stream) - 1]
+                                     ? cuda_error_not_ready_k
+                                     : cuda_success_k;
+    };
+    api.event_create = [](cuda_event_handle_t* event, unsigned) {
+        return *event = reinterpret_cast<cuda_event_handle_t>(stand_in.current_context), cuda_success_k;
+    };
+    api.event_destroy = [](cuda_event_handle_t) { return cuda_success_k; };
+    api.event_record = [](cuda_event_handle_t, cuda_stream_handle_t) { return cuda_success_k; };
+    api.event_synchronize = [](cuda_event_handle_t) { return ++stand_in.waits, cuda_success_k; };
+    api.allocate_host = [](void** pages, std::size_t bytes, unsigned) {
+        if (bytes >> 32) return cuda_error_not_ready_k;
+        return *pages = stand_in.newest_chunk = std::malloc(bytes), ++stand_in.chunks, cuda_success_k;
+    };
+    api.free_host = [](void* pages) {
+        if (!stand_in.current_context) return cuda_error_not_initialized_k;
+        return std::free(pages), --stand_in.chunks, cuda_success_k;
+    };
+    api.register_host = [](void const*, std::size_t, unsigned) { return ++stand_in.chunks, cuda_success_k; };
+    api.unregister_host = [](void const*) {
+        return stand_in.current_context ? (--stand_in.chunks, cuda_success_k) : cuda_error_not_initialized_k;
+    };
+    api.allocate_async = [](cuda_device_address_t* address, std::size_t bytes, cuda_stream_handle_t stream) {
+        if (reinterpret_cast<std::uintptr_t>(stream) != stand_in.current_context) return cuda_error_not_initialized_k;
+        return *address = cuda_address(std::malloc(bytes)), ++stand_in.device_chunks, cuda_success_k;
+    };
+    api.free_async = [](cuda_device_address_t address, cuda_stream_handle_t stream) {
+        if (reinterpret_cast<std::uintptr_t>(stream) != stand_in.current_context) return cuda_error_not_initialized_k;
+        return std::free(reinterpret_cast<void*>(address)), --stand_in.device_chunks, cuda_success_k;
+    };
+    api.copy_async = [](cuda_device_address_t to, cuda_device_address_t from, std::size_t bytes,
+                        cuda_stream_handle_t stream) {
+        if (reinterpret_cast<std::uintptr_t>(stream) != stand_in.current_context) return cuda_error_not_initialized_k;
+        return std::memcpy(reinterpret_cast<void*>(to), reinterpret_cast<void const*>(from), bytes), cuda_success_k;
+    };
+    api.launch_kernel = [](cuda_launch_config_t const*, cuda_function_handle_t, void**, void**) {
+        return cuda_error_not_initialized_k;
+    };
+    return api;
+}
+
+/** A page-locked chunk is neither reused nor freed while either device of its executor may still
+ *  copy into it, as a wait failed, and the rewind and the close say so. On one device, both ask
+ *  for no wait behind a call that waited or an allocation the driver refused. */
+void test_page_locked_chunks_outlive_failed_waits() noexcept {
+    cuda_api_t api = stand_in_driver();
+    struct {
+        kernel_tables<cuda_module_t> cuda_kernels;
+    } runtime;
+    std::size_t scratch_limit = 0;
+    std::array<int, 2> const devices {0, 1};
+    auto [spawned, spawn_status] = cuda_executor_t::spawn(api, devices, {}, runtime, scratch_limit);
+    if (failed(spawn_status)) return void(expect_true(false));
+    gpu_executor_t executor {std::move(spawned)};
+    gpu_arena_t arena = gpu_arena_t::in_ram_beside(executor);
+    expect_true(succeeded(arena.clear()) && stand_in.chunks == 0u);
+
+    u32_t const* const first = arena.allocate_pinned<u32_t>(4);
+    expect_true(arena.contains_pinned(first) && arena.allocate_pinned<u32_t>(1u << 20) && stand_in.chunks == 2u);
+    for (std::size_t device = 0; device != devices.size(); ++device) {
+        stand_in.refusing[device] = true;
+        expect_equal(arena.clear(), status_code_t::device_k);
+        expect_true(arena.contains_pinned(first) && stand_in.chunks == 2u);
+        stand_in.refusing[device] = false;
+    }
+    expect_true(succeeded(arena.clear()) && !arena.contains_pinned(first) && stand_in.chunks == 1u);
+    expect_true(succeeded(arena.release()) && stand_in.chunks == 0u);
+
+    arena = gpu_arena_t::in_ram_beside(executor);
+    expect_true(arena.allocate_pinned<u32_t>(4) != nullptr);
+    stand_in.refusing[1] = true;
+    expect_equal(arena.release(), status_code_t::device_k);
+    expect_equal(stand_in.chunks, 1u);
+    stand_in.refusing[1] = false;
+    stand_in.current_context = 1;
+    api.free_host(stand_in.newest_chunk);
+
+    auto [lone, lone_status] = cuda_executor_t::spawn(api, std::span {devices}.first(1), {}, runtime, scratch_limit);
+    if (failed(lone_status)) return void(expect_true(false));
+    gpu_executor_t alone {std::move(lone)};
+    arena = gpu_arena_t::in_ram_beside(alone);
+    std::size_t const waits = stand_in.waits;
+    expect_true(!arena.allocate_pinned<u64_t>(1u << 29) && succeeded(arena.clear()));
+    expect_equal(stand_in.waits, waits);
+    expect_true(arena.allocate_pinned<u32_t>(4) && succeeded(arena.wait()));
+    expect_true(succeeded(arena.clear()) && succeeded(arena.release()) && stand_in.chunks == 0u);
+    expect_equal(stand_in.waits, waits + 1);
+}
+
+/** An arena copies on its own device, and a rewind and a close free its chunks there, whichever
+ *  context the thread has current, and leave it that one, or none; the last device of the executor
+ *  is not the arena's. */
+void test_arenas_free_beside_a_foreign_context() noexcept {
+    cuda_api_t api = stand_in_driver();
+    struct {
+        kernel_tables<cuda_module_t> cuda_kernels;
+    } runtime;
+    std::size_t scratch_limit = 0;
+    std::array<int, 2> const devices {0, 1};
+    auto [spawned, spawn_status] = cuda_executor_t::spawn(api, devices, {}, runtime, scratch_limit);
+    if (failed(spawn_status)) return void(expect_true(false));
+    gpu_executor_t executor {std::move(spawned)};
+    std::size_t const device_chunks = stand_in.device_chunks;
+    for (bool const hosted : {false, true})
+        for (std::uintptr_t const mine : {std::uintptr_t(0), std::uintptr_t(7)}) {
+            gpu_arena_t arena = hosted ? gpu_arena_t::in_ram_beside(executor) : gpu_arena_t::on(executor);
+            u32_t const sent = 7;
+            u32_t* const resident = arena.allocate<u32_t>(1u << 4);
+            u32_t* const landed = arena.allocate_pinned<u32_t>(1u << 4);
+            for (std::size_t const count : {1u << 12, 1u << 20})
+                expect_true(arena.allocate<u32_t>(count) && (!hosted || arena.allocate_pinned<u32_t>(count)));
+            expect_equal(stand_in.device_chunks, device_chunks + 3);
+            stand_in.current_context = mine;
+            expect_true(succeeded(arena.upload(resident, &sent, sizeof(sent))) && *resident == sent);
+            stand_in.current_context = mine;
+            expect_true(succeeded(arena.download(landed, resident, sizeof(sent))) == hosted);
+            expect_true(!hosted || *landed == sent);
+            stand_in.current_context = mine;
+            expect_true(succeeded(arena.clear()) && stand_in.current_context == mine);
+            expect_equal(stand_in.device_chunks, device_chunks + 1);
+            expect_true(succeeded(arena.release()) && stand_in.current_context == mine);
+            expect_true(stand_in.device_chunks == device_chunks && stand_in.chunks == 0u);
+        }
+
+    // Pages alone, rewound already, so nothing but their own free selects the device
+    {
+        gpu_arena_t arena = gpu_arena_t::in_ram_beside(executor);
+        expect_true(arena.allocate_pinned<u32_t>(1u << 4) && succeeded(arena.clear()));
+        stand_in.current_context = 0;
+        expect_true(succeeded(arena.release()) && !stand_in.current_context && stand_in.chunks == 0u);
+    }
+
+    // A walk's context, as a plan dropped between calls leaves it behind
+    {
+        cuda_executor_t::stream_t const& stream = std::get<cuda_executor_t>(executor).stream(0);
+        cuda_scratch_t::arena_t scratch {cuda_device_allocator_t {stream}};
+        cuda_scratch_t::traversal_context_t const context {cuda_arena_allocator_t {scratch, stream}};
+        expect_true(stand_in.device_chunks > device_chunks);
+        stand_in.current_context = 0;
+    }
+    expect_equal(stand_in.device_chunks, device_chunks);
+    stand_in.current_context = 0;
+    std::get<cuda_executor_t>(executor) = cuda_executor_t {};
+    expect_true(stand_in.device_chunks == 0u && stand_in.chunks == 0u && !stand_in.current_context);
 }
 
 static_assert(closer_ranked(1.0, 1u, 0x1.0000000000001p0, 0u) && closer_ranked(16777216u, 1u, 16777217u, 0u),
@@ -801,7 +1002,10 @@ void run_ram_buffers_cases() {
                   test_near_drives_skips_domains_without_allowed_cores);
     run_test_case("test_keep_first_failure_pairs", test_keep_first_failure_pairs);
     run_test_case("test_wrapping_sizes_refused", test_wrapping_sizes_refused);
+    run_test_case("test_arena_reservations", test_arena_reservations);
     run_test_case("test_saturating_sizes", test_saturating_sizes);
+    run_test_case("test_page_locked_chunks_outlive_failed_waits", test_page_locked_chunks_outlive_failed_waits);
+    run_test_case("test_arenas_free_beside_a_foreign_context", test_arenas_free_beside_a_foreign_context);
     run_test_case("test_ram_head_groups_frontier<8>", test_ram_head_groups_frontier<8>);
     run_test_case("test_ram_head_groups_frontier<16>", test_ram_head_groups_frontier<16>);
 }

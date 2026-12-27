@@ -35,10 +35,10 @@ ExecutorForRam::usage = "ExecutorForRam[] spawns host worker threads for RAM-res
 ExecutorForVram::usage = "ExecutorForVram[] orders work on one stream per device for VRAM-resident indexes. \"Devices\" lists the GPUs to drive, by position, {} taking every GPU of the first vendor with a known class; \"Streams\" adopts your streams, one per device, a CUDA or HIP stream becoming the executor's and a Metal queue retained beside your own reference, {} opening one stream per device; and \"ScratchLimit\" caps the memory each stream carves scratch and outputs from, past which a call fails with \"out-of-memory\", 0 letting it grow as needed."
 ExecutorForNvme::usage = "ExecutorForNvme[] opens one submission ring per worker for NVMe-resident indexes. \"Paths\" lists the devices or directories to serve shards from, {} leaving every shard where its manifest points, \"Threads\" is how many workers to spawn, 0 deriving it from the devices' queues; \"CPUClassCeiling\" names the newest class the workers dispatch as, None setting no ceiling; and \"NVMeClass\" names the I/O engine every ring submits through, such as \"linux-uring\", opened exactly or refused, None trying io_uring, then AIO, then blocking reads."
 ExecutorClose::usage = "ExecutorClose[executor] waits out the call running on executor, then releases its threads, devices and queues, or once the last arena made with it is gone, so every later call on it refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
-ArenaClose::usage = "ArenaClose[arena] waits out the calls writing arena, then releases its memory, so every later call naming it refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it."
+ArenaClose::usage = "ArenaClose[arena] waits out the calls writing arena, then releases its memory, so every later call naming it refuses as \"uninitialized\"; closing again does nothing, and the kernel frees the small handle left once nothing references it. It fails as \"device\", the arena closed all the same, when page-locked memory could not be freed."
 ExecutorDrain::usage = "ExecutorDrain[executor, mood] waits until no call holds the executor, then sets what idle workers do: \"parked\", the default, or \"spinning\"."
-ArenaInit::usage = "ArenaInit[] makes an arena for verb outputs, placed where its \"Executor\" computes; None, the default, holds host memory for calls on the calling thread. An arena made with an executor returns Arena[arena, executor], holding the executor while it lives."
-ArenaDescribe::usage = "ArenaDescribe[arena] reports where the arena's outputs live: its \"Residency\", \"ram\" for host pages or \"vram\" for one device's memory, the position of that \"Device\" among the library's GPUs, its \"Vendor\" and the \"VendorOrdinal\" its vendor numbers it by, each None for host pages, and \"HostAccess\", \"readable\" when host code may read the outputs or \"refused\" when only the device may."
+ArenaInit::usage = "ArenaInit[] makes an arena for verb outputs, serving the calls of its \"Executor\"; None, the default, serves the calling thread. \"Residency\" names where the outputs land, which every executor needs: \"ram\" holds host memory, page-locked for a GPU executor, which every verb reads its results from, while \"vram\" device memory is refused wherever the host may not read it. An arena made with an executor returns Arena[arena, executor], holding the executor while it lives."
+ArenaResidency::usage = "ArenaResidency[arena] gives the residency the arena was made with, \"ram\" or \"vram\"."
 
 DenseInitRam::usage = "DenseInitRam[metric, quantization, dimensions] creates an empty, mutable index in host memory, scoring by metric, \"angular\" by default, and storing quantization scalars, \"bf16\" by default. \"Connectivity\" bounds the connections per node, 0 deriving it; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"MemoryDomains\" lists the NUMA nodes to place shards on, {} deriving every node the process may allocate on."
 DenseInitVram::usage = "DenseInitVram[metric, quantization, dimensions] creates an empty, mutable index in device memory, scoring by metric, \"angular\" by default, and storing quantization scalars, \"bf16\" by default. \"Connectivity\" bounds the connections per node, 0 deriving it; \"ValuesPerKey\" bounds the entries sharing one key, 0 leaving it unbounded; and \"Devices\" lists the GPUs to place shards on, by position, {} picking device zero."
@@ -189,8 +189,8 @@ executorForNvme =
 executorDrain = verb["ExecutorDrain", {Integer, "UTF8String"}];
 executorClose = verb["ExecutorClose", {Integer}];
 arenaClose = verb["ArenaClose", {Integer}];
-arenaInit = verb["ArenaInit", {Integer, Integer}];
-arenaDescribe = verb["ArenaDescribe", {Integer}];
+arenaInit = verb["ArenaInit", {Integer, Integer, "UTF8String"}];
+arenaResidency = verb["ArenaResidency", {Integer}];
 deferredStatus = LibraryFunctionLoad[$library, "DeferredStatus", {Integer}, "UTF8String"];
 deferredWait = verb["DeferredWait", {Integer}];
 planProgress = verb["PlanProgress", {Integer}];
@@ -452,13 +452,12 @@ ExecutorForNvme[OptionsPattern[]] := construct[Executor, executorForNvme,
 ExecutorDrain[executor_Executor, mood_String : "parked"] := call[executorDrain, {executor, mood}]
 ExecutorClose[executor_Executor] := call[executorClose, {executor}]
 ArenaClose[arena_Arena] := call[arenaClose, {arena}]
-Options[ArenaInit] = {"Executor" -> None};
+Options[ArenaInit] = {"Executor" -> None, "Residency" -> None};
 (* An arena made with an executor holds it, so the kernel keeps the executor while the arena lives. *)
 ArenaInit[OptionsPattern[]] := With[{executor = OptionValue["Executor"]},
-    Replace[construct[Arena, arenaInit, {executor}],
+    Replace[construct[Arena, arenaInit, {executor, Replace[OptionValue["Residency"], None -> ""]}],
         made : Arena[_Integer] :> If[executor === None, made, Arena[made, executor]]]]
-ArenaDescribe[arena_Arena] := Replace[call[arenaDescribe, {arena}],
-    description_Association :> Join[description, Replace[description[[{"Device", "VendorOrdinal"}]], -1 -> None, {1}]]]
+ArenaResidency[arena_Arena] := call[arenaResidency, {arena}]
 
 Options[DenseInitRam] = {"Connectivity" -> 0, "ValuesPerKey" -> 0, "MemoryDomains" -> {}, "ShardCapacity" -> 0};
 DenseInitRam[metric_String : "angular", quantization_String : "bf16", dimensions_Integer, OptionsPattern[]] :=

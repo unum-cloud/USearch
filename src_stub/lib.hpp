@@ -22,44 +22,44 @@
 #ifndef UNUM_USEARCH_STUB_LIB_HPP
 #define UNUM_USEARCH_STUB_LIB_HPP
 
-#include <cmath>   // `std::ldexp`, `std::frexp`
-#include <cstddef> // `std::byte`, `std::size_t`
-#include <cstdint> // `std::uint8_t`
-#include <cstring> // `std::memcmp`, `std::memcpy`
+#include <cmath>   // `std::ldexp`, `std::frexp` - floats split into fraction & exponent
+#include <cstddef> // `std::byte`, `std::size_t` - counts & byte offsets
+#include <cstdint> // `std::uint8_t` - fixed-width values
+#include <cstring> // `std::memcmp`, `std::memcpy` - compared & copied bytes
 
-#include <algorithm>        // `std::copy`, `std::sort`, `std::stable_sort`
-#include <array>            // `std::array`
-#include <bit>              // `std::bit_cast`
-#include <functional>       // `std::function`
+#include <algorithm>        // `std::copy`, `std::sort`, `std::stable_sort` - searches & sorts of short lists
+#include <array>            // `std::array` - small fixed lists
+#include <bit>              // `std::bit_cast` - bits read as another type
+#include <functional>       // `std::function` - callbacks a caller hands in
 #include <initializer_list> // `std::initializer_list` - the inputs a call checks against its arena
 #include <iterator>         // `std::back_inserter` - a manifest's entries
-#include <limits>           // `std::numeric_limits`
+#include <limits>           // `std::numeric_limits` - sentinels & the widest values
 #include <memory>           // `std::unique_ptr` - a finished plan
-#include <mutex>            // `std::unique_lock`
-#include <new>              // `std::bad_alloc`
+#include <mutex>            // `std::unique_lock` - one thread at a time
+#include <new>              // `std::bad_alloc` - a failed allocation
 #include <numbers>          // `std::numbers::pi` - the sample projection's angles
-#include <optional>         // `std::optional`
-#include <shared_mutex>     // `std::shared_mutex`, `std::shared_lock`
-#include <span>             // `std::span`
-#include <string>           // `std::string`
+#include <optional>         // `std::optional` - values a caller may leave out
+#include <shared_mutex>     // `std::shared_mutex`, `std::shared_lock` - readers beside one writer
+#include <span>             // `std::span` - runs of values a caller lends
+#include <string>           // `std::string` - owned names
 #include <string_view>      // `std::string_view` - a byte run read as text
-#include <type_traits>      // `std::is_pointer_v`, `std::remove_pointer_t`, `std::underlying_type_t` & kin
-#include <unordered_map>    // `std::unordered_map`, `std::unordered_multimap`
+#include <type_traits>      // `std::is_pointer_v`, `std::remove_pointer_t` - which kind a template takes
+#include <unordered_map>    // `std::unordered_map`, `std::unordered_multimap` - the oracle's maps
 #include <unordered_set>    // `std::unordered_set` - a sample region's visits
-#include <utility>          // `std::move`
-#include <variant>          // `std::variant`
-#include <vector>           // `std::vector`
+#include <utility>          // `std::move` - moved owners
+#include <variant>          // `std::variant` - one of several executors or kinds
+#include <vector>           // `std::vector` - lists a case grows
 
 #include <fmt/format.h> // `fmt::format`, `fmt::format_to` - a part's name and a manifest's entry
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the serial class's reference over every shared word
 #include <forkunion/types.hpp>   // `fu::standard_yield_t` - the serial class's waiter
 
-#include "usearch/usearch.h" // every argument structure a call copies
+#include "usearch/usearch.h" // `usearch_outcome_t`, `usearch_key_t` - every argument structure a call copies
 
 #include "usearch/utilities/blocking_files.hpp" // `seekable_file_t`, `mapped_file_t` - the checkpoints' handles
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_arena` - the engine's arena, `contains` included
-#include "usearch/utilities/types.hpp"
+#include "usearch/utilities/types.hpp"          // `bytes_view_t`, `u64_t`, `f32_t` - the shared scalars & views
 
 namespace util = unum::usearch::utilities;
 
@@ -67,9 +67,18 @@ namespace us = unum::usearch;
 namespace fu = ashvardanian::forkunion;
 namespace st = ashvardanian::smashtable;
 
+/** The Arrow device an arena's outputs sit on, and its ordinal, or -1 in host pages. */
+struct arrow_device_t {
+    ArrowDeviceType type = ARROW_DEVICE_CPU;
+    std::int64_t ordinal = -1;
+};
+
 /** What @c usearch_arena_t owns: host memory that one call at a time rewinds and refills. */
 struct usearch_arena_handle_t {
     util::growing_arena<> memory {util::global_allocator};
+
+    /** Host pages, as every stand-in executor computes there. */
+    arrow_device_t arrow_device;
 
     /** The executor the arena was made with, which counts it until its free. */
     usearch_executor_t executor = nullptr;
@@ -93,17 +102,10 @@ struct usearch_arena_handle_t {
 };
 
 /** What @c src/arrow.cpp asks of an arena, as @c src/lib.hpp answers it: whether it holds an
- *  address, which device it sits on, and a copy off that device, which host pages never need. */
+ *  address, and a copy off its device, which host pages never need. */
 inline bool arena_contains(usearch_arena_handle_t const& arena, void const* address) noexcept {
     return arena.memory.contains(address);
 }
-
-struct arrow_device_t {
-    ArrowDeviceType type = ARROW_DEVICE_CPU;
-    std::int64_t ordinal = -1;
-};
-
-inline arrow_device_t arrow_device_of(usearch_arena_handle_t const&) noexcept { return {}; }
 
 inline util::status_t copy_off_device(util::bytes_span_t, util::bytes_view_t) noexcept {
     return util::status_code_t::unsupported_k;

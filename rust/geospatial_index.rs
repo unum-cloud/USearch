@@ -1575,6 +1575,7 @@ pub trait GeospatialVerbs<'index>: Copy {
         arena: &'arena mut Arena<'_>,
     ) -> Result<Deferrable<'index, Self, GeospatialGet<'arena>>> {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(GeospatialGet {
             handles: Handles::of(index, executor),
             key,
@@ -1651,6 +1652,7 @@ pub trait GeospatialVerbs<'index>: Copy {
         Self::Completion: Accepts<Queries> + Accepts<GeospatialSearchConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let mut matches = Matches::new(arena);
         matches.queries = queries.as_ref().len();
         Self::Completion::answer(GeospatialSearch {
@@ -1673,6 +1675,7 @@ pub trait GeospatialVerbs<'index>: Copy {
         Self::Completion: Accepts<Queries> + Accepts<GeospatialWithinConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let matches = GeospatialMatches {
             arena,
             view: usearch_matches_tape_view_t::default(),
@@ -1745,6 +1748,7 @@ pub trait GeospatialVerbs<'index>: Copy {
             return Err(fail(Status::InvalidArgument, "every shown key needs its coordinates"));
         }
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(GeospatialSample {
             handles: Handles::of(index, executor),
             wanted,
@@ -1779,6 +1783,7 @@ pub trait GeospatialVerbs<'index>: Copy {
     {
         let (index, executor) = self.handles();
         let DenseSaveBufferConfig { arena, progress, progress_steps } = config.into();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(GeospatialSaveBuffer {
             handles: Handles::of(index, executor),
             progress,
@@ -1817,7 +1822,7 @@ impl<'arena> GeospatialObservations<'arena> {
     /// Every observation under the key, in insertion order, refused with [`Status::Device`] over
     /// memory the host may not read.
     pub fn view(&self) -> Result<&'arena [GeospatialObservation]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's packed output the host may read.
         Ok(unsafe { arena_slice(self.observations, self.written) })
     }
@@ -1849,7 +1854,7 @@ impl<'arena> GeospatialMatches<'arena> {
     /// [`GeospatialMatches::queries`], and with [`Status::Device`] over memory the host may not
     /// read.
     pub fn query(&self, query: usize) -> Result<QueryMatches<'arena>> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         match query < self.queries {
             // Safety: the arena holds a finished call's output the host may read.
             true => Ok(unsafe { self.view.query(query) }),
@@ -1923,6 +1928,7 @@ impl<'index> GeospatialCursor<'index> {
         wanted: usize,
         arena: &'arena mut Arena<'_>,
     ) -> Result<DenseBatch<'arena>> {
+        let arena = arena.serving(executor)?;
         let mut batch = DenseBatch {
             arena,
             keys: usearch_keys_view_t::default(),

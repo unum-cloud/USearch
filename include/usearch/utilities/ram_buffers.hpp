@@ -806,6 +806,8 @@ class sorted_buffer {
     }
 };
 
+#pragma region Shared Growing Buffer
+
 /**
  *  @brief Exception-free flat dynamic array: the unsorted sibling of @c sorted_buffer,
  *      serving both trivial per-thread scratch and arrays of heavier objects, as long as
@@ -886,6 +888,15 @@ class growing_buffer {
         capacity_ = 0;
     }
 
+    /** Forgets the storage without destroying its elements or calling the allocator, for memory
+     *  whose device was lost. */
+    void abandon() noexcept {
+        annotate_container(elements_, elements_ + capacity_, elements_ + size_, elements_ + capacity_);
+        elements_ = nullptr;
+        size_ = 0;
+        capacity_ = 0;
+    }
+
     inline void clear() noexcept {
         if constexpr (!std::is_trivially_destructible<element_t>())
             for (std::size_t position = 0; position != size_; ++position) elements_[position].~element_t();
@@ -949,8 +960,7 @@ class growing_buffer {
     }
 
     /** Sizes to exactly @p count value-initialized elements, discarding any prior contents and
-     *  growing past the current capacity only. Trivial elements are zero-filled in one
-     *  @c memset. */
+     *  growing past the current capacity only. One @c memset zero-fills trivial elements. */
     status_t resize(std::size_t count) noexcept {
         clear();
         if (count == 0) return status_code_t::success_k;
@@ -966,8 +976,8 @@ class growing_buffer {
 
     /**
      *  @brief Like @ref resize, but skips the zero fill so the caller owns the first touch.
-     *  @note Implicit-lifetime element types only - nothing is constructed, so every element must be
-     *      written before it is read.
+     *  @note Implicit-lifetime element types only - nothing is constructed, so every element must
+     *      be written before it is read.
      */
     status_t resize_uninitialized(std::size_t count) noexcept {
         clear();
@@ -981,8 +991,8 @@ class growing_buffer {
      *  never allocates, never fails. This is the slice an arena hands out, where value-
      *  constructing the run would cost a pass over every slice handed out. */
     inline void extend_uninitialized(std::size_t count) noexcept {
-        // Trivially copyable types begin their lifetime with the first write, even NumKong's scalars, whose
-        // default constructor zeroes.
+        // Trivially copyable types begin their lifetime with the first write, even NumKong's
+        // scalars, whose default constructor zeroes.
         static_assert(std::is_trivially_copyable<element_t>(),
                       "Uninitialized storage is only safe for implicit-lifetime element types");
         annotate_container(elements_, elements_ + capacity_, elements_ + size_, elements_ + count);
@@ -997,8 +1007,8 @@ class growing_buffer {
     }
 
     /**
-     *  Appends @p element, doubling capacity when full. @ref push_back_reserved is the
-     *  form for a loop that reserved its whole extent up front.
+     *  @brief Appends @p element, doubling capacity when full. @ref push_back_reserved is the form
+     *      for a loop that reserved its whole extent up front.
      *
      *  @par Statuses:
      *  - @c overflow_k The rounded capacity wraps.
@@ -1027,6 +1037,8 @@ class growing_buffer {
         for (; size_ < count; ++size_) new (elements_ + size_) element_t();
     }
 };
+
+#pragma endregion Shared Growing Buffer
 
 /**
  *  @brief The one growth schedule every chunked collection follows: chunks double from
@@ -1407,11 +1419,13 @@ inline void expand_entries_forward(bytes_span_t entries, std::size_t count, std:
     }
 }
 
-/** Per-thread bump arena: reservations bump inside the newest chunk, and one that cannot
- *  fit them stays alive under its slices while a chunk at least twice as wide opens - so
- *  addresses never move and slices outlive growth. The rewind keeps the widest chunk and
- *  drops the ones it outgrew; releasing a slice does nothing, the rewind is the release. The
- *  live chunks never span more than the arena's limit together. */
+#pragma region Shared Growing Arena
+
+/** Per-thread bump arena: reservations bump inside the newest chunk, and one that cannot fit them
+ *  stays alive under its slices while a chunk at least twice as wide opens - so addresses never
+ *  move and slices outlive growth. The rewind keeps the widest chunk and drops the ones it outgrew;
+ *  releasing a slice does nothing, the rewind is the release. The live chunks never span more than
+ *  the arena's limit together. */
 template <a_buffer_allocator upstream_allocator_ = std::allocator<byte_t>>
 class growing_arena {
     using upstream_t = typename std::allocator_traits<upstream_allocator_>::template rebind_alloc<std::byte>;
@@ -1429,7 +1443,7 @@ class growing_arena {
     std::size_t chunks_count_ = 0;
 
     /** Places every chunk - the thread's memory domain. */
-    upstream_t upstream_;
+    [[no_unique_address]] upstream_t upstream_;
 
     /** Bytes the live chunks may span together, past which growth is refused. */
     std::size_t limit_ = (std::numeric_limits<std::size_t>::max)();
@@ -1481,6 +1495,35 @@ class growing_arena {
         return grow_(bytes);
     }
 
+    /**
+     *  @brief Makes room for @p bytes in one chunk, so allocations whose sizes and paddings sum to
+     *      no more than that never grow the arena.
+     *
+     *  With nothing handed out, it frees what it holds and takes exactly @p bytes. With live slices
+     *  it keeps their chunks and opens one at least twice as wide as the last, and wide enough for
+     *  everything handed out since the rewind plus @p bytes. So a call repeated with the same
+     *  reservations allocates nothing from its third run on, and its rewind keeps less than twice
+     *  what the call reserved. A reservation of zero bytes never allocates.
+     *
+     *  @par Statuses:
+     *  - @c out_of_memory_k The limit, tested before anything is freed, or the upstream refused.
+     */
+    status_t reserve(std::size_t bytes) noexcept {
+        if (chunks_count_) {
+            chunk_t const& newest = chunks_[chunks_count_ - 1];
+            if (newest.capacity() - newest.size() >= bytes) return status_code_t::success_k;
+        }
+        if (!bytes) return status_code_t::success_k;
+        std::size_t const kept = size() ? capacity() : 0;
+        if (bytes > limit_ - kept) return {status_code_t::out_of_memory_k, "Arena would pass its scratch limit"};
+        if (!kept) reset();
+        std::size_t const last_width = chunks_count_ ? chunks_[chunks_count_ - 1].capacity() : 0;
+        std::size_t const available = limit_ - capacity(), live = size();
+        std::size_t const doubled = last_width > available / 2 ? available : last_width * 2;
+        std::size_t const whole = live > available - bytes ? available : live + bytes;
+        return grow_(max_of(doubled, whole));
+    }
+
     /** Hands out @p bytes on an @p alignment boundary from the newest chunk, growing by one at
      *  least twice as wide, or as wide as the limit leaves, when it cannot fit them; null when the
      *  limit or the upstream refuses. */
@@ -1509,6 +1552,13 @@ class growing_arena {
     /** Releases every chunk. */
     void reset() noexcept {
         for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) chunks_[chunk].reset();
+        chunks_count_ = 0;
+    }
+
+    /** Forgets every chunk without returning it upstream, for memory whose device was lost. The
+     *  arena is then empty as after a reset, with its limit and upstream as they were. */
+    void abandon() noexcept {
+        for (std::size_t chunk = 0; chunk != chunks_count_; ++chunk) chunks_[chunk].abandon();
         chunks_count_ = 0;
     }
 
@@ -1552,6 +1602,8 @@ class growing_arena {
         return chunk.data() + chunk.size() - bytes;
     }
 };
+
+#pragma endregion Shared Growing Arena
 
 /** Hands out the one span its caller owns, to a request of exactly its extent, and refuses every
  *  other; releasing does nothing, and the caller frees the span after the arena is gone. The

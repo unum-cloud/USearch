@@ -746,7 +746,7 @@ extern fn usearch_sequence_describe(arguments: *usearch_sequence_describe_t) voi
 /// const offsets = [_]u64{ 0, 19, 29 };
 /// try index.insert(&keys, try .of(u8, u64, "The quick brown foxA lazy dog", &offsets), .{});
 ///
-/// var arena = try usearch.Arena.init(null);
+/// var arena = try usearch.Arena.init(null, .ram);
 /// defer arena.deinit();
 /// const query = [_]u64{ 0, 9 };
 /// const matches = try index.search(try .of(u8, u64, "BROWN FOX", &query), 1, &arena, .{});
@@ -1223,6 +1223,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `SequenceIndex.get`. Calls `usearch_sequence_get`.
         pub fn get(self: Self, key: Key, arena: *Arena) Answer(TapeEntries(u8)) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(TapeEntries(u8)) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1310,6 +1311,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `SequenceIndex.search`. Calls `usearch_sequence_search`.
         pub fn search(self: Self, queries: TapeView, wanted: usize, arena: *Arena, config: SequenceSearchConfig) Answer(Matches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = queries.entries });
             held.result.write = .stamp(arena.handle);
@@ -1378,6 +1380,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         pub fn sample(self: Self, wanted: usize, arena: *Arena, config: DenseSampleConfig) Answer(DenseDraws) {
             // C reads one count for both runs, so only the binding sees the two lengths disagree.
             if (config.shown.len != config.shown_coordinates.len) return self.refused(.shape_mismatch, "The shown keys and coordinates disagree in length");
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseDraws) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1409,6 +1412,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `SequenceIndex.cursorNext`. Calls `usearch_sequence_cursor_next`.
         pub fn cursorNext(self: Self, cursor: SequenceCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1446,6 +1450,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `SequenceIndex.saveBuffer`. Calls `usearch_sequence_save_buffer`.
         pub fn saveBuffer(self: Self, arena: *Arena, config: DenseSaveBufferConfig) Answer(Monolith) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Monolith) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1557,7 +1562,7 @@ test "sequences cross as one tape, and each search finds its own entry first" {
     var outcome: Outcome = .{};
     try std.testing.expectError(Error.ShapeMismatch, index.diagnosed(&outcome).insert(keys[0..2], try .of(u8, u64, words, &offsets), .{}));
 
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
     const matches = try index.on(executor).search(try .of(u8, u64, words, &offsets), 1, &arena, .{});
     for (keys, 0..) |key, query| {
@@ -1627,7 +1632,7 @@ test "an overlap finds a read from its reverse complement at distance zero" {
     const reads = "ACGTTGCAAGGCTTAACCGGTTACGATCGA" ++ "GGCTTAACCGGTTACGATCGATTTGCAGCA" ++ "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT";
     const offsets = [_]u64{ 0, 30, 60, 90 };
     try index.insert(&keys, try .of(u8, u64, reads, &offsets), .{});
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const query = [_]u64{ 0, 30 };
     const matches = try index.search(try .of(u8, u64, "TGCTGCAAATCGATCGTAACCGGTTAAGCC", &query), 2, &arena, .{});
@@ -1649,7 +1654,7 @@ test "an alignment under costs ranks a near substitution above a far one" {
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2) };
     const offsets = [_]u64{ 0, 12, 24 };
     try index.insert(&keys, try .of(u8, u64, "GCGTTGCAACGT" ++ "CCGTTGCAACGT", &offsets), .{});
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const query = [_]u64{ 0, 12 };
     const matches = try index.search(try .of(u8, u64, "ACGTTGCAACGT", &query), 2, &arena, .{});
@@ -1668,7 +1673,7 @@ test "a containment over text finds the entry holding the query, and takes no co
     const second = "a journey of a thousand miles begins with a single step";
     const offsets = [_]u64{ 0, first.len, first.len + second.len };
     try index.insert(&keys, try .of(u8, u64, first ++ second, &offsets), .{});
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const query = [_]u64{ 0, 15 };
     const matches = try index.search(try .of(u8, u64, "BROWN FOX jumps", &query), 2, &arena, .{});

@@ -15,13 +15,13 @@
 
 #include <span>        // `std::span` - the listed devices, a view's paths and entries
 #include <string_view> // `std::string_view` - checkpoint paths
-#include <type_traits> // `std::remove_pointer_t`
+#include <type_traits> // `std::remove_pointer_t` - which kind a template takes
 #include <utility>     // `std::move` - a geometry into its variant
-#include <variant>     // `std::variant`, `std::visit`
+#include <variant>     // `std::variant` - one of several executors or kinds
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the cursors' busy bits
 
-#include "basic_punned.cuh"
+#include "basic_punned.cuh" // `punned_basic_index`, `basic_verbs` - the erased index
 
 #pragma region Handles
 
@@ -59,7 +59,7 @@ struct basic_handle {
     /** Destroys the variant, keeping the shell that refuses later calls; the close does it once. */
     void release() noexcept {
         if (variant)
-            std::visit([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(variant, nullptr)); }, tables);
+            visit_tables([&](auto const* verbs) noexcept { verbs->destroy(std::exchange(variant, nullptr)); }, tables);
     }
 };
 
@@ -77,7 +77,7 @@ struct basic_cursor {
     util::u32_t busy = 0;
 
     ~basic_cursor() noexcept {
-        if (cursor) std::visit([&](auto const* verbs) noexcept { verbs->cursor_free(cursor); }, tables);
+        if (cursor) visit_tables([&](auto const* verbs) noexcept { verbs->cursor_free(cursor); }, tables);
     }
 };
 
@@ -110,7 +110,7 @@ concept an_exporting_traits = requires(arguments_type_& arguments, usearch_outco
 template <typename handle_type_, typename visitor_type_>
 void visit_basic(handle_type_ const& handle, visitor_type_&& visitor) noexcept {
     using traits_t = typename handle_type_::traits_t;
-    std::visit(
+    visit_tables(
         [&]<vendored_residency_t residency_>(basic_verbs<traits_t, residency_> const* verbs) noexcept {
             visitor(punned_basic_index<traits_t, residency_> {*verbs, handle.basic.variant});
         },
@@ -322,6 +322,7 @@ util::allocated_pointer<handle_type_, st::default_allocator_t> make_basic_vram_h
             picked ? nullptr : pick_basic_gpu_variant<traits_t, residency_>(ladder, geometry, placement);
         if (!verbs) return;
         picked = true;
+        [[maybe_unused]] auto const caller = caller_of<typename basic_verbs<traits_t, residency_>::executor_t>();
         auto const [created, create_status] = verbs->create(
             std::move(geometry), traits_t::geometry_extras_of(arguments),
             vram_residency(placement.first().vendor_ordinal), host_allocator_of(vram));
@@ -607,7 +608,7 @@ prepared_call_t serve_basic_reshard(arguments_type_& arguments) noexcept {
     // A live plan reads its own lists and keeps the table it was opened with.
     auto const live = arguments.plan ? *arguments.plan : nullptr;
     handle_type_ const* const first = live ? nullptr : arguments.sources[0];
-    std::visit(
+    visit_tables(
         [&]<vendored_residency_t residency_>(basic_verbs<traits_t, residency_> const* verbs) noexcept {
             punned_basic_index<traits_t, residency_> const punned {*verbs, first ? first->basic.variant : nullptr};
             if (first && !accepts_basic_reshard<handle_type_>(punned, arguments, outcome)) return;
@@ -743,7 +744,7 @@ prepared_call_t serve_basic_search(arguments_type_& arguments) noexcept {
         if (failed(queries_status)) return propagate_error(queries_status, outcome), void();
         if (util::status_t const admitted = punned.verbs.serves_search(punned.variant, queries); failed(admitted))
             return propagate_error(admitted, outcome), void();
-        auto [outputs, carve_status] = carve_matches(arena->memory, count, wanted);
+        auto [outputs, carve_status] = carve_matches(host_pages_t {*arena}, count, wanted);
         if (failed(carve_status)) return propagate_error(carve_status, outcome), void();
         typename punned_type_::executor_t call_executor;
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
@@ -806,8 +807,8 @@ prepared_call_t serve_basic_within(arguments_type_& arguments) noexcept {
         auto const [keys, keys_status] = publish(*arena, outputs.matches.keys, outputs.written);
         auto const [scores, scores_status] = publish(*arena, outputs.matches.scores, outputs.written);
         auto const [offsets, offsets_status] = publish(*arena, outputs.matches.offsets, count + 1);
-        if (util::status_t const published = drained(*arena,
-                                                     first_failure({keys_status, scores_status, offsets_status}));
+        if (util::status_t const published = uploaded(*arena,
+                                                      first_failure({keys_status, scores_status, offsets_status}));
             failed(published))
             return propagate_error(published, outcome), void();
         *arguments.matches = {keys, scores, offsets};
@@ -828,10 +829,11 @@ prepared_call_t serve_basic_get(arguments_type_& arguments) noexcept {
     if (rejects_index(arguments.index, outcome)) return prepared;
     if constexpr (an_exporting_traits<traits_t, arguments_type_>)
         if (!traits_t::exports(arguments, outcome)) return prepared;
-    usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
-                                                      ram_residency_k, {}, outcome);
-    if (!arena) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
+        usearch_arena_handle_t* const arena = claim_arena(
+            arguments.arena, arguments.outcome, arguments.executor,
+            staging_residency(arguments.arena, punned.verbs.residency(punned.variant)), {}, outcome);
+        if (!arena) return;
         typename punned_type_::executor_t call_executor;
         typename punned_type_::executor_t* const executor = executor_of(punned, arguments.executor, call_executor,
                                                                         outcome);
@@ -839,6 +841,10 @@ prepared_call_t serve_basic_get(arguments_type_& arguments) noexcept {
         auto const [written, status] = punned.verbs.get(punned.variant, arguments.key,
                                                         traits_t::get_outputs_of(arguments), arena->memory, *executor);
         if (failed(status)) return propagate_error(status, outcome), void();
+        if (util::status_t const published = traits_t::publish_values(*arena, arguments, written); failed(published)) {
+            *traits_t::output_of(arguments) = {};
+            return propagate_error(published, outcome), void();
+        }
         if (arguments.written) *arguments.written = written;
         propagate_error(usearch_status_success_k, outcome, nullptr);
     });
@@ -913,7 +919,7 @@ prepared_call_t serve_basic_cursor_next(arguments_type_& arguments) noexcept {
         if (failed(status)) return propagate_error(status, outcome), void();
         auto const [published_keys, published_keys_status] = publish(*arena, keys.data(), keys.size());
         auto const [published_links, published_links_status] = publish_links(*arena, links);
-        if (util::status_t const drained_status = drained(
+        if (util::status_t const drained_status = uploaded(
                 *arena, first_failure({published_keys_status, published_links_status}));
             failed(drained_status))
             return propagate_error(drained_status, outcome), void();

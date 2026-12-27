@@ -50,7 +50,7 @@ float[] vector = [0.2f, 0.6f, 0.4f];
 index.Insert(keys, RowsView.RowsOf<float>(vector, dimensions: 3));                // On the caller's thread
 
 using Executor pool = Executor.ForRam();                                         // The threads a receiver names
-using Arena arena = new(pool);                                                   // Where outputs land, reused
+using Arena arena = new(pool, Residency.Ram);                                    // Where outputs land, reused
 Matches found = index.On(pool).Search(RowsView.RowsOf<float>(vector, 3), wanted: 10, arena); // The same verb, on the pool
 Key nearest = found[0].Keys[0];                                                  // 00000000-0000-0000-0000-00000000002a
 double distance = found[0].Distances[0];
@@ -432,11 +432,12 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`new Arena(executor)` places it where that executor computes, and `new Arena()` makes host pages for the calling thread.
+An arena of an executor names its residency, and `new Arena()` makes host pages for the calling thread.
+`new Arena(executor, Residency.Ram)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.Vram` leaves them on the device.
 A view ends at its arena's next call or disposal, and an arena holds its executor open until disposed.
 
 ```csharp
-using Arena arena = new(pool);                                     // new Arena() is host pages for the calling thread
+using Arena arena = new(pool, Residency.Ram);                      // new Arena() is host pages for the calling thread
 foreach (RowsView batch in batches)
 {
     Matches matches = index.On(pool).Search(batch, 10, arena);   // Rewinds: the last batch's matches are gone
@@ -451,7 +452,7 @@ foreach (Key key in nearest[0].Keys)
 }
 ```
 
-An arena's `Describe()` says where it lives and whether the host may read it, and views over device memory refuse every host read with `Status.Device`.
+An arena's `Residency` says where it lives, and views over CUDA or ROCm device memory refuse every host read with `Status.Device`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

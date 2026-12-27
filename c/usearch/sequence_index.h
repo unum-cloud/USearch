@@ -45,13 +45,14 @@
  *  cleared wholesale, and a key's entries accumulate up to the @c values_per_key bound its
  *  creation froze.
  *
- *  The executor, not the handle, is what orders: a handle admits any number of concurrent
- *  callers, while calls on one executor run in the order they were submitted.
+ *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
+ *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
+ *  @c usearch_status_contended_k without running.
  */
 #ifndef UNUM_USEARCH_SEQUENCE_INDEX_H
 #define UNUM_USEARCH_SEQUENCE_INDEX_H
 
-#include "usearch/types.h"
+#include "usearch/types.h" // `usearch_outcome_t`, `usearch_executor_t` - what every modality shares
 
 #ifdef __cplusplus
 extern "C" {
@@ -346,7 +347,8 @@ typedef struct usearch_sequence_init_vram_t {
  *  @brief Creates an empty, mutable sequence index in device memory.
  *
  *  Insertions and searches on it run on an executor driving its device, and a search writes its
- *  matches in device memory in an arena made for that executor, or on host pages in a host one.
+ *  matches where the arena made for that executor lives, device memory or page-locked host memory,
+ *  or on host pages in a host one.
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k Costs without similarities, or a @c gpu_class_ceiling no

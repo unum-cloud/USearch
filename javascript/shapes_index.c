@@ -11,10 +11,10 @@
  *  Every instance verb takes the executor and the completion first, so one native function serves
  *  the calling thread, a blocking receiver and a deferred one alike.
  */
-#include <stdlib.h> // `calloc`, `free`, `malloc`
-#include <string.h> // `memset`
+#include <stdlib.h> // `calloc`, `free` - a call's records
+#include <string.h> // `memset` - copied & cleared records
 
-#include "lib.h"
+#include "lib.h" // `usearch_js_call_answer`, `usearch_js_size_from_value` - calls & their arguments
 
 #pragma region Calls
 
@@ -601,7 +601,7 @@ static napi_value usearch_js_shapes_search(napi_env env, napi_callback_info info
         !usearch_js_size_from_value(env, arguments[7], "expansionFactor", &search.expansion_factor) ||
         !usearch_js_traversal_from_value(env, arguments[8], "traversal", &search.traversal) ||
         !usearch_js_stats_from_value(env, arguments[9], &call->header, &search.stats) ||
-        !usearch_js_arena_from_value(env, arguments[5], &search.arena)) {
+        !usearch_js_arena_from_value(env, arguments[5], search.executor, &search.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -632,7 +632,7 @@ static napi_value usearch_js_shapes_get(napi_env env, napi_callback_info info) {
     if (!call) return NULL;
     if (!usearch_js_key_from_value(env, arguments[2], "key", &get.key) ||
         !usearch_js_scalar_from_value(env, arguments[3], "scalar", &get.outputs_scalar) ||
-        !usearch_js_arena_from_value(env, arguments[4], &get.arena)) {
+        !usearch_js_arena_from_value(env, arguments[4], get.executor, &get.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -668,7 +668,7 @@ static napi_value usearch_js_shapes_sample(napi_env env, napi_callback_info info
         !usearch_js_optional_keys(env, arguments[10], "focus", &call->header, 1, &sample.focus, &sample.focus_count) ||
         !usearch_js_size_from_value(env, arguments[11], "seed", &seed) ||
         !usearch_js_size_from_value(env, arguments[12], "expansionFactor", &sample.expansion_factor) ||
-        !usearch_js_arena_from_value(env, arguments[2], &sample.arena)) {
+        !usearch_js_arena_from_value(env, arguments[2], sample.executor, &sample.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -813,7 +813,7 @@ static napi_value usearch_js_shapes_save_buffer(napi_env env, napi_callback_info
     usearch_js_index_call_t* const call =
         index ? usearch_js_index_open(env, arguments, &local, &save.executor, &save.completion) : NULL;
     if (!call) return NULL;
-    if (!usearch_js_arena_from_value(env, arguments[2], &save.arena)) {
+    if (!usearch_js_arena_from_value(env, arguments[2], save.executor, &save.arena)) {
         usearch_js_call_abandon(&call->header, &local.header);
         return NULL;
     }
@@ -855,7 +855,7 @@ static napi_value usearch_js_shapes_cursor_next(napi_env env, napi_callback_info
         return NULL;
     }
     if (!usearch_js_size_from_value(env, arguments[1], "wanted", &next.wanted) ||
-        !usearch_js_arena_from_value(env, arguments[2], &next.arena))
+        !usearch_js_arena_from_value(env, arguments[2], next.executor, &next.arena))
         return NULL;
     usearch_js_slots_t const slots = {.arena = arguments[2]};
     call.header.finish = exports_links ? usearch_js_finish_cursor_links : usearch_js_finish_cursor_keys;

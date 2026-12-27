@@ -17,11 +17,11 @@
 #include <array>       // `std::array` - a capability list rendered once
 #include <string_view> // `std::string_view` - a name compared without a terminator
 
-#include <numkong/numkong.h>
+#include <numkong/numkong.h> // `nk_capability_t`, `nk_capabilities_name` - what a CPU offers
 
-#include "usearch/types.h"
+#include "usearch/types.h" // `usearch_status_name`, `usearch_scalar_name` - the names defined here
 
-#include "lib.hpp" // `cpu_ladder_t`, `numkong_capabilities_of`, `pick_cpu_ceiling`, `cpu_rung_fits`
+#include "lib.hpp" // `cpu_ladder_t`, `numkong_capabilities_of`, `pick_cpu_ceiling`, `cpu_rung_fits` - CPU classes
 
 /* CMake reads the name off VERSION, so a candidate's suffix reaches it; the macros keep numbers. */
 #if !defined(USEARCH_VERSION_NAME)
@@ -154,22 +154,6 @@ USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency)
     case usearch_residency_vram_k: return "vram";
     case usearch_residency_nvme_k: return "nvme";
     case usearch_residency_unknown_k: return "unknown";
-    default: return "unrecognized";
-    }
-}
-
-USEARCH_EXPORT usearch_status_t usearch_residency_from_name(usearch_bytes_view_t name, usearch_residency_t* residency) {
-    if (named(name, "unknown")) return *residency = usearch_residency_unknown_k, usearch_status_success_k;
-    for (int code = usearch_residency_ram_k; code <= usearch_residency_nvme_k; ++code)
-        if (named(name, usearch_residency_name(static_cast<usearch_residency_t>(code))))
-            return *residency = static_cast<usearch_residency_t>(code), usearch_status_success_k;
-    return usearch_status_invalid_argument_k;
-}
-
-USEARCH_EXPORT char const* usearch_host_access_name(usearch_host_access_t host_access) {
-    switch (host_access) {
-    case usearch_host_access_refused_k: return "refused";
-    case usearch_host_access_readable_k: return "readable";
     default: return "unrecognized";
     }
 }

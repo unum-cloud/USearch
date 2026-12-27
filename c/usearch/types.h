@@ -82,16 +82,16 @@
  *
  *  - The caller allocates every buffer a call reads or writes, and frees it after the call is
  *    final; no allocator callback crosses the interface, and every pointer a caller passes is an
- *    input, classified through the driver once per call.
+ *    input, which @c usearch_executor_t places.
  *  - Payload belongs to the handle, placed by its constructor's residency, as @c usearch_dense_init_ram
  *    places it in host memory.
  *  - Scratch and staging belong to the executor, placed at its creation and grown to a high-water mark.
  *  - Every output whose length scales with the call is written in an arena: matches, rows,
  *    products, monoliths, offsets, cursor and stream batches. Fixed-size reports, such as stats,
  *    descriptions, metadata and the scalar @c written and @c required, stay caller fields.
- *  - Executors make arenas. @c usearch_arena_init places one where its executor computes, host pages
- *    on its memory domains or the memory of its GPU, decided once; a @c NULL executor makes host
- *    pages for calls on the calling thread. Every arena is freed before its executor.
+ *  - Executors make arenas in the @c residency each call names: RAM on the memory domains of a RAM
+ *    executor and page-locked under a VRAM one, or VRAM in its GPU's memory; a @c NULL executor
+ *    makes host pages for the calling thread. Every arena is freed before its executor.
  *  - A call rewinds the arena it is given, invalidating the previous call's outputs, and writes views
  *    into it. Any verb may reuse any arena of its residency, one call at a time.
  *  - A call holds the arena from its start until just before its final status.
@@ -100,11 +100,13 @@
  *  Outputs are views the call writes, so none holds a capacity or a stride for the caller to
  *  pick, and an arena keeps its high-water mark, so a steady loop allocates once. The library
  *  stages only to change a layout or to make pageable memory DMA-able. On a VRAM executor the
- *  outputs are device memory, which the caller copies out itself when it wants them elsewhere.
+ *  outputs are device memory in an arena of @c usearch_residency_vram_k, or page-locked host memory
+ *  the call copies them to on the device's stream in one of @c usearch_residency_ram_k.
  *
  *  @code{.c}
  *  usearch_arena_t arena = NULL;
- *  usearch_arena_init(&(usearch_arena_init_t){.arena = &arena, .executor = executor, .outcome = &outcome});
+ *  usearch_arena_init(&(usearch_arena_init_t){
+ *      .arena = &arena, .executor = executor, .residency = usearch_residency_ram_k, .outcome = &outcome});
  *  for (size_t i = 0; i != keys_count; ++i) {
  *      get.key = keys[i], get.vectors = &rows, get.written = &rows_count, get.arena = arena;
  *      usearch_dense_get(&get);
@@ -581,7 +583,7 @@ typedef struct usearch_tape_view_t {
     usearch_tape_layout_t layout;
 
     /** Entries + 1 non-decreasing offsets, in elements: the call's @c count + 1 for an input, its
-     *  @c written + 1 for an output. */
+     *  @c written + 1 for an output. The host reads an input's offsets. */
     union {
 
         /** The offsets of a @c usearch_tape_u32_k tape. */
@@ -841,8 +843,8 @@ typedef struct usearch_gpu_device_t {
  *      lifecycle verbs spell in their names, as @c usearch_dense_init_vram does.
  *
  *  Each modality names a verb per action and residency rather than taking this as a tag, so a
- *  residency a modality lacks has no verb to call. The enumerators remain for the name tables
- *  bindings parse user text with.
+ *  residency a modality lacks has no verb to call. An arena takes one, to choose the side of a
+ *  VRAM executor its outputs land on.
  */
 typedef enum usearch_residency_t {
 
@@ -1310,14 +1312,22 @@ typedef enum usearch_completion_t {
  *  arena of the handle's residency.
  *
  *  The library stages only to change layout on the side that computes, or to make pageable memory
- *  DMA-able, and never routes device bytes through the host:
+ *  DMA-able, and never routes device bytes through the host unless their arena lives there:
  *
+ *  @verbatim
  *      Case                                          Action
  *      Device inputs on the executor's device        read in place
  *      Device inputs needing padding or a cast       a device-to-device copy or a cast kernel
  *      Pinned or managed host inputs                 a direct asynchronous upload
  *      Pageable host inputs                          the pinned bounce buffer, then an upload
  *      Outputs in an arena on the executor's device  the kernel writes them directly
+ *      Outputs in its page-locked RAM arena          a copy queued behind the kernel
+ *  @endverbatim
+ *
+ *  Only the rows a dense index on a GPU takes, and the checkpoint one loads from a buffer, may lie
+ *  in device memory. The host reads every other input: keys, starts, offsets, and all that a
+ *  sequence, shapes or geospatial index takes, its terrain or costs included, and no call checks
+ *  where one lies.
  */
 typedef struct usearch_executor_handle_t* usearch_executor_t;
 
@@ -1407,8 +1417,9 @@ typedef struct usearch_executor_for_vram_t {
  *  Every caller stream is checked against its device before any is adopted, so a refused creation
  *  leaves all of them the caller's. A CUDA stream must sit on its device's primary context, which
  *  the runtime API creates streams on. A stream under CUDA graph capture can't be waited on from
- *  the host, so a call on it fails with @c usearch_status_device_k. Each call leaves the primary
- *  context of the last device it drove current on the calling thread, as @c cuCtxSetCurrent does.
+ *  the host, so a call on it fails with @c usearch_status_device_k. No call changes the CUDA
+ *  context or the HIP device current on the calling thread, except that a HIP device not yet in
+ *  use is not selected again, as selecting one opens it.
  *
  *  @par Statuses:
  *  - @c usearch_status_invalid_argument_k A @c gpu_class_ceiling no class takes, a null or default
@@ -1443,8 +1454,11 @@ typedef struct usearch_gpu_devices_t {
  *      @c usearch_vram_options_t names a device by its position here.
  *
  *  Each vendor's runtime loads on first use, and a vendor whose runtime is absent lists no devices,
- *  so the call succeeds with a zero count on a machine without GPUs. The listing is taken once per
- *  process and never changes after.
+ *  so the call succeeds with a zero count on a machine without GPUs. The devices are listed once
+ *  per process. Filling an entry opens its device to ask which classes it runs, asking again while
+ *  none has loaded, so filling in the list opens every GPU, while asking for the count alone opens
+ *  none. An index or an executor on the device @ref usearch_device_from_name reads from a name such
+ *  as "cuda:1" opens only that one.
  */
 USEARCH_EXPORT void usearch_gpu_devices(usearch_gpu_devices_t* arguments);
 
@@ -1708,26 +1722,29 @@ USEARCH_EXPORT void usearch_executor_free(usearch_executor_t executor);
  *  @brief Memory the library writes every output whose length scales with a call into, reused
  *      across calls. @ref types_memory
  *
- *  Made by @c usearch_arena_init where its executor computes: host pages on its memory domains, or
- *  the memory of its GPU, and a GPU that runs out reports @c usearch_status_out_of_memory_k rather
- *  than falling back to the host. Each call given the arena rewinds it, which invalidates every
- *  output of the previous call, and refills it, growing only when the new outputs outsize
- *  everything it held, so a steady loop allocates once. To keep one call's outputs alive past the
- *  next call, pass the next call another arena.
+ *  Made by @c usearch_arena_init in the residency its executor needs named. In RAM it is host
+ *  pages, on the memory domains of a RAM executor. Under a VRAM one they are page-locked: the call
+ *  still computes on the device, queues the copy on the executor's first stream before it is final,
+ *  and writes its host results there, too. In VRAM it is the memory of that executor's first
+ *  device, and a GPU that runs out reports @c usearch_status_out_of_memory_k rather than falling
+ *  back to the host.
+ *  Each call given the arena rewinds it, which invalidates every output of the previous call, and
+ *  refills it, growing only when the new outputs outsize everything it held, so a steady loop
+ *  allocates once. To keep one call's outputs alive past the next call, give that call its own
+ *  arena rather than this one.
  *
  *  - A @c NULL arena is refused with @c usearch_status_uninitialized_k.
  *  - A call whose inputs point into the arena it is about to rewind reports
  *    @c usearch_status_invalid_argument_k.
  *  - An arena serves one call at a time; a second call naming it finishes
  *    @c usearch_status_contended_k.
- *  - A call on another residency or device than the arena's, or a call naming a GPU arena with
- *    another executor than the one that made it, @c NULL included, reports
- *    @c usearch_status_device_k.
+ *  - A call on another residency or device than the arena's, or a call naming a GPU arena with a
+ *    @c NULL executor, reports @c usearch_status_device_k.
  *  - A call holds the arena from its start until just before its final status.
  *  - A call that fails, is cancelled, or has nothing to report leaves its outputs @c NULL.
  *
  *  @note A GPU arena grows, fills and frees on the first stream of the executor that made it, so it
- *      serves only calls on that executor.
+ *      serves only calls on that executor. No call checks that, while every SDK does.
  */
 typedef struct usearch_arena_handle_t* usearch_arena_t;
 
@@ -1741,17 +1758,27 @@ typedef struct usearch_arena_init_t {
      *  on the calling thread from host pages. */
     usearch_executor_t executor;
 
+    /** Where the outputs live, which every executor needs named: @c usearch_residency_ram_k is host
+     *  pages, page-locked under a VRAM executor, and @c usearch_residency_vram_k is the memory of a
+     *  VRAM executor's first device. Without an executor the arena is host pages, named or not. */
+    usearch_residency_t residency;
+
     /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
     usearch_outcome_t* outcome;
 } usearch_arena_init_t;
 
 /**
- *  @brief Creates an empty arena where @c executor computes, so its placement is decided once and
- *      GPU code keeps its outputs on the device without asking.
+ *  @brief Creates an empty arena in the @c residency its executor needs named, or in host pages
+ *      without one, so its placement is decided once.
  *
  *  Nothing is allocated until a call writes into it. An arena must not outlive the executor that
  *  made it: free every arena before its executor. An arena made with a @c NULL executor has none,
  *  and lives until it is freed.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_device_k A @c usearch_residency_vram_k arena without a VRAM executor.
+ *  - @c usearch_status_invalid_argument_k A @c residency that names no value or
+ *    @c usearch_residency_nvme_k , or @c usearch_residency_unknown_k with an executor.
  */
 USEARCH_EXPORT void usearch_arena_init(usearch_arena_init_t* arguments);
 
@@ -1776,20 +1803,25 @@ USEARCH_EXPORT void usearch_arena_free(usearch_arena_t arena);
  *  Waits out every executor call naming the handle; never call it from a callback of a call naming
  *  it. Close every export of its outputs first, as for @ref usearch_arena_free, which an arena
  *  still needs after its close, and which may follow its executor's close.
+ *
+ *  @par Statuses:
+ *  - @c usearch_status_device_k Memory of the arena could not be freed: the driver refused its
+ *    device, or failed the wait for a copy that may still write a page-locked chunk. The arena is
+ *    closed all the same.
  */
-USEARCH_EXPORT void usearch_arena_close(usearch_arena_t arena);
+USEARCH_EXPORT usearch_status_t usearch_arena_close(usearch_arena_t arena);
 
 /**
  *  @brief Counts one more live export of the outputs @p arena holds now, which a binding opens when
  *      it hands a view of them to a consumer, so no call rewinds them.
  *
  *  While any export is open, every call naming the arena answers @c usearch_status_contended_k
- *  before it claims its executor; a describe still answers. Close each export once, from the
- *  view's deleter or release callback, and before @ref usearch_arena_free.
+ *  before it claims its executor. Close each export once, from the view's deleter or release
+ *  callback, and before @ref usearch_arena_free.
  *
  *  @par Statuses:
  *  - @c usearch_status_contended_k A call holds the arena.
- *  - @c usearch_status_uninitialized_k A @c NULL arena.
+ *  - @c usearch_status_uninitialized_k A @c NULL or closed arena.
  *  - @c usearch_status_overflow_k The arena already counts @c UINT32_MAX exports.
  */
 USEARCH_EXPORT usearch_status_t usearch_arena_export_open(usearch_arena_t arena);
@@ -1803,71 +1835,15 @@ USEARCH_EXPORT void usearch_arena_export_close(usearch_arena_t arena);
  *  current while this answers @c g. @c NULL answers 0. */
 USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena);
 
-/** Whether host code may read an arena's pages. */
-typedef enum usearch_host_access_t {
+/** The residency @p arena was made with, which neither a call holding it nor its close changes, or
+ *  @c usearch_residency_unknown_k for @c NULL. */
+USEARCH_EXPORT usearch_residency_t usearch_arena_residency(usearch_arena_t arena);
 
-    /** Host code must not read the pages: CUDA or HIP device memory. */
-    usearch_host_access_refused_k = 0,
-
-    /** Host code may read the pages: host, page-locked, managed and Apple's shared memory. */
-    usearch_host_access_readable_k = 1,
-} usearch_host_access_t;
-
-/**
- *  @brief Where an arena's outputs live, and whether host code may read them.
- *
- *  The device type an export reports derives from these fields alone, here and nowhere else:
- *  - @c usearch_residency_vram_k with @c usearch_host_access_refused_k is device memory:
- *    @c kDLCUDA or @c kDLROCM, @c ARROW_DEVICE_CUDA or @c ARROW_DEVICE_ROCM;
- *  - @c usearch_residency_vram_k with @c usearch_host_access_readable_k is managed memory on
- *    NVIDIA, @c kDLCUDAManaged and @c ARROW_DEVICE_CUDA_MANAGED, and shared memory on Apple,
- *    @c kDLMetal and @c ARROW_DEVICE_METAL;
- *  - @c usearch_residency_ram_k with a @c device of 0 or more is page-locked for that device:
- *    @c kDLCUDAHost or @c kDLROCMHost, @c ARROW_DEVICE_CUDA_HOST or @c ARROW_DEVICE_ROCM_HOST;
- *  - @c usearch_residency_ram_k with a @c device of -1 is plain host memory: @c kDLCPU and
- *    @c ARROW_DEVICE_CPU.
- *
- *  The CUDA Array Interface covers NVIDIA device and managed memory only.
- */
-typedef struct usearch_arena_description_t {
-
-    /** RAM for host pages, VRAM for one device's memory. */
-    usearch_residency_t residency;
-
-    /** The device's position in @c usearch_gpu_devices, or -1 for host pages. */
-    int32_t device;
-
-    /** The device's vendor, as @c usearch_gpu_devices reports it; unknown for host pages. */
-    usearch_gpu_vendor_t vendor;
-
-    /** The vendor's own number for the device, or -1 for host pages. */
-    int32_t vendor_ordinal;
-
-    /** Whether host code may read the pages. */
-    usearch_host_access_t host_access;
-} usearch_arena_description_t;
-
-/** The arguments of @c usearch_arena_describe. */
-typedef struct usearch_arena_describe_t {
-
-    /** The arena to describe. */
-    usearch_arena_t arena;
-
-    /** Output for the outcome, final once its status leaves @c usearch_status_deferred_k. */
-    usearch_outcome_t* outcome;
-
-    /** Output for where the arena's outputs live. */
-    usearch_arena_description_t* description;
-} usearch_arena_describe_t;
-
-/**
- *  @brief Reports where an arena's outputs live, as the executor that made it decided, so a caller
- *      reads them as host memory or hands them to device code without remembering that executor.
- *
- *  @par Statuses:
- *  - @c usearch_status_invalid_argument_k A @c NULL description.
- */
-USEARCH_EXPORT void usearch_arena_describe(usearch_arena_describe_t* arguments);
+/** Where an export of @p arena 's outputs says they are: Arrow's device type and the vendor's
+ *  ordinal, with -1 for plain host pages and Apple's RAM. The host reads every type but
+ *  @c ARROW_DEVICE_CUDA and @c ARROW_DEVICE_ROCM. Neither a call holding the arena nor its close
+ *  changes the answer; @c NULL answers @c ARROW_DEVICE_CPU and -1. */
+USEARCH_EXPORT void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, int64_t* device_id);
 
 /**
  *  @brief The canonical lowercase, dash-separated spelling of each closed set's enumerators,
@@ -1890,12 +1866,6 @@ USEARCH_EXPORT usearch_status_t usearch_scalar_from_name(usearch_bytes_view_t na
 
 /** The canonical spelling of a residency, as @c usearch_residency_ram_k spells "ram". */
 USEARCH_EXPORT char const* usearch_residency_name(usearch_residency_t residency);
-
-/** Reads a residency back into @p residency, or fails with @c usearch_status_invalid_argument_k. */
-USEARCH_EXPORT usearch_status_t usearch_residency_from_name(usearch_bytes_view_t name, usearch_residency_t* residency);
-
-/** The canonical spelling of a host access: @c usearch_host_access_refused_k spells "refused". */
-USEARCH_EXPORT char const* usearch_host_access_name(usearch_host_access_t host_access);
 
 /** The canonical spelling of a traversal, as @c usearch_traversal_scan_k spells "scan". */
 USEARCH_EXPORT char const* usearch_traversal_name(usearch_traversal_t traversal);

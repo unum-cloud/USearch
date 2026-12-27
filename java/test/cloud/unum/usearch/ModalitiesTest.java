@@ -55,6 +55,7 @@ import cloud.unum.usearch.Types.Matches;
 import cloud.unum.usearch.Types.Monolith;
 import cloud.unum.usearch.Types.Phase;
 import cloud.unum.usearch.Types.PhaseProgress;
+import cloud.unum.usearch.Types.Residency;
 import cloud.unum.usearch.Types.Scalar;
 import cloud.unum.usearch.Types.Status;
 import cloud.unum.usearch.Types.USearchException;
@@ -343,7 +344,7 @@ public class ModalitiesTest {
     public void sequenceSavesAndLoadsThroughAPathAndABuffer() {
         String path = temporaryPath(".usearch");
         try (SequenceIndex index = sequenceBuilt(16, 0, 0);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
             try (SequenceIndex fromPath = SequenceIndex.loadRam(path, POOL, new int[0], 0, 0, 0, 0, null);
@@ -362,7 +363,7 @@ public class ModalitiesTest {
     public void sequenceCursorWalksEveryEntryWithItsLinks() {
         try (SequenceIndex index = sequenceBuilt(16, 0, 0);
                 SequenceCursor cursor = index.cursor();
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             DenseBatch batch = cursor.on(POOL).nextLinks(64, arena);
             assertEquals(16, batch.written());
             assertTrue(batch.linkCount(0) > 0);
@@ -522,7 +523,7 @@ public class ModalitiesTest {
     public void shapesSavesAndLoadsThroughAPathAndABuffer() {
         String path = temporaryPath(".usearch");
         try (ShapesIndex index = shapesBuilt(16, 0, 0);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
             try (ShapesIndex fromPath = ShapesIndex.loadRam(path, POOL, new int[0], 0, 0, 0, null);
@@ -541,7 +542,7 @@ public class ModalitiesTest {
     public void shapesCursorWalksEveryEntryWithItsLinks() {
         try (ShapesIndex index = shapesBuilt(16, 0, 0);
                 ShapesIndex.ShapesCursor cursor = index.cursor();
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             DenseBatch batch = cursor.on(POOL).nextLinks(64, arena);
             assertEquals(16, batch.written());
             assertTrue(batch.linkCount(0) > 0);
@@ -707,7 +708,7 @@ public class ModalitiesTest {
     public void geospatialSavesAndLoadsThroughAPathAndABuffer() {
         String path = temporaryPath(".usearch");
         try (GeospatialIndex index = geospatialBuilt(16, 0, 0);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).save(path);
             Monolith monolith = index.on(POOL).saveBuffer(arena);
             try (GeospatialIndex fromPath = GeospatialIndex.loadRam(path, POOL, new int[0], 0, 0, 0, null, null);
@@ -727,7 +728,7 @@ public class ModalitiesTest {
     public void geospatialCursorWalksEveryEntryWithItsLinks() {
         try (GeospatialIndex index = geospatialBuilt(16, 0, 0);
                 GeospatialIndex.GeospatialCursor cursor = index.cursor();
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             DenseBatch batch = cursor.on(POOL).nextLinks(64, arena);
             assertEquals(16, batch.written());
             assertTrue(batch.linkCount(0) > 0);
@@ -754,7 +755,7 @@ public class ModalitiesTest {
         Executor pool = POOL;
         try (SequenceIndex words = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
-                Arena arena = new Arena(pool)) {
+                Arena arena = new Arena(pool, Residency.RAM)) {
             Key[] keys = {Key.of(1), Key.of(2), Key.of(3)};
             words.on(pool).insert(keys, Tape.ofStrings("Kitten", "Sitting", "Mitten"));
             Matches matches = words.on(pool).search(Tape.ofStrings("SITTING"), 1, arena);
@@ -773,7 +774,7 @@ public class ModalitiesTest {
         Executor pool = POOL;
         try (ShapesIndex molecules =
                         ShapesIndex.initRam(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
-                Arena arena = new Arena(pool)) {
+                Arena arena = new Arena(pool, Residency.RAM)) {
             Tape atoms =
                     Tape.ofPoints(new float[] {0, 0, 0, 1.1f, 0, 0}, new float[] {0, 0, 0, 1.5f, 0, 0, 0, 1.5f, 0});
             molecules.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, atoms);
@@ -790,7 +791,7 @@ public class ModalitiesTest {
         assumeCompiled(GeospatialRelation.NEAR);
         Executor pool = POOL;
         try (GeospatialIndex places = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
-                Arena arena = new Arena(pool)) {
+                Arena arena = new Arena(pool, Residency.RAM)) {
             Observation[] stops = {
                 Observation.at(51.5308, -0.1238), Observation.at(51.5320, -0.1233), Observation.at(51.5033, -0.1196)
             };
@@ -847,7 +848,7 @@ public class ModalitiesTest {
         assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         try (SequenceIndex index = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).insert(keys(1, 3), Tape.ofStrings("kitten", "sitting", "mitten"));
             assertEquals(3, index.describe().size());
             Matches matches = index.on(POOL).search(Tape.ofStrings("SITTING"), 1, arena);
@@ -891,7 +892,7 @@ public class ModalitiesTest {
         assumeCompiled(SequenceMetric.DNA_OVERLAP);
         try (SequenceIndex index =
                         SequenceIndex.initRam(new SequenceOptions().metric(SequenceMetric.DNA_OVERLAP), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL)
                     .insert(
                             keys(1, 3),
@@ -914,7 +915,7 @@ public class ModalitiesTest {
                                 .metric(SequenceMetric.PROTEIN_ALIGNMENT)
                                 .costs(near),
                         new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).insert(keys(1, 2), Tape.ofStrings("GCGTTGCAACGT", "CCGTTGCAACGT"));
             Matches matches = index.on(POOL).search(Tape.ofStrings("ACGTTGCAACGT"), 2, arena);
             assertEquals(Key.of(1), matches.key(0, 0));
@@ -927,7 +928,7 @@ public class ModalitiesTest {
         assumeCompiled(SequenceMetric.UTF8_CONTAINMENT);
         try (SequenceIndex index = SequenceIndex.initRam(
                         new SequenceOptions().metric(SequenceMetric.UTF8_CONTAINMENT), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL)
                     .insert(
                             keys(1, 2),
@@ -975,7 +976,7 @@ public class ModalitiesTest {
             }
         }
         try (ShapesIndex index = ShapesIndex.initRam(new ShapesOptions().metric(ShapesMetric.HAUSDORFF), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).insert(keys(1, 3), Tape.ofPoints(clouds));
             ShapesIndexDescription described = index.describe();
             assertEquals(3, described.size());
@@ -1013,7 +1014,7 @@ public class ModalitiesTest {
         assumeCompiled(GeospatialRelation.NEAR);
         Observation[] batch = places(48.8566, 2.3522, 52.52, 13.405, 40.7128, -74.006);
         try (GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).insert(keys(1, 3), batch);
             GeospatialIndexDescription described = index.describe();
             assertEquals(3, described.size());
@@ -1034,7 +1035,7 @@ public class ModalitiesTest {
         assumeCompiled(GeospatialRelation.NEAR);
         Observation[] batch = places(48.8566, 2.3522, 48.8656, 2.3522, 52.52, 13.405);
         try (GeospatialIndex index = GeospatialIndex.initRam(new GeospatialOptions(), new int[0]);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             index.on(POOL).insert(keys(1, 3), batch);
             DenseProducts report = index.on(POOL)
                     .within(new Observation[] {batch[0]}, GeospatialRelation.NEAR, new Tolerance(2000, 0), arena);
@@ -1050,7 +1051,7 @@ public class ModalitiesTest {
     @Test
     public void geospatialVisibleNeedsATerrain() {
         try (GeospatialIndex index = geospatialBuilt(4, 0, 0);
-                Arena arena = new Arena(POOL)) {
+                Arena arena = new Arena(POOL, Residency.RAM)) {
             Observation[] query = places(0, 0);
             assertThrows(
                     USearchException.class,

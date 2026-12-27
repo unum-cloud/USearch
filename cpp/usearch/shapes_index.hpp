@@ -26,12 +26,12 @@
 #error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
 #endif
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 
-#include <span> // `std::span`
+#include <span> // `std::span` - runs of values a caller lends
 
-#include "usearch/shapes_index.h" // `usearch_shapes_*` verbs and their argument structs
-#include "usearch/types.hpp"      // `deferrable`, `answered_`, `opened_`, `owner`, `plan`, `executor_t`, `arena_t`
+#include "usearch/shapes_index.h" // `usearch_shapes_*` - the shapes verbs
+#include "usearch/types.hpp"      // `deferrable`, `answered_`, `owner`, `plan`, `executor_t`, `arena_t` - shared types
 
 namespace unum::usearch {
 
@@ -260,6 +260,8 @@ class shapes_index {
 
     /** Writes the index into one monolith in @p arena. */
     deferrable<usearch_bytes_view_t> save_buffer(arena_t& arena, progress_t progress = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_bytes_view_t>>(accepted);
         return answered_<deferrable<usearch_bytes_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_bytes_view_t>* written) noexcept {
                 usearch_shapes_save_buffer_t arguments {receiver_.handle(), receiver_.executor(), outcome,
@@ -296,6 +298,8 @@ class shapes_index {
     /** Reads every shape stored under @p key into @p arena, one tape of @p element_type_ points. */
     template <an_element element_type_>
     deferrable<shapes_entries<element_type_>> get(usearch_key_t key, arena_t& arena) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<shapes_entries<element_type_>>>(accepted);
         return answered_<deferrable<shapes_entries<element_type_>>>(
             [&](usearch_outcome_t* outcome, outputs<shapes_entries<element_type_>>* written) noexcept {
                 usearch_shapes_get_t arguments {receiver_.handle(),
@@ -324,6 +328,8 @@ class shapes_index {
     /** Draws up to @p wanted keys around @c config.focus, or across the whole index, into @p arena,
      *  each hanging from a shown or earlier draw and placed in three dimensions. */
     deferrable<sample_t> sample(std::size_t wanted, arena_t& arena, sample_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<sample_t>>(accepted);
         return answered_<deferrable<sample_t>>([&](usearch_outcome_t* outcome, outputs<sample_t>* written) noexcept {
             usearch_shapes_sample_t arguments = sample_arguments_<usearch_shapes_sample_t>(
                 receiver_.handle(), receiver_.executor(), outcome, completion_k, wanted, arena, config,
@@ -336,6 +342,8 @@ class shapes_index {
     template <an_element element_type_>
     deferrable<usearch_matches_view_t> search(tape_view<element_type_> queries, std::size_t wanted, arena_t& arena,
                                               shapes_search_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_matches_view_t>* written) noexcept {
                 usearch_shapes_search_t arguments {
@@ -363,6 +371,8 @@ class shapes_index {
      *  @p links asks. */
     deferrable<cursor_batch_t> cursor_next(shapes_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
                 usearch_shapes_cursor_next_t arguments {receiver_.handle(),

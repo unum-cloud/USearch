@@ -94,7 +94,8 @@ The executor is a `std::variant` of `ram_executor<fu::pool_t>`, `nvme_executor_t
 A verb whose executor kind does not match the handle's residency answers `usearch_status_device_k`.
 A null executor builds one for that call alone, with no pool, thread, ring or stream: the calling thread on RAM, blocking reads on that thread on NVMe, and each device's null legacy stream on VRAM.
 
-`usearch_arena_handle_t` owns a growing arena of host pages and, under CUDA, one of device memory on the first device of the VRAM executor it was created with.
+`usearch_arena_handle_t` owns a growing arena of host pages and, made with a VRAM executor, one of device memory on its first device beside one of page-locked host memory.
+Its `outputs_residency` names the side the caller reads: `publish` uploads what the host computed for a VRAM arena, and `transfer` queues a download of what the device computed for a page-locked one behind the kernels, so a deferred search still ends on its stream.
 `claim_arena` holds it for one call and rewinds it, freeing the previous call's outputs, after refusing:
 
 - an arena on another device than the call computes on, with `usearch_status_device_k`;

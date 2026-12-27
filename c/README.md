@@ -69,7 +69,8 @@ int main(void) {
     // Threads live in the executor, the data lives in the index, and outputs land in the arena.
     usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.executor = &executor, .outcome = &outcome});
     if (outcome.status != usearch_status_success_k) goto cleanup;
-    usearch_arena_init(&(usearch_arena_init_t) {.arena = &arena, .executor = executor, .outcome = &outcome});
+    usearch_arena_init(&(usearch_arena_init_t) {
+        .arena = &arena, .executor = executor, .residency = usearch_residency_ram_k, .outcome = &outcome});
     if (outcome.status != usearch_status_success_k) goto cleanup;
     usearch_dense_init_ram(&(usearch_dense_init_ram_t) {.index = &index, .outcome = &outcome, .dimensions = 128,
                                                         .metric = usearch_dense_metric_angular_k,
@@ -551,11 +552,12 @@ The options name where an index lives, never who walks it.
 `usearch_ram_options_t` names NUMA nodes, one shard per node, so a dual-socket box gets two graphs whose walks stay local; payload blocks claim huge pages where a pool is provisioned.
 `usearch_vram_options_t` names devices by their positions in `usearch_gpu_devices`, one shard per device and never a replica, so an index outgrowing them fails rather than paging to the host.
 `usearch_device_from_name` finds the position of `cuda:0`, `rocm:0` or `metal:0`, whose number is the vendor's own ordinal.
+Filling in the list opens every GPU, while an index or an executor on a named one, such as `cuda:1`, opens only that one.
 Every RAM and VRAM init or load takes a `shard_capacity` beside them, the entries one shard may hold, zero meaning the 32-bit ID space: an insertion past it opens another generation of shards on the same nodes or devices, and only the newest generation takes insertions.
 `usearch_nvme_options_t` names paths: a filesystem path selects a kernel I/O engine, a transport identifier like `trtype:PCIe traddr:0000:5e:00.0` selects SPDK in a `-D USEARCH_WITH_LINUX_SPDK=1` build, and a FUSE mount over a bucket reads as an ordinary path.
 
-Memory follows residency: an index keeps its payload where its lifecycle verb put it, an executor keeps its scratch next to its threads or devices, and an arena lives where the executor that created it computes.
-So outputs come back in RAM from a RAM executor and in VRAM from a VRAM executor, and moving them elsewhere is the caller's own copy.
+Memory follows residency: an index keeps its payload where its lifecycle verb put it, an executor keeps its scratch next to its threads or devices, and an arena lives in the `residency` its executor needs named, or in RAM without one.
+So outputs come back in RAM from a RAM executor, and from a VRAM executor in VRAM or in page-locked host memory, as its arena says.
 The caller allocates every buffer a call reads or writes, and frees it after the call is final: no allocator callback crosses the interface, because large systems hold too many kinds of memory for one ABI to describe them all.
 
 Every dense verb is exported for every residency, and the engine answers what a residency lacks with `usearch_status_unsupported_k`:
@@ -588,8 +590,9 @@ usearch_dense_reserve(&(usearch_dense_reserve_t) {
     .index = index, .executor = gpu, .outcome = &outcome, .capacity = 1000000});
 ```
 
-The library classifies every pointer it is given through the driver, so inputs may live anywhere:
+A dense index on a GPU classifies its rows through the driver, so they may live anywhere:
 rows already on the device are read in place, pinned host rows upload directly, and only pageable host rows pass through the executor's pinned bounce buffer.
+The host reads every other input, such as keys and all that a sequence, shapes or geospatial index takes, its terrain or costs included, so none may lie in device memory, and no call checks.
 Pin the rows you upload often, and the bounce disappears:
 
 ```c
@@ -601,9 +604,9 @@ usearch_dense_insert(&(usearch_dense_insert_t) {
     .keys = {row_keys, sizeof(usearch_key_t)}, .vectors = {rows, 1024 * sizeof(float), 1024, usearch_scalar_f32_k}});
 ```
 
-An arena lives where the executor that created it computes, so on a VRAM executor every output an arena holds is __device memory__.
-Feed it straight into your next kernel, or bring it back yourself, such as with one `cudaMemcpy2DAsync` into a pinned host table of a wider row pitch.
-A search's matches land in its arena too, so on a VRAM executor they are device memory: every shard ranks its own entries and the first device merges those rankings into the arena, so on NVIDIA and AMD no match crosses through the host, while on Apple the host merges them in the unified memory both share.
+An arena of a VRAM executor names where its outputs land: `usearch_residency_vram_k` is __device memory__, and `usearch_residency_ram_k` is page-locked host memory.
+Feed device memory straight into your next kernel, or bring it back yourself, such as with one `cudaMemcpy2DAsync` into a pinned host table of a wider row pitch.
+A search's matches land in its arena too: every shard ranks its own entries and the first device merges those rankings into the arena, so on NVIDIA and AMD no match of a VRAM arena passes through the host, while on Apple the host merges them in the unified memory both share.
 A device that runs out of memory for an arena reports `usearch_status_out_of_memory_k` rather than falling back to the host, so where an output lands never depends on how full a device is.
 Free a device arena once your own device work on its outputs has finished, and before the executor that made it.
 
@@ -731,14 +734,16 @@ A VRAM executor shares its streams with other libraries: `usearch_executor_strea
 
 Every output whose length scales with the call lands in an arena: the matches of a search, every vector stored under one key, every pair a sparse product scored, a monolith, a cursor's batch.
 An arena is memory the library allocates and the caller passes to call after call, each of which rewinds it and writes views into it, growing only when the new outputs outsize everything it held.
-An executor makes it where it computes, and a `NULL` executor makes host pages for calls on the calling thread; an arena never outlives the executor that made it, and one made without an executor lives until it is freed.
+An executor makes it in the `residency` the call must name, or is refused with `usearch_status_invalid_argument_k`, and a `NULL` executor makes host pages for calls on the calling thread; an arena never outlives the executor that made it, and one made without an executor lives until it is freed.
+`usearch_residency_ram_k` is host memory on the domains of a RAM executor, or page-locked under a VRAM one, whose calls still compute on the device and queue the copy on its stream before they are final, and `usearch_residency_vram_k` is the memory of a VRAM executor's first device.
 Nothing is allocated until a call writes into it, and it keeps its high-water mark, so a steady loop allocates once.
 Only fixed-size reports, such as stats, descriptions and `written` counts, stay fields the caller points at.
 Arenas keep the interface at one verb per operation, never a twin per output style.
 
 ```c
 usearch_arena_t arena = NULL;
-usearch_arena_init(&(usearch_arena_init_t) {.arena = &arena, .executor = executor, .outcome = &outcome});
+usearch_arena_init(&(usearch_arena_init_t) {
+    .arena = &arena, .executor = executor, .residency = usearch_residency_ram_k, .outcome = &outcome});
 for (size_t i = 0; i != 2; ++i) {
     usearch_rows_view_t rows = {0};
     size_t rows_count = 0;
@@ -755,9 +760,11 @@ usearch_arena_free(arena);
 Any verb may reuse any arena of its residency, so a search and a get can share one, as long as the first call's views are not read after the second starts.
 To keep one call's outputs alive past the next, pass the next call another arena.
 An arena serves one call at a time: a call holds it until just before its final status, and a second call naming it meanwhile finishes `usearch_status_contended_k`.
-A `NULL` arena, or inputs pointing into the arena a call is about to rewind, refuse with `usearch_status_invalid_argument_k`, and a call that fails leaves its outputs `NULL`.
-A GPU arena grows, fills and frees on the first stream of the executor that made it, so it serves only calls on that executor, and any other executor, `NULL` included, is refused with `usearch_status_device_k`.
+A `NULL` or closed arena is refused with `usearch_status_uninitialized_k`, inputs pointing into the arena a call is about to rewind with `usearch_status_invalid_argument_k`, and a call that fails leaves its outputs `NULL`.
+A GPU executor's arena, in either residency, grows, fills and frees on the first stream of the executor that made it, so it serves only calls on that executor.
+A `NULL` executor is refused with `usearch_status_device_k`, while C doesn't check for another executor, as every SDK does.
 Free every arena before the executor that made it.
+`usearch_arena_close` releases an arena's memory ahead of its free, and answers `usearch_status_device_k` when page-locked pages could not be freed.
 
 ## Errors
 
@@ -770,7 +777,7 @@ The statuses worth branching on:
 - `usearch_status_read_only_k`: a mutating verb on a viewed handle.
 - `usearch_status_contended_k`: refused rather than waited for, like an executor or an arena serving another call, an insertion meeting a refinement, absorption or clear of its index, or a second VRAM insertion beside the first.
 - `usearch_status_cancelled_k`: a progress handler stopped the call, which published nothing.
-- `usearch_status_device_k`: an executor, arena or handle on another residency or device than the call needs, or a GPU arena named with another executor than the one that made it.
+- `usearch_status_device_k`: an executor, arena or handle on another residency or device than the call needs, or a GPU arena named with a `NULL` executor.
 - `usearch_status_invalid_argument_k`: a required pointer left `NULL`, inputs inside the arena the call rewinds, a name no table spells.
 
 The set describes the project's failures, not only this library's exits, so a binding validating before the call reports what the library would have.

@@ -567,8 +567,11 @@ void read_named_setting(int argc, char** argv, char const* variable, std::string
 
 /** Adds to @p settings the residency and the classes, spelled as the library names them. */
 inline void read_session_settings(int argc, char** argv, test_settings_t& settings) noexcept {
-    read_named_setting(argc, argv, "USEARCH_RESIDENCY", "--residency", settings.residency, usearch_residency_from_name,
-                       "ram, vram or nvme");
+    if (char const* const text = setting_text(argc, argv, "USEARCH_RESIDENCY", "--residency")) {
+        std::size_t const named = tools::selected_of(tools::residency_names_k, std::string_view {text});
+        if (named == tools::residencies_k.size()) exit_unparsed("USEARCH_RESIDENCY", text, "ram, vram or nvme");
+        settings.residency = tools::residencies_k[named];
+    }
     read_named_setting(argc, argv, "USEARCH_CPU_CLASS_CEILING", "--cpu-class-ceiling", settings.cpu_class_ceiling,
                        usearch_cpu_class_from_name, "a CPU class like intel-icelake or serial");
     read_named_setting(argc, argv, "USEARCH_GPU_CLASS_CEILING", "--gpu-class-ceiling", settings.gpu_class_ceiling,

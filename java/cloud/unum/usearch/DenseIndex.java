@@ -74,7 +74,7 @@ import cloud.unum.usearch.Types.Verb;
  * <pre>{@code
  * DenseOptions options = new DenseOptions().dimensions(2);
  * try (Executor pool = Executor.forRam(new int[0], null, 0);
- *         Arena arena = new Arena(pool);
+ *         Arena arena = new Arena(pool, Residency.RAM);
  *         DenseIndex index = DenseIndex.initRam(options, new int[0])) {
  *     index.reserve(2);
  *     index.insert(new Key[] {Key.of(1), Key.of(2)}, RowsView.of(new float[] {0, 1, 1, 0}, 2));

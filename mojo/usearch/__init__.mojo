@@ -10,7 +10,7 @@ or as the library's own observation records, under the same receivers, plans and
 The engine is reached by `dlopen`, so a consumer builds with no linker flags at all:
 
 ```mojo
-from usearch import Arena, DenseIndex, DenseOptions, Executor, Key, Library, RowsView
+from usearch import Arena, DenseIndex, DenseOptions, Executor, Key, Library, Residency, RowsView
 
 def main() raises:
     var library = Library()
@@ -22,7 +22,7 @@ def main() raises:
     index.insert(keys, RowsView.of(vectors, 3))                     # on the calling thread
 
     var executor = Executor.for_ram(library, threads=4)
-    var arena = Arena(executor)
+    var arena = Arena(executor, Residency.RAM)
     var query = [Float32(1), 0, 0]
     var matches = index.on(executor).search(RowsView.of(query, 3), 1, arena)  # on an executor
     print(t"stored {index.describe().size}, nearest = {matches.key(0, 0)}")
@@ -37,11 +37,11 @@ drive.
 
 Every output whose length scales with the call lands in an `Arena` the verb takes as its last
 required argument, and is read in place. `Arena(library)` holds host pages for calls on the calling
-thread, and `Arena(executor)` places its memory where that executor computes, holding the
-executor's origin until it is freed. Every receiver takes it the same way, deferred ones too, and
-the result views it in turn; each call rewinds and refills
+thread, and `Arena(executor, Residency.RAM)` for the calls of an executor, holding its origin until it is
+freed, while `Residency.VRAM` leaves a GPU executor's outputs on the device. Every receiver takes it
+the same way, deferred ones too, and the result views it in turn; each call rewinds and refills
 it, so a steady loop allocates once. A result reads its arena in place until the arena's next call,
-and `Arena.describe` says whether that memory is a device's, which the host cannot read.
+and reading one in CUDA or ROCm memory, which the host cannot read, raises `Status.DEVICE`.
 
 Every fallible entry point raises `Error` and nothing else, because Mojo allows one error type per
 function, so a second would force every caller raising `Error` to catch and convert. A function raises if and only if it can fail, so a
@@ -68,7 +68,6 @@ from .library import Library
 from .types import (
     Admission,
     Arena,
-    ArenaDescription,
     BytesView,
     Continuation,
     CPUClass,
@@ -79,7 +78,6 @@ from .types import (
     GPUClass,
     GPUDevice,
     GPUVendor,
-    HostAccess,
     Key,
     LoadPath,
     Matches,

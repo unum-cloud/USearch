@@ -19,18 +19,22 @@
 #include <cstddef> // `std::size_t` - byte counts
 #include <cstring> // `std::strcmp`, `std::strncpy`, `std::memcpy` - names & staged bytes
 
+#include <limits> // `std::numeric_limits` - the widest byte count
+#include <new>    // Placement `new` - a buffer's owner in its header
+
 #include <array>   // `std::array` - the sources a library compiles from
 #include <span>    // `std::span` - the device list an executor opens over
 #include <utility> // `std::exchange`, `std::move`, `std::to_underlying` - moved owners & codes
+#include <variant> // `std::monostate` - no selection to give back
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the executor's held word, the pipeline count
 #include <forkunion/locks.hpp>   // `fu::fair_mutex_t` - the pipeline tables
 
 #include <numkong/tensor.hpp> // `nk::matrix_span` - where a walk's outputs land
 
-#include "usearch/utilities/blocking_files.hpp"    // `shared_library_t` - Metal opened at first use
-#include "usearch/utilities/ram_buffers.hpp"       // `growing_buffer` - an executor's streams and the pipeline registry
-#include "usearch/utilities/types.hpp"             // `status_t`, `expected`, `gpu_device_t` - what the owners answer
+#include "usearch/utilities/blocking_files.hpp" // `shared_library_t` - Metal opened at first use
+#include "usearch/utilities/ram_buffers.hpp" // `growing_arena`, `growing_buffer` - an arena's chunks, an executor's streams
+#include "usearch/utilities/types.hpp"       // `status_t`, `expected`, `gpu_device_t` - what the owners answer
 #include "usearch/utilities/vram_apple_shared.hpp" // `metal_counter_t` - the words a context reads its telemetry from
 
 namespace unum::usearch::utilities {
@@ -1422,52 +1426,82 @@ inline status_t reserve_scratch(metal_executor_t::stream_t& stream, std::size_t 
     return stream.memory.reserve(stream, bytes, contexts_count);
 }
 
+/** Hands out Shared @c MTLBuffer contents by address, keeping each buffer's owner in the aligned
+ *  header before them, as Metal frees a buffer by its object: the chunks of
+ *  @ref metal_unified_arena_t, which the host and the device both read. */
+template <typename value_type_ = byte_t>
+struct metal_unified_bytes_allocator {
+    using value_type = value_type_;
+    using propagate_on_container_move_assignment = std::true_type;
+    using propagate_on_container_swap = std::true_type;
+    using is_always_equal = std::false_type;
+
+    /** Allocates on the device behind @p context; none for a null one. */
+    explicit metal_unified_bytes_allocator(metal_context_t* context) noexcept : context_(context) {}
+    template <typename other_>
+    metal_unified_bytes_allocator(metal_unified_bytes_allocator<other_> const& other) noexcept
+        : context_(other.context()) {}
+
+    value_type* allocate(std::size_t count) noexcept {
+        std::size_t const most = (std::numeric_limits<std::size_t>::max)() - header_bytes_k;
+        if (!context_ || count > most / sizeof(value_type)) return nullptr;
+        metal_buffer_t opened = metal_allocate(*context_, header_bytes_k + count * sizeof(value_type));
+        if (!opened) return nullptr;
+        byte_t* const header = opened.host;
+        new (header) metal_buffer_t {std::move(opened)};
+        return reinterpret_cast<value_type*>(header + header_bytes_k);
+    }
+    void deallocate(value_type* pointer, std::size_t) noexcept {
+        if (!pointer) return;
+        // Moved out first, as the release frees the memory the header lies in
+        metal_buffer_t const dying {
+            std::move(*reinterpret_cast<metal_buffer_t*>(reinterpret_cast<byte_t*>(pointer) - header_bytes_k))};
+    }
+
+    metal_context_t* context() const noexcept { return context_; }
+
+    template <typename other_>
+    bool operator==(metal_unified_bytes_allocator<other_> const& other) const noexcept {
+        return context_ == other.context();
+    }
+
+  private:
+    static constexpr std::size_t header_bytes_k = default_alignment_k;
+    static_assert(sizeof(metal_buffer_t) <= header_bytes_k, "The owner fits the header");
+
+    metal_context_t* context_ = nullptr;
+};
+
 /** Memory that one call at a time rewinds and refills for one Apple device: the Apple alternative
- *  of @ref gpu_arena_t. It grows Shared @c MTLBuffer chunks on the device, each at least twice the
- *  last, and hands out their contents, which the host and the device both read; it still serves
- *  only the executor that made it, as every vendor's arena does. */
+ *  of @ref gpu_arena_t, over Shared storage the host and the device both read; it still serves only
+ *  the executor that made it, as every vendor's arena does. */
 struct metal_unified_arena_t {
 
     /** Grows on the device of the executor's @p stream; a template only because that @c stream_t
      *  is declared after it. */
     template <typename stream_type_>
-    explicit metal_unified_arena_t(stream_type_ const& stream) noexcept : allocator_(stream) {}
+    explicit metal_unified_arena_t(stream_type_ const& stream) noexcept
+        : memory_(metal_unified_bytes_allocator<> {stream.handle.context()}),
+          device_(static_cast<int>(stream.ordinal)) {}
 
-    /** Carves @p count values from the newest chunk, opening a wider one when they do not fit, or
-     *  null when the device refuses it. */
+    /** Carves @p count values on the arena's device, or null when it cannot grow. */
     template <typename value_type_>
     value_type_* allocate(std::size_t count) noexcept {
         if (wraps_on_multiply(count, sizeof(value_type_))) return nullptr;
-        std::size_t const bytes = count * sizeof(value_type_);
-        if (!chunks_.empty()) {
-            std::size_t const start = round_up_to_multiple(used_, default_alignment_k);
-            if (start <= chunks_.back().bytes && bytes <= chunks_.back().bytes - start)
-                return used_ = start + bytes, reinterpret_cast<value_type_*>(chunks_.back().host + start);
-        }
-        std::size_t const width = chunks_.empty() ? bytes : max_of(bytes, 2 * chunks_.back().bytes);
-        metal_buffer_t opened = allocator_.allocate(width);
-        if (!opened || failed(chunks_.push_back(std::move(opened)))) return nullptr;
-        used_ = bytes;
-        return reinterpret_cast<value_type_*>(chunks_.back().host);
+        return reinterpret_cast<value_type_*>(memory_.allocate(count * sizeof(value_type_), default_alignment_k));
     }
 
-    /** Whether @p address lies in memory handed out since the last @c clear: the older chunks
-     *  whole, and the newest up to its last carve. */
-    bool contains(void const* address) const noexcept {
-        byte_t const* const byte = static_cast<byte_t const*>(address);
-        for (std::size_t chunk = 0; chunk != chunks_.size(); ++chunk) {
-            std::size_t const handed = chunk + 1 == chunks_.size() ? used_ : chunks_[chunk].bytes;
-            if (byte >= chunks_[chunk].host && byte < chunks_[chunk].host + handed) return true;
-        }
-        return false;
-    }
+    /** Whether @p address lies in the arena's chunks, which the next @ref clear reuses or frees. */
+    bool contains(void const* address) const noexcept { return memory_.contains(address); }
+
+    /** Nothing to give the calling thread back, as Metal selects no device. */
+    std::monostate caller() const noexcept { return {}; }
 
     /** Rewinds the arena, so the previous call's outputs die, keeping only its widest chunk. */
-    void clear() noexcept {
-        if (chunks_.size() > 1) chunks_[0] = chunks_.pop_back();
-        while (chunks_.size() > 1) chunks_.pop_back();
-        used_ = 0;
-    }
+    status_t clear() noexcept { return memory_.clear(), status_t {}; }
+
+    /** Frees every chunk. */
+    status_t release() noexcept { return memory_.reset(), status_t {}; }
 
     /** Copies @p bytes from @p source to @p destination in the arena; Shared storage needs no
      *  stream, so the copy is done when it returns. */
@@ -1479,16 +1513,11 @@ struct metal_unified_arena_t {
     /** Every upload already arrived, so there is nothing to wait for. */
     status_t wait() noexcept { return status_code_t::success_k; }
 
-    int device() const noexcept { return allocator_.device(); }
+    int device() const noexcept { return device_; }
 
   private:
-    [[no_unique_address]] metal_unified_allocator_t allocator_;
-
-    /** The Shared buffers handed out since the last rewind, oldest first, each twice the last. */
-    growing_buffer<metal_buffer_t> chunks_ {global_allocator};
-
-    /** Bytes of the newest chunk handed out, padding included. */
-    std::size_t used_ = 0;
+    growing_arena<metal_unified_bytes_allocator<>> memory_;
+    int device_ = 0;
 };
 
 /** Bytes of threadgroup memory one GPU core keeps to itself on the smallest of @p executor 's

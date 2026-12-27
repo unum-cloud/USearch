@@ -1018,7 +1018,7 @@ public sealed unsafe class SequenceCursor : IDisposable
     {
         nuint bound = Calls.Bound(wanted);
         using HandleReference cursor = HandleReference.Of(this._handle, "cursor");
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, executor);
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         nuint written = 0;
         NativeOutcome outcome = default;
@@ -1032,7 +1032,7 @@ public sealed unsafe class SequenceCursor : IDisposable
         };
         usearch_sequence_cursor_next(&arguments);
         outcome.ThrowIfFailed();
-        return new DenseBatch(keys, linked, links, (int)written, arena.Description);
+        return new DenseBatch(keys, linked, links, (int)written, arena.Device);
     }
 
     /// <summary>Releases the cursor, then the index it kept alive. Calls
@@ -1170,7 +1170,7 @@ internal unsafe struct SequenceGetCall(CallHandles handles, Key key, Arena arena
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeSequenceGet arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1184,7 +1184,7 @@ internal unsafe struct SequenceGetCall(CallHandles handles, Key key, Arena arena
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new TapeEntries(*(NativeTapeView*)outputs->View, (int)outputs->Written, 1, arena.Description);
+        this.Result = new TapeEntries(*(NativeTapeView*)outputs->View, (int)outputs->Written, 1, arena.Device);
     }
 }
 
@@ -1352,7 +1352,7 @@ internal unsafe struct SequenceSearchCall(
         this._offsets = queries.PinOffsets();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeSequenceSearch arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1377,7 +1377,7 @@ internal unsafe struct SequenceSearchCall(
     {
         outputs->Outcome.ThrowIfFailed();
         stats?.Adopt(*(NativeDenseTraversalStats*)outputs->Report);
-        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Count, arena.Description);
+        this.Result = new Matches(*(NativeMatchesView*)outputs->View, queries.Count, arena.Device);
     }
 }
 
@@ -1512,7 +1512,7 @@ internal unsafe struct SequenceSampleCall(CallHandles handles, int wanted, Arena
         this._focus = focus.Pin();
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeSequenceSample arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1549,7 +1549,7 @@ internal unsafe struct SequenceSampleCall(CallHandles handles, int wanted, Arena
         config.Stats?.Adopt(reports->Stats);
         this.Result = new Sample(
             reports->Keys, reports->EntryOrdinals, *(NativeMatchesView*)outputs->View, reports->Coordinates,
-            (int)outputs->Written, arena.Description);
+            (int)outputs->Written, arena.Device);
     }
 }
 
@@ -1594,7 +1594,7 @@ internal unsafe struct SequenceSaveBufferCall(CallHandles handles, Arena arena, 
     {
         using HandleReference index = handles.ReferenceIndex();
         using HandleReference executor = handles.ReferenceExecutor();
-        using HandleReference passed = Arena.Reference(arena);
+        using HandleReference passed = Arena.Reference(arena, handles.Executor);
         NativeSequenceSaveBuffer arguments = new()
         {
             Index = index.Pointer, Executor = executor.Pointer, Outcome = &outputs->Outcome, Completion = completion,
@@ -1609,7 +1609,7 @@ internal unsafe struct SequenceSaveBufferCall(CallHandles handles, Arena arena, 
     public void Finish(CallOutputs* outputs)
     {
         outputs->Outcome.ThrowIfFailed();
-        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Description);
+        this.Result = new Monolith(*(NativeBytesView*)outputs->View, arena.Device);
     }
 }
 

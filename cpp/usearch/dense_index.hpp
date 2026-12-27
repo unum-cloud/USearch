@@ -19,7 +19,7 @@
  *  auto [index, index_status] = us::dense_index_t::init_ram({
  *      .metric = usearch_dense_metric_angular_k, .quantization = usearch_scalar_bf16_k,
  *      .dimensions = 256});
- *  auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+ *  auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
  *  auto [matches, status] = index.on(executor).search<float>({query, 1, 256}, 10, arena);
  *  @endcode
  */
@@ -28,13 +28,13 @@
 #error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
 #endif
 
-#include <cstddef> // `std::size_t`
-#include <cstdint> // `std::uint8_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
+#include <cstdint> // `std::uint8_t` - fixed-width values
 
-#include <span> // `std::span`
+#include <span> // `std::span` - runs of values a caller lends
 
-#include "usearch/dense_index.h" // `usearch_dense_*` verbs and their argument structs
-#include "usearch/types.hpp"     // `deferrable`, `answered_`, `opened_`, `owner`, `plan`, `executor_t`, `arena_t`
+#include "usearch/dense_index.h" // `usearch_dense_*` - the dense verbs
+#include "usearch/types.hpp"     // `deferrable`, `answered_`, `owner`, `plan`, `executor_t`, `arena_t` - shared types
 
 namespace unum::usearch {
 
@@ -383,6 +383,8 @@ class dense_index {
 
     /** Writes the index into one monolith in @p arena. */
     deferrable<usearch_bytes_view_t> save_buffer(arena_t& arena, progress_t progress = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_bytes_view_t>>(accepted);
         return answered_<deferrable<usearch_bytes_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_bytes_view_t>* written) noexcept {
                 usearch_dense_save_buffer_t arguments {receiver_.handle(), receiver_.executor(), outcome,
@@ -419,6 +421,8 @@ class dense_index {
     /** Reads every vector stored under @p key into @p arena as @p element_type_ rows. */
     template <an_element element_type_>
     deferrable<dense_vectors<element_type_>> get(usearch_key_t key, arena_t& arena) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<dense_vectors<element_type_>>>(accepted);
         return answered_<deferrable<dense_vectors<element_type_>>>(
             [&](usearch_outcome_t* outcome, outputs<dense_vectors<element_type_>>* written) noexcept {
                 usearch_dense_get_t arguments {receiver_.handle(),
@@ -447,6 +451,8 @@ class dense_index {
     /** Draws up to @p wanted keys around @c config.focus, or across the whole index, into @p arena,
      *  each hanging from a shown or earlier draw and placed in three dimensions. */
     deferrable<sample_t> sample(std::size_t wanted, arena_t& arena, sample_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<sample_t>>(accepted);
         return answered_<deferrable<sample_t>>([&](usearch_outcome_t* outcome, outputs<sample_t>* written) noexcept {
             usearch_dense_sample_t arguments = sample_arguments_<usearch_dense_sample_t>(
                 receiver_.handle(), receiver_.executor(), outcome, completion_k, wanted, arena, config,
@@ -459,6 +465,8 @@ class dense_index {
     template <an_element element_type_>
     deferrable<usearch_matches_view_t> search(rows_view<element_type_> queries, std::size_t wanted, arena_t& arena,
                                               dense_search_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_matches_view_t>* written) noexcept {
                 usearch_dense_search_t arguments {
@@ -486,6 +494,8 @@ class dense_index {
     template <an_element element_type_>
     deferrable<dense_products_t> multiply(rows_view<element_type_> left, arena_t& arena,
                                           dense_multiply_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<dense_products_t>>(accepted);
         return answered_<deferrable<dense_products_t>>(
             [&](usearch_outcome_t* outcome, outputs<dense_products_t>* written) noexcept {
                 usearch_dense_multiply_t arguments {
@@ -520,6 +530,8 @@ class dense_index {
         if (rows_per_query == 0 || queries.count % rows_per_query != 0)
             return answered_<deferrable<dense_products_t>>(
                 {status_code_t::shape_mismatch_k, "The rows do not divide into whole queries"});
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<dense_products_t>>(accepted);
         return answered_<deferrable<dense_products_t>>(
             [&](usearch_outcome_t* outcome, outputs<dense_products_t>* written) noexcept {
                 usearch_dense_maxsim_t arguments {
@@ -550,6 +562,8 @@ class dense_index {
      *  @p links asks. */
     deferrable<cursor_batch_t> cursor_next(dense_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
                 usearch_dense_cursor_next_t arguments {receiver_.handle(),
@@ -569,6 +583,8 @@ class dense_index {
     /** Answers the next @p wanted matches of @p stream, written into @p arena. */
     deferrable<usearch_matches_view_t> search_stream_next(dense_search_stream_t const& stream, std::size_t wanted,
                                                           arena_t& arena) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_matches_view_t>* written) noexcept {
                 usearch_dense_search_stream_next_t arguments {

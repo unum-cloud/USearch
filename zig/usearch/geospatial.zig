@@ -842,7 +842,7 @@ extern fn usearch_geospatial_describe(arguments: *usearch_geospatial_describe_t)
 /// const stops = [_]usearch.GeospatialObservation{ .at(51.5308, -0.1238), .at(51.5033, -0.1196) };
 /// try index.insert(&keys, &stops, .{});
 ///
-/// var arena = try usearch.Arena.init(null);
+/// var arena = try usearch.Arena.init(null, .ram);
 /// defer arena.deinit();
 /// const nearby = try index.within(stops[0..1], 500, &arena, .{}); // every stop within 500 metres
 /// const first = (try nearby.query(0)).keys;
@@ -1316,6 +1316,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `GeospatialIndex.get`. Calls `usearch_geospatial_get`.
         pub fn get(self: Self, key: Key, arena: *Arena) Answer(GeospatialObservations) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(GeospatialObservations) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1403,6 +1404,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `GeospatialIndex.search`. Calls `usearch_geospatial_search`.
         pub fn search(self: Self, queries: []const GeospatialObservation, wanted: usize, arena: *Arena, config: GeospatialSearchConfig) Answer(Matches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = queries.len });
             held.result.write = .stamp(arena.handle);
@@ -1430,6 +1432,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `GeospatialIndex.within`. Calls `usearch_geospatial_within`.
         pub fn within(self: Self, queries: []const GeospatialObservation, metres: f64, arena: *Arena, config: GeospatialWithinConfig) Answer(GeospatialMatches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(GeospatialMatches) = undefined;
             const held = self.hold(&local, .{ .queries = queries.len });
             held.result.write = .stamp(arena.handle);
@@ -1499,6 +1502,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         pub fn sample(self: Self, wanted: usize, arena: *Arena, config: DenseSampleConfig) Answer(DenseDraws) {
             // C reads one count for both runs, so only the binding sees the two lengths disagree.
             if (config.shown.len != config.shown_coordinates.len) return self.refused(.shape_mismatch, "The shown keys and coordinates disagree in length");
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseDraws) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1530,6 +1534,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `GeospatialIndex.cursorNext`. Calls `usearch_geospatial_cursor_next`.
         pub fn cursorNext(self: Self, cursor: GeospatialCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1567,6 +1572,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `GeospatialIndex.saveBuffer`. Calls `usearch_geospatial_save_buffer`.
         pub fn saveBuffer(self: Self, arena: *Arena, config: DenseSaveBufferConfig) Answer(Monolith) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Monolith) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1739,7 +1745,7 @@ test "observations cross as the library's own structs, and a search finds each a
     var outcome: Outcome = .{};
     try std.testing.expectError(Error.ShapeMismatch, index.diagnosed(&outcome).insert(keys[0..2], &cities, .{}));
 
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
     const matches = try index.on(executor).search(&cities, 1, &arena, .{ .relation = .near });
     for (keys, 0..) |key, query| {
@@ -1797,7 +1803,7 @@ test "within reports every entry inside the radius, and refuses a zero one" {
     const places = [_]GeospatialObservation{ .at(48.8566, 2.3522), .at(48.8656, 2.3522), .at(52.52, 13.405) };
     try index.insert(&keys, &places, .{});
 
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const nearby = try index.within(places[0..1], 2000, &arena, .{});
     var found: [2]u64 = undefined;
@@ -1812,7 +1818,7 @@ test "within reports every entry inside the radius, and refuses a zero one" {
     // A deferred call is the same verb, final once waited on.
     var executor = try Executor.forRam(.{});
     defer executor.deinit();
-    var other: Arena = try .init(executor);
+    var other: Arena = try .init(executor, .ram);
     defer other.deinit();
     var call: Deferred(GeospatialMatches) = undefined;
     try index.deferred(executor, &call).within(places[2..3], 2000, &other, .{});

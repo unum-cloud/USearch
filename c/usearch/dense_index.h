@@ -53,11 +53,13 @@
  *  and Apple GPUs alike. An index spans one vendor and one generation; Apple's unified memory
  *  counts as device memory, since the GPU manages it, and its single device hosts one shard.
  *
- *  Inputs already on the executor's device in the right layout are read in place, pinned and
- *  managed host inputs upload directly, and only pageable host inputs pass through the executor's
- *  pinned bounce buffer. Outputs land in an arena on the executor's device, and a search's shards
- *  merge their rankings on the first shard's device, so on NVIDIA and AMD no match routes through
- *  the host, while Apple's host merge writes the unified memory both share.
+ *  Rows already on the executor's device in the right layout are read in place, pinned and managed
+ *  host rows upload directly, and only pageable host rows pass through the executor's pinned bounce
+ *  buffer, while the host reads every other input. Outputs land in an arena on the executor's
+ *  device, and a search's shards merge their rankings on the first shard's device, so on NVIDIA and
+ *  AMD no match routes through the host, while Apple's host merge writes the unified memory both
+ *  share. An arena made with @c usearch_residency_ram_k takes the merged outputs to page-locked
+ *  host memory on that device's stream.
  *
  *  @section dense_index_nvme_walks NVMe Walks & Mergers
  *
@@ -106,10 +108,10 @@
  *  shard keeps its memory until the handle is freed, and a count of a key stays exact throughout,
  *  as a reshard moves each key's entry with one atomic store.
  *
- *  The executor, not the handle, is what orders: a handle admits any number of concurrent
- *  callers, while calls on one executor run in the order they were submitted. Callers wanting
- *  genuine parallelism give each thread its own executor, and a @c NULL executor runs the call on
- *  the caller's own thread.
+ *  The executor, not the handle, is what serializes: a handle admits any number of concurrent
+ *  callers, while an executor runs one call at a time, and a call submitted meanwhile finishes
+ *  @c usearch_status_contended_k without running. Callers wanting genuine parallelism give each
+ *  thread its own executor, and a @c NULL executor runs the call on the caller's own thread.
  *
  *  @section dense_index_residencies Verbs per Residency
  *
@@ -122,7 +124,8 @@
  *  VRAM handle ranking its shards' matches on the arena's device.
  *  @c usearch_dense_get, @c usearch_dense_save_buffer, @c usearch_dense_multiply and
  *  @c usearch_dense_maxsim write their outputs into the arena's device memory on NVIDIA and AMD,
- *  through the stream of the call's own executor, and into its host pages elsewhere.
+ *  or its page-locked memory when it is a RAM one, through the stream of the call's own executor,
+ *  and into its host pages elsewhere.
  *
  *  A VRAM handle refuses a search with a @c predicate, since a host predicate cannot narrow a
  *  device walk, with @c usearch_status_unsupported_k; RAM and NVMe answer it. Every residency
@@ -344,7 +347,7 @@ typedef struct usearch_dense_init_vram_t {
     /** Upper bound on entries sharing one key; zero is unbounded. */
     size_t values_per_key;
 
-    /** The devices to place one shard on apiece, by position in the listing. */
+    /** The devices to place one shard on apiece, by position in @c usearch_gpu_devices. */
     usearch_vram_options_t vram;
 
     /** The newest class dispatch may pick, capping the best class every named device loads, so a
@@ -1276,7 +1279,7 @@ typedef struct usearch_dense_search_t {
  *  fit. They are advisory, so a key no entry holds is skipped and counted in @c missing_hints. An
  *  NVMe view resolves them through its key table, confirming each entry with one key read.
  *
- *  A search of an NVIDIA or AMD index on one device, into a device arena on that device, with no
+ *  A search of an NVIDIA or AMD index on one device, into an arena its executor made, with no
  *  stats, hints, predicate or progress handler and queries that fit one window, is finished by its
  *  stream, which publishes the final outcome: a deferred one returns before the device finishes.
  *  Every other VRAM search waits for its devices and returns with the call final.
@@ -2181,7 +2184,8 @@ typedef struct usearch_dense_multiply_t {
  *  usearch_arena_t arena = NULL;
  *  usearch_matches_tape_view_t c;
  *  usearch_outcome_t outcome = {0};
- *  usearch_arena_init(&(usearch_arena_init_t){.arena = &arena, .executor = executor, .outcome = &outcome});
+ *  usearch_arena_init(&(usearch_arena_init_t){
+ *      .arena = &arena, .executor = executor, .residency = usearch_residency_ram_k, .outcome = &outcome});
  *  usearch_dense_multiply(&(usearch_dense_multiply_t){
  *      .index = index, .executor = executor, .outcome = &outcome,
  *      .count = m, .left = {a, a_stride, k, usearch_scalar_f32_k}, .products = &c, .arena = arena});

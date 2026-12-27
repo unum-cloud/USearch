@@ -7,7 +7,7 @@
  *  Every modality contributes rows to one table here and its verbs to one file beside this
  *  one, so a modality joining the library touches two lines of glue and nothing else.
  */
-#include "lib.h"
+#include "lib.h" // `api_device_from_name` - the module's functions
 
 static char const doc_module[] =                                                             //
     "One Proximity Graph for Search & Sparse Products across RAM, VRAM & NVMe.\n"            //
@@ -29,7 +29,6 @@ static struct {
     {"Matches", &MatchesType, NULL},
     {"Executor", &ExecutorType, NULL},
     {"Arena", &ArenaType, NULL},
-    {"ArenaDescription", &ArenaDescriptionType, &usearch_py_arena_description_desc},
     {"GPUDevice", &GPUDeviceType, &usearch_py_gpu_device_desc},
     {"ArenaBuffer", &ArenaBufferType, NULL},
     {"DenseVectors", &DenseVectorsType, NULL},
@@ -76,7 +75,6 @@ static struct {
 };
 
 static PyMethodDef module_methods[] = {
-    {"_refuse_host_read", (PyCFunction)api_refuse_host_read, METH_O, doc_refuse_host_read},
     {"device_from_name", (PyCFunction)api_device_from_name, METH_O, doc_device_from_name},
     {"__getattr__", (PyCFunction)api_getattr, METH_O, doc_getattr},
     {NULL, NULL, 0, NULL},

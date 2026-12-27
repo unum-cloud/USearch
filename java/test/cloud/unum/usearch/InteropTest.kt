@@ -13,6 +13,7 @@ import cloud.unum.usearch.Types.Executor
 import cloud.unum.usearch.Types.Key
 import cloud.unum.usearch.Types.Matches
 import cloud.unum.usearch.Types.Mood
+import cloud.unum.usearch.Types.Residency
 import cloud.unum.usearch.Types.RowsView
 import cloud.unum.usearch.Types.Scalar
 
@@ -51,7 +52,7 @@ class InteropTest {
                 receiver.insert(keys, RowsView.of(floatArrayOf(1f, 0f, 0f, 1f), 2))
                 assertEquals(2L, receiver.describe().size())
                 // The arena is `AutoCloseable` too, and the view it answers reads in place until its next call.
-                Arena(pool).use { arena -> assertEquals(1L, receiver.get(keys[0], Scalar.F32, arena).rows()) }
+                Arena(pool, Residency.RAM).use { arena -> assertEquals(1L, receiver.get(keys[0], Scalar.F32, arena).rows()) }
                 pool.drain(Mood.PARKED)
             }
         }
@@ -67,7 +68,7 @@ class InteropTest {
                 index.insert(arrayOf(Key.of(1), Key.of(2)), RowsView.of(floatArrayOf(1f, 0f, 0f, 1f), 2))
                 val query = RowsView.of(floatArrayOf(1f, 0f), 2)
                 val held =
-                    Arena(pool).use { arena ->
+                    Arena(pool, Residency.RAM).use { arena ->
                         val call: Deferred<Matches> = index.deferred(pool).search(query, 1, arena)
                         val joined = call.use { it.join() }
                         assertEquals(Key.of(1), joined.key(0, 0))

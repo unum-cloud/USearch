@@ -9,41 +9,41 @@
 #undef NDEBUG // ! A test's oracle must stay live in every build
 
 #include <cctype>  // `std::tolower` - a setting's flag spelling
-#include <cmath>   // `std::abs`, `std::llround`, `std::isfinite`
-#include <cstdint> // `std::uint8_t`, `std::uint64_t`
+#include <cmath>   // `std::abs`, `std::llround`, `std::isfinite` - rounding & distances
+#include <cstdint> // `std::uint8_t`, `std::uint64_t` - fixed-width values
 #include <cstdio>  // `std::FILE`, `std::fflush` - the run's lines
-#include <cstdlib> // `std::exit`, `std::getenv`
-#include <cstring> // `std::memcmp`, `std::strcmp`, `std::strlen`
+#include <cstdlib> // `std::exit`, `std::getenv` - exits & settings
+#include <cstring> // `std::memcmp`, `std::strcmp`, `std::strlen` - compared & copied bytes
 
-#include <algorithm>       // `std::max`
+#include <algorithm>       // `std::max` - searches & sorts of short lists
 #include <array>           // `std::array` - the test loop's ring, the sequence costs
 #include <atomic>          // `std::atomic` - the run's failed checks
 #include <charconv>        // `std::from_chars` - the settings
 #include <chrono>          // `std::chrono::steady_clock` - case timings and the wait limit
 #include <coroutine>       // `std::suspend_never` - the awaiting test task
 #include <functional>      // `std::invoke` - the cases
-#include <limits>          // `std::numeric_limits`
-#include <random>          // `std::mt19937`, `std::normal_distribution`, `std::uniform_int_distribution`
+#include <limits>          // `std::numeric_limits` - sentinels & the widest values
+#include <random>          // `std::mt19937`, `std::normal_distribution`, `std::uniform_int_distribution` - drawn inputs
 #include <regex>           // `std::regex` - the filter
 #include <source_location> // `std::source_location` - where a check failed
 #include <string_view>     // `std::string_view` - the settings' names
-#include <system_error>    // `std::errc`
+#include <system_error>    // `std::errc` - whether a number parsed
 #include <thread>          // `std::this_thread::yield` - the bounded waits
 #include <type_traits>     // `std::invoke_result_t`, `std::type_identity_t` - case results, check contexts
 
-#include <fmt/format.h>
+#include <fmt/format.h> // `fmt::println` - printed reports
 
-#include "usearch/usearch.hpp" // `us::dense_index_t`, `us::deferred`, `us::awaiter` and the other modalities
+#include "usearch/usearch.hpp" // `us::dense_index_t`, `us::deferred` - the C++ SDK under test
 
 #if USEARCH_OS_WINDOWS_
-#include <csignal> // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
-#include <io.h>    // `_write`
+#include <csignal> // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP` - crash reports
+#include <io.h>    // `_write` - a crash report
 #elif USEARCH_OS_POSIX_
-#include <csignal>  // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP`
-#include <unistd.h> // `write`, `STDERR_FILENO`
+#include <csignal>  // `std::signal`, `std::raise`, `SIGSEGV`, `SIGABRT`, `SIGTRAP` - crash reports
+#include <unistd.h> // `write`, `STDERR_FILENO` - writes & reads of raw files
 /*  Only glibc and Darwin ship `backtrace` in libc itself; FreeBSD and musl need another library. */
 #if (defined(__GLIBC__) || USEARCH_OS_APPLE_) && __has_include(<execinfo.h>)
-#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd`
+#include <execinfo.h> // `backtrace`, `backtrace_symbols_fd` - a crash report's frames
 #endif
 #endif // USEARCH_OS_WINDOWS_
 
@@ -790,7 +790,7 @@ static void test_plans_and_reshards(us::executor_t const& executor) {
     // A sample draws keys from the graph of every modality alike.
     {
         index_t index = built<fixture_type_>(executor, 64);
-        auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+        auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
         expect_success(arena_status, "making a sample arena");
         check_sample(index, executor, arena);
     }
@@ -1151,7 +1151,7 @@ static int quickstart(std::size_t& found) {
     if (reserved.failed() || index.insert<float>(keys, {slab, 2, 4}).failed()) return 1;
 
     auto [executor, executor_status] = us::executor_t::for_ram();
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     auto [local_arena, local_arena_status] = us::arena_t::make();
     float const query[4] = {0.2f, 0.1f, 0.2f, 0.1f};
     auto [local, local_status] = index.search<float>({query, 1, 4}, 10, local_arena);          // the calling thread
@@ -1169,19 +1169,47 @@ static int quickstart(std::size_t& found) {
 static void test_arena_devices_and_version() {
     auto [arena, arena_status] = us::arena_t::make();
     expect_success(arena_status, "making a host arena");
-    auto [description, describe_status] = arena.describe();
-    expect_success(describe_status, "describing the arena");
-    expect_true(description.residency == usearch_residency_ram_k && description.device == -1 &&
-                    description.host_access == usearch_host_access_readable_k,
-                "A host arena must hold readable host memory on no device");
-    expect_true(us::arena_t {}.describe().status == us::status_code_t::uninitialized_k,
-                "An empty arena must be refused");
+    expect_true(arena.residency() == usearch_residency_ram_k, "A host arena must hold host memory");
+    expect_true(us::arena_t {}.residency() == usearch_residency_unknown_k, "An empty arena must name no residency");
+    expect_true(us::arena_t::make({}, usearch_residency_vram_k).status == us::status_code_t::device_k,
+                "Host pages must have no VRAM side");
     expect_success(us::gpu_devices({}).status, "counting the GPUs");
     expect_true(us::device_from_name("cuda").status == us::status_code_t::invalid_argument_k,
                 "A GPU name must carry a number");
     expect_true(us::device_from_name("cuda:4096").status == us::status_code_t::device_k,
                 "A GPU name must spell a device this process drives");
     expect_true(!us::version_name().empty(), "The library must name its version");
+}
+
+/** A GPU search copies its matches into an arena in RAM, where the host reads them. */
+static case_result_t test_vram_search_into_ram() {
+    std::int32_t const device = 0;
+    usearch_vram_options_t const devices {.devices = &device, .devices_count = 1};
+    auto [executor, executor_status] = us::executor_t::for_vram({.vram = devices});
+    if (executor_status.failed()) return case_result_t::skipped(executor_status.note);
+    auto [index, index_status] = us::dense_index_t::init_vram({.metric = usearch_dense_metric_angular_k,
+                                                               .quantization = usearch_scalar_bf16_k,
+                                                               .dimensions = 2,
+                                                               .vram = devices});
+    if (index_status.failed()) return case_result_t::skipped(index_status.note);
+    usearch_key_t const keys[2] {key_of(0), key_of(1)};
+    float const slab[4] {1, 0, 0, 1};
+    expect_success(index.on(executor).insert<float>(keys, {slab, 2, 2}), "inserting on the GPU");
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
+    expect_success(arena_status, "making a page-locked arena");
+    expect_true(arena.residency() == usearch_residency_ram_k, "A page-locked arena must be in RAM");
+    auto [stranger, stranger_status] = us::executor_t::for_vram({.vram = devices});
+    expect_success(stranger_status, "opening a second GPU executor");
+    expect_true(index.on(stranger).search<float>({slab, 2, 2}, 1, arena).status == us::status_code_t::device_k,
+                "Only the executor that made a GPU arena may fill it");
+    auto [matches, search_status] = index.on(executor).search<float>({slab, 2, 2}, 1, arena);
+    expect_success(search_status, "searching on the GPU");
+    expect_true(matches.counts[1] == 1 && std::memcmp(&matches.keys[1], &keys[1], sizeof(usearch_key_t)) == 0,
+                "The second row must find itself");
+    us::arena_t const moved = std::move(arena);
+    expect_true(index.on(stranger).search<float>({slab, 2, 2}, 1, arena).status == us::status_code_t::uninitialized_k,
+                "A moved-from arena is empty, not another executor's");
+    return {};
 }
 
 /** The README's Quickstart finds both of its entries, skipping with the library's note in a build
@@ -1257,8 +1285,8 @@ static test_task_t awaited_health(us::dense_index_t const& index, us::executor_t
 static test_task_t awaited_fan_out(us::dense_index_t const& east, us::dense_index_t const& west,
                                    us::executor_t const& east_executor, us::executor_t const& west_executor,
                                    us::rows_view<float> queries, test_loop_t& loop, std::size_t& found) {
-    auto [east_arena, east_arena_status] = us::arena_t::make({.executor = east_executor.handle()});
-    auto [west_arena, west_arena_status] = us::arena_t::make({.executor = west_executor.handle()});
+    auto [east_arena, east_arena_status] = us::arena_t::make(east_executor, usearch_residency_ram_k);
+    auto [west_arena, west_arena_status] = us::arena_t::make(west_executor, usearch_residency_ram_k);
     expect_success(east_arena_status, "making the east arena");
     expect_success(west_arena_status, "making the west arena");
     us::deferred<usearch_matches_view_t> east_call =
@@ -1338,7 +1366,7 @@ static void test_dense_round_trip() {
 
     auto [executor, executor_status] = us::executor_t::for_ram();
     expect_success(executor_status, "spawning an executor");
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     expect_success(arena_status, "making an arena");
     usearch_dense_init_ram_t const geometry {.metric = usearch_dense_metric_angular_k,
                                              .quantization = usearch_scalar_bf16_k,
@@ -1530,12 +1558,13 @@ int main(int argc, char** argv) {
     else {
         run_test_case("test_readme_quickstart", test_readme_quickstart);
         run_test_case("test_arena_devices_and_version", test_arena_devices_and_version);
+        run_test_case("test_vram_search_into_ram", test_vram_search_into_ram);
         run_test_case("test_awaited_calls", test_awaited_calls);
         run_test_case("test_dense_round_trip", test_dense_round_trip);
     }
     auto [executor, executor_status] = us::executor_t::for_ram();
     if (!expect_success(executor_status, "spawning an executor")) return finish_test_run();
-    auto [arena, arena_status] = us::arena_t::make({.executor = executor.handle()});
+    auto [arena, arena_status] = us::arena_t::make(executor, usearch_residency_ram_k);
     if (!expect_success(arena_status, "making an arena")) return finish_test_run();
     if (needs_containment) run_test_case("test_sequences", skip_left_out, needs_containment);
     else run_test_case("test_sequences", test_sequences, executor, arena);

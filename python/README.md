@@ -121,7 +121,7 @@ Read back what a key stores, walk every entry in batches with a cursor, or pull 
 ```python
 index.get(42)  # a (count, dimensions) `DenseVectors` of what is stored under it
 cursor = index.cursor()  # entry scan, pulled in batches; `cursor([42])` walks out from key 42
-arena = usearch.Arena(pool)  # One arena every pull rewinds, so each batch is consumed before the next
+arena = usearch.Arena(pool, residency=usearch.Residency.RAM)  # Rewound by every pull, so each batch is consumed before the next
 while batch := cursor.on(pool).next(1024, arena, links=True):  # each pull names its executor
     ...  # batch.keys, and batch.links as (offsets, keys) when asked; vectors come from `get`
 with index.on(pool).search_stream(query) as stream:  # resumable best-first stream
@@ -384,6 +384,7 @@ pool.drain(usearch.Mood.SPINNING)  # Waits, then keeps idle workers hot
 ```
 
 `usearch.gpu_devices` lists the GPUs this process can drive, and `devices` takes its entries, their positions in it or names such as `"cuda:0"`, here and in every index constructor.
+Listing opens every GPU, while an executor or an index on a named one, such as `"cuda:1"`, opens only that one.
 `memory_domains` are the NUMA nodes the threads stay local to, and `for_nvme` opens one submission ring per worker.
 The index and its receivers never change after they are made, so threads share them freely, and the extension declares `Py_MOD_GIL_NOT_USED` for free-threaded builds.
 Callbacks of a call on a pool run on the pool's threads under the GIL.
@@ -393,8 +394,10 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in a `usearch.Arena`, and the verb answers a view over it without copying.
-A call given no arena makes a fresh one on its executor that only its result holds, so that result lives as long as you keep it.
-Passing an arena opts into reuse: `usearch.Arena(executor)` places it where that executor computes, and `usearch.Arena()` makes host pages for the calling thread.
+A call given no arena makes one in RAM that only its result holds, so that result lives as long as you keep it and NumPy reads it in place, on a GPU executor too.
+A copy still running out of a result, such as PyTorch's `.cuda(non_blocking=True)`, must finish before the result is dropped.
+Passing an arena opts into reuse, and `usearch.Arena()` makes host pages for the calling thread.
+An arena of an executor names its residency, or raises `InvalidArgumentError`: `usearch.Arena(executor, residency=usearch.Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `usearch.Residency.VRAM` leaves them on the device.
 An arena holds its executor, whose threads live as long as the arena does.
 
 ```python
@@ -407,8 +410,9 @@ for key, _ in matches[0]:
 A result must be copied, with `np.array(...)`, or dropped before the next call on its arena.
 A result of an earlier call raises `ValueError` once read, and while a view of one is exported, such as a `memoryview`, a NumPy array, a DLPack tensor, an Arrow array or a read `__cuda_array_interface__`, the next call raises `ContendedError`, which is also a `BufferError`.
 Every view exports `__dlpack__`, so `torch.from_dlpack(vectors)` takes it in place, and VRAM views also export `__cuda_array_interface__`.
-`arena.describe()` names the residency, the device, its vendor and vendor ordinal, and `host_access`: where it reads `HostAccess.REFUSED`, the buffer protocol raises `BufferError` and the accessors that read on the host, such as `matches[0]`, raise `DeviceError`.
-Sequence and shape search stage their matches on the host and accept `Arena()` even on a GPU executor, while dense GPU search writes to the device and takes `Arena(executor)`.
+Results in RAM name the CPU as their DLPack and Arrow device, `(1, 0)` in DLPack, even in the page-locked memory of a GPU executor.
+`arena.residency` says where it lives: over CUDA or ROCm device memory the buffer protocol raises `BufferError`, and the accessors that read on the host, such as `matches[0]`, raise `DeviceError`.
+Sequence, shape and geospatial searches and the cursors of every index stage their outputs on the host and accept `Arena()` even on a GPU executor, while the dense calls that compute on the device take an arena of their executor, in either residency.
 `search` answers a `usearch.Matches`, `get` a `usearch.DenseVectors`, a cursor's batches a `usearch.DenseBatch`, `multiply` and `maxsim` a `usearch.DenseProducts`, and `save_buffer` a `usearch.Monolith`.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 

@@ -379,7 +379,7 @@ test("Receivers choose where a verb runs, and the verb stays the same", async (t
     assert.throws(() => index.on(executor).get(42n, new Arena()), {
       code: Status.Uninitialized,
     });
-    assert.throws(() => new Arena(executor), { code: Status.Uninitialized });
+    assert.throws(() => new Arena(executor, usearch.Residency.Ram), { code: Status.Uninitialized });
   });
 });
 
@@ -996,7 +996,7 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
 
   await t.test("each arena keeps its own call's outputs, past the collector", () => {
     const first = index.get(1n, new Arena());
-    const second = index.on(EXECUTOR).get(2n, new Arena(EXECUTOR));
+    const second = index.on(EXECUTOR).get(2n, new Arena(EXECUTOR, usearch.Residency.Ram));
     collect();
     assert.deepEqual(first.data, new Float32Array([1, 0, 0, 0]));
     assert.deepEqual(second.data, new Float32Array([0, 1, 0, 0]));
@@ -1032,19 +1032,34 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     assert.throws(() => index.get(1n, arena), { code: Status.Uninitialized });
   });
 
-  await t.test("a host arena describes itself as readable RAM with no device", () => {
-    const host = {
-      residency: usearch.Residency.Ram,
-      device: null,
-      vendor: "unknown",
-      vendorOrdinal: null,
-      hostAccess: usearch.HostAccess.Readable,
-    };
-    assert.deepEqual(new Arena().describe(), host);
-    assert.deepEqual(new Arena(EXECUTOR).describe(), host);
+  await t.test("a closed or freed arena views no output of an earlier deferred call", () => {
+    for (const release of ["close", "free"]) {
+      const arena = new Arena();
+      const call = index.deferred(EXECUTOR).get(1n, arena);
+      EXECUTOR.drain();
+      arena[release]();
+      assert.throws(() => call.wait(), { code: Status.Uninitialized });
+    }
+  });
+
+  await t.test("a deferred call views no output of an arena a later call took", () => {
+    const arena = new Arena();
+    const earlier = index.deferred(EXECUTOR).get(1n, arena);
+    EXECUTOR.drain();
+    const later = index.deferred(EXECUTOR).get(2n, arena);
+    assert.throws(() => earlier.wait(), { code: Status.Contended });
+    assert.deepEqual(later.wait().data, new Float32Array([0, 1, 0, 0]));
+  });
+
+  await t.test("an arena answers the residency it was made with", () => {
+    assert.equal(new Arena().residency, usearch.Residency.Ram);
+    assert.equal(new Arena(EXECUTOR, usearch.Residency.Ram).residency, usearch.Residency.Ram);
+    assert.throws(() => new Arena(EXECUTOR), { code: Status.InvalidArgument });
     assert.throws(() => new Arena({}), {
       code: Status.InvalidArgument,
     });
+    assert.throws(() => new Arena(EXECUTOR, usearch.Residency.Vram), { code: Status.Device });
+    assert.throws(() => new Arena(EXECUTOR, "disk"), { code: Status.InvalidArgument });
   });
 
   await t.test("outputs the host may not read are refused rather than viewed", (t) => {
@@ -1055,10 +1070,20 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     } catch {
       return t.skip("no GPU device");
     }
-    const arena = new Arena(gpu);
-    if (arena.describe().hostAccess !== usearch.HostAccess.Refused) return t.skip("the GPU's memory is host-readable");
     device.on(gpu).reserve(1);
     device.on(gpu).insert(1n, rows(4, 1, 0, 0, 0));
+    const pinned = new Arena(gpu, usearch.Residency.Ram);
+    assert.equal(pinned.residency, usearch.Residency.Ram);
+    const landed = device.on(gpu).search(rows(4, 1, 0, 0, 0), 1, pinned);
+    assert.deepEqual(landed.get(0).keys, keysFromIntegers(1n));
+    const stranger = device.on(Executor.forVram({ devices: [0] }));
+    assert.throws(() => stranger.search(rows(4, 1, 0, 0, 0), 1, pinned), { code: Status.Device });
+    assert.deepEqual(landed.get(0).keys, keysFromIntegers(1n), "a refusal leaves the last call's views");
+    pinned.free();
+    assert.throws(() => stranger.search(rows(4, 1, 0, 0, 0), 1, pinned), { code: Status.Uninitialized });
+    const arena = new Arena(gpu, usearch.Residency.Vram);
+    assert.equal(arena.residency, usearch.Residency.Vram);
+    if (process.platform === "darwin") return t.skip("Apple's memory is host-readable");
     assert.throws(() => device.on(gpu).search(rows(4, 1, 0, 0, 0), 1, arena), {
       code: Status.Device,
       message: "the outputs are memory the host may not read",
@@ -1091,6 +1116,7 @@ test("Library introspection", () => {
 });
 
 test("GPUs answer to their names", () => {
+  assert.throws(() => usearch.deviceFromName("cuda:0\0"), { code: Status.InvalidArgument });
   assert.throws(() => usearch.deviceFromName("cuda"), { code: Status.InvalidArgument });
   assert.throws(() => usearch.deviceFromName("cuda:4096"), { code: Status.Device });
   const { GpuVendor } = usearch;

@@ -137,15 +137,15 @@ from usearch.shapes import (
     ShapesViewRam,
 )
 from usearch.types import (
-    ArenaDescribe,
+    ArenaExportDevice,
     ArenaGeneration,
     ArenaInit,
+    ArenaResidency,
     CPUClass,
     GPUClass,
     GPUDevice,
     GPUDevices,
     GPUDevicesArguments,
-    HostAccess,
     BytesView,
     CString,
     Error,
@@ -251,10 +251,6 @@ struct Symbols:
     """`usearch_scalar_from_name`."""
     var residency_name: NameOf
     """`usearch_residency_name`."""
-    var residency_from_name: FromName
-    """`usearch_residency_from_name`."""
-    var host_access_name: NameOf
-    """`usearch_host_access_name`."""
     var traversal_name: NameOf
     """`usearch_traversal_name`."""
     var traversal_from_name: FromName
@@ -294,8 +290,10 @@ struct Symbols:
     """`usearch_arena_export_close`."""
     var arena_generation: ArenaGeneration
     """`usearch_arena_generation`."""
-    var arena_describe: ArenaDescribe
-    """`usearch_arena_describe`."""
+    var arena_residency: ArenaResidency
+    """`usearch_arena_residency`."""
+    var arena_export_device: ArenaExportDevice
+    """`usearch_arena_export_device`."""
     var executor_for_ram: ExecutorForRam
     """`usearch_executor_for_ram`."""
     var executor_for_nvme: ExecutorForNvme
@@ -594,8 +592,6 @@ struct Symbols:
         self.scalar_name = _resolve[NameOf](handle, "usearch_scalar_name")
         self.scalar_from_name = _resolve[FromName](handle, "usearch_scalar_from_name")
         self.residency_name = _resolve[NameOf](handle, "usearch_residency_name")
-        self.residency_from_name = _resolve[FromName](handle, "usearch_residency_from_name")
-        self.host_access_name = _resolve[NameOf](handle, "usearch_host_access_name")
         self.traversal_name = _resolve[NameOf](handle, "usearch_traversal_name")
         self.traversal_from_name = _resolve[FromName](handle, "usearch_traversal_from_name")
         self.mood_name = _resolve[NameOf](handle, "usearch_mood_name")
@@ -616,7 +612,8 @@ struct Symbols:
         self.arena_export_open = _resolve[StatusRelease](handle, "usearch_arena_export_open")
         self.arena_export_close = _resolve[Release](handle, "usearch_arena_export_close")
         self.arena_generation = _resolve[ArenaGeneration](handle, "usearch_arena_generation")
-        self.arena_describe = _resolve[ArenaDescribe](handle, "usearch_arena_describe")
+        self.arena_residency = _resolve[ArenaResidency](handle, "usearch_arena_residency")
+        self.arena_export_device = _resolve[ArenaExportDevice](handle, "usearch_arena_export_device")
         self.executor_for_ram = _resolve[ExecutorForRam](handle, "usearch_executor_for_ram")
         self.executor_for_nvme = _resolve[ExecutorForNvme](handle, "usearch_executor_for_nvme")
         self.executor_for_vram = _resolve[ExecutorForVram](handle, "usearch_executor_for_vram")
@@ -953,14 +950,6 @@ struct Library(ImplicitlyCopyable):
     def residency_name(self, residency: Residency) -> String:
         """The engine's spelling of a residency, as `RAM` spells "ram". Calls `usearch_residency_name`."""
         return text_at(self.symbols().residency_name(residency.code))
-
-    def residency_from_name(self, name: StringSpan) raises Error -> Residency:
-        """Reads a spelling back, raising `INVALID_ARGUMENT` for one it refuses. Calls `usearch_residency_from_name`."""
-        return Residency(self._from_name(self.symbols().residency_from_name, name, "usearch_residency_from_name"))
-
-    def host_access_name(self, host_access: HostAccess) -> String:
-        """The engine's spelling of a host access, as `READABLE` spells "readable". Calls `usearch_host_access_name`."""
-        return text_at(self.symbols().host_access_name(host_access.code))
 
     def traversal_name(self, traversal: Traversal) -> String:
         """The engine's spelling of a traversal, as `SCAN` spells "scan". Calls `usearch_traversal_name`."""

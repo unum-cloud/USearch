@@ -1398,6 +1398,7 @@ pub trait SequenceVerbs<'index>: Copy {
         arena: &'arena mut Arena<'_>,
     ) -> Result<Deferrable<'index, Self, SequenceGet<'arena>>> {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(SequenceGet {
             handles: Handles::of(index, executor),
             key,
@@ -1474,6 +1475,7 @@ pub trait SequenceVerbs<'index>: Copy {
         Self::Completion: Accepts<Tape<'config, u8, Offset>> + Accepts<SequenceSearchConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let mut matches = Matches::new(arena);
         matches.queries = queries.count();
         Self::Completion::answer(SequenceSearch {
@@ -1541,6 +1543,7 @@ pub trait SequenceVerbs<'index>: Copy {
             return Err(fail(Status::InvalidArgument, "every shown key needs its coordinates"));
         }
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(SequenceSample {
             handles: Handles::of(index, executor),
             wanted,
@@ -1575,6 +1578,7 @@ pub trait SequenceVerbs<'index>: Copy {
     {
         let (index, executor) = self.handles();
         let DenseSaveBufferConfig { arena, progress, progress_steps } = config.into();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(SequenceSaveBuffer {
             handles: Handles::of(index, executor),
             progress,
@@ -1661,6 +1665,7 @@ impl<'index> SequenceCursor<'index> {
         wanted: usize,
         arena: &'arena mut Arena<'_>,
     ) -> Result<DenseBatch<'arena>> {
+        let arena = arena.serving(executor)?;
         let mut batch = DenseBatch {
             arena,
             keys: usearch_keys_view_t::default(),

@@ -14,26 +14,26 @@
  */
 #pragma once
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 
 #include <functional>  // `std::hash` - the shard set's key hash
 #include <limits>      // `std::numeric_limits` - the node-ID type's sentinel
 #include <span>        // `std::span` - the caller's keys & counts
 #include <string_view> // `std::string_view` - the checkpoint paths
-#include <utility>     // `std::move`, `std::exchange`
+#include <utility>     // `std::move`, `std::exchange` - moved owners
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the shard set's words
 #include <numkong/tensor.hpp>    // `nk::matrix_span` - the merged rankings
 
-#include "usearch/utilities/types.hpp"
-#include "usearch/utilities/ram_buffers.hpp"        // `growing_buffer` - the plans' parts & the moves
-#include "usearch/utilities/ram_device.hpp"         // `forkunion_allocator_t` - the shard table's placement
-#include "usearch/utilities/vram_nvidia_device.hpp" // `cuda_executor_t`, `cuda_vendor_t`
+#include "usearch/utilities/types.hpp"       // `status_t`, `expected`, `refine_report_t` - what every verb answers
+#include "usearch/utilities/ram_buffers.hpp" // `growing_buffer` - the plans' parts & the moves
+#include "usearch/utilities/ram_device.hpp"  // `forkunion_allocator_t` - the shard table's placement
+#include "usearch/utilities/vram_nvidia_device.hpp" // `cuda_executor_t`, `cuda_vendor_t` - NVIDIA's GPUs
 #include "usearch/utilities/ram_shards.hpp"         // `shard_set` - the shard table
 #include "usearch/utilities/ram_walks.hpp"          // `breadth_first_walk`, `cursor_order_t` - the cursor's walk
 #include "usearch/utilities/vram_shards.hpp"        // `vram_shard_fanout` - the contexts & pairing
-#include "usearch/basic/vram_nvidia_index.hpp"
-#include "usearch/basic/shard_checkpoints.hpp" // `save_shards`, `load_shards`
+#include "usearch/basic/vram_nvidia_index.hpp"      // `refine_plan_t`, `reshard_plan_t` - one shard's plans
+#include "usearch/basic/shard_checkpoints.hpp"      // `save_shards`, `load_shards` - a checkpoint shard by shard
 
 namespace unum::usearch::basic {
 
@@ -109,6 +109,12 @@ struct vram_nvidia_indexes {
         : shards_(allocator), build_(std::move(build)) {}
     vram_nvidia_indexes(vram_nvidia_indexes const&) = delete;
     vram_nvidia_indexes& operator=(vram_nvidia_indexes const&) = delete;
+
+    /** Drops every shard with its own device current, which what it holds frees on. */
+    ~vram_nvidia_indexes() noexcept {
+        for (std::size_t shard = 0; shard != shards_.size(); ++shard)
+            if (succeeded(fanout_t::enter(shards_, shard))) shards_[shard].index.reset();
+    }
 
     /** Bounds every shard at @p nodes, clamped to the ID space, zero meaning the ID space; past it,
      *  a batch opens another shard generation on the same devices. Ignored once storage exists. */

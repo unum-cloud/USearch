@@ -24,13 +24,13 @@
 #error "The USearch C++ SDK links the library; link usearch::cpp, not usearch::header"
 #endif
 
-#include <cstddef> // `std::size_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
 
-#include <span>        // `std::span`
-#include <type_traits> // `std::is_nothrow_invocable_r_v`
+#include <span>        // `std::span` - runs of values a caller lends
+#include <type_traits> // `std::is_nothrow_invocable_r_v` - which kind a template takes
 
-#include "usearch/geospatial_index.h" // `usearch_geospatial_*` verbs and their argument structs
-#include "usearch/types.hpp"          // `deferrable`, `answered_`, `opened_`, `owner`, `plan`, `executor_t`, `arena_t`
+#include "usearch/geospatial_index.h" // `usearch_geospatial_*` - the geospatial verbs
+#include "usearch/types.hpp" // `deferrable`, `answered_`, `owner`, `plan`, `executor_t`, `arena_t` - shared types
 
 namespace unum::usearch {
 
@@ -294,6 +294,8 @@ class geospatial_index {
 
     /** Writes the index into one monolith in @p arena. */
     deferrable<usearch_bytes_view_t> save_buffer(arena_t& arena, progress_t progress = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_bytes_view_t>>(accepted);
         return answered_<deferrable<usearch_bytes_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_bytes_view_t>* written) noexcept {
                 usearch_geospatial_save_buffer_t arguments {receiver_.handle(), receiver_.executor(), outcome,
@@ -329,6 +331,8 @@ class geospatial_index {
 
     /** Reads every observation stored under @p key into @p arena, within the stored rounding. */
     deferrable<geospatial_observations_t> get(usearch_key_t key, arena_t& arena) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<geospatial_observations_t>>(accepted);
         return answered_<deferrable<geospatial_observations_t>>(
             [&](usearch_outcome_t* outcome, outputs<geospatial_observations_t>* written) noexcept {
                 usearch_geospatial_get_t arguments {
@@ -351,6 +355,8 @@ class geospatial_index {
     /** Draws up to @p wanted keys around @c config.focus, or across the whole index, into @p arena,
      *  each hanging from a shown or earlier draw and placed in three dimensions. */
     deferrable<sample_t> sample(std::size_t wanted, arena_t& arena, sample_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<sample_t>>(accepted);
         return answered_<deferrable<sample_t>>([&](usearch_outcome_t* outcome, outputs<sample_t>* written) noexcept {
             usearch_geospatial_sample_t arguments = sample_arguments_<usearch_geospatial_sample_t>(
                 receiver_.handle(), receiver_.executor(), outcome, completion_k, wanted, arena, config,
@@ -366,6 +372,8 @@ class geospatial_index {
                                               usearch_geospatial_tolerance_t tolerance, std::size_t wanted,
                                               arena_t& arena,
                                               geospatial_search_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
             [&](usearch_outcome_t* outcome, outputs<usearch_matches_view_t>* written) noexcept {
                 usearch_geospatial_search_t arguments {
@@ -396,6 +404,8 @@ class geospatial_index {
                                            usearch_geospatial_relation_t relation,
                                            usearch_geospatial_tolerance_t tolerance, arena_t& arena,
                                            geospatial_within_config_t const& config = {}) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<geospatial_within_t>>(accepted);
         return answered_<deferrable<geospatial_within_t>>(
             [&](usearch_outcome_t* outcome, outputs<geospatial_within_t>* written) noexcept {
                 usearch_geospatial_within_t arguments {
@@ -423,6 +433,8 @@ class geospatial_index {
      *  @p links asks. */
     deferrable<cursor_batch_t> cursor_next(geospatial_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
             [&](usearch_outcome_t* outcome, outputs<cursor_batch_t>* written) noexcept {
                 usearch_geospatial_cursor_next_t arguments {receiver_.handle(),

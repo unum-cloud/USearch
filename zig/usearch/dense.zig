@@ -972,7 +972,7 @@ extern fn usearch_dense_maxsim(arguments: *usearch_dense_maxsim_t) void;
 /// try index.insert(&keys, try .of(f32, &slab, 4), .{});
 ///
 /// const query = [_]f32{ 0.2, 0.1, 0.2, 0.1 };
-/// var arena = try usearch.Arena.init(null);
+/// var arena = try usearch.Arena.init(null, .ram);
 /// defer arena.deinit();
 /// const matches = try index.search(try .ofRow(f32, &query), 10, &arena, .{});
 /// const hits = try matches.query(0);
@@ -1488,6 +1488,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.get`. Calls `usearch_dense_get`.
         pub fn get(self: Self, comptime Element: type, key: Key, arena: *Arena) Answer(DenseVectors(Element)) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseVectors(Element)) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1576,6 +1577,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.search`. Calls `usearch_dense_search`.
         pub fn search(self: Self, queries: RowsView, wanted: usize, arena: *Arena, config: DenseSearchConfig) Answer(Matches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = queries.rows });
             held.result.write = .stamp(arena.handle);
@@ -1651,6 +1653,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
         pub fn sample(self: Self, wanted: usize, arena: *Arena, config: DenseSampleConfig) Answer(DenseDraws) {
             // C reads one count for both runs, so only the binding sees the two lengths disagree.
             if (config.shown.len != config.shown_coordinates.len) return self.refused(.shape_mismatch, "The shown keys and coordinates disagree in length");
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseDraws) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1682,6 +1685,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.cursorNext`. Calls `usearch_dense_cursor_next`.
         pub fn cursorNext(self: Self, cursor: DenseCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1703,6 +1707,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.searchStreamNext`. Calls `usearch_dense_search_stream_next`.
         pub fn searchStreamNext(self: Self, stream: DenseSearchStream, wanted: usize, arena: *Arena) Answer(Matches) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = 1 });
             held.result.write = .stamp(arena.handle);
@@ -1738,6 +1743,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.saveBuffer`. Calls `usearch_dense_save_buffer`.
         pub fn saveBuffer(self: Self, arena: *Arena, config: DenseSaveBufferConfig) Answer(Monolith) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Monolith) = undefined;
             const held = self.hold(&local, .{});
             held.result.write = .stamp(arena.handle);
@@ -1756,6 +1762,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.multiply`. Calls `usearch_dense_multiply`.
         pub fn multiply(self: Self, left: RowsView, arena: *Arena, config: DenseMultiplyConfig) Answer(DenseProducts) {
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseProducts) = undefined;
             const held = self.hold(&local, .{ .queries = left.rows });
             held.result.write = .stamp(arena.handle);
@@ -1784,6 +1791,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
             // C sees only the query count, never the rows left over from dividing by it.
             if (rows_per_query == 0 or queries.rows % rows_per_query != 0)
                 return self.refused(.shape_mismatch, "The rows do not divide into queries of `rows_per_query`");
+            if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseProducts) = undefined;
             const held = self.hold(&local, .{ .queries = queries.rows / rows_per_query });
             held.result.write = .stamp(arena.handle);
@@ -2208,9 +2216,9 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     try index.on(executor).diagnosed(&outcome).reserve(3);
     try std.testing.expectEqual(Outcome{}, outcome);
 
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
-    try std.testing.expectEqual(types.ArenaDescription{ .residency = .ram, .device = null, .vendor = .unknown, .vendor_ordinal = null, .host_access = .readable }, try arena.describe());
+    try std.testing.expectEqual(@as(?types.Residency, .ram), arena.residency());
     const matches = try index.on(executor).search(try .ofRow(f32, slab[0..dimensions]), 2, &arena, .{ .stats = &stats });
     const hits = try matches.query(0);
     try std.testing.expectEqual(@as(usize, 2), hits.keys.len);
@@ -2375,7 +2383,7 @@ test "a scan scores every entry, so every query finds itself first" {
     const keys = [_]Key{ .fromInteger(0), .fromInteger(1), .fromInteger(2), .fromInteger(3) };
     try index.insert(&keys, try .of(f32, &slab, dimensions), .{});
 
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const matches = try index.search(try .of(f32, &slab, dimensions), 1, &arena, .{ .traversal = .scan });
     for (keys, 0..) |key, query| {
@@ -2412,7 +2420,7 @@ test "a deferred call is the same verb, final once waited on" {
     try std.testing.expectEqualStrings("", inserting.message());
 
     // Waiting again answers the same result rather than a second call's.
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
     var getting: Deferred(DenseVectors(f32)) = undefined;
     try index.deferred(executor, &getting).get(f32, keys[1], &arena);
@@ -2462,7 +2470,7 @@ test "a running call holds its arena, so another call naming it is contended" {
     const slab = [_]f32{ 1, 0, 0, 1 };
     const keys = [_]Key{ .fromInteger(1), .fromInteger(2) };
     try index.insert(&keys, try .of(f32, &slab, dimensions), .{});
-    var arena: Arena = try .init(executor);
+    var arena: Arena = try .init(executor, .ram);
     defer arena.deinit();
 
     // The arena is viewed as a blocking call views it, so a second call while one holds it is
@@ -2514,7 +2522,7 @@ test "a product and a late interaction land ragged" {
     try index.insert(&keys, try .of(f32, &slab, dimensions), .{});
 
     const left = [_]f32{ 1, 0, 0, 1 };
-    var arena: Arena = try .init(null);
+    var arena: Arena = try .init(null, .ram);
     defer arena.deinit();
     const products = try index.multiply(try .of(f32, &left, dimensions), &arena, .{});
     const offsets = try products.offsets();
@@ -2525,7 +2533,7 @@ test "a product and a late interaction land ragged" {
     try std.testing.expect(products.required >= products.written);
 
     // A second arena keeps the first product alive past the next one.
-    var second: Arena = try .init(null);
+    var second: Arena = try .init(null, .ram);
     defer second.deinit();
     const cut = try index.multiply(try .of(f32, &left, dimensions), &second, .{ .wanted = 1 });
     try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, try cut.offsets());

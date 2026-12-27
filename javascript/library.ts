@@ -24,15 +24,10 @@ export interface CompiledExecutor {
   free(): void;
 }
 
-/** Memory every output whose length scales with a call lands in, made where its executor computes. */
+/** Memory every output whose length scales with a call lands in, made
+ *  in the residency named. */
 export interface CompiledArena {
-  describe(): {
-    residency: string;
-    device: number | null;
-    vendor: string | null;
-    vendorOrdinal: number | null;
-    hostAccess: string;
-  };
+  readonly residency: string;
   free(): void;
 }
 
@@ -700,7 +695,7 @@ export interface Compiled {
   CompiledShapesIndex: CompiledShapesIndexConstructor;
   CompiledGeospatialIndex: CompiledGeospatialIndexConstructor;
   Executor: unknown;
-  Arena: new (executor?: CompiledExecutor) => CompiledArena;
+  Arena: new (executor?: CompiledExecutor, residency?: string) => CompiledArena;
   scalars: Readonly<Record<string, number>>;
   version(): string;
   capabilitiesCompiled(): string;

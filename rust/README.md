@@ -49,7 +49,7 @@ let slab: [f32; 8] = [0.2, 0.1, 0.2, 0.1, 0.1, 0.2, 0.1, 0.2];
 index.insert(&keys, &rows(&slab, 4)?)?;
 
 let executor = Executor::for_ram(&[], None, 0, 0)?;
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
 let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;   // on an executor, into its arena
 let mut local_arena = Arena::new()?;
@@ -138,7 +138,7 @@ Each configurable verb's config converts into its `Dense*Config` struct, whose o
 So the bare value is the whole call, as in `search(&queries, 10, &mut arena)`, `insert(&keys, &vectors)` or `save(path)`, and `..DenseSearchConfig::from(10)` reaches every knob.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let mut stats = DenseTraversalStats::default();
 let matches = index.on(&executor).search(&rows(&queries, 768)?, DenseSearchConfig {
     expansion_factor: 128,
@@ -168,7 +168,7 @@ Cross-referencing an external database during traversal beats paging through res
 Non-matching entries still route the traversal, so recall does not collapse at low selectivity.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let is_odd = |key: Key| u64::try_from(key).is_ok_and(|value| value % 2 == 1);
 let matches = index.on(&executor).search(&rows(&query, 768)?, DenseSearchConfig {
     predicate: Some(Predicate::each(&is_odd)),
@@ -218,7 +218,7 @@ A stopped load creates no index, and a stopped `save_buffer` leaves no monolith.
 `get` lands every vector stored under a key in an arena, converted to the scalar type you name, one row per entry in insertion order; an absent key yields no rows.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let vectors = index.on(&executor).get::<f32>(key, &mut arena)?;
 println!("{:?}", vectors.view()?.shape());
 let vectors = index.on(&executor).get::<f32>(key, &mut arena)?;    // rewinds it, so the vectors above are gone
@@ -230,7 +230,7 @@ Without start keys it yields every entry as stored; with them, the starts' own e
 A cursor opens on the index and keeps no executor: `cursor.next_links(..)` pulls on the calling thread, and `cursor.on(&executor).next_links(..)` blocks on the executor named for that pull.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let mut cursor = index.cursor(&[])?;
 loop {
     let batch = cursor.on(&executor).next_links(1024, &mut arena)?;
@@ -244,7 +244,7 @@ It walks exactly one query row, and each pull lands up to `wanted` more matches 
 No residency implements the stream yet, so the engine answers `Status::Unsupported`.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let mut stream = index.search_stream(rows(&query, 768)?)?;
 'pulls: loop {
     let pulled = stream.on(&executor).next(64, &mut arena)?;
@@ -330,7 +330,7 @@ Both need logits rather than distances, so they run on an inner-product index al
 The run's Apache Arrow offsets land in the arena beside the keys and products.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 let products = index.on(&executor).multiply(&rows(&left, 768)?, 32, &mut arena)?;
 for row in products.iter()? {
     println!("{} pairs", row.keys.len());
@@ -584,12 +584,13 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena::new_in(&executor)` places it where that executor computes, and `Arena::new()` makes host pages for the calling thread.
+`Arena::new_in(&executor, Residency::Ram)` places it in host memory, and `Arena::new()` makes host pages for the calling thread.
+Under a GPU executor that memory is page-locked and the call copies its outputs there before it is final, while `Residency::Vram` leaves them in device memory for the next GPU call.
 Every call borrows the arena as `&mut Arena<'_>` and its result borrows it in turn, so the borrow checker refuses a stale view at compile time and keeps a call's inputs out of the arena it rewinds.
 An `Arena<'executor>` borrows the executor that made it, so every arena drops before its executor, and `Arena::new()` is an `Arena<'static>`.
 
 ```rust
-let mut arena = Arena::new_in(&executor)?;                           // Arena::new() is host pages for the calling thread
+let mut arena = Arena::new_in(&executor, Residency::Ram)?;                           // Arena::new() is host pages for the calling thread
 for batch in &batches {
     let matches = index.on(&executor).search(batch, 10, &mut arena)?; // rewinds: the last batch's matches are gone
     total += matches.query(0)?.distances.iter().sum::<f64>();
@@ -601,7 +602,7 @@ for &key in index.search(&query, 10, &mut found)?.query(0)?.keys {
 }
 ```
 
-A host accessor on device memory fails with `Status::Device`, while Arrow exports still hand it to device code, and `Arena::describe` says where an arena's outputs live and whether the host may read them.
+A host accessor on device memory fails with `Status::Device`, while Arrow exports still hand it to device code, and `Arena::residency` says where an arena's outputs live.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

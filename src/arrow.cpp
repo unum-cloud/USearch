@@ -5,27 +5,26 @@
  *  @brief Implements <tt>c/usearch/arrow.h</tt>: Arrow columns read into views and views exported as
  *      Arrow columns in place.
  */
-#include <cstddef> // `std::size_t`
-#include <cstdint> // `std::int32_t`, `std::int64_t`, `std::uint32_t`, `std::uint64_t`
+#include <cstddef> // `std::size_t` - counts & byte offsets
+#include <cstdint> // `std::int32_t`, `std::int64_t`, `std::uint32_t`, `std::uint64_t` - fixed-width values
 #include <cstring> // `std::memcpy` - the counts inside a schema's metadata
 
-#include <array>            // `std::array`
-#include <bit>              // `std::endian`
+#include <array>            // `std::array` - small fixed lists
+#include <bit>              // `std::endian` - the byte order of a packed value
 #include <charconv>         // `std::from_chars`, `std::to_chars` - the widths a format spells
-#include <initializer_list> // `std::initializer_list`
-#include <limits>           // `std::numeric_limits`
-#include <span>             // `std::span`
-#include <string_view>      // `std::string_view`
-#include <type_traits>      // `std::is_same_v`
-#include <utility>          // `std::in_range`, `std::to_underlying`
-#include <variant>          // `std::monostate`, `std::visit`
+#include <initializer_list> // `std::initializer_list` - lists written in place
+#include <limits>           // `std::numeric_limits` - sentinels & the widest values
+#include <span>             // `std::span` - runs of values a caller lends
+#include <string_view>      // `std::string_view` - names & paths
+#include <type_traits>      // `std::is_same_v` - which kind a template takes
+#include <utility>          // `std::in_range`, `std::to_underlying` - moved owners
 
 #include <forkunion/atomics.hpp> // `fu::standard_atomic_ref` - the count of live nested structures
 #include <smashtable/shared.hpp> // `st::default_allocator_t` - the heap behind every exported block
 
-#include "usearch/arrow.h" // `usearch_keys_view_from_arrow`, `usearch_tape_view_to_arrow`
+#include "usearch/arrow.h" // `usearch_keys_view_from_arrow`, `usearch_tape_view_to_arrow` - Arrow's arrays
 
-#include "lib.hpp" // `arena_contains`, `arrow_device_of`, `copy_off_device`, as the engine or the stub defines them
+#include "lib.hpp" // `arena_contains`, `arrow_device_t`, `copy_off_device` - as the engine or the stub defines them
 
 #pragma region Scalars
 
@@ -263,10 +262,15 @@ static void release_exported(node_type_* node) noexcept {
     if constexpr (std::is_same_v<shared_type_, exported_array_t>) usearch_arena_export_close(shared->arena);
 }
 
+/** Whether the host reads no buffer on @p device, as in CUDA and ROCm memory. */
+static bool is_device_only(arrow_device_t device) noexcept {
+    return device.type == ARROW_DEVICE_CUDA || device.type == ARROW_DEVICE_ROCM;
+}
+
 /** Exports @p nodes of a column out of @p arena, the first being the column itself, into @p schema
- *  and @p device_array. Every call filling the arena drained its uploads, so its outputs are final
- *  and no event guards them. The array keeps the export @ref exported_from opened until its last
- *  node is released. */
+ *  and @p device_array, its empty buffers null where only a device reads them. Every call filling
+ *  the arena drained its uploads, so its outputs are final and no event guards them. The array
+ *  keeps the export @ref exported_from opened until its last node is released. */
 static usearch_status_t export_column(usearch_arena_t arena, std::span<column_node_t const> nodes, ArrowSchema* schema,
                                       ArrowDeviceArray* device_array) noexcept {
     util::allocated_pointer<exported_schema_t, st::default_allocator_t> schema_ptr =
@@ -280,7 +284,10 @@ static usearch_status_t export_column(usearch_arena_t arena, std::span<column_no
     array_block->arena = arena;
     schema_block->live = nodes.size();
     array_block->live = nodes.size();
+    arrow_device_t const device = arena->arrow_device;
     *device_array = {};
+    device_array->device_id = device.ordinal;
+    device_array->device_type = device.type;
     for (std::size_t position = 0; position != nodes.size(); ++position) {
         column_node_t const& node = nodes[position];
         ArrowSchema& exported_schema = position ? schema_block->schemas[position] : *schema;
@@ -288,6 +295,9 @@ static usearch_status_t export_column(usearch_arena_t arena, std::span<column_no
         schema_block->children[position] = &schema_block->schemas[position];
         array_block->children[position] = &array_block->arrays[position];
         array_block->buffers[position] = node.buffers;
+        for (std::size_t slot = 0; slot != node.buffers.size(); ++slot)
+            if (is_device_only(device) && node.buffers[slot] == no_rows_k)
+                array_block->buffers[position][slot] = nullptr;
         node.format.copy(schema_block->formats[position].data(), format_capacity_k - 1);
         exported_schema = {.format = schema_block->formats[position].data(),
                            .name = position ? node.name : "",
@@ -309,9 +319,6 @@ static usearch_status_t export_column(usearch_arena_t arena, std::span<column_no
                           .release = &release_exported<ArrowArray, exported_array_t>,
                           .private_data = array_block};
     }
-    arrow_device_t const device = arrow_device_of(*arena);
-    device_array->device_id = device.ordinal;
-    device_array->device_type = device.type;
     return usearch_status_success_k;
 }
 
@@ -339,9 +346,7 @@ static bool arena_holds(usearch_arena_handle_t const& arena, void const* data, s
 template <typename offset_type_>
 static util::expected<std::size_t> read_offset(usearch_arena_handle_t const& arena,
                                                offset_type_ const* offset) noexcept {
-    ArrowDeviceType const device = arrow_device_of(arena).type;
-    if (device != ARROW_DEVICE_CUDA && device != ARROW_DEVICE_ROCM)
-        return {static_cast<std::size_t>(*offset), util::status_code_t::success_k};
+    if (!is_device_only(arena.arrow_device)) return {static_cast<std::size_t>(*offset), util::status_code_t::success_k};
     offset_type_ copied = 0;
     util::status_t const status = copy_off_device(std::as_writable_bytes(std::span {&copied, 1}),
                                                   std::as_bytes(std::span {offset, 1}));

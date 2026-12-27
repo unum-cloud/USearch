@@ -51,6 +51,7 @@ from usearch.library import Library
 from usearch.types import (
     Address,
     Arena,
+    ArenaHandle,
     ArenaRead,
     BytesView,
     Call,
@@ -791,7 +792,7 @@ struct _ShapesGetCall[dtype: DType, kind: ScalarKind, origin: MutOrigin](Call):
     comptime Result = TapeEntries[Self.dtype, Self.origin, 3]
     comptime symbol: StaticString = "usearch_shapes_get"
     var key: Key
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -806,11 +807,11 @@ struct _ShapesGetCall[dtype: DType, kind: ScalarKind, origin: MutOrigin](Call):
             KeyBytes.of(self.key),
             Pointer(to=outputs[].shapes),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             Self.kind,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: ShapesGetOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1039,7 +1040,7 @@ struct _ShapesSampleCall[origin: MutOrigin](Call):
     var wanted: Int
     var seed: UInt64
     var progress: ProgressArguments
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1061,7 +1062,7 @@ struct _ShapesSampleCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].parents),
             Pointer(to=outputs[].coordinates),
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             self.seed,
             c_size_t(0),
@@ -1072,7 +1073,7 @@ struct _ShapesSampleCall[origin: MutOrigin](Call):
     def lengths_agree(self) -> Bool:
         return self.shown_coordinates_count == 3 * self.shown_count
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSampleOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1090,7 +1091,7 @@ struct _ShapesSearchCall[origin: MutOrigin](Call):
     var queries: TapeViewArguments
     var count: Int
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
     var expansion_factor: Int
     var traversal: Traversal
     var predicate: PredicateArguments
@@ -1110,7 +1111,7 @@ struct _ShapesSearchCall[origin: MutOrigin](Call):
             c_size_t(self.count),
             self.queries,
             outputs,
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
             c_size_t(self.expansion_factor),
             self.traversal,
@@ -1120,7 +1121,7 @@ struct _ShapesSearchCall[origin: MutOrigin](Call):
             self.stats,
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: MatchesViewArguments, viewing: ArenaRead) -> Self.Result:
@@ -1156,16 +1157,24 @@ struct _ShapesSaveBufferCall[origin: MutOrigin](Call):
     comptime Outputs = DenseSaveBufferOutputs
     comptime Result = Monolith[Self.origin]
     comptime symbol: StaticString = "usearch_shapes_save_buffer"
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
         return library.symbols().shapes_save_buffer
 
     def arguments(self, head: CallHead, outputs: Pointer[Self.Outputs, MutUntrackedOrigin]) -> Self.Arguments:
-        return {head.index, head.executor, head.outcome, head.completion, outputs, self.arena, ProgressArguments()}
+        return {
+            head.index,
+            head.executor,
+            head.outcome,
+            head.completion,
+            outputs,
+            self.arena.address,
+            ProgressArguments(),
+        }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseSaveBufferOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1183,7 +1192,7 @@ struct _ShapesCursorNextCall[origin: MutOrigin](Call):
     var cursor: Address
     var links: Bool
     var wanted: Int
-    var arena: Address
+    var arena: ArenaHandle
 
     @staticmethod
     def verb(library: Library) -> Verb[Self.Arguments]:
@@ -1199,11 +1208,11 @@ struct _ShapesCursorNextCall[origin: MutOrigin](Call):
             Pointer(to=outputs[].keys),
             Optional(Pointer(to=outputs[].links)) if self.links else None,
             Pointer(to=outputs[].written),
-            self.arena,
+            self.arena.address,
             c_size_t(self.wanted),
         }
 
-    def arena_handle(self) -> Address:
+    def arena_handle(self) -> ArenaHandle:
         return self.arena
 
     def conclude(deinit self, outputs: DenseCursorNextOutputs, viewing: ArenaRead) -> Self.Result:
@@ -1916,7 +1925,7 @@ trait ShapesVerbs:
         Raises:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key.
         """
-        return self._route(_sample_call[origin_of(arena)](wanted, arena._address, config))
+        return self._route(_sample_call[origin_of(arena)](wanted, arena._handle, config))
 
     def search[
         queries_origin: ImmOrigin, stats_origin: MutOrigin, //
@@ -1946,7 +1955,7 @@ trait ShapesVerbs:
         Raises:
             `Error` if the engine refuses the search, or a predicate is passed to a VRAM handle.
         """
-        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._address, config))
+        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._handle, config))
 
     def count(self, key: Key) raises Error -> ShapesKeyStats:
         """How many entries one key holds, and their point counts. Calls `usearch_shapes_count`.
@@ -1984,7 +1993,7 @@ trait ShapesVerbs:
             `Error` with `UNSUPPORTED` for a kind that is not a whole-byte scalar.
         """
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
-        return self._route(_ShapesGetCall[dtype, kind, origin_of(arena)](key, arena._address))
+        return self._route(_ShapesGetCall[dtype, kind, origin_of(arena)](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_shapes_save`.
@@ -2012,7 +2021,7 @@ trait ShapesVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_ShapesSaveBufferCall[origin_of(arena)](arena._address))
+        return self._route(_ShapesSaveBufferCall[origin_of(arena)](arena._handle))
 
 
 struct ShapesIndexOn[origin: ImmOrigin](ImplicitlyCopyable, ShapesVerbs):
@@ -2076,7 +2085,7 @@ def _sample_call[
     origin: MutOrigin, shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin
 ](
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin],
 ) -> _ShapesSampleCall[origin]:
     """Lowers a sample's viewed inputs into its crossing."""
@@ -2101,7 +2110,7 @@ def _search_call[
 ](
     queries: TapeView[queries_origin],
     wanted: Int,
-    arena: Address,
+    arena: ArenaHandle,
     config: DenseSearchConfig[stats_origin],
 ) -> _ShapesSearchCall[origin]:
     """Lowers a search's viewed inputs into its crossing."""
@@ -2224,7 +2233,7 @@ struct ShapesIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_shapes_sample`."""
         return {
             self.index[].library,
-            _sample_call[origin_of(arena)](wanted, arena._address, config),
+            _sample_call[origin_of(arena)](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2245,7 +2254,7 @@ struct ShapesIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_shapes_search`."""
         return {
             self.index[].library,
-            _search_call[origin_of(arena)](queries, wanted, arena._address, config),
+            _search_call[origin_of(arena)](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2262,7 +2271,7 @@ struct ShapesIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         comptime assert kind.stores[dtype](), "the element type must store the kind whole"
         return {
             self.index[].library,
-            _ShapesGetCall[dtype, kind, origin_of(arena)](key, arena._address),
+            _ShapesGetCall[dtype, kind, origin_of(arena)](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2286,7 +2295,7 @@ struct ShapesIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_shapes_save_buffer`."""
         return {
             self.index[].library,
-            _ShapesSaveBufferCall[origin_of(arena)](arena._address),
+            _ShapesSaveBufferCall[origin_of(arena)](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2368,7 +2377,7 @@ struct ShapesCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _ShapesCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._address), NULL_ADDRESS
+            _ShapesCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._handle), NULL_ADDRESS
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
@@ -2386,7 +2395,7 @@ struct ShapesCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _ShapesCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._address), NULL_ADDRESS
+            _ShapesCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._handle), NULL_ADDRESS
         )
 
     def on(ref self, ref executor: Executor) -> ShapesCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))]:
@@ -2447,7 +2456,7 @@ struct ShapesCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _ShapesCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._address), self.executor
+            _ShapesCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._handle), self.executor
         )
 
     def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
@@ -2465,7 +2474,7 @@ struct ShapesCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _ShapesCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._address), self.executor
+            _ShapesCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._handle), self.executor
         )
 
 

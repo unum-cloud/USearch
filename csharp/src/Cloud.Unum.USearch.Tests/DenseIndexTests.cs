@@ -129,10 +129,7 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Scalar.U1x8, scalar);
         Assert.False(Names.TryParse("lukewarm", out Mood _));
         Assert.False(Names.TryParse("cosine", out DenseMetric _));
-        Assert.True(Names.TryParse("nvme", out Residency residency));
-        Assert.Equal(Residency.Nvme, residency);
-        Assert.Equal("refused", HostAccess.Refused.Name());
-        Assert.Equal("readable", HostAccess.Readable.Name());
+        Assert.Equal("nvme", Residency.Nvme.Name());
         Assert.True(Names.TryParse("walk", out Traversal traversal));
         Assert.Equal(Traversal.Walk, traversal);
         Assert.False(Names.TryParse("exact", out Traversal _));
@@ -305,10 +302,10 @@ public sealed class DenseIndexTests : IDisposable
 
         Deferred<Matches> searched =
             index.Deferred(this._pool).Search(Rows(RowOf(1f)), wanted: 2, this._arena, stats: stats);
-        Deferred<DenseReachability> audited = index.Deferred(this._pool).Health();
 
         Matches found = await searched;
-        DenseReachability reachability = await audited;
+        // The executor serves one call at a time, so the audit starts once the search is final.
+        DenseReachability reachability = await index.Deferred(this._pool).Health();
         Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
         Matches again = await searched;
         Assert.Equal(Key.FromUInt64(1), again[0].Keys[0]);
@@ -337,10 +334,13 @@ public sealed class DenseIndexTests : IDisposable
         Arena arena = new();
 
         using Deferred<DenseVectors> got = index.Deferred(this._pool).Get<F32>(1UL, arena);
-        using Deferred<DenseIndexDescription> described = index.Deferred(this._pool).Describe();
+        using Executor other = Executor.ForRam(threads: 1);
+        using Deferred<DenseIndexDescription> described = index.Deferred(other).Describe();
         arena.Dispose();
         index.Dispose();
 
+        // The status turns final just after the call lets go of its arena
+        got.Dispose();
         Assert.Equal(Status.Success, got.Status);
         Assert.Equal(1UL, described.Wait().Size);
         Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Describe()).Status);
@@ -799,7 +799,7 @@ public sealed class DenseIndexTests : IDisposable
         Key shared = 5UL;
         index.On(this._pool).Insert(new[] { shared, shared, shared }, Rows([.. RowOf(1f), .. RowOf(2f), .. RowOf(3f)]));
 
-        using Arena other = new(this._pool);
+        using Arena other = new(this._pool, Residency.Ram);
         DenseVectors first = index.On(this._pool).Get<F32>(shared, this._arena);
         DenseVectors second = index.Get<F32>(1UL, other);
         Assert.Equal(3, first.Rows);
@@ -807,8 +807,28 @@ public sealed class DenseIndexTests : IDisposable
         Assert.Equal(Dimensions * sizeof(float), first.StrideBytes);
         Assert.Equal(RowOf(3f), first.Row<float>(2).ToArray());
         Assert.Equal(0, second.Rows);
-        Assert.Equal(new ArenaDescription(Residency.Ram, null, GpuVendor.Unknown, null, HostAccess.Readable), other.Describe());
+        Assert.Equal(Residency.Ram, other.Residency);
         Assert.Equal(3UL, index.On(this._pool).Count(shared));
+    }
+
+    [Fact]
+    public void ArenasHoldTheExecutorThatMadeThem()
+    {
+        (Arena arena, WeakReference executor) = ArenaOfDroppedExecutor();
+        Collect();
+        Assert.True(executor.IsAlive);
+
+        using DenseIndex index = SmallIndex();
+        index.Insert(KeysOf(1), Rows(RowOf(1f)));
+        Assert.Equal(RowOf(1f), index.Get<F32>(1UL, arena).Row<float>(0).ToArray());
+        arena.Dispose();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Arena Arena, WeakReference Executor) ArenaOfDroppedExecutor()
+    {
+        Executor pool = Executor.ForRam(threads: 2, memoryDomains: [0]);
+        return (new Arena(pool, Residency.Ram), new WeakReference(pool.Handle));
     }
 
     [Fact]
@@ -829,15 +849,18 @@ public sealed class DenseIndexTests : IDisposable
 
         arena.Dispose();
         Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => index.Get<F32>(1UL, arena)).Status);
+        Assert.Equal(Status.Uninitialized, Assert.Throws<USearchException>(() => arena.Residency).Status);
     }
 
     [Fact]
     public void HostReadsRefuseMemoryTheHostMayNotRead()
     {
-        ArenaDescription device = new(Residency.Vram, 0, GpuVendor.Nvidia, 0, HostAccess.Refused);
-        Assert.Equal(Status.Device, Assert.Throws<USearchException>(device.Host).Status);
-        new ArenaDescription(Residency.Vram, 0, GpuVendor.Apple, 0, HostAccess.Readable).Host();
-        this._arena.Describe().Host();
+        // Arrow numbers CUDA's memory 2 and ROCm's 10, CUDA's page-locked memory 3 and Metal's 8.
+        Assert.Equal(Status.Device, Assert.Throws<USearchException>(new ExportDevice(2).Host).Status);
+        Assert.Equal(Status.Device, Assert.Throws<USearchException>(new ExportDevice(10).Host).Status);
+        new ExportDevice(3).Host();
+        new ExportDevice(8).Host();
+        this._arena.Device.Host();
 
         DenseIndex index;
         try
@@ -851,11 +874,12 @@ public sealed class DenseIndexTests : IDisposable
 
         using (index)
         using (Executor gpu = Executor.ForVram(devices: [0]))
-        using (Arena arena = new(gpu))
+        using (Arena arena = new(gpu, Residency.Vram))
+        using (Arena pinned = new(gpu, Residency.Ram))
         {
             index.On(gpu).Insert(KeysOf(1, 2), Rows([.. RowOf(1f), .. RowOf(2f)]));
             Matches found = index.On(gpu).Search(Rows(RowOf(1f)), wanted: 1, arena);
-            if (arena.Describe().HostAccess == HostAccess.Refused)
+            if (arena.Device.Type is 2 or 10)
             {
                 Assert.Equal(Status.Device, Assert.Throws<USearchException>(() => found[0].Count).Status);
             }
@@ -863,7 +887,30 @@ public sealed class DenseIndexTests : IDisposable
             {
                 Assert.Equal(Key.FromUInt64(1), found[0].Keys[0]);
             }
+
+            Assert.Equal((Residency.Vram, Residency.Ram), (arena.Residency, pinned.Residency));
+            Matches landed = index.On(gpu).Search(Rows(RowOf(2f)), wanted: 1, pinned);
+            Assert.Equal(Key.FromUInt64(2), landed[0].Keys[0]);
+            using Executor stranger = Executor.ForVram(devices: [0]);
+            Assert.Equal(
+                Status.Device,
+                Assert.Throws<USearchException>(
+                    () => index.On(stranger).Search(Rows(RowOf(2f)), wanted: 1, pinned)).Status);
+            pinned.Dispose();
+            Assert.Equal(
+                Status.Uninitialized,
+                Assert.Throws<USearchException>(
+                    () => index.On(stranger).Search(Rows(RowOf(2f)), wanted: 1, pinned)).Status);
         }
+    }
+
+    [Fact]
+    public void GpuNamesReadAsPositions()
+    {
+        Assert.Equal(Status.InvalidArgument,
+            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda")).Status);
+        Assert.Equal(Status.Device,
+            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda:4096")).Status);
     }
 
     #endregion Retrieval & Arenas
@@ -1175,15 +1222,6 @@ public sealed class DenseIndexTests : IDisposable
         Assert.NotEmpty(USearchCapabilities.CapabilitiesCompiled);
         Assert.NotEmpty(USearchCapabilities.CapabilitiesAvailable);
         Assert.All(USearchCapabilities.GpuDevices, device => Assert.True(device.MemoryBytes > 0 && device.Name.Length > 0));
-    }
-
-    [Fact]
-    public void GpuNamesReadAsPositions()
-    {
-        Assert.Equal(Status.InvalidArgument,
-            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda")).Status);
-        Assert.Equal(Status.Device,
-            Assert.Throws<USearchException>(() => Names.DeviceFromName("cuda:4096")).Status);
     }
 
     #endregion Introspection

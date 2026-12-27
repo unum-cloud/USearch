@@ -290,6 +290,8 @@ struct cuda_api_t {
     cuda_result_t (*get_device_memory)(std::size_t*, int) = nullptr;
     cuda_result_t (*can_access_peer)(int*, int, int) = nullptr;
     cuda_result_t (*retain_primary_context)(cuda_context_handle_t*, int) = nullptr;
+    cuda_result_t (*release_primary_context)(int) = nullptr;
+    cuda_result_t (*get_current_context)(cuda_context_handle_t*) = nullptr;
     cuda_result_t (*set_current_context)(cuda_context_handle_t) = nullptr;
     cuda_result_t (*pointer_attribute)(void*, int, cuda_device_address_t) = nullptr;
     cuda_result_t (*allocate_async)(cuda_device_address_t*, std::size_t, cuda_stream_handle_t) = nullptr;
@@ -330,8 +332,8 @@ struct cuda_api_t {
     cuda_result_t (*function_set_attribute)(cuda_function_handle_t, int, int) = nullptr;
     cuda_result_t (*launch_kernel)(cuda_launch_config_t const*, cuda_function_handle_t, void**, void**) = nullptr;
 
-    /** Every listed device's primary context by ordinal, retained once as the table loads and never
-     *  released, as the driver stays open; null past the listed devices. */
+    /** Each device's primary context by ordinal, null until @ref retain_device opens it, then kept
+     *  as long as the driver is; read through @ref cuda_primary_context. */
     cuda_context_handle_t primary_contexts[gpu_devices_capacity_k] = {};
 
     /** The memory domain nearest each listed device, where its pinned host bytes go, or
@@ -340,6 +342,24 @@ struct cuda_api_t {
 
     /** Whether the driver loaded and initialized with every entry resolved. */
     explicit operator bool() const noexcept { return launch_kernel != nullptr; }
+
+    /** Opens device @p ordinal to this process by retaining its primary context the first time any
+     *  executor or class probe names it, so a process holds memory only on the devices it uses. */
+    cuda_result_t retain_device(int ordinal) noexcept {
+        if (!*this) return cuda_error_not_initialized_k;
+        if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= gpu_devices_capacity_k)
+            return cuda_error_invalid_device_k;
+        fu::standard_atomic_ref<cuda_context_handle_t> const primary(primary_contexts[ordinal]);
+        if (primary.load(std::memory_order_acquire)) return cuda_success_k;
+        int device = 0;
+        cuda_context_handle_t retained = nullptr;
+        if (cuda_result_t const named = get_device(&device, ordinal); named != cuda_success_k) return named;
+        if (cuda_result_t const opened = retain_primary_context(&retained, device); opened != cuda_success_k)
+            return opened;
+        // A racing first call stored the same context, so the later retain goes back.
+        if (primary.exchange(retained, std::memory_order_acq_rel)) return release_primary_context(device);
+        return cuda_success_k;
+    }
 
     /** Opens the driver, resolves every entry and initializes it, or answers the empty table. The
      *  library stays open for the life of the process, as the table points into it. */
@@ -359,6 +379,8 @@ struct cuda_api_t {
             library.resolve("cuDeviceTotalMem_v2", api.get_device_memory) &&
             library.resolve("cuDeviceCanAccessPeer", api.can_access_peer) &&
             library.resolve("cuDevicePrimaryCtxRetain", api.retain_primary_context) &&
+            library.resolve("cuDevicePrimaryCtxRelease_v2", api.release_primary_context) &&
+            library.resolve("cuCtxGetCurrent", api.get_current_context) &&
             library.resolve("cuCtxSetCurrent", api.set_current_context) &&
             library.resolve("cuPointerGetAttribute", api.pointer_attribute) &&
             library.resolve("cuMemAllocAsync", api.allocate_async) &&
@@ -396,12 +418,9 @@ struct cuda_api_t {
         if (api.get_device_count(&devices_count) != cuda_success_k) return {};
         for (int ordinal = 0; ordinal != devices_count && static_cast<std::size_t>(ordinal) != gpu_devices_capacity_k;
              ++ordinal) {
-            // A device with no retained context refuses at its own `cuda_set_device`.
             int device = 0;
-            cuda_context_handle_t primary = nullptr;
-            if (api.get_device(&device, ordinal) == cuda_success_k &&
-                api.retain_primary_context(&primary, device) == cuda_success_k)
-                api.primary_contexts[ordinal] = primary;
+            api.memory_domains[ordinal] = no_memory_domain_k;
+            if (api.get_device(&device, ordinal) != cuda_success_k) continue;
             // A bus that names no memory domain leaves the device's pinned bytes on the heap.
             char bus_id[32] = {};
             [[maybe_unused]] cuda_result_t const named = api.get_pci_bus_id(bus_id, sizeof(bus_id), device);
@@ -411,15 +430,42 @@ struct cuda_api_t {
     }
 };
 
-/** Makes the primary context of device @p ordinal, which @p api retained as it loaded, current on
- *  the calling thread: the driver twin of selecting a device, which every stream, allocation and
- *  launch after it runs on. Every entry asks again, rebinding a caller that switched devices. */
+/** The primary context of device @p ordinal, or null where @ref cuda_api_t::retain_device never
+ *  opened it. */
+inline cuda_context_handle_t cuda_primary_context(cuda_api_t const& api, std::size_t ordinal) noexcept {
+    if (ordinal >= gpu_devices_capacity_k) return nullptr;
+    return fu::standard_atomic_ref<cuda_context_handle_t const>(api.primary_contexts[ordinal])
+        .load(std::memory_order_acquire);
+}
+
+/** Makes the primary context of device @p ordinal, which @ref cuda_api_t::retain_device opened,
+ *  current on the calling thread: the driver twin of selecting a device, which every stream,
+ *  allocation and launch after it runs on. Every entry asks again, as a caller may have switched
+ *  to another device since. */
 inline cuda_result_t cuda_set_device(cuda_api_t const& api, int ordinal) noexcept {
     if (!api) return cuda_error_not_initialized_k;
-    if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= gpu_devices_capacity_k || !api.primary_contexts[ordinal])
-        return cuda_error_invalid_device_k;
-    return api.set_current_context(api.primary_contexts[ordinal]);
+    cuda_context_handle_t const primary = ordinal < 0 ? nullptr
+                                                      : cuda_primary_context(api, static_cast<std::size_t>(ordinal));
+    if (!primary) return cuda_error_invalid_device_k;
+    return api.set_current_context(primary);
 }
+
+/** The context the calling thread had current, none included, which is current again once this
+ *  dies, so a call may select its own devices without moving its caller off theirs. */
+class cuda_caller_context_t {
+  public:
+    explicit cuda_caller_context_t(cuda_api_t const& api) noexcept
+        : api_(api && api.get_current_context(&context_) == cuda_success_k ? &api : nullptr) {}
+    cuda_caller_context_t(cuda_caller_context_t const&) = delete;
+    cuda_caller_context_t& operator=(cuda_caller_context_t const&) = delete;
+    ~cuda_caller_context_t() noexcept {
+        if (api_) api_->set_current_context(context_);
+    }
+
+  private:
+    cuda_context_handle_t context_ = nullptr;
+    cuda_api_t const* api_;
+};
 
 /** One device's ordering identity: a non-blocking stream an executor opens or adopts and drains and
  *  destroys when it dies, or the device's null legacy stream, which owns nothing. */
@@ -441,21 +487,24 @@ struct cuda_stream_t {
 
     /**
      *  @brief Checks that @p handle, a caller's stream, may be adopted as the stream of device
-     *      @p ordinal, without taking it.
+     *      @p ordinal, which it opens in @p api, without taking the stream.
      *
      *  @par Statuses:
-     *  - @c device_k There is no driver.
+     *  - @c device_k There is no driver, or the device could not be opened.
      *  - @c invalid_argument_k The @p handle is null or a default stream, which no owner destroys.
      *  - @c config_mismatch_k The stream sits off the primary context of @p ordinal.
      */
-    static status_t adoptable(cuda_api_t const& api, std::size_t ordinal, void* handle) noexcept {
+    static status_t adoptable(cuda_api_t& api, std::size_t ordinal, void* handle) noexcept {
         if (!api) return {status_code_t::device_k, "No CUDA driver"};
         auto const stream = static_cast<cuda_stream_handle_t>(handle);
         if (!stream || stream == cuda_stream_legacy_handle_k || stream == cuda_stream_per_thread_handle_k)
             return {status_code_t::invalid_argument_k, "A default stream cannot be adopted"};
         cuda_context_handle_t context = nullptr;
-        if (ordinal >= gpu_devices_capacity_k || api.stream_get_context(stream, &context) != cuda_success_k ||
-            context != api.primary_contexts[ordinal])
+        if (api.stream_get_context(stream, &context) != cuda_success_k)
+            return {status_code_t::config_mismatch_k, "The driver knows no such stream"};
+        if (ordinal >= gpu_devices_capacity_k || api.retain_device(static_cast<int>(ordinal)) != cuda_success_k)
+            return {status_code_t::device_k, "Device selection failed"};
+        if (context != cuda_primary_context(api, ordinal))
             return {status_code_t::config_mismatch_k, "A stream sits off its device's primary context"};
         return {};
     }
@@ -569,7 +618,9 @@ struct cuda_module_t {
     cuda_module_t(cuda_module_t const&) = delete;
     cuda_module_t& operator=(cuda_module_t const&) = delete;
     ~cuda_module_t() noexcept {
-        if (handle_ && cuda_set_device(*api_, device_) == cuda_success_k) api_->module_unload(handle_);
+        if (!handle_) return;
+        cuda_caller_context_t const caller {*api_};
+        if (cuda_set_device(*api_, device_) == cuda_success_k) api_->module_unload(handle_);
     }
 
     /**
@@ -584,6 +635,7 @@ struct cuda_module_t {
         cuda_module_t module;
         module.api_ = &api;
         module.device_ = device;
+        cuda_caller_context_t const caller {api};
         if (fatbin.empty() || cuda_set_device(api, device) != cuda_success_k ||
             api.module_load_data(&module.handle_, fatbin.data()) != cuda_success_k)
             return {{}, {status_code_t::device_k, "The driver refused a fatbin"}};
@@ -1553,8 +1605,25 @@ struct cuda_device_arena_t {
     /** Whether @p address lies in memory handed out since the last @ref clear. */
     bool contains(void const* address) const noexcept { return memory_.contains(address); }
 
-    /** Rewinds the arena, so the previous call's outputs die. */
-    void clear() noexcept { memory_.clear(); }
+    /** What the calling thread has current, which is current again once the answer dies: every
+     *  other entry leaves the arena's device current. */
+    cuda_caller_context_t caller() const noexcept { return cuda_caller_context_t {stream_->api()}; }
+
+    /** Rewinds the arena, so the previous call's outputs die, or answers @c device_k, keeping them,
+     *  where the device cannot be selected. */
+    status_t clear() noexcept {
+        if (cuda_set_device(stream_->api(), device_) != cuda_success_k) return status_code_t::device_k;
+        memory_.clear();
+        return {};
+    }
+
+    /** Frees every chunk, or answers @c device_k as @ref clear does; no chunks select no device. */
+    status_t release() noexcept {
+        if (!memory_.capacity()) return {};
+        if (cuda_set_device(stream_->api(), device_) != cuda_success_k) return status_code_t::device_k;
+        memory_.reset();
+        return {};
+    }
 
     /** Queues a copy of @p bytes of host memory at @p source to @p destination in the arena behind
      *  the call's work; @p source must stay alive until @ref wait. */
@@ -1837,10 +1906,10 @@ struct cuda_traversal_context {
     cuda_traversal_context(cuda_traversal_context const&) = delete;
     cuda_traversal_context& operator=(cuda_traversal_context const&) = delete;
 
-    /** Every owned resource frees in stream order, so a move is a member-wise steal and destruction
-     *  needs no drain. */
+    /** Every owned resource frees in stream order on the context's device, so a move is a
+     *  member-wise steal and destruction needs no drain. */
     cuda_traversal_context(cuda_traversal_context&&) noexcept = default;
-    ~cuda_traversal_context() noexcept = default;
+    ~cuda_traversal_context() noexcept { cuda_set_device(api(), device()); }
 
     cuda_stream_handle_t stream() const noexcept { return allocator_.stream(); }
     int device() const noexcept { return allocator_.device(); }
@@ -2330,6 +2399,11 @@ struct cuda_executor_t {
     cuda_executor_t& operator=(cuda_executor_t&& other) noexcept { return swap(other), *this; }
     cuda_executor_t(cuda_executor_t const&) = delete;
     cuda_executor_t& operator=(cuda_executor_t const&) = delete;
+    ~cuda_executor_t() noexcept {
+        if (!streams_count_) return;
+        cuda_caller_context_t const caller {streams_[0]->handle.api()};
+        for (auto& opened : streams_) opened.reset();
+    }
 
     /** Exchanges the stream records, the ceiling and the host arena, none of which moves in
      *  memory; the hold stays, since a move with a call in flight is misuse. */
@@ -2369,7 +2443,7 @@ struct cuda_executor_t {
      *  - @c out_of_memory_k A stream record or its memory could not be allocated.
      */
     template <typename... memory_arguments_>
-    static expected<cuda_executor_t> spawn(cuda_api_t const& api, std::span<int const> devices,
+    static expected<cuda_executor_t> spawn(cuda_api_t& api, std::span<int const> devices,
                                            std::span<void* const> streams,
                                            memory_arguments_&... memory_arguments) noexcept {
         if (!streams.empty() && streams.size() != devices.size())
@@ -2396,6 +2470,8 @@ struct cuda_executor_t {
     /** Waits for everything queued on every stream - the fleet's completion - marking each stream
      *  with its device bound, then sleeping on each mark in turn. */
     status_t wait() noexcept {
+        if (!streams_count_) return {};
+        cuda_caller_context_t const caller {streams_[0]->handle.api()};
         for (std::size_t index = 0; index != streams_count_; ++index) {
             stream_t& opened = *streams_[index];
             if (status_t const bound = opened.bind(); bound.failed()) return bound;
@@ -2416,14 +2492,15 @@ struct cuda_executor_t {
     /** Builds one stream record per entry of @p devices over the stream @p open answers there,
      *  with that device current, and opens its memory and kernels in place. */
     template <typename... memory_arguments_>
-    static expected<cuda_executor_t> build(cuda_api_t const& api, std::span<int const> devices,
+    static expected<cuda_executor_t> build(cuda_api_t& api, std::span<int const> devices,
                                            expected<cuda_stream_t> (*open)(cuda_api_t const&),
                                            memory_arguments_&... memory_arguments) noexcept {
         if (devices.empty() || devices.size() > gpu_devices_capacity_k)
             return {{}, {status_code_t::invalid_argument_k, "An executor names one to a listing's devices"}};
+        cuda_caller_context_t const caller {api};
         cuda_executor_t executor;
         for (int const device : devices) {
-            if (cuda_set_device(api, device) != cuda_success_k)
+            if (api.retain_device(device) != cuda_success_k || cuda_set_device(api, device) != cuda_success_k)
                 return {{}, {status_code_t::device_k, "Device selection failed"}};
             auto [opened, open_status] = open(api);
             if (open_status.failed()) return {{}, open_status};
@@ -2494,7 +2571,7 @@ inline expected<cuda_stream_t> cuda_default_stream(cuda_api_t const& api) noexce
  *  - @c out_of_memory_k A stream record or its memory could not be allocated.
  */
 template <typename... memory_arguments_>
-expected<cuda_executor_t> on_default_streams(cuda_api_t const& api, std::span<int const> devices,
+expected<cuda_executor_t> on_default_streams(cuda_api_t& api, std::span<int const> devices,
                                              memory_arguments_&... memory_arguments) noexcept {
     return cuda_executor_t::build(api, devices, &cuda_default_stream, memory_arguments...);
 }

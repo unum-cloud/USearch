@@ -41,7 +41,7 @@ try index.insert(keys: [42, 43], vectors: RowsView(vectors))                // t
 
 let query = RowsView(try Tensor.fromArray([Float](arrayLiteral: 0.3, 0.5, 1.2), rows: 1, columns: 3))
 let executor = try Executor.forRam()
-let arena = try Arena(on: executor)                                          // where the matches land
+let arena = try Arena(on: executor, residency: .ram)                         // where the matches land
 let matches = try index.on(executor).search(query, wanted: 10, arena: arena) // the same verb, on an executor
 assert(matches[0][0].key == Key(42))
 ```
@@ -423,12 +423,13 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`Arena(on: executor)` places it where that executor computes, and `Arena()` makes host pages for the calling thread.
+An arena of an executor names its residency, and `Arena()` makes host pages for the calling thread.
+`Arena(on: executor, residency: .ram)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `.vram` leaves them on the device.
 Views stay on the arena's thread, which the compiler checks, and hold the arena alive, so a result outlives the index and the caller's reference alike.
 A view read after a later call took its arena fails as `Contended`, since `~Escapable` lifetimes are still behind an experimental flag as of Swift 6.4.
 
 ```swift
-let arena = try Arena(on: executor)                                              // Arena() is host pages for the calling thread
+let arena = try Arena(on: executor, residency: .ram)                             // Arena() is host pages for the calling thread
 for batch in batches {
     let matches = try index.on(executor).search(batch, wanted: 10, arena: arena) // rewinds: last batch's matches are gone
     total += matches.joined().reduce(0) { $0 + $1.distance }
@@ -440,7 +441,7 @@ for match in matches[0] {
 }
 ```
 
-`describe()` reports an arena's device, vendor and `hostAccess`: reading memory the host may not read traps, `description.host()` throws `device` for it first, and Apple's shared memory reads like host pages.
+`residency` reports where an arena's outputs live: reading CUDA or ROCm device memory traps, while Apple's shared memory reads like host pages.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

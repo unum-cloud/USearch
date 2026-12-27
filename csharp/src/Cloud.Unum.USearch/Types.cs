@@ -154,12 +154,6 @@ public static partial class Names
     /// <returns>The canonical spelling.</returns>
     public static string Name(this Residency residency) => Spelled(usearch_residency_name(residency));
 
-    /// <summary>Spells a host access, as <see cref="HostAccess.Readable"/> spells "readable". Calls
-    /// <c>usearch_host_access_name</c>.</summary>
-    /// <param name="hostAccess">The host access to spell.</param>
-    /// <returns>The canonical spelling.</returns>
-    public static string Name(this HostAccess hostAccess) => Spelled(usearch_host_access_name(hostAccess));
-
     /// <summary>Spells a traversal, as <see cref="Traversal.Scan"/> spells "scan". Calls
     /// <c>usearch_traversal_name</c>.</summary>
     /// <param name="traversal">The traversal to spell.</param>
@@ -199,18 +193,6 @@ public static partial class Names
         Mood parsed = default;
         bool read = Read(name, view => usearch_mood_from_name(view, out parsed)) == Status.Success;
         mood = parsed;
-        return read;
-    }
-
-    /// <summary>Reads a residency back from its spelling. Calls <c>usearch_residency_from_name</c>.</summary>
-    /// <param name="name">The canonical spelling.</param>
-    /// <param name="residency">The residency it spells.</param>
-    /// <returns>True when the spelling names a residency, false otherwise.</returns>
-    public static bool TryParse(string name, out Residency residency)
-    {
-        Residency parsed = default;
-        bool read = Read(name, view => usearch_residency_from_name(view, out parsed)) == Status.Success;
-        residency = parsed;
         return read;
     }
 
@@ -892,20 +874,19 @@ public readonly struct RowsView
 /// <see cref="Columns"/> keys, each paired with its distance. Mirrors <c>usearch_matches_view_t</c>.
 /// </summary>
 /// <remarks>
-/// A view by value over the arena, readable until that arena's next call or disposal; over device
-/// memory, which <see cref="Arena.Describe"/> reports, every host read refuses with
-/// <see cref="Status.Device"/>.
+/// A view by value over the arena, readable until that arena's next call or disposal; over CUDA or
+/// ROCm device memory, every host read refuses with <see cref="Status.Device"/>.
 /// </remarks>
 public readonly unsafe struct Matches
 {
     private readonly NativeMatchesView _view;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal Matches(NativeMatchesView view, int queries, ArenaDescription description)
+    internal Matches(NativeMatchesView view, int queries, ExportDevice device)
     {
         this._view = view;
         this.Queries = queries;
-        this._description = description;
+        this._device = device;
     }
 
     /// <summary>How many queries the call resolved.</summary>
@@ -928,7 +909,7 @@ public readonly unsafe struct Matches
 
             nuint first = (nuint)query * this._view.Columns;
             return new QueryMatches(
-                this._view.Keys + first, this._view.Scores + first, this._view.Counts + query, this._description);
+                this._view.Keys + first, this._view.Scores + first, this._view.Counts + query, this._device);
         }
     }
 }
@@ -940,14 +921,14 @@ public readonly unsafe struct QueryMatches
     private readonly Key* _keys;
     private readonly double* _distances;
     private readonly nuint* _count;
-    private readonly ArenaDescription _description;
+    private readonly ExportDevice _device;
 
-    internal QueryMatches(Key* keys, double* distances, nuint* count, ArenaDescription description)
+    internal QueryMatches(Key* keys, double* distances, nuint* count, ExportDevice device)
     {
         this._keys = keys;
         this._distances = distances;
         this._count = count;
-        this._description = description;
+        this._device = device;
     }
 
     /// <summary>How many matches the call wrote for the query; refused with <see cref="Status.Device"/>
@@ -956,7 +937,7 @@ public readonly unsafe struct QueryMatches
     {
         get
         {
-            this._description.Host();
+            this._device.Host();
             return (int)*this._count;
         }
     }
@@ -1161,15 +1142,6 @@ public enum GpuVendor : int
 /// <param name="Name">The vendor's own name for the device.</param>
 public readonly record struct GpuDevice(
     GpuVendor Vendor, int VendorOrdinal, GPUClass? GpuClass, int ComputeUnits, long MemoryBytes, string Name);
-
-/// <summary>Whether host code may read an arena's pages. Mirrors <c>usearch_host_access_t</c>.</summary>
-public enum HostAccess : int
-{
-    /// <summary>Device memory: host code must not read the pages.</summary>
-    Refused = 0,
-    /// <summary>Host, pinned, managed and Apple's shared memory.</summary>
-    Readable = 1,
-}
 
 /// <summary>How a search reaches the indexed entries it scores. Mirrors <c>usearch_traversal_t</c>.</summary>
 public enum Traversal : int
@@ -1463,7 +1435,7 @@ public sealed unsafe class Executor : IDisposable
             usearch_executor_for_vram(&arguments);
         }
 
-        return new Executor(EngineHandle.Created<NativeExecutorHandle>(spawned, outcome));
+        return new Executor(EngineHandle.Created<NativeExecutorHandle>(spawned, outcome)) { DrivesGpus = true };
     }
 
     /// <summary>Waits until no call holds this executor, then sets the mood its workers take until
@@ -1492,6 +1464,9 @@ public sealed unsafe class Executor : IDisposable
 
     /// <summary>The engine handle the verbs reference.</summary>
     internal NativeExecutorHandle Handle => this._handle;
+
+    /// <summary>Whether it drives GPUs, so that its arenas serve its calls alone.</summary>
+    internal bool DrivesGpus { get; private init; }
 }
 
 #endregion Executors
@@ -1505,14 +1480,14 @@ public sealed unsafe class Executor : IDisposable
 /// stream batches - reused across calls so a steady loop allocates once. Mirrors <c>usearch_arena_t</c>.
 /// </summary>
 /// <remarks>
-/// The executor it is made for places it where it computes, host pages or its GPU's memory, decided
-/// once, and nothing is allocated until a call writes into it. Every call given it rewinds it, so
+/// It is host pages, or an executor's memory in the <see cref="Residency"/> it names, decided once,
+/// and nothing is allocated until a call writes into it. Every call given it rewinds it, so
 /// the views the previous call answered end there, as they do once it is disposed; a view is a struct
 /// over the arena's memory and is not checked, so reading one after that reads reused memory. An arena serves
 /// one call at a time: a blocking call views it until it returns, a deferred one until final, and
 /// a second call naming it meanwhile finishes with <see cref="Status.Contended"/>. A
-/// <see cref="Residency.Vram"/> arena may hold device memory, as <see cref="Describe"/> reports, whose
-/// views refuse every host read with <see cref="Status.Device"/>.
+/// <see cref="Residency.Vram"/> arena of a CUDA or ROCm executor holds device memory, whose views
+/// refuse every host read with <see cref="Status.Device"/>.
 /// It grows, fills and frees on its executor's first stream, so it serves only calls on that executor
 /// and holds it open until disposed, which defers freeing an executor disposed first; dispose every
 /// arena before its executor.
@@ -1521,87 +1496,93 @@ public sealed unsafe class Arena : IDisposable
 {
     private readonly NativeArenaHandle _handle;
 
-    /// <summary>Makes an empty arena where <paramref name="executor"/> computes. Calls
-    /// <c>usearch_arena_init</c>.</summary>
+    /// <summary>The GPU executor that made it, whose calls alone it serves; null for a host one's.</summary>
+    private readonly Executor? _vramExecutor;
+
+    /// <summary>Makes host pages for calls on the caller's thread.</summary>
+    public Arena() : this(null, Residency.Ram) { }
+
+    /// <summary>Makes an empty arena for the calls of <paramref name="executor"/> in the
+    /// <paramref name="residency"/> named. Calls <c>usearch_arena_init</c>.</summary>
     /// <param name="executor">The executor whose calls the arena serves; null makes host pages for
     /// calls on the caller's thread.</param>
-    public Arena(Executor? executor = null)
+    /// <param name="residency">Where the outputs land. <see cref="Residency.Ram"/> is host memory,
+    /// page-locked for a GPU executor, whose calls copy their outputs there before they are final;
+    /// <see cref="Residency.Vram"/> of any other is refused with <see cref="Status.Device"/>.</param>
+    public Arena(Executor? executor, Residency residency)
     {
         using HandleReference pool = HandleReference.Of(executor?.Handle, "executor");
         IntPtr created = IntPtr.Zero;
         NativeOutcome outcome = default;
-        NativeArenaInit arguments = new() { Arena = &created, Executor = pool.Pointer, Outcome = &outcome };
+        NativeArenaInit arguments = new()
+        {
+            Arena = &created, Executor = pool.Pointer, Residency = residency, Outcome = &outcome,
+        };
         usearch_arena_init(&arguments);
         this._handle = EngineHandle.Created<NativeArenaHandle>(created, outcome);
-        this.Description = this.Describe();
-        if (this.Description.Residency == Residency.Vram)
+        this._handle.Executor = HandleReference.Of(executor?.Handle, "executor");
+        usearch_arena_export_device(created, out int deviceType, out long _);
+        this.Device = new ExportDevice(deviceType);
+        this._vramExecutor = executor is { DrivesGpus: true } ? executor : null;
+    }
+
+    /// <summary>The residency the arena was made with. Calls <c>usearch_arena_residency</c>.</summary>
+    public Residency Residency
+    {
+        get
         {
-            this._handle.Executor = HandleReference.Of(executor!.Handle, "executor");
+            using HandleReference arena = HandleReference.Of(this._handle, "arena");
+            return usearch_arena_residency(arena.Pointer);
         }
     }
 
-    /// <summary>Reports where the outputs live, as the executor the arena was made for decided, so a
-    /// caller reads them as host memory or hands them to device code without remembering that
-    /// executor. Calls <c>usearch_arena_describe</c>.</summary>
-    /// <returns>The residency of the outputs, the device holding them, if any, and whether the host
-    /// may read them.</returns>
-    public ArenaDescription Describe()
-    {
-        using HandleReference arena = HandleReference.Of(this._handle, "arena");
-        NativeOutcome outcome = default;
-        NativeArenaDescription description = default;
-        NativeArenaDescribe arguments = new() { Arena = arena.Pointer, Outcome = &outcome, Description = &description };
-        usearch_arena_describe(&arguments);
-        outcome.ThrowIfFailed();
-        return new(
-            description.Residency,
-            description.Device < 0 ? null : description.Device,
-            description.Vendor,
-            description.VendorOrdinal < 0 ? null : description.VendorOrdinal,
-            description.HostAccess);
-    }
-
-    /// <summary>Where the outputs live, decided once by the executor the arena was made for; every
-    /// view a call answers carries it to guard its host reads.</summary>
-    internal ArenaDescription Description { get; }
+    /// <summary>Where Arrow says the outputs live, read once as the arena is made.</summary>
+    internal ExportDevice Device { get; }
 
     /// <summary>Closes the arena, so every later call naming it fails with
     /// <see cref="Status.Uninitialized"/>, waits out the calls naming it, and frees every output in
     /// it. Never call it from a callback of a call naming it. Calls <c>usearch_arena_close</c>; the
     /// handle's release calls <c>usearch_arena_free</c>.</summary>
+    /// <exception cref="USearchException"><see cref="Status.Device"/>, the arena disposed all the
+    /// same, when page-locked memory could not be freed.</exception>
     public void Dispose()
     {
-        this._handle.CloseReferenced(NativeMethods.usearch_arena_close);
+        Status released = Status.Success;
+        this._handle.CloseReferenced(arena => released = NativeMethods.usearch_arena_close(arena));
         this._handle.Dispose();
+        if (released != Status.Success)
+        {
+            throw new USearchException(released, "the arena's page-locked memory could not be freed");
+        }
     }
 
-    /// <summary>HandleReferences the arena for the length of one C call, as every handle is referenced.</summary>
+    /// <summary>HandleReferences the arena for the length of one C call, as every handle is referenced,
+    /// refusing a GPU executor's arena in a call on any other.</summary>
     /// <param name="arena">The arena the caller passed; null passes none.</param>
+    /// <param name="executor">The executor the call names; null is the caller's thread.</param>
     /// <returns>The reference, whose pointer the call names.</returns>
-    internal static HandleReference Reference(Arena? arena) => HandleReference.Of(arena?._handle, "arena");
+    internal static HandleReference Reference(Arena? arena, Executor? executor)
+    {
+        HandleReference reference = HandleReference.Of(arena?._handle, "arena");
+        if (arena?._vramExecutor is { } maker && maker != executor)
+        {
+            reference.Dispose();
+            throw new USearchException(Status.Device, "the arena serves another executor's calls");
+        }
+
+        return reference;
+    }
 }
 
-/// <summary>Where an arena's outputs live, as <see cref="Arena.Describe"/> reports it. Mirrors
-/// <c>usearch_arena_description_t</c>.</summary>
-/// <param name="Residency"><see cref="Residency.Ram"/> for host pages, <see cref="Residency.Vram"/> for
-/// one device's memory.</param>
-/// <param name="Device">The position in the GPU device listing of the device holding the outputs; null
-/// for host pages.</param>
-/// <param name="Vendor">Which vendor's memory it is, as that listing reports; <see cref="GpuVendor.Unknown"/>
-/// for host pages.</param>
-/// <param name="VendorOrdinal">The vendor's own device number, which Arrow and DLPack name; null for
-/// host pages.</param>
-/// <param name="HostAccess">Whether host code may read the outputs: host, pinned, managed and Apple's
-/// shared memory.</param>
-public readonly record struct ArenaDescription(
-    Residency Residency, int? Device, GpuVendor Vendor, int? VendorOrdinal, HostAccess HostAccess)
+/// <summary>The Arrow device type of an arena's exports, which every view of its outputs carries to
+/// guard its host reads.</summary>
+internal readonly record struct ExportDevice(int Type)
 {
-    /// <summary>Refuses a host read of outputs the host may not read.</summary>
-    /// <exception cref="USearchException"><see cref="Status.Device"/> unless
-    /// <see cref="HostAccess"/> is <see cref="HostAccess.Readable"/>.</exception>
+    /// <summary>Refuses a host read of CUDA's or ROCm's memory, Arrow's device types 2 and 10.</summary>
+    /// <exception cref="USearchException"><see cref="Status.Device"/> over either.</exception>
     internal void Host()
     {
-        if (this.HostAccess != HostAccess.Readable)
+        if (this.Type is 2 or 10)
         {
             throw new USearchException(Status.Device, "the outputs are memory the host may not read");
         }
@@ -1827,6 +1808,9 @@ internal interface ICall<TResult> : ICall
 /// </summary>
 internal readonly struct CallHandles(EngineHandle index, Executor? executor)
 {
+    /// <summary>The executor the call names, null on the caller's thread.</summary>
+    internal Executor? Executor => executor;
+
     /// <summary>HandleReferences the index for the length of the C verb.</summary>
     /// <returns>The reference, whose pointer the call names.</returns>
     internal HandleReference ReferenceIndex() => HandleReference.Of(index, "index");
@@ -2214,27 +2198,8 @@ internal unsafe struct NativeArenaInit
 {
     public IntPtr* Arena;
     public IntPtr Executor;
-    public NativeOutcome* Outcome;
-}
-
-/// <summary>Where an arena's outputs live, laid out as <c>usearch_arena_description_t</c>.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal struct NativeArenaDescription
-{
     public Residency Residency;
-    public int Device;
-    public GpuVendor Vendor;
-    public int VendorOrdinal;
-    public HostAccess HostAccess;
-}
-
-/// <summary>The arguments of <c>usearch_arena_describe</c>.</summary>
-[StructLayout(LayoutKind.Sequential)]
-internal unsafe struct NativeArenaDescribe
-{
-    public IntPtr Arena;
     public NativeOutcome* Outcome;
-    public NativeArenaDescription* Description;
 }
 
 /// <summary>The arguments of <c>usearch_executor_drain</c>.</summary>
@@ -2353,14 +2318,6 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial Status usearch_residency_from_name(NativeBytesView name, out Residency residency);
-
-    [LibraryImport(LibraryName)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial IntPtr usearch_host_access_name(HostAccess hostAccess);
-
-    [LibraryImport(LibraryName)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial IntPtr usearch_traversal_name(Traversal traversal);
 
     [LibraryImport(LibraryName)]
@@ -2413,11 +2370,15 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_arena_close(IntPtr arena);
+    internal static partial Status usearch_arena_close(IntPtr arena);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void usearch_arena_describe(NativeArenaDescribe* arguments);
+    internal static partial Residency usearch_arena_residency(IntPtr arena);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void usearch_arena_export_device(IntPtr arena, out int deviceType, out long deviceId);
 }
 
 #endregion Entry Points
@@ -2538,7 +2499,7 @@ internal sealed class NativeExecutorHandle : EngineHandle
 /// collected.</summary>
 internal sealed class NativeArenaHandle : EngineHandle
 {
-    /// <summary>The executor a GPU arena frees on, held open until the arena is freed.</summary>
+    /// <summary>The executor that made the arena, held open until the arena is freed.</summary>
     internal HandleReference Executor;
 
     /// <inheritdoc/>

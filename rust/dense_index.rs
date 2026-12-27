@@ -1433,7 +1433,7 @@ impl<'arena, Value: Element> DenseVectors<'arena, Value> {
     /// reported; an absent key leaves a null base, which a zero-row view never reads. Refused with
     /// [`Status::Device`] over memory the host may not read.
     pub fn view(&self) -> Result<MatrixView<'arena, Value>> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         let data = NonNull::new(self.vectors.data.cast::<Value>().cast_mut()).unwrap_or(NonNull::dangling());
         let shape = [self.count, self.vectors.columns];
         let strides = [self.vectors.stride as isize, core::mem::size_of::<Value>() as isize];
@@ -1499,7 +1499,7 @@ impl<'arena> DenseProducts<'arena> {
     /// `query` is not below [`DenseProducts::queries`], and with [`Status::Device`] over memory the
     /// host may not read.
     pub fn query(&self, query: usize) -> Result<QueryMatches<'arena>> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         match query < self.count {
             // Safety: the arena holds a finished call's output the host may read.
             true => Ok(unsafe { self.products.query(query) }),
@@ -1510,7 +1510,7 @@ impl<'arena> DenseProducts<'arena> {
     /// Every query's pairs or keys, in query order, refused with [`Status::Device`] over memory the
     /// host may not read.
     pub fn iter(&self) -> Result<impl Iterator<Item = QueryMatches<'arena>> + use<'arena>> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         let products = self.products;
         // Safety: the arena holds a finished call's output the host may read.
         Ok((0..self.count).map(move |query| unsafe { products.query(query) }))
@@ -1562,7 +1562,7 @@ impl<'arena> Monolith<'arena> {
 
     /// The monolith's bytes, refused with [`Status::Device`] over memory the host may not read.
     pub fn view(&self) -> Result<&'arena [u8]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's output the host may read.
         Ok(unsafe { arena_slice(self.monolith.data, self.monolith.length) })
     }
@@ -1600,7 +1600,7 @@ impl<'arena> Sample<'arena> {
 
     /// The keys drawn, refused with [`Status::Device`] over memory the host may not read.
     pub fn keys(&self) -> Result<&'arena [Key]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's packed output the host may read.
         Ok(unsafe { arena_slice(self.keys.data, self.written) })
     }
@@ -1608,7 +1608,7 @@ impl<'arena> Sample<'arena> {
     /// Which of its key's entries each draw is, in the order [`DenseVerbs::get`] writes them,
     /// refused with [`Status::Device`] over memory the host may not read.
     pub fn entry_ordinals(&self) -> Result<&'arena [usize]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's packed output the host may read.
         Ok(unsafe { arena_slice(self.entry_ordinals, self.written) })
     }
@@ -1622,7 +1622,7 @@ impl<'arena> Sample<'arena> {
     /// Where each draw is placed, beside the shown keys, refused with [`Status::Device`] over
     /// memory the host may not read.
     pub fn coordinates(&self) -> Result<&'arena [[f32; 3]]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's packed output of three `f32` per row, which
         // the host may read.
         Ok(unsafe { arena_slice(self.coordinates.data.cast::<[f32; 3]>(), self.written) })
@@ -1648,7 +1648,7 @@ impl<'arena> DenseBatch<'arena> {
 
     /// The keys of the entries, refused with [`Status::Device`] over memory the host may not read.
     pub fn keys(&self) -> Result<&'arena [Key]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         // Safety: the arena holds a finished call's packed output the host may read.
         Ok(unsafe { arena_slice(self.keys.data, self.written) })
     }
@@ -1657,7 +1657,7 @@ impl<'arena> DenseBatch<'arena> {
     /// not ask for links or `entry` is not below [`DenseBatch::written`], and with
     /// [`Status::Device`] over memory the host may not read.
     pub fn links(&self, entry: usize) -> Result<&'arena [Key]> {
-        self.arena.description.host()?;
+        self.arena.host()?;
         match (&self.links, entry < self.written) {
             // Safety: the arena holds a finished call's output the host may read.
             (Some(links), true) => Ok(unsafe { links.entry(entry) }),
@@ -1698,7 +1698,7 @@ unsafe impl Send for DenseBatch<'_> {}
 ///
 /// let query: [f32; 4] = [0.2, 0.1, 0.2, 0.1];
 /// let executor = Executor::for_ram(&[], None, 0, 0)?;
-/// let mut arena = Arena::new_in(&executor)?;
+/// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
 /// let matches = index.on(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
 /// for query in matches.iter()? {
 ///     println!("{} matches", query.keys.len());
@@ -1747,7 +1747,7 @@ impl DenseIndex {
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
     /// let executor = Executor::for_ram(&[], None, 0, 0)?;
-    /// let mut arena = Arena::new_in(&executor)?;
+    /// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
     /// let query = [0.0f32; 4];
     /// let call = index.deferred(&executor).search(&rows(&query, 4)?, 10, &mut arena)?;
     /// # Ok::<(), usearch::Error>(())
@@ -1760,7 +1760,7 @@ impl DenseIndex {
     ///
     /// let index = DenseIndex::init_ram(&DenseOptions { dimensions: 4, ..DenseOptions::default() }, &[])?;
     /// let executor = Executor::for_ram(&[], None, 0, 0)?;
-    /// let mut arena = Arena::new_in(&executor)?;
+    /// let mut arena = Arena::new_in(&executor, Residency::Ram)?;
     /// let call = index.deferred(&executor).get::<f32>(Key::from(1u64), &mut arena)?;
     /// let vectors = call.wait()?;
     /// # Ok::<(), usearch::Error>(())
@@ -2097,6 +2097,7 @@ pub trait DenseVerbs<'index>: Copy {
         arena: &'arena mut Arena<'_>,
     ) -> Result<Deferrable<'index, Self, DenseGet<'arena, Value>>> {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(DenseGet {
             handles: Handles::of(index, executor),
             key,
@@ -2189,6 +2190,7 @@ pub trait DenseVerbs<'index>: Copy {
         Self::Completion: Accepts<Queries> + Accepts<DenseSearchConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let batch = queries.batch()?;
         let mut matches = Matches::new(arena);
         matches.queries = batch.count;
@@ -2222,6 +2224,7 @@ pub trait DenseVerbs<'index>: Copy {
         Self::Completion: Accepts<Queries> + Accepts<DenseMaxsimConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let batch = queries.batch()?;
         // The call counts queries, so only this side sees the matrix's rows fail to divide.
         if rows_per_query == 0 || !batch.count.is_multiple_of(rows_per_query) {
@@ -2255,6 +2258,7 @@ pub trait DenseVerbs<'index>: Copy {
         Self::Completion: Accepts<Left> + Accepts<DenseMultiplyConfig<'config>>,
     {
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         let batch = left.batch()?;
         let mut products = DenseProducts::new(arena);
         products.count = batch.count;
@@ -2341,6 +2345,7 @@ pub trait DenseVerbs<'index>: Copy {
             return Err(fail(Status::InvalidArgument, "every shown key needs its coordinates"));
         }
         let (index, executor) = self.handles();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(DenseSample {
             handles: Handles::of(index, executor),
             wanted,
@@ -2378,6 +2383,7 @@ pub trait DenseVerbs<'index>: Copy {
     {
         let (index, executor) = self.handles();
         let DenseSaveBufferConfig { arena, progress, progress_steps } = config.into();
+        let arena = arena.serving(executor)?;
         Self::Completion::answer(DenseSaveBuffer {
             handles: Handles::of(index, executor),
             progress,
@@ -3120,6 +3126,7 @@ impl<'index> DenseCursor<'index> {
         wanted: usize,
         arena: &'arena mut Arena<'_>,
     ) -> Result<DenseBatch<'arena>> {
+        let arena = arena.serving(executor)?;
         let mut batch = DenseBatch {
             arena,
             keys: usearch_keys_view_t::default(),
@@ -3201,6 +3208,7 @@ impl<'index> DenseSearchStream<'index> {
         wanted: usize,
         arena: &'arena mut Arena<'_>,
     ) -> Result<Matches<'arena>> {
+        let arena = arena.serving(executor)?;
         let mut matches = Matches::new(arena);
         let mut outcome = usearch_outcome_t::default();
         unsafe {
@@ -3251,7 +3259,7 @@ mod tests {
     use crate::testing::{
         ScratchDirectory, assert_close, assert_close_rows, block_on, case_stream_key, executor, skipped,
     };
-    use crate::types::{Deferred, Mood, Phase, rows};
+    use crate::types::{Deferred, Mood, Phase, Residency, rows};
 
     // region: Helpers
 
@@ -3652,7 +3660,8 @@ mod tests {
         let (index, keys, slab) = populated_index(4, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
         let executor = executor();
         let receiver = index.on(&executor);
-        let (mut first, mut second) = (Arena::new_in(&executor).unwrap(), Arena::new_in(&executor).unwrap());
+        let mut first = Arena::new_in(&executor, Residency::Ram).unwrap();
+        let mut second = Arena::new_in(&executor, Residency::Ram).unwrap();
         let held = receiver.get::<f32>(keys[0], &mut first).unwrap();
         let next = receiver.get::<f32>(keys[1], &mut second).unwrap();
         assert_close_rows(&flattened(held.view().unwrap()), &slab[..DIMENSIONS], BF16_EPSILON);
@@ -3748,7 +3757,7 @@ mod tests {
         let (index, keys, slab) = populated_index(256, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let matches = index
             .on(&executor)
             .search(
@@ -3836,7 +3845,7 @@ mod tests {
 
         let allowed: HashSet<Key> = keys.iter().copied().take(5).collect();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let matches = index
             .on(&executor)
             .search(
@@ -3991,7 +4000,7 @@ mod tests {
         assert_eq!(cut.required(), ROWS * ROWS, "the count outruns the pairs kept");
         assert_eq!(cut.query(ROWS).unwrap_err().status, Status::InvalidArgument);
 
-        let mut placed = Arena::new_in(&executor).unwrap();
+        let mut placed = Arena::new_in(&executor, Residency::Ram).unwrap();
         let same = index.on(&executor).multiply(&left, WANTED, &mut placed).unwrap();
         assert!(same.iter().unwrap().all(|row| row.keys.len() == WANTED));
     }
@@ -4023,7 +4032,7 @@ mod tests {
 
         let tokens = rows(&slab[..QUERIES * TOKENS * DIMENSIONS], DIMENSIONS).unwrap();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let matches = index.on(&executor).maxsim(&tokens, TOKENS, DOCUMENTS, &mut arena).unwrap();
         assert_eq!(matches.queries(), QUERIES);
         assert!(
@@ -4221,7 +4230,7 @@ mod tests {
 
         let executor = executor();
         let mut cursor = index.cursor(&[]).unwrap();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let mut seen = HashSet::new();
         let mut batches = Vec::new();
         loop {
@@ -4551,7 +4560,7 @@ mod tests {
         assert_eq!(receiver.describe().unwrap().size, COUNT);
 
         let config = DenseSearchConfig { expansion_factor: 64, ..DenseSearchConfig::from(WANTED) };
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let matches = receiver.search(&vectors, config, &mut arena).unwrap();
         assert!(matches.iter().unwrap().all(|query| query.keys.len() == WANTED), "every query fills its own output");
     }
@@ -4598,7 +4607,7 @@ mod tests {
             });
             scope.spawn(|| {
                 let reader = reader;
-                let mut arena = Arena::new_in(&reader).expect("the arena must initialize");
+                let mut arena = Arena::new_in(&reader, Residency::Ram).expect("the arena must initialize");
                 let queries = rows(&slab[..HALF * DIMENSIONS], DIMENSIONS).unwrap();
                 let config = DenseSearchConfig { expansion_factor: 32, ..DenseSearchConfig::from(WANTED) };
                 let matches =
@@ -4638,7 +4647,7 @@ mod tests {
         let queries = Matrix::<f32>::from_slice(&slab[..QUERIES * DIMENSIONS], &[QUERIES, DIMENSIONS]).unwrap();
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let call = index.deferred(&executor).search(queries, WANTED, &mut arena).unwrap();
         requires_send::<Deferred<'static, DenseSearch<'static, 'static, Matrix<f32>>>>();
         requires_send::<Matches<'static>>();
@@ -4692,7 +4701,7 @@ mod tests {
         }));
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let config = DenseSearchConfig { progress: Some(Progress::new(gate)), ..DenseSearchConfig::from(3) };
         let mut leaked = Box::pin(index.deferred(&executor).search(queries, config, &mut arena).unwrap());
         assert!(submitted(leaked.as_mut()));
@@ -4727,7 +4736,7 @@ mod tests {
         }));
 
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let config = DenseSearchConfig { progress: Some(Progress::new(gate)), ..DenseSearchConfig::from(3) };
         let mut held = core::pin::pin!(index.deferred(&executor).search(queries, config, &mut arena).unwrap());
         assert!(submitted(held.as_mut()));
@@ -4763,7 +4772,7 @@ mod tests {
         let (index, _, slab) = populated_index(64, DIMENSIONS, DenseMetric::Angular, Scalar::BF16).unwrap();
         let queries = Matrix::<f32>::from_slice(&slab[..DIMENSIONS], &[1, DIMENSIONS]).unwrap();
         let executor = executor();
-        let mut arena = Arena::new_in(&executor).unwrap();
+        let mut arena = Arena::new_in(&executor, Residency::Ram).unwrap();
         let mut awaited = pin!(index.deferred(&executor).search(queries, 3, &mut arena).unwrap());
         let matches = block_on(awaited.as_mut());
         assert_eq!(
@@ -4785,7 +4794,8 @@ mod tests {
         // One call holds an executor at a time, so calls running together take one apiece.
         let (finder, saver, counter) = (executor(), executor(), executor());
 
-        let (mut first, mut second) = (Arena::new_in(&finder).unwrap(), Arena::new_in(&saver).unwrap());
+        let mut first = Arena::new_in(&finder, Residency::Ram).unwrap();
+        let mut second = Arena::new_in(&saver, Residency::Ram).unwrap();
         let found = index.deferred(&finder).get::<f32>(keys[2], &mut first).unwrap();
         let buffer = index.deferred(&saver).save_buffer(&mut second).unwrap();
         let counted = index.deferred(&counter).count(keys[3]).unwrap();

@@ -13,7 +13,7 @@
 #include <type_traits> // `std::underlying_type_t` - a mood as its C caller stored it
 #include <utility>     // `std::move` - a spawned executor into its handle
 
-#include "lib.hpp" // the executor and arena handles, the holding call and the outcome helpers
+#include "lib.hpp" // `usearch_arena_handle_t`, `propagate_error` - the handles & outcomes
 
 /** Answers whether the foreign stream @p foreign sits on the device @p stream queues on. The null,
  *  legacy and per-thread handles name the default streams of whichever device is current, which a
@@ -24,7 +24,7 @@ inline static util::status_t foreign_stream_on_device(util::cuda_executor_t::str
     util::cuda_context_handle_t context = nullptr;
     if (api.stream_get_context(static_cast<util::cuda_stream_handle_t>(foreign), &context) != util::cuda_success_k)
         return {util::status_code_t::device_k, "The driver could not name the stream's context"};
-    if (context != api.primary_contexts[stream.ordinal])
+    if (context != util::cuda_primary_context(api, stream.ordinal))
         return {util::status_code_t::config_mismatch_k, "The stream sits on another device"};
     return {};
 }
@@ -75,12 +75,12 @@ inline static util::status_t follow_foreign(util::hip_executor_t::stream_t& stre
 
 #pragma region Executors
 
-inline static void close_arena(usearch_arena_t arena) noexcept {
-    if (!arena || !host_outcome_verbs().close(&arena->lifetime)) return;
-    arena->memory = util::growing_arena<util::forkunion_allocator_t> {
-        util::forkunion_allocator_t {util::no_memory_domain_k}};
-    arena->device_memory = {};
+inline static usearch_status_t close_arena(usearch_arena_t arena) noexcept {
+    if (!arena || !host_outcome_verbs().close(&arena->lifetime)) return usearch_status_success_k;
+    arena->memory.reset();
+    util::status_t const released = arena->device_memory.release();
     host_outcome_verbs().settle(&arena->lifetime);
+    return static_cast<usearch_status_t>(released.code);
 }
 
 inline static void free_arena(usearch_arena_t arena) noexcept {
@@ -107,11 +107,12 @@ inline static usearch_status_t open_arena_export(usearch_arena_t arena) noexcept
     do
         if (counted == (std::numeric_limits<util::u32_t>::max)()) return usearch_status_overflow_k;
     while (!exports.compare_exchange_weak(counted, counted + 1, std::memory_order_seq_cst, std::memory_order_relaxed));
-    // Counted first, then the holder read, so a call taking the arena meanwhile sees this export.
-    if (!fu::standard_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
+    // Counted before the reads, so a call taking the arena meanwhile sees this export.
+    bool const closed = host_outcome_verbs().closed(&arena->lifetime);
+    if (!closed && !fu::standard_atomic_ref<usearch_outcome_t const*>(arena->holder).load(std::memory_order_seq_cst))
         return usearch_status_success_k;
     close_arena_export(arena);
-    return usearch_status_contended_k;
+    return closed ? usearch_status_uninitialized_k : usearch_status_contended_k;
 }
 
 inline static util::u64_t arena_generation(usearch_arena_t arena) noexcept {
@@ -137,36 +138,36 @@ inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) 
         util::allocate_unique<usearch_arena_handle_t>(st::default_allocator_t {});
     if (!arena)
         return propagate_error(usearch_status_out_of_memory_k, outcome, "Failed to allocate the arena"), prepared;
-    // A VRAM executor writes its outputs on its vendor's first stream; every other executor
-    // computes on the host.
+    // A VRAM executor writes its outputs on its vendor's first stream, and copies those the host
+    // reads to page-locked memory behind them; every other executor computes on the host.
     usearch_executor_t const executor = arguments.executor;
     // A child of its executor, which keeps its streams until the arena is freed
     if (executor && !host_outcome_verbs().enter_child(&executor->lifetime))
         return propagate_error(usearch_status_uninitialized_k, outcome, "The executor is closed"), prepared;
     arena->executor = executor;
-    if (executor)
-        if (util::gpu_executor_t* const devices = std::get_if<util::gpu_executor_t>(&executor->residency)) {
-            arena->device_memory = util::gpu_arena_t::on(*devices);
-            // Never taken: every VRAM executor is spawned over devices `gpu_devices` lists, and the
-            // runtime lists them once per process, so the arena's device always has a position.
-            if (arena_description(*arena).device < 0)
-                return free_arena(arena.release()),
-                       propagate_error(usearch_status_device_k, outcome, "The arena's device is not listed"), prepared;
-        }
-    *arguments.arena = arena.release();
-    propagate_error(usearch_status_success_k, outcome, nullptr);
-    return prepared;
-}
-
-inline static prepared_call_t serve_arena_describe(usearch_arena_describe_t& arguments) noexcept {
-    prepared_call_t prepared;
-    usearch_outcome_t* const outcome = &prepared.outcome;
-    if (!arguments.arena)
-        return propagate_error(usearch_status_uninitialized_k, outcome, "The arena must not be null"), prepared;
-    if (!arguments.description)
-        return propagate_error(usearch_status_invalid_argument_k, outcome, "The description must not be NULL"),
+    std::underlying_type_t<usearch_residency_t> const residency = util::stored_enum_value(arguments.residency);
+    if (executor && residency == usearch_residency_unknown_k)
+        return free_arena(arena.release()),
+               propagate_error(usearch_status_invalid_argument_k, outcome,
+                               "An executor's arena must name its residency, RAM or VRAM"),
                prepared;
-    *arguments.description = arena_description(*arguments.arena);
+    if (residency != usearch_residency_unknown_k && residency != usearch_residency_ram_k &&
+        residency != usearch_residency_vram_k)
+        return free_arena(arena.release()),
+               propagate_error(usearch_status_invalid_argument_k, outcome, "An arena's outputs live in RAM or VRAM"),
+               prepared;
+    util::gpu_executor_t* const devices = executor ? std::get_if<util::gpu_executor_t>(&executor->residency) : nullptr;
+    if (residency == usearch_residency_vram_k && !devices)
+        return free_arena(arena.release()),
+               propagate_error(usearch_status_device_k, outcome, "Only a VRAM executor makes an arena of its memory"),
+               prepared;
+    if (devices) {
+        arena->device_memory = residency == usearch_residency_vram_k ? util::gpu_arena_t::on(*devices)
+                                                                     : util::gpu_arena_t::in_ram_beside(*devices);
+        arena->outputs_residency = arguments.residency;
+        arena->arrow_device = arrow_device_of(arena->device_memory, arguments.residency);
+    }
+    *arguments.arena = arena.release();
     propagate_error(usearch_status_success_k, outcome, nullptr);
     return prepared;
 }
@@ -252,12 +253,12 @@ inline static prepared_call_t serve_gpu_devices(usearch_gpu_devices_t& arguments
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::span<util::gpu_device_t const> const listed = gpu_devices();
-    std::span<gpu_class_mask_t const> const loaded = gpu_classes_loaded();
     std::size_t const copied = arguments.devices ? util::min_of(listed.size(), arguments.devices_capacity) : 0;
     for (std::size_t position = 0; position != copied; ++position) {
         util::gpu_device_t const& device = listed[position];
         usearch_gpu_device_t& entry = arguments.devices[position];
-        gpu_class_t const gpu_class = pick_gpu_class(device.vendor, loaded[position], usearch_gpu_class_unknown_k);
+        gpu_class_t const gpu_class = pick_gpu_class(device.vendor, gpu_classes_loaded(position),
+                                                     usearch_gpu_class_unknown_k);
         entry = {static_cast<usearch_gpu_vendor_t>(device.vendor),
                  device.vendor_ordinal,
                  static_cast<usearch_gpu_class_t>(gpu_class),
@@ -434,6 +435,7 @@ inline static prepared_call_t serve_executor_follow(usearch_executor_follow_t& a
             else {
                 auto [claim, claim_status] = kind.claim();
                 if (claim_status.failed()) return claim_status;
+                auto const caller = caller_of<kind_type_>();
                 return follow_foreign(stream, arguments.event, arguments.stream);
             }
         });

@@ -453,12 +453,13 @@ struct Residency(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     """Where an index's payload lives and which engine traverses it - `usearch_residency_t`.
 
     Each lifecycle verb names its residency, as `DenseIndex.init_vram` does, so this tag only travels
-    through the name tables, `Library.residency_name` and `Library.residency_from_name`, and back
-    from `Arena.describe`.
+    to its spelling, `Library.residency_name`, into `Arena`, and back from `Arena.residency`.
     """
 
     var code: c_int
     """The raw `usearch_residency_t` value the ABI exchanges."""
+    comptime UNKNOWN = Self(0)
+    """Names no side, which only an arena made without an executor accepts."""
     comptime RAM = Self(1)
     """Volatile memory traversed by CPU threads - the concurrent baseline."""
     comptime VRAM = Self(2)
@@ -1235,8 +1236,12 @@ comptime ExecutorDrain = Verb[ExecutorDrainArguments]
 comptime ArenaInit = Verb[ArenaInitArguments]
 """`usearch_arena_init`."""
 
-comptime ArenaDescribe = Verb[ArenaDescribeArguments]
-"""`usearch_arena_describe`."""
+comptime ArenaResidency = def(Address) thin abi("C") -> c_int
+"""`usearch_arena_residency`."""
+comptime ArenaExportDevice = def(Address, Pointer[Int32, MutAnyOrigin], Pointer[Int64, MutAnyOrigin]) thin abi(
+    "C"
+) -> None
+"""`usearch_arena_export_device`: the Arrow device type and the vendor's ordinal of an arena's exports."""
 
 # endregion Signatures
 
@@ -1477,6 +1482,8 @@ struct Executor:
     """The loaded engine, held so its symbol table outlives every call made through the handle."""
     var address: Address
     """The opaque `usearch_executor_t` every verb hands back to the engine; `NULL_ADDRESS` runs inline."""
+    var _residency: Residency
+    """The residency of the handles it drives, `UNKNOWN` inline; the arenas of a VRAM one serve its calls alone."""
 
     def __init__(out self, library: Library):
         """The caller-thread executor, which every verb accepts whatever the handle's residency.
@@ -1484,17 +1491,19 @@ struct Executor:
         Args:
             library: The loaded engine, kept so the shared object stays mapped.
         """
-        self = Self(library=library, address=NULL_ADDRESS)
+        self = Self(library=library, address=NULL_ADDRESS, residency=Residency.UNKNOWN)
 
-    def __init__(out self, *, library: Library, address: Address):
+    def __init__(out self, *, library: Library, address: Address, residency: Residency):
         """Adopts a handle that is already spawned, which is how the factories hand one back.
 
         Args:
             library: The loaded engine the handle was created through, and is freed through.
             address: A `usearch_executor_t` whose lifetime this executor takes over.
+            residency: The residency of the handles that executor drives.
         """
         self.library = library
         self.address = address
+        self._residency = residency
 
     def __deinit__(deinit self):
         """Drains every thread or stream, releases the scratch, and frees the executor.
@@ -1558,6 +1567,7 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
+            residency=Residency.RAM,
         )
 
     @staticmethod
@@ -1620,6 +1630,7 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
+            residency=Residency.NVME,
         )
 
     @staticmethod
@@ -1677,6 +1688,7 @@ struct Executor:
         return Self(
             library=library,
             address=written_in(created),
+            residency=Residency.VRAM,
         )
 
     def drain(self, mood: Mood = Mood.PARKED) raises Error:
@@ -1712,19 +1724,8 @@ struct ArenaInitArguments(ImplicitlyCopyable):
 
     var arena: Pointer[Address, MutUntrackedOrigin]
     var executor: Address
+    var residency: Residency
     var outcome: Pointer[Outcome, MutUntrackedOrigin]
-
-
-@fieldwise_init
-struct HostAccess(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
-    """Whether host code may read an arena's outputs - `usearch_host_access_t`."""
-
-    var code: c_int
-    """The raw `usearch_host_access_t` value the ABI exchanges."""
-    comptime REFUSED = Self(0)
-    """Host code must not read the pages."""
-    comptime READABLE = Self(1)
-    """Host, pinned, managed and Apple's shared memory."""
 
 
 @fieldwise_init
@@ -1734,7 +1735,7 @@ struct GPUVendor(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     var code: c_int
     """The raw `usearch_gpu_vendor_t` value the ABI exchanges."""
     comptime UNKNOWN = Self(0)
-    """No vendor, as host pages report."""
+    """No vendor."""
     comptime NVIDIA = Self(1)
     """NVIDIA, through the CUDA driver."""
     comptime AMD = Self(2)
@@ -1784,42 +1785,8 @@ struct GPUDevicesArguments(ImplicitlyCopyable):
     var devices_count: Pointer[c_size_t, MutUntrackedOrigin]
 
 
-@fieldwise_init
-struct ArenaDescription(ImplicitlyCopyable):
-    """`usearch_arena_description_t`: where an arena's outputs live."""
-
-    var residency: Residency
-    """`RAM` for host pages, `VRAM` for one device's memory."""
-    var device: Int32
-    """The position in `usearch_gpu_devices`, as `Executor.for_vram` takes it, or -1 for host pages."""
-    var vendor: GPUVendor
-    """Which vendor's memory it is, `UNKNOWN` for host pages."""
-    var vendor_ordinal: Int32
-    """The vendor's own device number, which Arrow and DLPack name, or -1 for host pages."""
-    var host_access: HostAccess
-    """Whether host code may read the pages: host, pinned, managed and Apple's shared memory."""
-
-    def host(self) raises Error:
-        """Succeeds when host code may read the outputs.
-
-        Raises:
-            `Error` with `Status.DEVICE` when only the device may read them.
-        """
-        if self.host_access != HostAccess.READABLE:
-            raise Error(Status.DEVICE, "the outputs are memory the host may not read")
-
-
-@fieldwise_init
-struct ArenaDescribeArguments(ImplicitlyCopyable):
-    """`usearch_arena_describe_t`, laid out as the ABI declares it."""
-
-    var arena: Address
-    var outcome: Pointer[Outcome, MutUntrackedOrigin]
-    var description: Pointer[ArenaDescription, MutUntrackedOrigin]
-
-
-def _arena_init(library: Library, executor: Address) raises Error -> Address:
-    """Makes an arena where `executor` computes, or host pages for a null one. Calls `usearch_arena_init`."""
+def _arena_init(library: Library, executor: Address, residency: Residency) raises Error -> Address:
+    """Makes an arena in `residency`, or host pages for a null executor. Calls `usearch_arena_init`."""
     var created = stack_allocation[1, Address]()
     created[unsafe_offset=0] = NULL_ADDRESS
     var outcome = stack_allocation[1, Outcome]()
@@ -1828,6 +1795,7 @@ def _arena_init(library: Library, executor: Address) raises Error -> Address:
         ArenaInitArguments(
             created.unsafe_origin_cast[MutUntrackedOrigin](),
             executor,
+            residency,
             outcome.unsafe_origin_cast[MutUntrackedOrigin](),
         ),
         library.symbols().arena_init,
@@ -1836,32 +1804,50 @@ def _arena_init(library: Library, executor: Address) raises Error -> Address:
     return written_in(created)
 
 
-def _arena_describe(library: Library, arena: Address) raises Error -> ArenaDescription:
-    """Where an arena's outputs live, as the executor that made it decided. Calls `usearch_arena_describe`."""
-    var description = stack_allocation[1, ArenaDescription]()
-    description[unsafe_offset=0] = ArenaDescription(
-        Residency.RAM, Int32(-1), GPUVendor.UNKNOWN, Int32(-1), HostAccess.READABLE
+comptime ARROW_DEVICE_CUDA = Int32(2)
+"""Arrow's device type of CUDA memory, which the host may not read."""
+comptime ARROW_DEVICE_ROCM = Int32(10)
+"""Arrow's device type of ROCm memory, which the host may not read."""
+
+
+def _host_reads(library: Library, arena: Address) -> Bool:
+    """Whether the host may read an arena's outputs. Calls `usearch_arena_export_device`."""
+    var device_type = stack_allocation[1, Int32]()
+    device_type[unsafe_offset=0] = 0
+    var device_id = stack_allocation[1, Int64]()
+    device_id[unsafe_offset=0] = 0
+    library.symbols().arena_export_device(
+        arena, device_type.unsafe_origin_cast[MutAnyOrigin](), device_id.unsafe_origin_cast[MutAnyOrigin]()
     )
-    var outcome = stack_allocation[1, Outcome]()
-    outcome[unsafe_offset=0] = Outcome()
-    _cross(
-        ArenaDescribeArguments(
-            arena,
-            outcome.unsafe_origin_cast[MutUntrackedOrigin](),
-            description.unsafe_origin_cast[MutUntrackedOrigin](),
-        ),
-        library.symbols().arena_describe,
-    )
-    library._check(written_in(outcome), "usearch_arena_describe")
-    return written_in(description)
+    var exported = written_in(device_type)
+    return exported != ARROW_DEVICE_CUDA and exported != ARROW_DEVICE_ROCM
+
+
+@fieldwise_init
+struct ArenaHandle(Defaultable, ImplicitlyCopyable):
+    """The arena a call names, with the GPU executor whose calls alone it serves. Binding-only."""
+
+    var address: Address
+    """The `usearch_arena_t`; null for a call with none."""
+    var vram_executor: Address
+    """The `usearch_executor_t` of the GPU executor that made it; null for a host one's or none."""
+
+    def __init__(out self):
+        """No arena."""
+        self.address = NULL_ADDRESS
+        self.vram_executor = NULL_ADDRESS
+
+    def serves(self, executor: Address) -> Bool:
+        """Whether a call on `executor` may fill the arena."""
+        return self.vram_executor == NULL_ADDRESS or self.vram_executor == executor
 
 
 struct Arena[origin: ImmOrigin]:
     """The memory every output whose length scales with a call lands in - `usearch_arena_t`, freed
     when it goes out of scope.
 
-    Made where an executor computes, host pages or the memory of its GPU, decided once; nothing is
-    allocated until a call writes into it. Every call handed it rewinds and refills it, which
+    Made in the residency its executor needs named, or of host pages without one, decided once;
+    nothing is allocated until a call writes into it. Every call handed it rewinds and refills it, which
     invalidates the previous call's outputs, so a steady loop allocates once. One arena serves one
     call at a time; a second concurrent use is refused by the engine as `CONTENDED`, which leaves
     the holder's results readable.
@@ -1870,10 +1856,10 @@ struct Arena[origin: ImmOrigin]:
     in turn, so the arena outlives both; a failed call leaves it valid.
 
     A result reads the arena in place until its next call rewinds it, and every result here is a
-    host view, so an executor whose memory the host may not read makes no arena: the constructor
-    refuses it as `Status.DEVICE`, and Apple's shared memory passes. A VRAM arena serves only calls
-    on the executor that made it. An arena never outlives that executor: its
-    origin holds it, so Mojo frees the arena first.
+    host view, so reading one in memory the host may not read raises `Status.DEVICE`, while
+    `Residency.RAM` of a GPU executor and Apple's shared memory read. An arena of a GPU executor serves
+    only that executor's calls. An arena never outlives that executor: its origin holds it, so Mojo
+    frees the arena first.
 
     Parameters:
         origin: The executor that made it, untracked for `Arena(library)`, which no executor made.
@@ -1881,8 +1867,8 @@ struct Arena[origin: ImmOrigin]:
 
     var _library: Library
     """The loaded engine, held so the release can still reach `usearch_arena_free`."""
-    var _address: Address
-    """The `usearch_arena_t`, never null."""
+    var _handle: ArenaHandle
+    """The `usearch_arena_t`, never null, and the GPU executor it serves."""
 
     def __init__(out self: Arena[ImmUntrackedOrigin], library: Library) raises Error:
         """Host pages for calls on the calling thread. Calls `usearch_arena_init`.
@@ -1893,29 +1879,25 @@ struct Arena[origin: ImmOrigin]:
         Raises:
             `Error` if the engine cannot allocate the handle.
         """
-        var address = _arena_init(library, NULL_ADDRESS)
+        var address = _arena_init(library, NULL_ADDRESS, Residency.UNKNOWN)
         self._library = library
-        self._address = address
+        self._handle = ArenaHandle(address, NULL_ADDRESS)
 
-    def __init__(out self, ref[Self.origin] executor: Executor) raises Error:
-        """Memory where `executor` computes - host pages, or the memory of its GPU - serving the calls
-        of its residency. Calls `usearch_arena_init`.
+    def __init__(out self, ref[Self.origin] executor: Executor, residency: Residency) raises Error:
+        """Memory for the calls of `executor` in the `residency` named. Calls `usearch_arena_init`.
 
         Args:
             executor: The executor whose calls it serves, held until the arena is freed.
+            residency: `RAM` is host memory, page-locked for a GPU executor, which the host reads, and
+                `VRAM` leaves the outputs on the device.
 
         Raises:
-            `Error` if the engine cannot allocate the handle, or with `Status.DEVICE` when the host may
-            not read the executor's memory.
+            `Error` if the engine cannot allocate the handle, with `Status.DEVICE` for `VRAM` without a GPU
+            executor, and with `Status.INVALID_ARGUMENT` for a `residency` that is neither.
         """
-        var address = _arena_init(executor.library, executor.address)
-        try:
-            _arena_describe(executor.library, address).host()
-        except error:
-            executor.library.symbols().arena_free(address)
-            raise error
+        var address = _arena_init(executor.library, executor.address, residency)
         self._library = executor.library
-        self._address = address
+        self._handle = ArenaHandle(address, executor.address if executor._residency == Residency.VRAM else NULL_ADDRESS)
 
     def __deinit__(deinit self):
         """Frees the arena and every output in it. Calls `usearch_arena_free`.
@@ -1923,19 +1905,12 @@ struct Arena[origin: ImmOrigin]:
         The loader reference is surrendered only after the call, for the reason `Executor` records.
         No Mojo view opens an Arrow export of the outputs, so none outlives the arena.
         """
-        self._library.symbols().arena_free(self._address)
+        self._library.symbols().arena_free(self._handle.address)
         _ = self._library^
 
-    def describe(self) raises Error -> ArenaDescription:
-        """Where its outputs live, as the executor that made it decided. Calls `usearch_arena_describe`.
-
-        Returns:
-            The residency, the device and its vendor for GPU memory, and whether the host may read it.
-
-        Raises:
-            `Error` if the engine refuses the query.
-        """
-        return _arena_describe(self._library, self._address)
+    def residency(self) -> Residency:
+        """The residency it was made with, `RAM` or `VRAM`. Calls `usearch_arena_residency`."""
+        return Residency(self._library.symbols().arena_residency(self._handle.address))
 
 
 def _in_arena[T: Copyable, origin: Origin](address: Address, length: Int) -> Span[T, origin]:
@@ -2030,7 +2005,8 @@ struct ArenaRead(ImplicitlyCopyable):
 
     def open(self, detail: StaticString) raises Error:
         """Opens an export on the arena, so no call takes it until `close`, refusing a result a later call
-        rewound, or one a call holds the arena for, as `CONTENDED`."""
+        rewound, or one a call holds the arena for, as `CONTENDED`, and memory the host may not read as
+        `DEVICE`."""
         if self.address == NULL_ADDRESS:
             return
         if self.library.symbols().arena_export_open(self.address) != 0:
@@ -2038,6 +2014,9 @@ struct ArenaRead(ImplicitlyCopyable):
         if Int(self.library.symbols().arena_generation(self.address)) != self.generation:
             self.library.symbols().arena_export_close(self.address)
             raise Error(Status.CONTENDED, detail)
+        if not _host_reads(self.library, self.address):
+            self.library.symbols().arena_export_close(self.address)
+            raise Error(Status.DEVICE, "the outputs are memory the host may not read")
 
     def close(self):
         """Closes the export `open` opened."""
@@ -2075,9 +2054,9 @@ trait Call(Deinitable, Movable):
         the call as `SHAPE_MISMATCH` otherwise, as only it sees both lengths."""
         return True
 
-    def arena_handle(self) -> Address:
-        """The `usearch_arena_t` the call writes into, which stamps its result; null for a call with none."""
-        return NULL_ADDRESS
+    def arena_handle(self) -> ArenaHandle:
+        """The arena the call writes into, which stamps its result; an empty handle for a call with none."""
+        return ArenaHandle()
 
     def conclude(deinit self, outputs: Self.Outputs, viewing: ArenaRead) -> Self.Result:
         """Adopts what the final call wrote, success or not, and builds the result around its arena."""
@@ -2092,9 +2071,12 @@ def _cross[Arguments: ImplicitlyCopyable & Deinitable, //](arguments: Arguments,
 
 
 def _submit[C: Call, //](library: Library, call: C, head: CallHead, outputs: Pointer[C.Outputs, MutUntrackedOrigin]):
-    """Crosses into the engine, or finishes a call whose lengths disagree without crossing."""
+    """Crosses into the engine, or finishes a call the binding refuses without crossing."""
     if not call.lengths_agree():
         head.outcome[] = Outcome(c_int(Status.SHAPE_MISMATCH.code), None)
+        return
+    if not call.arena_handle().serves(head.executor):
+        head.outcome[] = Outcome(c_int(Status.DEVICE.code), None)
         return
     _cross(call.arguments(head, outputs), C.verb(library))
 
@@ -2116,7 +2098,7 @@ def _block[C: Call](library: Library, var call: C, index: Address, executor: Add
         Pointer(to=mutable_slots[unsafe_offset=0].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
     )
     ref written = mutable_slots[unsafe_offset=0]
-    var viewing = ArenaRead.stamp(library, call.arena_handle())
+    var viewing = ArenaRead.stamp(library, call.arena_handle().address)
     var result = call^.conclude(written.outputs, viewing)
     library._check(written.outcome, C.symbol)
     return result^
@@ -2184,7 +2166,7 @@ struct Deferred[C: Call, origin: ImmOrigin]:
             ),
             Pointer(to=slots[].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
         )
-        self.viewing = ArenaRead.stamp(self.library, pending.value().arena_handle())
+        self.viewing = ArenaRead.stamp(self.library, pending.value().arena_handle().address)
 
     def __deinit__(deinit self):
         """Waits until the call is final, then frees what it passed. Calls `usearch_outcome_wait`."""

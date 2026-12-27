@@ -95,7 +95,7 @@ func pool(t *testing.T) *Executor {
 // newArena makes an arena for calls on executor and registers its release.
 func newArena(t *testing.T, executor *Executor) *Arena {
 	t.Helper()
-	arena, err := NewArena(executor)
+	arena, err := NewArena(executor, ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
@@ -293,8 +293,6 @@ func TestEnumeratorsSpellTheLibrarysNames(t *testing.T) {
 		{MoodParked, "parked"},
 		{MoodSpinning, "spinning"},
 		{ResidencyVram, "vram"},
-		{HostAccessRefused, "refused"},
-		{HostAccessReadable, "readable"},
 		{TraversalScan, "scan"},
 		{PhaseRestitch, "restitch"},
 		{RefineStalled, "stalled"},
@@ -339,7 +337,6 @@ func TestEnumeratorsReadBackFromTheirNames(t *testing.T) {
 	for spelling, read := range map[string]func(string) (fmt.Stringer, error){
 		StatusReadOnly.String():         func(name string) (fmt.Stringer, error) { return StatusFromName(name) },
 		ScalarE4M3.String():             func(name string) (fmt.Stringer, error) { return ScalarFromName(name) },
-		ResidencyNvme.String():          func(name string) (fmt.Stringer, error) { return ResidencyFromName(name) },
 		TraversalScan.String():          func(name string) (fmt.Stringer, error) { return TraversalFromName(name) },
 		MoodSpinning.String():           func(name string) (fmt.Stringer, error) { return MoodFromName(name) },
 		RefineConverged.String():        func(name string) (fmt.Stringer, error) { return RefineVerdictFromName(name) },
@@ -493,15 +490,20 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 	if _, err := index.Get(keys[0], ScalarF32, arena); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a closed arena served with %v", err)
 	}
-	if _, err := arena.Describe(); !errors.Is(err, StatusUninitialized) {
-		t.Errorf("a closed arena described itself with %v", err)
+	if _, err := DenseValues[float32](second); !errors.Is(err, StatusUninitialized) {
+		t.Errorf("a closed arena let a result read with %v", err)
+	}
+	if residency := arena.Residency(); residency != ResidencyRam {
+		t.Errorf("a closed arena names the residency %v", residency)
 	}
 	if _, err := index.Get(keys[0], ScalarF32, nil); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a nil arena served with %v", err)
 	}
-	host := ArenaDescription{ResidencyRam, -1, GPUVendorUnknown, -1, HostAccessReadable}
-	if description, err := other.Describe(); err != nil || description != host {
-		t.Errorf("a host arena described itself as %+v: %v", description, err)
+	if residency := (*Arena)(nil).Residency(); residency != 0 {
+		t.Errorf("a nil arena names the residency %v", residency)
+	}
+	if residency := other.Residency(); residency != ResidencyRam {
+		t.Errorf("a host arena names the residency %v", residency)
 	}
 }
 
@@ -509,13 +511,11 @@ func TestArenasServeOneCallAtATime(t *testing.T) {
 // shared memory stays readable.
 func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 	t.Parallel()
-	device := ArenaDescription{ResidencyVram, 0, GPUVendorNVIDIA, 0, HostAccessRefused}
-	if err := device.host(); !errors.Is(err, StatusDevice) {
-		t.Errorf("a device description admitted a host read with %v", err)
-	}
-	shared := ArenaDescription{ResidencyVram, 0, GPUVendorApple, 0, HostAccessReadable}
-	if err := shared.host(); err != nil {
-		t.Errorf("a shared description refused a host read with %v", err)
+	// Arrow numbers CUDA's memory 2 and ROCm's 10, CUDA's page-locked memory 3 and Metal's 8.
+	for deviceType, readable := range map[int32]bool{2: false, 3: true, 8: true, 10: false} {
+		if err := (&Arena{deviceType: deviceType}).host(); errors.Is(err, StatusDevice) == readable {
+			t.Errorf("a host read of device type %d answered %v", deviceType, err)
+		}
 	}
 
 	executor, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
@@ -523,16 +523,12 @@ func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 		t.Skipf("no GPU device: %v", err)
 	}
 	defer executor.Close()
-	arena, err := NewArena(executor)
+	arena, err := NewArena(executor, ResidencyVram)
 	if err != nil {
 		t.Fatalf("the GPU arena must open: %v", err)
 	}
 	defer arena.Close()
-	description, err := arena.Describe()
-	if err != nil {
-		t.Fatalf("the GPU arena must describe itself: %v", err)
-	}
-	if description.HostAccess == HostAccessReadable {
+	if arena.host() == nil {
 		t.Skip("this GPU's arena is memory the host may read")
 	}
 	if _, _, err := (MatchesView{arena: arenaWrite{arena: arena}}).Query(0); !errors.Is(err, StatusDevice) {
@@ -540,6 +536,59 @@ func TestHostReadsOfDeviceMemoryAreRefused(t *testing.T) {
 	}
 	if _, err := (Monolith{arena: arenaWrite{arena: arena}}).Bytes(); !errors.Is(err, StatusDevice) {
 		t.Errorf("a host read of a device monolith answered %v", err)
+	}
+}
+
+// A GPU executor's outputs land on the side its arena names, page-locked memory reading here and
+// device memory refusing to, and a host executor has only the one side.
+func TestGPUArenasLiveWhereTheirResidencySays(t *testing.T) {
+	t.Parallel()
+	if _, err := NewArena(nil, ResidencyVram); !errors.Is(err, StatusDevice) {
+		t.Errorf("a VRAM arena without a GPU executor opened with %v", err)
+	}
+	executor, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
+	if err != nil {
+		t.Skipf("no GPU device: %v", err)
+	}
+	defer executor.Close()
+	stranger, err := ExecutorForVram([]int32{0}, GPUClassUnknown, nil, 0)
+	if err != nil {
+		t.Fatalf("a second executor must open: %v", err)
+	}
+	defer stranger.Close()
+	index, err := DenseInitVram(angularBF16(2), []int32{0})
+	if err != nil {
+		t.Skipf("no VRAM index: %v", err)
+	}
+	defer index.Close()
+	keys, rows := []Key{KeyFromUint64(1), KeyFromUint64(2)}, RowsOf([]float32{1, 0, 0, 1}, 2)
+	if err := index.On(executor).Insert(keys, rows, nil); err != nil {
+		t.Fatalf("the batch must insert: %v", err)
+	}
+	for _, residency := range []Residency{ResidencyRam, ResidencyVram} {
+		arena, err := NewArena(executor, residency)
+		if err != nil {
+			t.Fatalf("the arena must open: %v", err)
+		}
+		defer arena.Close()
+		if arena.Residency() != residency {
+			t.Errorf("the arena names the residency %v, not %v", arena.Residency(), residency)
+		}
+		if _, err := index.On(stranger).Search(rows, 1, arena, nil); !errors.Is(err, StatusDevice) {
+			t.Errorf("another executor filled the arena with %v", err)
+		}
+		matches, err := index.On(executor).Search(rows, 1, arena, nil)
+		if err != nil {
+			t.Fatalf("the search must succeed: %v", err)
+		}
+		found, _, err := matches.Query(1)
+		if arena.host() != nil {
+			if !errors.Is(err, StatusDevice) {
+				t.Errorf("a host read of device matches answered %v", err)
+			}
+		} else if err != nil || found[0] != keys[1] {
+			t.Errorf("the second row found %v: %v", found, err)
+		}
 	}
 }
 
@@ -559,7 +608,7 @@ func TestClosingTwiceIsHarmless(t *testing.T) {
 		t.Fatalf("the cursor must open: %v", err)
 	}
 	defer cursor.Close()
-	arena, err := NewArena(nil)
+	arena, err := NewArena(nil, ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must open: %v", err)
 	}
@@ -652,7 +701,7 @@ func TestExecutorRefusesUseAfterClose(t *testing.T) {
 	if _, err := DenseLoadRam("index.safegraphs", &DenseLoadRamConfig{Executor: executor}); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor loaded with %v", err)
 	}
-	if _, err := NewArena(executor); !errors.Is(err, StatusUninitialized) {
+	if _, err := NewArena(executor, ResidencyRam); !errors.Is(err, StatusUninitialized) {
 		t.Errorf("a released executor made an arena with %v", err)
 	}
 	if err := index.Insert(sequentialKeys(1), RowsOf(slab, 4), nil); err != nil {

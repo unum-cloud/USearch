@@ -358,14 +358,20 @@ usearch_executor_t create_executor(size_t const threads) {
     return executor;
 }
 
-/** An arena placed where @p executor computes, or host pages for calls on this thread when it is NULL. */
-usearch_arena_t create_arena(usearch_executor_t const executor) {
+/** An arena of @p executor whose outputs live in @p residency. */
+usearch_arena_t create_arena_in(usearch_executor_t const executor, usearch_residency_t const residency) {
     usearch_outcome_t outcome = {0};
     usearch_arena_t arena = NULL;
-    usearch_arena_init(&(usearch_arena_init_t) {.arena = &arena, .executor = executor, .outcome = &outcome});
+    usearch_arena_init(
+        &(usearch_arena_init_t) {.arena = &arena, .executor = executor, .residency = residency, .outcome = &outcome});
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
     if (!expect_at(arena != NULL, __FILE__, __LINE__, "Arena initialization returned no handle")) return NULL;
     return arena;
+}
+
+/** An arena in host pages, for the calls of a RAM @p executor or this thread's when it is NULL. */
+usearch_arena_t create_arena(usearch_executor_t const executor) {
+    return create_arena_in(executor, usearch_residency_ram_k);
 }
 
 /** A tape over @p offsets as a caller holding @c size_t offsets passes them, in their own width. */
@@ -487,7 +493,8 @@ void expect_empty_reads(usearch_dense_index_t const index, usearch_executor_t co
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(entries == 0, __FILE__, __LINE__, "An empty index counts no entries");
 
-    usearch_arena_t const arena = create_arena(executor);
+    usearch_arena_t const arena = create_arena_in(executor,
+                                                  host_matches ? usearch_residency_ram_k : usearch_residency_vram_k);
     usearch_rows_view_t vectors = {0};
     size_t written = 1;
     usearch_dense_get(&(usearch_dense_get_t) {.index = index,
@@ -1978,19 +1985,40 @@ void test_arenas(size_t const dimensions) {
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
     expect_at(matches.counts[0] == 2, __FILE__, __LINE__, "An arena of host pages serves a call on the calling thread");
 
-    usearch_arena_description_t description = {usearch_residency_unknown_k, 1, usearch_gpu_vendor_nvidia_k, 1,
-                                               usearch_host_access_refused_k};
-    usearch_arena_describe(
-        &(usearch_arena_describe_t) {.arena = local, .outcome = &outcome, .description = &description});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
-    expect_at(description.residency == usearch_residency_ram_k && description.device == -1 &&
-                  description.vendor == usearch_gpu_vendor_unknown_k && description.vendor_ordinal == -1 &&
-                  description.host_access == usearch_host_access_readable_k,
-              __FILE__, __LINE__, "An arena made without an executor is readable host pages on no device");
-    usearch_arena_describe(
-        &(usearch_arena_describe_t) {.arena = NULL, .outcome = &outcome, .description = &description});
-    expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
-              "Describing a NULL arena is refused");
+    int32_t device_type = 0;
+    int64_t device_id = 0;
+    usearch_arena_export_device(local, &device_type, &device_id);
+    expect_at(
+        usearch_arena_residency(local) == usearch_residency_ram_k && device_type == ARROW_DEVICE_CPU && device_id == -1,
+        __FILE__, __LINE__, "An arena made without an executor is host pages on no device");
+    expect_at(usearch_arena_residency(NULL) == usearch_residency_unknown_k, __FILE__, __LINE__,
+              "A NULL arena names no residency");
+
+    usearch_arena_t hosted = NULL;
+    usearch_arena_init_t host_init = {.arena = &hosted,
+                                      .executor = executor,
+                                      .residency = usearch_residency_ram_k,
+                                      .outcome = &outcome};
+    usearch_arena_init(&host_init);
+    expect_at(hosted && outcome.status == usearch_status_success_k, __FILE__, __LINE__,
+              "A host executor makes arenas in RAM");
+    usearch_arena_free(hosted);
+    host_init.residency = usearch_residency_unknown_k;
+    usearch_arena_init(&host_init);
+    expect_at(!hosted && outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+              "An executor's arena must name its residency");
+    host_init.residency = usearch_residency_vram_k;
+    usearch_arena_init(&host_init);
+    expect_at(!hosted && outcome.status == usearch_status_device_k, __FILE__, __LINE__,
+              "A host executor makes no arena in VRAM");
+    host_init.executor = NULL;
+    usearch_arena_init(&host_init);
+    expect_at(!hosted && outcome.status == usearch_status_device_k, __FILE__, __LINE__,
+              "No executor makes no arena in VRAM");
+    host_init.residency = usearch_residency_nvme_k;
+    usearch_arena_init(&host_init);
+    expect_at(!hosted && outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+              "No arena lives on a drive");
 
     // An open export keeps the arena's outputs: no call rewinds it and no free frees it.
     expect_at(usearch_arena_export_open(NULL) == usearch_status_uninitialized_k, __FILE__, __LINE__,
@@ -2016,23 +2044,16 @@ void test_arenas(size_t const dimensions) {
                                                                   .outcome = &outcome,
                                                                   .vram = {.devices = devices, .devices_count = 1}});
     if (device_executor) {
-        usearch_arena_t const device_arena = create_arena(device_executor);
-        usearch_arena_describe(
-            &(usearch_arena_describe_t) {.arena = device_arena, .outcome = &outcome, .description = &description});
-        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return;
+        usearch_arena_t const device_arena = create_arena_in(device_executor, usearch_residency_vram_k);
         usearch_gpu_device_t listed = {0};
         size_t listed_count = 1;
         usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
                                                       .devices = &listed,
                                                       .devices_capacity = 1,
                                                       .devices_count = &listed_count});
-        usearch_host_access_t const expected_access = listed.vendor == usearch_gpu_vendor_apple_k
-                                                          ? usearch_host_access_readable_k
-                                                          : usearch_host_access_refused_k;
-        expect_at(description.residency == usearch_residency_vram_k && description.device == 0 &&
-                      description.vendor == listed.vendor &&
-                      description.vendor_ordinal == (int32_t)listed.vendor_ordinal &&
-                      description.host_access == expected_access,
+        usearch_arena_export_device(device_arena, &device_type, &device_id);
+        expect_at(usearch_arena_residency(device_arena) == usearch_residency_vram_k &&
+                      device_type != ARROW_DEVICE_CPU && device_id == (int64_t)listed.vendor_ordinal,
                   __FILE__, __LINE__, "An arena made by a device executor lives on its first device");
         usearch_arena_free(device_arena);
         usearch_executor_free(device_executor);
@@ -3146,20 +3167,68 @@ char const* test_sequence_vram(void) {
     expect_at(description.size == 4 && description.metadata.metric == usearch_sequence_metric_utf8_containment_k,
               __FILE__, __LINE__, "A GPU index describes the rows it holds");
 
-    // The matches land in device memory, which plain C cannot read; the C++ VRAM suite checks them.
-    usearch_arena_t const arena = create_arena(executor);
-    usearch_matches_view_t matches = {0};
-    usearch_sequence_search(&(usearch_sequence_search_t) {.index = index,
-                                                          .executor = executor,
-                                                          .outcome = &outcome,
-                                                          .count = 4,
-                                                          .queries = tape_of(bytes, offsets, usearch_scalar_u8_k),
-                                                          .matches = &matches,
-                                                          .arena = arena,
-                                                          .wanted = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-    expect_at(matches.keys && matches.scores && matches.counts, __FILE__, __LINE__,
-              "A GPU search lands its matches in the arena");
+    // A page-locked arena reads here, while plain C cannot read a device one.
+    usearch_residency_t const residencies[] = {usearch_residency_ram_k, usearch_residency_vram_k};
+    for (size_t side = 0; side != 2; ++side) {
+        bool const hosted = residencies[side] == usearch_residency_ram_k;
+        usearch_arena_t const arena = create_arena_in(executor, residencies[side]);
+        usearch_matches_view_t matches = {0};
+        usearch_sequence_search_t search = {.index = index,
+                                            .executor = executor,
+                                            .outcome = &outcome,
+                                            .count = 4,
+                                            .queries = tape_of(bytes, offsets, usearch_scalar_u8_k),
+                                            .matches = &matches,
+                                            .arena = arena,
+                                            .wanted = 2};
+        usearch_sequence_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(matches.keys && matches.scores && matches.counts, __FILE__, __LINE__,
+                  "A GPU search lands its matches in the arena");
+        for (size_t row = 0; hosted && row != 4; ++row)
+            expect_at(
+                matches.counts[row] == 2 && value_of(matches.keys[row * 2]) == row && matches.scores[row * 2] == 0,
+                __FILE__, __LINE__, "A page-locked string finds itself first");
+
+        usearch_tape_view_t got = {0};
+        size_t written = 0;
+        usearch_sequence_get(&(usearch_sequence_get_t) {.index = index,
+                                                        .executor = executor,
+                                                        .outcome = &outcome,
+                                                        .key = keys[3],
+                                                        .sequences = &got,
+                                                        .written = &written,
+                                                        .arena = arena});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(written == 1 && got.data && (!hosted || memcmp(got.data, "flask", got.offsets.u64[1]) == 0), __FILE__,
+                  __LINE__, "A GPU get lands the string under its key in the arena");
+        usearch_arena_t const chained = create_arena(NULL);
+        search.count = 1, search.queries = got, search.arena = chained;
+        if (hosted) usearch_sequence_search(&search);
+        expect_at(!outcome.message, __FILE__, __LINE__, "A page-locked string is a query as it lies");
+        usearch_arena_free(chained);
+
+        usearch_sequence_cursor_t cursor = NULL;
+        usearch_sequence_cursor_init(&(usearch_sequence_cursor_init_t) {.index = index,
+                                                                        .executor = executor,
+                                                                        .outcome = &outcome,
+                                                                        .cursor = &cursor});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        usearch_keys_view_t pulled = {0};
+        usearch_sequence_cursor_next(&(usearch_sequence_cursor_next_t) {.index = index,
+                                                                        .executor = executor,
+                                                                        .outcome = &outcome,
+                                                                        .cursor = cursor,
+                                                                        .keys = &pulled,
+                                                                        .written = &written,
+                                                                        .arena = arena,
+                                                                        .wanted = 4});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(written == 4 && pulled.data && (!hosted || value_of(pulled.data[3]) == 3), __FILE__, __LINE__,
+                  "A cursor lands its keys in the arena");
+        usearch_sequence_cursor_free(cursor);
+        usearch_arena_free(arena);
+    }
 
     // "mitten" holds one of the two windows "kitten" has at five bytes.
     usearch_sequence_index_t containment = NULL;
@@ -3258,7 +3327,31 @@ char const* test_sequence_vram(void) {
     usearch_sequence_free(loaded);
     remove(path);
 
-    usearch_arena_free(arena);
+    // An empty string has no bytes to upload, so its tape names none of the host's either.
+    usearch_key_t const empty_key = key_of(4);
+    usearch_sequence_insert(
+        &(usearch_sequence_insert_t) {.index = index,
+                                      .executor = executor,
+                                      .outcome = &outcome,
+                                      .count = 1,
+                                      .keys = {&empty_key, sizeof(usearch_key_t)},
+                                      .sequences = tape_of(bytes, (size_t[]) {0, 0}, usearch_scalar_u8_k)});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    usearch_arena_t const device_arena = create_arena_in(executor, usearch_residency_vram_k);
+    usearch_tape_view_t empty = {0};
+    size_t written = 0;
+    usearch_sequence_get(&(usearch_sequence_get_t) {.index = index,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .key = empty_key,
+                                                    .sequences = &empty,
+                                                    .written = &written,
+                                                    .arena = device_arena});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    expect_at(written == 1 && !empty.data && empty.offsets.u64, __FILE__, __LINE__,
+              "An empty string in device memory points nowhere");
+    usearch_arena_free(device_arena);
+
     usearch_sequence_free(index);
     usearch_executor_free(executor);
     return NULL;
@@ -3567,20 +3660,52 @@ char const* test_shapes_vram(void) {
                   description.metadata.metric == usearch_shapes_metric_hausdorff_k,
               __FILE__, __LINE__, "A GPU index describes the clouds it holds");
 
-    // The matches land in device memory, which plain C cannot read; the C++ VRAM suite checks them.
-    usearch_arena_t const arena = create_arena(executor);
-    usearch_matches_view_t matches = {0};
-    usearch_shapes_search(&(usearch_shapes_search_t) {.index = index,
-                                                      .executor = executor,
-                                                      .outcome = &outcome,
-                                                      .count = 3,
-                                                      .queries = tape_of(points, offsets, usearch_scalar_f32_k),
-                                                      .matches = &matches,
-                                                      .arena = arena,
-                                                      .wanted = 2});
-    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
-    expect_at(matches.keys && matches.scores && matches.counts, __FILE__, __LINE__,
-              "A GPU search lands its matches in the arena");
+    // A page-locked arena reads here, while plain C cannot read a device one.
+    usearch_residency_t const residencies[] = {usearch_residency_ram_k, usearch_residency_vram_k};
+    for (size_t side = 0; side != 2; ++side) {
+        usearch_arena_t const arena = create_arena_in(executor, residencies[side]);
+        usearch_matches_view_t matches = {0};
+        usearch_shapes_search_t search = {.index = index,
+                                          .executor = executor,
+                                          .outcome = &outcome,
+                                          .count = 3,
+                                          .queries = tape_of(points, offsets, usearch_scalar_f32_k),
+                                          .matches = &matches,
+                                          .arena = arena,
+                                          .wanted = 2};
+        usearch_shapes_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(matches.keys && matches.scores && matches.counts, __FILE__, __LINE__,
+                  "A GPU search lands its matches in the arena");
+        for (size_t row = 0; residencies[side] == usearch_residency_ram_k && row != 3; ++row)
+            expect_at(
+                matches.counts[row] == 2 && value_of(matches.keys[row * 2]) == row && matches.scores[row * 2] < 1e-3,
+                __FILE__, __LINE__, "A page-locked cloud finds itself first");
+
+        usearch_tape_view_t got = {0};
+        size_t written = 0;
+        usearch_shapes_get(&(usearch_shapes_get_t) {.index = index,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .key = keys[2],
+                                                    .shapes = &got,
+                                                    .written = &written,
+                                                    .arena = arena,
+                                                    .outputs_scalar = usearch_scalar_f32_k});
+        expect_at(outcome.status == usearch_status_unsupported_k && !got.data && !written, __FILE__, __LINE__,
+                  "A GPU shapes index exports no cloud");
+
+        // Six scores of a double each make two points.
+        usearch_shapes_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        usearch_arena_t const chained = create_arena(NULL);
+        size_t const pair[] = {0, 2};
+        search.count = 1, search.queries = tape_of(matches.scores, pair, usearch_scalar_f64_k), search.arena = chained;
+        if (residencies[side] == usearch_residency_ram_k) usearch_shapes_search(&search);
+        expect_at(!outcome.message, __FILE__, __LINE__, "Page-locked points are a query as they lie");
+        usearch_arena_free(chained);
+        usearch_arena_free(arena);
+    }
 
     char const path[] = "usearch-test-c-shapes-vram.safegraphs";
     usearch_shapes_save(&(usearch_shapes_save_t) {.index = index,
@@ -3603,7 +3728,6 @@ char const* test_shapes_vram(void) {
     usearch_shapes_free(loaded);
     remove(path);
 
-    usearch_arena_free(arena);
     usearch_shapes_free(index);
     usearch_executor_free(executor);
     return NULL;
@@ -4418,6 +4542,51 @@ char const* test_geospatial_vram(void) {
     usearch_geospatial_search(&search);
     expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
               "Lines of sight need a handle with terrain");
+
+    // Either side of the GPU's own arena takes what a get and a search hand out.
+    usearch_residency_t const residencies[] = {usearch_residency_ram_k, usearch_residency_vram_k};
+    for (size_t side = 0; side != 2; ++side) {
+        usearch_arena_t const placed = create_arena_in(executor, residencies[side]);
+        usearch_geospatial_observation_t const* got = NULL;
+        size_t written = 0;
+        usearch_geospatial_get(&(usearch_geospatial_get_t) {.index = index,
+                                                            .executor = executor,
+                                                            .outcome = &outcome,
+                                                            .key = keys[2],
+                                                            .observations = &got,
+                                                            .written = &written,
+                                                            .arena = placed});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        bool const hosted = residencies[side] == usearch_residency_ram_k;
+        expect_at(written == 1 && got && (!hosted || fabs(got->longitude_degrees + 0.101) < 1e-6), __FILE__, __LINE__,
+                  "A GPU get lands the observation under its key in the arena");
+        search.relation = usearch_geospatial_relation_near_k, search.count = 1, search.queries = got;
+        if (hosted) usearch_geospatial_search(&search);
+        expect_at(!outcome.message, __FILE__, __LINE__, "A page-locked observation is a query as it lies");
+        search.count = 4, search.queries = observations;
+        search.relation = usearch_geospatial_relation_near_k, search.arena = placed;
+        usearch_geospatial_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(matches.keys && (!hosted || value_of(matches.keys[2]) == 1), __FILE__, __LINE__,
+                  "A search lands its matches on the side the arena names");
+        search.arena = arena;
+
+        usearch_matches_tape_view_t report = {0};
+        usearch_geospatial_within(&(usearch_geospatial_within_t) {.index = index,
+                                                                  .executor = executor,
+                                                                  .outcome = &outcome,
+                                                                  .count = 4,
+                                                                  .queries = observations,
+                                                                  .relation = usearch_geospatial_relation_near_k,
+                                                                  .tolerance = {.metres = 5},
+                                                                  .matches = &report,
+                                                                  .written = &written,
+                                                                  .arena = placed});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(written == 4 && report.keys && (!hosted || value_of(report.keys[report.offsets[3]]) == 3), __FILE__,
+                  __LINE__, "A containment walk lands its report in the arena");
+        usearch_arena_free(placed);
+    }
 
     char const path[] = "usearch-test-c-geospatial-vram.safegraphs";
     usearch_geospatial_save(&(usearch_geospatial_save_t) {.index = index,
@@ -5528,11 +5697,6 @@ static int scalar_from_name(usearch_bytes_view_t name) {
     return usearch_scalar_from_name(name, &scalar) == usearch_status_success_k ? (int)scalar : -1;
 }
 static char const* residency_name_of(int value) { return usearch_residency_name((usearch_residency_t)value); }
-static int residency_from_name(usearch_bytes_view_t name) {
-    usearch_residency_t residency = (usearch_residency_t)0;
-    return usearch_residency_from_name(name, &residency) == usearch_status_success_k ? (int)residency : -1;
-}
-static char const* host_access_name_of(int value) { return usearch_host_access_name((usearch_host_access_t)value); }
 static char const* gpu_vendor_name_of(int value) { return usearch_gpu_vendor_name((usearch_gpu_vendor_t)value); }
 static char const* relation_name_of(int value) {
     return usearch_geospatial_relation_name((usearch_geospatial_relation_t)value);
@@ -5669,8 +5833,6 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
         {usearch_residency_vram_k, "vram"},
         {usearch_residency_nvme_k, "nvme"},
     };
-    named_value_t const host_accesses[] = {{usearch_host_access_refused_k, "refused"},
-                                           {usearch_host_access_readable_k, "readable"}};
     named_value_t const traversals[] = {
         {usearch_traversal_unknown_k, "unknown"},
         {usearch_traversal_walk_k, "walk"},
@@ -5773,9 +5935,7 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
                  status_from_name);
     expect_names("scalar", scalars, sizeof(scalars) / row_bytes, -1, "unrecognized", scalar_name_of, scalar_from_name);
     expect_names("residency", residencies, sizeof(residencies) / row_bytes, -1, "unrecognized", residency_name_of,
-                 residency_from_name);
-    expect_names("host access", host_accesses, sizeof(host_accesses) / row_bytes, -1, "unrecognized",
-                 host_access_name_of, NULL);
+                 NULL);
     expect_names("GPU vendor", gpu_vendors, sizeof(gpu_vendors) / row_bytes, -1, "unrecognized", gpu_vendor_name_of,
                  NULL);
     expect_names("geospatial relation", relations, sizeof(relations) / row_bytes, -1, "unrecognized", relation_name_of,
@@ -5788,20 +5948,17 @@ void test_names_round_trip_through_the_library_and_refuse_strangers(void) {
     expect_names("phase", phases, sizeof(phases) / row_bytes, -1, "unrecognized", phase_name_of, phase_from_name);
     usearch_bytes_view_t const bogus = text_view("bogus", 5);
     usearch_status_t status = usearch_status_success_k;
-    usearch_residency_t residency = usearch_residency_ram_k;
     usearch_traversal_t traversal = usearch_traversal_walk_k;
     usearch_mood_t mood = usearch_mood_parked_k;
     expect_at(usearch_status_from_name(bogus, &status) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
               "A bogus status is refused");
-    expect_at(usearch_residency_from_name(bogus, &residency) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
-              "A bogus residency is refused");
     expect_at(usearch_traversal_from_name(bogus, &traversal) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
               "A bogus traversal is refused");
     expect_at(usearch_mood_from_name(bogus, &mood) == usearch_status_invalid_argument_k, __FILE__, __LINE__,
               "A bogus mood is refused");
-    expect_at(status == usearch_status_success_k && residency == usearch_residency_ram_k &&
-                  traversal == usearch_traversal_walk_k && mood == usearch_mood_parked_k,
-              __FILE__, __LINE__, "A refused spelling leaves its output alone");
+    expect_at(
+        status == usearch_status_success_k && traversal == usearch_traversal_walk_k && mood == usearch_mood_parked_k,
+        __FILE__, __LINE__, "A refused spelling leaves its output alone");
     expect_names("CPU class", cpu_classes, sizeof(cpu_classes) / row_bytes, -1, "unrecognized", cpu_class_name_of,
                  cpu_class_from_name);
     expect_names("GPU class", gpu_classes, sizeof(gpu_classes) / row_bytes, -1, "unrecognized", gpu_class_name_of,
@@ -6207,11 +6364,16 @@ void test_executor_and_arena_close(void) {
     usearch_dense_index_t const index = create_filled_index(rows, executor);
     search_outputs_t outputs = {.arena = create_arena(executor)};
 
-    usearch_arena_close(outputs.arena);
+    expect_at(usearch_arena_close(outputs.arena) == usearch_status_success_k, __FILE__, __LINE__,
+              "An arena of host pages closes without a driver to refuse");
     search_every_row(index, executor, usearch_completion_blocking_k, rows, &outputs);
     expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A closed arena refuses a call naming it");
     usearch_arena_close(outputs.arena);
+    expect_at(usearch_arena_residency(outputs.arena) == usearch_residency_ram_k, __FILE__, __LINE__,
+              "A closed arena keeps the residency it was made with");
+    expect_at(usearch_arena_export_open(outputs.arena) == usearch_status_uninitialized_k, __FILE__, __LINE__,
+              "A closed arena opens no export");
 
     // The arena made before keeps the executor's release until the arena's free
     usearch_executor_close(executor);
@@ -6221,7 +6383,10 @@ void test_executor_and_arena_close(void) {
               "A closed executor refuses a call");
     usearch_outcome_t outcome = {0};
     usearch_arena_t refused = NULL;
-    usearch_arena_init(&(usearch_arena_init_t) {.arena = &refused, .executor = executor, .outcome = &outcome});
+    usearch_arena_init(&(usearch_arena_init_t) {.arena = &refused,
+                                                .executor = executor,
+                                                .residency = usearch_residency_ram_k,
+                                                .outcome = &outcome});
     expect_at(outcome.status == usearch_status_uninitialized_k && refused == NULL, __FILE__, __LINE__,
               "A closed executor makes no arena");
 
@@ -6502,7 +6667,7 @@ char const* test_vram_parts_share_a_device(size_t const collection_size, size_t 
 
     // The matches land in device memory, which plain C cannot read;
     // the C++ VRAM suite checks their recall.
-    usearch_arena_t const arena = create_arena(executor);
+    usearch_arena_t const arena = create_arena_in(executor, usearch_residency_vram_k);
     usearch_matches_view_t matches = {0};
     usearch_dense_search(&(usearch_dense_search_t) {.index = index,
                                                     .executor = executor,
@@ -6577,7 +6742,7 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
     if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
 
     // The matches land in device memory, which plain C cannot read; the C++ VRAM suite checks them.
-    usearch_arena_t const arena = create_arena(executor);
+    usearch_arena_t const arena = create_arena_in(executor, usearch_residency_vram_k);
     usearch_matches_view_t matches = {0};
     usearch_traversal_stats_t stats = {0};
     usearch_dense_search_t search = {.index = index,
@@ -6602,6 +6767,316 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
               "A host predicate cannot narrow a device scan");
 
     usearch_arena_free(arena);
+    usearch_dense_free(index);
+    usearch_executor_free(executor);
+    free(keys);
+    free(data);
+    return NULL;
+}
+
+/** The dot of two f32 rows, which a bf16 index keeps within a hundredth. */
+static double dot_of(float const* first, float const* second, size_t const dimensions) {
+    double sum = 0;
+    for (size_t dimension = 0; dimension != dimensions; ++dimension)
+        sum += (double)first[dimension] * second[dimension];
+    return sum;
+}
+
+/** Every dense verb filling an arena of a GPU executor lands its outputs where the arena's
+ *  residency says: page-locked memory this test reads, or device memory the next GPU call takes
+ *  as its input, with the same values either way. */
+char const* test_vram_arena_residencies(size_t const collection_size, size_t const dimensions) {
+    usearch_outcome_t outcome = {0};
+    usearch_gpu_device_t device = {0};
+    size_t devices_count = 0;
+    usearch_gpu_devices(&(usearch_gpu_devices_t) {.outcome = &outcome,
+                                                  .devices = &device,
+                                                  .devices_capacity = 1,
+                                                  .devices_count = &devices_count});
+    if (!devices_count) return NULL;
+
+    int32_t const devices[1] = {0};
+    usearch_vram_options_t const vram = {.devices = devices, .devices_count = 1};
+    usearch_dense_index_t index = NULL;
+    usearch_dense_init_vram(&(usearch_dense_init_vram_t) {.index = &index,
+                                                          .outcome = &outcome,
+                                                          .metric = usearch_dense_metric_inner_k,
+                                                          .quantization = usearch_scalar_bf16_k,
+                                                          .dimensions = dimensions,
+                                                          .vram = vram});
+    if (outcome.status == usearch_status_device_k) return no_gpu_device_k;
+    if (outcome.status == usearch_status_unsupported_k) return no_gpu_class_k;
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    usearch_executor_t executor = NULL;
+    usearch_executor_for_vram(
+        &(usearch_executor_for_vram_t) {.executor = &executor, .outcome = &outcome, .vram = vram});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+
+    float* const data = create_vectors(collection_size, dimensions);
+    usearch_key_t* const keys = (usearch_key_t*)malloc(collection_size * sizeof(usearch_key_t));
+    if (!expect_at(keys, __FILE__, __LINE__, "Failed to allocate keys")) return NULL;
+    for (size_t row = 0; row != collection_size; ++row) keys[row] = key_of(row);
+    size_t const row_bytes = dimensions * sizeof(float);
+    usearch_rows_view_t const rows = {data, row_bytes, dimensions, usearch_scalar_f32_k};
+    usearch_dense_reserve(&(usearch_dense_reserve_t) {.index = index,
+                                                      .executor = executor,
+                                                      .outcome = &outcome,
+                                                      .capacity = collection_size});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    usearch_dense_insert(&(usearch_dense_insert_t) {.index = index,
+                                                    .executor = executor,
+                                                    .outcome = &outcome,
+                                                    .count = collection_size,
+                                                    .keys = {keys, sizeof(usearch_key_t)},
+                                                    .vectors = rows});
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+
+    size_t const queries = 8, wanted = 4;
+    usearch_arena_t const readable = create_arena_in(executor, usearch_residency_ram_k);
+    usearch_arena_t const expected_arena = create_arena_in(executor, usearch_residency_ram_k);
+    usearch_matches_view_t expected = {0};
+    usearch_dense_search_t search = {.index = index,
+                                     .executor = executor,
+                                     .outcome = &outcome,
+                                     .count = queries,
+                                     .queries = rows,
+                                     .matches = &expected,
+                                     .arena = expected_arena,
+                                     .wanted = wanted,
+                                     .traversal = usearch_traversal_scan_k};
+    usearch_dense_search(&search);
+    if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+    for (size_t query = 0; query != queries; ++query) {
+        expect_at(expected.counts[query] == wanted, __FILE__, __LINE__, "A scan finds as many matches as it is asked");
+        for (size_t match = 0; match != wanted; ++match) {
+            size_t const entry = query * wanted + match, row = value_of(expected.keys[entry]);
+            if (!expect_at(row < collection_size, __FILE__, __LINE__, "A match names a stored key")) return NULL;
+            double const distance = 1 - dot_of(data + query * dimensions, data + row * dimensions, dimensions);
+            expect_at(fabs(expected.scores[entry] - distance) < 0.02 * (1 + fabs(distance)), __FILE__, __LINE__,
+                      "A page-locked arena holds the device's scores");
+        }
+    }
+
+    // A GPU executor cannot write into pages no driver page-locked.
+    usearch_arena_t const plain = create_arena(NULL);
+    usearch_matches_view_t none = {0};
+    search.arena = plain, search.matches = &none;
+    usearch_dense_search(&search);
+    expect_at(outcome.status == usearch_status_device_k, __FILE__, __LINE__,
+              "A plain host arena is refused by a GPU executor's search");
+    usearch_arena_free(plain);
+
+    usearch_residency_t const residencies[] = {usearch_residency_ram_k, usearch_residency_vram_k};
+    for (size_t side = 0; side != 2; ++side) {
+        bool const hosted = residencies[side] == usearch_residency_ram_k;
+        usearch_arena_t const arena = create_arena_in(executor, residencies[side]);
+        int32_t device_type = 0;
+        int64_t device_id = 0;
+        usearch_arena_export_device(arena, &device_type, &device_id);
+        bool const apple = device.vendor == usearch_gpu_vendor_apple_k;
+        bool const reads = device_type != ARROW_DEVICE_CUDA && device_type != ARROW_DEVICE_ROCM;
+        expect_at(usearch_arena_residency(arena) == residencies[side] && reads == (hosted || apple) &&
+                      device_id == (hosted && apple ? -1 : (int64_t)device.vendor_ordinal),
+                  __FILE__, __LINE__, "A GPU executor's arena exports from where its residency put it");
+
+        struct ArrowSchema schema = {0};
+        struct ArrowDeviceArray exported = {0};
+        usearch_status_t const status = usearch_keys_view_to_arrow((usearch_keys_view_t) {0}, 0, arena, &schema,
+                                                                   &exported);
+        if (!expect_at(status == usearch_status_success_k, __FILE__, __LINE__, "An empty column exports")) return NULL;
+        expect_at((exported.array.buffers[1] != NULL) == reads, __FILE__, __LINE__,
+                  "An empty column points nowhere in memory only the device reads");
+        exported.array.release(&exported.array);
+        schema.release(&schema);
+
+        // Rows gathered into the arena answer the next GPU search as the caller's own do.
+        usearch_rows_view_t got = {0};
+        size_t written = 0;
+        usearch_dense_get(&(usearch_dense_get_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .key = keys[3],
+                                                  .vectors = &got,
+                                                  .written = &written,
+                                                  .arena = arena,
+                                                  .outputs_scalar = usearch_scalar_f32_k});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(written == 1 && got.data, __FILE__, __LINE__, "A get lands its row in the arena");
+        float const* const got_row = got.data;
+        if (reads)
+            for (size_t dimension = 0; dimension != dimensions; ++dimension)
+                expect_at(fabs(got_row[dimension] - data[3 * dimensions + dimension]) < 0.01, __FILE__, __LINE__,
+                          "A page-locked row is the stored one");
+        usearch_matches_view_t found = {0};
+        search.matches = &found, search.arena = arena, search.count = 1, search.queries = got;
+        usearch_dense_search(&search);
+        expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
+                  "A row inside the arena a call rewinds is refused as its query");
+        search.arena = readable;
+        usearch_dense_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        for (size_t match = 0; match != wanted; ++match)
+            expect_at(value_of(found.keys[match]) == value_of(expected.keys[3 * wanted + match]), __FILE__, __LINE__,
+                      "A gathered row ranks as the caller's own");
+
+        // Blocking on the stream, deferred to it, and waited for beside stats: one answer.
+        usearch_traversal_stats_t stats = {0};
+        search.arena = arena, search.count = queries, search.queries = rows;
+        for (size_t form = 0; form != 3; ++form) {
+            search.completion = form == 1 ? usearch_completion_deferred_k : usearch_completion_blocking_k;
+            search.stats = form == 2 ? &stats : NULL;
+            usearch_dense_search(&search);
+            usearch_outcome_wait(&outcome);
+            if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+            if (!expect_at(found.keys && found.scores && found.counts, __FILE__, __LINE__,
+                           "A search lands its matches in the arena"))
+                return NULL;
+            for (size_t entry = 0; reads && entry != queries * wanted; ++entry)
+                expect_at(value_of(found.keys[entry]) == value_of(expected.keys[entry]) &&
+                              fabs(found.scores[entry] - expected.scores[entry]) < 0.02,
+                          __FILE__, __LINE__, "Every completion lands the same matches");
+        }
+        search.completion = usearch_completion_blocking_k, search.stats = NULL;
+
+        // The matches of one search start a walk where the host reads them.
+        usearch_dense_cursor_t chained = NULL;
+        if (reads)
+            usearch_dense_cursor_init(&(usearch_dense_cursor_init_t) {.cursor = &chained,
+                                                                      .index = index,
+                                                                      .executor = executor,
+                                                                      .outcome = &outcome,
+                                                                      .starts = found.keys,
+                                                                      .starts_count = wanted});
+        expect_at(!outcome.message, __FILE__, __LINE__, "Page-locked keys start a walk as they lie");
+        usearch_dense_cursor_free(chained);
+
+        search.traversal = usearch_traversal_walk_k, search.completion = usearch_completion_deferred_k;
+        usearch_dense_search(&search);
+        usearch_outcome_wait(&outcome);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        for (size_t query = 0; reads && query != queries; ++query)
+            for (size_t match = 0; match != found.counts[query]; ++match) {
+                size_t const entry = query * wanted + match, row = value_of(found.keys[entry]);
+                if (!expect_at(row < collection_size, __FILE__, __LINE__, "A match names a stored key")) return NULL;
+                double const distance = 1 - dot_of(data + query * dimensions, data + row * dimensions, dimensions);
+                expect_at(fabs(found.scores[entry] - distance) < 0.02 * (1 + fabs(distance)), __FILE__, __LINE__,
+                          "A deferred walk lands its scores in the arena");
+            }
+        search.traversal = usearch_traversal_scan_k, search.completion = usearch_completion_blocking_k;
+
+        // Zero matches write the counts alone, which the host computes.
+        search.wanted = 0;
+        usearch_dense_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(found.counts && !found.keys && (!reads || !found.counts[queries - 1]), __FILE__, __LINE__,
+                  "A search of no matches writes zero counts");
+        search.wanted = wanted;
+
+        for (size_t kept = 0; kept <= wanted; kept += wanted) {
+            usearch_matches_tape_view_t products = {0};
+            usearch_dense_multiply(&(usearch_dense_multiply_t) {.index = index,
+                                                                .executor = executor,
+                                                                .outcome = &outcome,
+                                                                .count = queries,
+                                                                .left = rows,
+                                                                .products = &products,
+                                                                .written = &written,
+                                                                .arena = arena,
+                                                                .wanted = kept});
+            if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+            expect_at(written && products.keys && products.scores && products.offsets, __FILE__, __LINE__,
+                      "A product lands its pairs in the arena");
+            if (!reads) continue;
+            expect_at(products.offsets[0] == 0 && products.offsets[queries] == written, __FILE__, __LINE__,
+                      "The offsets span the pairs written");
+            for (size_t query = 0; query != queries; ++query)
+                for (size_t pair = products.offsets[query]; pair != products.offsets[query + 1]; ++pair) {
+                    float const* const right = data + value_of(products.keys[pair]) * dimensions;
+                    double const product = dot_of(data + query * dimensions, right, dimensions);
+                    expect_at(fabs(products.scores[pair] - product) < 0.02 * (1 + fabs(product)), __FILE__, __LINE__,
+                              "A page-locked product is the rows' own");
+                }
+        }
+
+        usearch_matches_tape_view_t documents = {0};
+        usearch_dense_maxsim(&(usearch_dense_maxsim_t) {.index = index,
+                                                        .executor = executor,
+                                                        .outcome = &outcome,
+                                                        .count = queries / 2,
+                                                        .rows_per_query = 2,
+                                                        .queries = rows,
+                                                        .matches = &documents,
+                                                        .written = &written,
+                                                        .arena = arena,
+                                                        .wanted = wanted});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(documents.offsets && (!reads || documents.offsets[queries / 2] == written), __FILE__, __LINE__,
+                  "Late interaction lands its tape in the arena");
+
+        // A checkpoint and a cursor's keys, which the host writes, reach the arena's side too.
+        usearch_bytes_view_t monolith = {0};
+        usearch_dense_save_buffer(&(usearch_dense_save_buffer_t) {.index = index,
+                                                                  .executor = executor,
+                                                                  .outcome = &outcome,
+                                                                  .monolith = &monolith,
+                                                                  .arena = arena});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        usearch_dense_index_t loaded = NULL;
+        usearch_dense_load_vram_buffer(&(usearch_dense_load_vram_buffer_t) {.index = &loaded,
+                                                                            .executor = executor,
+                                                                            .outcome = &outcome,
+                                                                            .buffer = monolith,
+                                                                            .vram = vram});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        search.index = loaded, search.matches = &found, search.arena = readable;
+        usearch_dense_search(&search);
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(value_of(found.keys[0]) == value_of(expected.keys[0]), __FILE__, __LINE__,
+                  "A checkpoint loads from the side its arena put it on");
+        search.index = index;
+        usearch_dense_free(loaded);
+
+        usearch_dense_cursor_t cursor = NULL;
+        usearch_dense_cursor_init(&(usearch_dense_cursor_init_t) {.cursor = &cursor,
+                                                                  .index = index,
+                                                                  .executor = executor,
+                                                                  .outcome = &outcome});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        usearch_keys_view_t pulled = {0};
+        usearch_keys_tape_view_t links = {0};
+        usearch_dense_cursor_next(&(usearch_dense_cursor_next_t) {.index = index,
+                                                                  .cursor = cursor,
+                                                                  .executor = executor,
+                                                                  .outcome = &outcome,
+                                                                  .keys = &pulled,
+                                                                  .links = &links,
+                                                                  .written = &written,
+                                                                  .arena = arena,
+                                                                  .wanted = queries});
+        if (!expect_at(!outcome.message, __FILE__, __LINE__, outcome.message)) return NULL;
+        expect_at(written == queries && pulled.data && links.offsets && (!reads || !links.offsets[0]), __FILE__,
+                  __LINE__, "A pull lands its keys and links in the arena");
+        usearch_dense_cursor_free(cursor);
+
+        // Closing drops the memory that told the arena from a host one, yet a call still says why.
+        expect_at(usearch_arena_close(arena) == usearch_status_success_k, __FILE__, __LINE__,
+                  "The driver frees every page the arena locked");
+        search.arena = arena;
+        usearch_dense_search(&search);
+        expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
+                  "A closed GPU arena is refused as closed");
+        int32_t closed_type = -1;
+        int64_t closed_id = -2;
+        usearch_arena_export_device(arena, &closed_type, &closed_id);
+        expect_at(
+            usearch_arena_residency(arena) == residencies[side] && closed_type == device_type && closed_id == device_id,
+            __FILE__, __LINE__, "A closed GPU arena keeps its residency and its device");
+        search.arena = readable;
+        usearch_arena_free(arena);
+    }
+
+    usearch_arena_free(expected_arena);
+    usearch_arena_free(readable);
     usearch_dense_free(index);
     usearch_executor_free(executor);
     free(keys);
@@ -7228,7 +7703,7 @@ int main(int argc, char* argv[]) {
     if (!needs_basic) test_reshard_refusals();
     finish_test_case(needs_basic);
     start_test_case("test_geospatial_vram");
-    finish_test_case(needs_sight ? needs_sight : test_geospatial_vram());
+    finish_test_case(needs_near ? needs_near : test_geospatial_vram());
     start_test_case("test_multiply_packed");
     if (!needs_u1x8) test_multiply_packed();
     finish_test_case(needs_u1x8);
@@ -7246,6 +7721,8 @@ int main(int argc, char* argv[]) {
                                 : test_vram_parts_share_a_device(collection_sizes[1], dimension_counts[1]));
     start_test_case("test_vram_scan");
     finish_test_case(needs_bf16 ? needs_bf16 : test_vram_scan(collection_sizes[1], dimension_counts[1]));
+    start_test_case("test_vram_arena_residencies");
+    finish_test_case(needs_bf16 ? needs_bf16 : test_vram_arena_residencies(collection_sizes[1], dimension_counts[1]));
     start_test_case("test_ceilings_and_fill");
     if (!needs_bf16) test_ceilings_and_fill();
     finish_test_case(needs_bf16);

@@ -58,7 +58,7 @@ import cloud.unum.usearch.Types.Verb;
  *
  * <pre>{@code
  * try (Executor pool = Executor.forRam(new int[0], null, 0);
- *         Arena arena = new Arena(pool);
+ *         Arena arena = new Arena(pool, Residency.RAM);
  *         SequenceIndex index = SequenceIndex.initRam(new SequenceOptions(), new int[0])) {
  *     index.on(pool).insert(new Key[] {Key.of(1), Key.of(2)}, Tape.ofStrings("MKTAYIAKQR", "MKSAYIAKQR"));
  *     Matches matches = index.on(pool).search(Tape.ofStrings("MKSAYIAKQR"), 1, arena);

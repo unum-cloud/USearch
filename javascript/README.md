@@ -40,7 +40,7 @@ const index = usearch.DenseIndex.initRam({ metric: usearch.DenseMetric.Euclidean
 index.insert(42n, new Float32Array([0.2, 0.6, 0.4]));
 
 const executor = usearch.Executor.forRam(); // Absent counts derive the worker count from the hardware
-const arena = new usearch.Arena(executor); // Memory where the executor computes, reused by every call
+const arena = new usearch.Arena(executor, usearch.Residency.Ram); // Host memory reused by every call
 const matches = index.on(executor).search(new Float32Array([0.2, 0.6, 0.4]), 10, arena); // One query, up to ten matches
 const found = matches.get(0);
 
@@ -458,19 +458,20 @@ hostPool.drain(usearch.Mood.Spinning); // waits out the holding call, then keeps
 
 `forVram` adopts `streams` given as `BigInt` addresses of CUDA or HIP streams or Metal command queues, one per device.
 Its `devices` are positions in `usearch.gpuDevices`, and `deviceFromName('rocm:0')` reads one position from its vendor's name for the device.
-The collector frees an executor eventually, and `free()` waits out the call holding it and joins its workers now.
+The collector frees an executor eventually, and `free()` closes it now: it waits out the call holding it and joins its workers, or once the last arena made on it is freed.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#executors).
 
 ## Arenas
 
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
-`new Arena(executor)` places it where that executor computes, and `new Arena()` makes host pages for the calling thread.
+An arena of an executor names its residency, or throws `Status.InvalidArgument`, and `new Arena()` makes host pages for the calling thread.
+`new Arena(executor, Residency.Ram)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final, and `Residency.Vram` leaves them on the device.
 The next call on an arena detaches every typed array over the previous call's outputs before it rewinds them, so an old view reads as empty, with `buffer.detached` set, instead of whatever the arena holds next.
 `using` frees an arena at the end of its block, and `free()` detaches the views still held the same way.
 
 ```js
 const { Arena, keyAt } = usearch;
-using arena = new Arena(executor); // new Arena() is host pages for the calling thread
+using arena = new Arena(executor, Residency.Ram); // new Arena() is host pages for the calling thread
 for (const batch of batches) {
   const matches = index.on(executor).search(batch, 10, arena); // rewinds: last batch's matches are gone
   total += matches.scores.reduce((sum, score) => sum + score, 0);
@@ -482,7 +483,7 @@ for (let position = 0; position < nearest.count; position++)
   rerank(keyAt(nearest.keys, position), index.get(keyAt(nearest.keys, position), fetched));
 ```
 
-`arena.describe()` reports `{ residency, device, vendor, vendorOrdinal, hostAccess }`, and a verb throws `Status.Device` rather than view outputs whose `hostAccess` is `HostAccess.Refused`.
+`arena.residency` says where it lives, and a verb throws `Status.Device` rather than view outputs in CUDA or ROCm device memory.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#arenas).
 
 ## Errors

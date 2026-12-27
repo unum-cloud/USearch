@@ -9,9 +9,9 @@
  *  headers beyond its C surface, so one prebuilt shared library serves every Node release
  *  the ABI covers.
  */
-#include <stdlib.h> // `calloc`, `free`
+#include <stdlib.h> // `calloc`, `free` - a call's records
 
-#include "lib.h"
+#include "lib.h" // `usearch_js_throw` - errors & every unit's exports
 
 #pragma region Registration
 

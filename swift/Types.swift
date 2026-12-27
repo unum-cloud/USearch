@@ -1008,12 +1008,6 @@ public struct Residency: Hashable, Sendable, CustomStringConvertible {
     /// The residency rendered as the library spells it.
     public var description: String { String(cString: usearch_residency_name(raw)) }
 
-    /// Reads a spelling back, and nil for one no residency holds.
-    public init?(name: String) {
-        guard let raw = parsed(name, usearch_residency_from_name, usearch_residency_unknown_k) else { return nil }
-        self.raw = raw
-    }
-
     init(raw: usearch_residency_t) { self.raw = raw }
 }
 
@@ -1080,9 +1074,14 @@ public final class Executor: @unchecked Sendable {
     /// The native handle, released by `deinit`. Immutable for the object's whole life, so the
     /// engine's own synchronization is the only thing sharing this across threads relies on.
     let raw: usearch_executor_t
+    /// Whether it drives GPUs, so that its arenas serve its calls alone.
+    let drivesGPUs: Bool
 
     /// Adopts a handle a factory below spawned.
-    private init(raw: usearch_executor_t) { self.raw = raw }
+    private init(raw: usearch_executor_t, drivesGPUs: Bool = false) {
+        self.raw = raw
+        self.drivesGPUs = drivesGPUs
+    }
 
     /// Creates an executor of host threads for RAM-resident indexes, interleaved across the compute
     /// domains local to `memoryDomains` - the very list the indexes were initialized with.
@@ -1151,7 +1150,8 @@ public final class Executor: @unchecked Sendable {
     }
 
     /// Opens or adopts one stream on every named device, all of them driven by the one host thread
-    /// that calls the verbs - which is why this factory takes no thread count.
+    /// that calls the verbs - which is why this factory takes no thread count. `devices` are
+    /// positions among the library's devices, as `device(named:)` reads them.
     ///
     /// `streams` adopts the caller's streams, one per device in `devices` order, an
     /// `id<MTLCommandQueue>` on Apple: a CUDA or HIP stream becomes the executor's, which destroys
@@ -1186,7 +1186,7 @@ public final class Executor: @unchecked Sendable {
             }
         }
         try callState.wait()
-        return Executor(raw: try created(executor))
+        return Executor(raw: try created(executor), drivesGPUs: true)
     }
 
     /// Every arena made with it holds it, so ARC frees it after them.
@@ -1224,6 +1224,28 @@ func withPaths<Value>(
             body(
                 usearch_nvme_options_t(paths: views.baseAddress, paths_count: views.count)
             )
+        }
+    }
+}
+
+/// The vendor whose runtime drives a GPU.
+public enum GpuVendor: Sendable {
+    /// No vendor, as host pages report.
+    case unknown
+    /// NVIDIA, through the CUDA driver.
+    case nvidia
+    /// AMD, through the HIP runtime.
+    case amd
+    /// Apple, through Metal.
+    case apple
+
+    /// Lifts the engine's value, `unknown` for none it names.
+    init(raw: usearch_gpu_vendor_t) {
+        switch raw {
+        case usearch_gpu_vendor_nvidia_k: self = .nvidia
+        case usearch_gpu_vendor_amd_k: self = .amd
+        case usearch_gpu_vendor_apple_k: self = .apple
+        default: self = .unknown
         }
     }
 }
@@ -1307,28 +1329,51 @@ public func device(named name: String) throws(USearchError) -> Int32 {
 /// reads what the next call wrote. To keep a result past the next call, give that call another
 /// arena. Every call uses the arena, deferred ones included, and one naming it while another
 /// call writes it is refused with `contended`. An arena serves one call at a time and is not
-/// `Sendable`. It holds the executor that made it, so ARC frees it first. One in GPU memory, as
-/// `describe` reports, serves only calls on that executor and answers views no host read may reach.
+/// `Sendable`. It holds the executor that made it, so ARC frees it first. One in CUDA or ROCm
+/// memory answers views no host read may reach, and every arena of a GPU executor serves only calls
+/// on that executor.
 public final class Arena {
     /// The native handle, released by `deinit`.
     let raw: usearch_arena_t
     /// The executor that made it, held so the arena is freed first, as the engine insists.
     private var executor: Executor?
-    /// Whether host code may read the outputs, as the executor that made it decided once.
-    private(set) var hostAccess = HostAccess.refused
+    /// The same executor when it drives a GPU, whose calls alone the arena serves until its close;
+    /// nil otherwise.
+    private var vramExecutor: Executor?
+    /// Arrow's device type of the outputs; the host may not read CUDA's and ROCm's.
+    let deviceType: Int32
 
-    /// Makes an arena where `executor` computes, host pages or its GPU's memory, decided once; nil
-    /// makes host pages for calls on the calling thread.
-    public init(on executor: Executor? = nil) throws(USearchError) {
+    /// Makes host pages for calls on the calling thread.
+    public convenience init() throws(USearchError) { try self.init(on: nil, residency: .ram) }
+
+    /// Makes memory for the calls of `executor` in the `residency` named: `ram` is host memory,
+    /// page-locked for a GPU executor, which views read, and `vram` leaves its outputs on the
+    /// device. `vram` throws `.device` without a GPU executor.
+    public init(on executor: Executor?, residency: Residency) throws(USearchError) {
         let callState = CallState()
         let arena = callState.slots(usearch_arena_t?.none)
-        var arguments = usearch_arena_init_t(arena: arena, executor: executor?.raw, outcome: callState.outcome)
+        var arguments = usearch_arena_init_t(
+            arena: arena,
+            executor: executor?.raw,
+            residency: residency.raw,
+            outcome: callState.outcome
+        )
         usearch_arena_init(&arguments)
         try callState.wait()
         raw = try created(arena)
-        let description = try describe()
-        hostAccess = description.hostAccess
+        var deviceType: Int32 = 0
+        var deviceID: Int64 = 0
+        usearch_arena_export_device(raw, &deviceType, &deviceID)
+        self.deviceType = deviceType
         self.executor = executor
+        vramExecutor = executor?.drivesGPUs == true ? executor : nil
+    }
+
+    /// Refuses with `.device` a call on `executor` when another one's GPU stream fills the arena.
+    func serves(_ executor: Executor?) throws(USearchError) {
+        guard vramExecutor == nil || vramExecutor === executor else {
+            throw USearchError(status: .device, message: "the arena serves another executor's calls")
+        }
     }
 
     /// Frees the arena once every deferred call naming it is final; no Swift view opens an Arrow
@@ -1337,18 +1382,18 @@ public final class Arena {
 
     /// Waits out the calls writing the arena, then releases its memory at once, so every later call
     /// naming it throws `.uninitialized`; closing again does nothing, and `deinit` frees the small
-    /// handle left.
-    public func close() { usearch_arena_close(raw) }
-
-    /// Reports where the arena's outputs live, as the executor that made it decided.
-    public func describe() throws(USearchError) -> ArenaDescription {
-        let callState = CallState()
-        let description = callState.slots(usearch_arena_description_t())
-        var arguments = usearch_arena_describe_t(arena: raw, outcome: callState.outcome, description: description)
-        usearch_arena_describe(&arguments)
-        try callState.wait()
-        return ArenaDescription(description.pointee)
+    /// handle left. Throws `.device`, the arena closed all the same, when page-locked memory could
+    /// not be freed.
+    public func close() throws(USearchError) {
+        let released = Status(raw: usearch_arena_close(raw))
+        vramExecutor = nil
+        guard released == .success else {
+            throw USearchError(status: released, message: "the arena's page-locked memory could not be freed")
+        }
     }
+
+    /// The residency the arena was made with, `ram` or `vram`.
+    public var residency: Residency { Residency(raw: usearch_arena_residency(raw)) }
 }
 
 /// The arena a view reads, and which of the calls given it wrote the view.
@@ -1357,15 +1402,21 @@ struct ArenaWrite {
     let generation: UInt64
 
     /// Runs `body`, which copies out of the arena, under an open export, so no call takes the arena
-    /// meanwhile. Traps on a read of an arena a later call rewound, or of host-unreadable memory.
+    /// meanwhile. Traps on an arena closed or rewound since the call, or of host-unreadable memory.
     func read<Value, Failure: Swift.Error>(_ body: () throws(Failure) -> Value) throws(Failure) -> Value {
-        precondition(usearch_arena_export_open(arena.raw) == usearch_status_success_k, "a call holds the arena")
+        precondition(
+            usearch_arena_export_open(arena.raw) == usearch_status_success_k,
+            "the arena is closed, or a call holds it"
+        )
         defer { usearch_arena_export_close(arena.raw) }
         precondition(
             usearch_arena_generation(arena.raw) == generation,
             "the arena was rewound since this view was written"
         )
-        precondition(arena.hostAccess == .readable, hostRefusal)
+        precondition(
+            arena.deviceType != ARROW_DEVICE_CUDA && arena.deviceType != ARROW_DEVICE_ROCM,
+            "the outputs are memory the host may not read"
+        )
         return try body()
     }
 
@@ -1382,89 +1433,6 @@ extension ArenaWrite {
         self.init(arena: arena, generation: usearch_arena_generation(arena.raw) &+ 1)
     }
 }
-
-/// Where an arena's outputs live, which decides whether a host read reaches them.
-public struct ArenaDescription: Sendable {
-    /// `ram` for host pages, `vram` for one device's memory.
-    public var residency: Residency
-    /// The position of the GPU holding the outputs among the library's devices; nil for host pages.
-    public var device: Int32?
-    /// The vendor of that GPU; `unknown` for host pages.
-    public var vendor: GpuVendor
-    /// The vendor's own number for that GPU, which Arrow and DLPack name; nil for host pages.
-    public var vendorOrdinal: Int32?
-    /// Whether host code may read the outputs: host, pinned, managed and Apple's shared memory.
-    public var hostAccess: HostAccess
-
-    /// A description built by hand, as a test of a host read uses.
-    public init(
-        residency: Residency,
-        device: Int32?,
-        vendor: GpuVendor,
-        vendorOrdinal: Int32?,
-        hostAccess: HostAccess
-    ) {
-        self.residency = residency
-        self.device = device
-        self.vendor = vendor
-        self.vendorOrdinal = vendorOrdinal
-        self.hostAccess = hostAccess
-    }
-
-    init(_ raw: usearch_arena_description_t) {
-        residency = Residency(raw: raw.residency)
-        device = raw.device < 0 ? nil : raw.device
-        vendor = GpuVendor(raw: raw.vendor)
-        vendorOrdinal = raw.vendor_ordinal < 0 ? nil : raw.vendor_ordinal
-        hostAccess = HostAccess(raw: raw.host_access)
-    }
-
-    /// Succeeds when host code may read the outputs, and throws `device` otherwise.
-    public func host() throws(USearchError) {
-        guard hostAccess == .readable else { throw USearchError(status: .device, message: hostRefusal) }
-    }
-}
-
-/// Whether host code may read an arena's outputs.
-public struct HostAccess: Hashable, Sendable, CustomStringConvertible {
-    /// The engine's own value.
-    let raw: usearch_host_access_t
-
-    /// Only the device may read them.
-    public static let refused = HostAccess(raw: usearch_host_access_refused_k)
-    /// Host code may read them: host, pinned, managed and Apple's shared memory.
-    public static let readable = HostAccess(raw: usearch_host_access_readable_k)
-
-    /// The host access rendered as the library spells it.
-    public var description: String { String(cString: usearch_host_access_name(raw)) }
-
-    init(raw: usearch_host_access_t) { self.raw = raw }
-}
-
-/// The vendor whose runtime drives a GPU.
-public enum GpuVendor: Sendable {
-    /// No vendor, as host pages report.
-    case unknown
-    /// NVIDIA, through the CUDA driver.
-    case nvidia
-    /// AMD, through the HIP runtime.
-    case amd
-    /// Apple, through Metal.
-    case apple
-
-    /// Lifts the engine's value, `unknown` for none it names.
-    init(raw: usearch_gpu_vendor_t) {
-        switch raw {
-        case usearch_gpu_vendor_nvidia_k: self = .nvidia
-        case usearch_gpu_vendor_amd_k: self = .amd
-        case usearch_gpu_vendor_apple_k: self = .apple
-        default: self = .unknown
-        }
-    }
-}
-
-/// Why a read of an arena's outputs was refused.
-let hostRefusal = "the outputs are memory the host may not read"
 
 // MARK: - Introspection
 

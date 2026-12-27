@@ -114,23 +114,19 @@ func TestCallsAllocateOnlyTheirFrames(t *testing.T) {
 		t.Fatalf("the executor must spawn: %v", err)
 	}
 	defer executor.Close()
-	arena, err := usearch.NewArena(executor)
+	arena, err := usearch.NewArena(executor, usearch.ResidencyRam)
 	if err != nil {
 		t.Fatalf("the arena must be made: %v", err)
 	}
 	defer arena.Close()
-	closed, err := usearch.NewArena(nil)
-	if err != nil {
-		t.Fatalf("the arena must be made: %v", err)
-	}
-	closed.Close()
+	unmade := &usearch.Arena{}
 	on, deferred := index.On(executor), index.Deferred(executor)
 
 	for name, verb := range map[string]func(){
 		"blocking count":    func() { _, _ = on.Count(keys[0]) },
 		"blocking describe": func() { _, _ = on.Describe() },
 		"blocking search":   func() { _, _ = on.Search(rows, 2, arena, nil) },
-		"refused search":    func() { _, _ = on.Search(rows, 2, closed, nil) },
+		"refused search":    func() { _, _ = on.Search(rows, 2, unmade, nil) },
 	} {
 		if allocations := testing.AllocsPerRun(100, verb); allocations != 1 {
 			t.Errorf("a %s allocated %v times", name, allocations)
