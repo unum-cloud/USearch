@@ -404,7 +404,8 @@ const diskIndex = usearch.DenseIndex.viewNvme('index.safegraphs.json', { executo
 ```
 
 `keyTableLimit` holds an NVMe view's key table of up to that many bytes; without one, `count`, `get`, `sample`, `maxsim` and hinted searches refuse with `Status.Unsupported`.
-An index's `free()` waits for every deferred call naming it, and a freed index refuses every later call; leaving it to the collector is safe, since a live cursor keeps it from being freed first.
+An index's `free()` closes it: it waits for every deferred call naming it, and every later call on it, its cursors and its plans fails with `Status.Uninitialized`.
+Leaving it to the collector is safe too, since a live cursor or plan keeps it from being freed first.
 The rules every binding shares are in the [C guide](https://github.com/unum-cloud/USearch/blob/main/c/README.md#residency).
 
 ## Serialization

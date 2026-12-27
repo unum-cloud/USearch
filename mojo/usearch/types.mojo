@@ -71,7 +71,8 @@ comptime NULL_ADDRESS = 0
 
 
 def _anchor[origin: Origin]() -> ref[origin] NoneType:
-    """A reference of the given origin, read only inside `origin_of` to union parameter origins."""
+    """A reference of the given origin, read only inside `origin_of` to union parameter origins. A loop
+    keeps alive only what an origin names itself, not what the type of a value it names does."""
     var nothing = Pointer[NoneType, origin](unsafe_from_address=NULL_ADDRESS)
     return nothing[]
 
@@ -629,9 +630,13 @@ struct Completion(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct ProgressArguments(Defaultable, ImplicitlyCopyable):
+struct ProgressArguments[origin: MutOrigin = MutUntrackedOrigin](Defaultable, ImplicitlyCopyable):
     """`usearch_progress_t`: how a long call reports its advance - a handler, its state, and how
-    many reports it hears."""
+    many reports it hears.
+
+    Parameters:
+        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
+    """
 
     var callback: Address
     """The optional handler; `NULL_ADDRESS` skips every report."""
@@ -648,28 +653,36 @@ struct ProgressArguments(Defaultable, ImplicitlyCopyable):
 
     @staticmethod
     def of[
-        State: AnyType, //, handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation
-    ](state: Pointer[State, MutAnyOrigin], steps: Int = 0) -> Self:
+        State: AnyType,
+        state_origin: MutOrigin,
+        //,
+        handler: def(Int, Int, Pointer[State, MutAnyOrigin]) thin -> Continuation,
+    ](state: Pointer[State, state_origin], steps: Int = 0) -> ProgressArguments[state_origin]:
         """Installs a Mojo handler, never called concurrently, that may stop the call. Binding-only.
 
         Parameters:
             State: The handler's state, inferred from the argument.
+            state_origin: The state's origin, inferred with it.
             handler: Called with the units completed, the units in total, and the state.
 
         Args:
-            state: What the handler reads and writes; it must outlive the call.
+            state: What the handler reads and writes, kept alive until the call is final.
             steps: Reports the call makes at most, the last at completion; zero derives to ten.
 
         Returns:
             The progress slot every config with a `progress` knob takes.
         """
         var callback: ProgressCallback = _progress_trampoline[State, handler]
-        var progress = Self()
         var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        progress.callback = address[]
-        progress.state = Int(state)
-        progress.steps = c_size_t(steps)
-        return progress
+        return {address[], Int(state), c_size_t(steps)}
+
+    def arguments(self) -> ProgressArguments[MutUntrackedOrigin]:
+        """The same slot with its origin erased, for the argument structure a call passes. Binding-only.
+
+        Returns:
+            A copy, valid while this one is.
+        """
+        return {self.callback, self.state, self.steps}
 
 
 @fieldwise_init
@@ -708,9 +721,13 @@ struct PredicateCost(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct PredicateArguments(ImplicitlyCopyable):
+struct PredicateArguments[origin: ImmOrigin = ImmUntrackedOrigin](ImplicitlyCopyable):
     """`usearch_predicate_t`: which candidate keys a filtered search may report - a handler and the
-    state it is called with."""
+    state it is called with.
+
+    Parameters:
+        origin: The handler's state, which this keeps alive; untracked for a handler compiled in C.
+    """
 
     var callback: Address
     """The handler, compiled in Mojo by `each` or `batch`, or in C; `NULL_ADDRESS` admits every key."""
@@ -727,42 +744,47 @@ struct PredicateArguments(ImplicitlyCopyable):
 
     @staticmethod
     def each[
-        State: AnyType, //, judge: def(Key, Pointer[State, MutAnyOrigin]) thin -> Bool
-    ](state: Pointer[State, MutAnyOrigin]) -> Self:
+        State: AnyType, state_origin: Origin, //, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
+    ](state: Pointer[State, state_origin]) -> PredicateArguments[ImmOrigin(state_origin)]:
         """Installs a cheap Mojo handler answering one key at a time, asked as candidates are scored and
         called concurrently from the executor's threads. Binding-only.
 
         Parameters:
             State: The handler's state, inferred from the argument.
-            judge: Whether one candidate key may be reported, reading the state but never writing it.
+            state_origin: The state's origin, inferred with it.
+            judge: Whether one candidate key may be reported, reading the state.
 
         Args:
-            state: What the handler reads; it must outlive the call.
+            state: What the handler reads, kept alive until the call is final.
 
         Returns:
             The predicate a filtered search takes.
         """
         var callback: PredicateCallback = _each_trampoline[State, judge]
         var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        return Self(address[], Int(state), PredicateCost.CHEAP)
+        return {address[], Int(state), PredicateCost.CHEAP}
 
     @staticmethod
     def batch[
         State: AnyType,
+        state_origin: Origin,
         //,
         judge: def(
-            Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, MutAnyOrigin]
+            Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
         ) thin -> None,
-    ](state: Pointer[State, MutAnyOrigin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> Self:
+    ](state: Pointer[State, state_origin], cost: PredicateCost = PredicateCost.EXPENSIVE) -> PredicateArguments[
+        ImmOrigin(state_origin)
+    ]:
         """Installs a Mojo handler answering a batch at a time, asked once per round unless told it is
         cheap, and called concurrently from the executor's threads. Binding-only.
 
         Parameters:
             State: The handler's state, inferred from the argument.
-            judge: Writes one admission per candidate key, reading the state but never writing it.
+            state_origin: The state's origin, inferred with it.
+            judge: Writes one admission per candidate key, reading the state.
 
         Args:
-            state: What the handler reads; it must outlive the call.
+            state: What the handler reads, kept alive until the call is final.
             cost: How many keys each call holds.
 
         Returns:
@@ -770,7 +792,15 @@ struct PredicateArguments(ImplicitlyCopyable):
         """
         var callback: PredicateCallback = _batch_trampoline[State, judge]
         var address = Pointer(to=callback).unsafe_bitcast[Address]()
-        return Self(address[], Int(state), cost)
+        return {address[], Int(state), cost}
+
+    def arguments(self) -> PredicateArguments[ImmUntrackedOrigin]:
+        """The same predicate with its origin erased, for the argument structure a call passes. Binding-only.
+
+        Returns:
+            A copy, valid while this one is.
+        """
+        return {self.callback, self.state, self.cost}
 
 
 comptime PredicateCallback = def(
@@ -780,7 +810,7 @@ comptime PredicateCallback = def(
 
 
 def _each_trampoline[
-    State: AnyType, judge: def(Key, Pointer[State, MutAnyOrigin]) thin -> Bool
+    State: AnyType, judge: def(Key, Pointer[State, ImmAnyOrigin]) thin -> Bool
 ](
     keys: Pointer[Key, ImmUntrackedOrigin],
     admissions: Pointer[Admission, MutUntrackedOrigin],
@@ -788,7 +818,7 @@ def _each_trampoline[
     state: Address,
 ) abi("C"):
     """The C handler one per-key Mojo predicate compiles into, asking it about every key in turn."""
-    var typed = Pointer[State, MutAnyOrigin](unsafe_from_address=state)
+    var typed = Pointer[State, ImmAnyOrigin](unsafe_from_address=state)
     var written = admissions.unsafe_origin_cast[MutAnyOrigin]()
     for position in range(Int(count)):
         var admitted = judge(keys[unsafe_offset=position], typed)
@@ -798,7 +828,7 @@ def _each_trampoline[
 def _batch_trampoline[
     State: AnyType,
     judge: def(
-        Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, MutAnyOrigin]
+        Span[Key, ImmUntrackedOrigin], Span[Admission, MutUntrackedOrigin], Pointer[State, ImmAnyOrigin]
     ) thin -> None,
 ](
     keys: Pointer[Key, ImmUntrackedOrigin],
@@ -810,7 +840,7 @@ def _batch_trampoline[
     judge(
         Span[Key, ImmUntrackedOrigin](unsafe_ptr=keys, length=Int(count)),
         Span[Admission, MutUntrackedOrigin](unsafe_ptr=admissions, length=Int(count)),
-        Pointer[State, MutAnyOrigin](unsafe_from_address=state),
+        Pointer[State, ImmAnyOrigin](unsafe_from_address=state),
     )
 
 
@@ -1096,14 +1126,14 @@ struct KeysTapeViewArguments(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct Matches[origin: MutOrigin](Movable, Sized):
+struct Matches[origin: ImmOrigin](Movable, Sized):
     """A ranked run a call wrote into its arena - `usearch_matches_view_t`, read in place.
 
     Every ranking verb - the search, late interaction, and a stream pull - answers exactly this. Each
     count is the number of matches written for its query, never more than `wanted`.
 
     Parameters:
-        origin: The arena the run lives in, which this result views.
+        origin: The arena the run lives in and the executor that made it, both held by this result.
     """
 
     var view: MatchesViewArguments
@@ -1122,7 +1152,7 @@ struct Matches[origin: MutOrigin](Movable, Sized):
         """
         return self.queries
 
-    def query_keys(ref self, query: Int) raises Error -> Span[Key, origin_of(self)]:
+    def query_keys(self, query: Int) raises Error -> Span[Key, Self.origin]:
         """One query's keys, nearest first, trimmed to the matches that query found.
 
         Args:
@@ -1133,11 +1163,11 @@ struct Matches[origin: MutOrigin](Movable, Sized):
         """
         self.viewing.open("Matches.query_keys")
         var start = self.view.keys + query * Int(self.view.columns) * size_of[Key]()
-        var viewed = _in_arena[Key, origin_of(self)](start, self._found(query))
+        var viewed = _in_arena[Key, Self.origin](start, self._found(query))
         self.viewing.close()
         return viewed
 
-    def query_distances(ref self, query: Int) raises Error -> Span[Distance, origin_of(self)]:
+    def query_distances(self, query: Int) raises Error -> Span[Distance, Self.origin]:
         """One query's scores, paired positionally with `query_keys`.
 
         Args:
@@ -1148,7 +1178,7 @@ struct Matches[origin: MutOrigin](Movable, Sized):
         """
         self.viewing.open("Matches.query_distances")
         var start = self.view.scores + query * Int(self.view.columns) * size_of[Distance]()
-        var viewed = _in_arena[Distance, origin_of(self)](start, self._found(query))
+        var viewed = _in_arena[Distance, Self.origin](start, self._found(query))
         self.viewing.close()
         return viewed
 
@@ -1212,7 +1242,7 @@ comptime StatusRelease = def(Address) thin abi("C") -> c_int
 """The positional verbs answering a status: `usearch_arena_export_open`."""
 
 comptime ArenaGeneration = def(Address) thin abi("C") -> UInt64
-"""`usearch_arena_generation`: the calls the engine took on an arena, advanced once by each that names it."""
+"""`usearch_arena_generation`: the calls that rewound an arena, advanced once by each."""
 
 comptime OutcomeStatus = def(Pointer[Outcome, MutAnyOrigin]) thin abi("C") -> c_int
 """`usearch_outcome_wait` and `usearch_outcome_status`: an outcome's status, the first once it is final."""
@@ -1921,11 +1951,11 @@ def _in_arena[T: Copyable, origin: Origin](address: Address, length: Int) -> Spa
 
 
 @fieldwise_init
-struct Monolith[origin: MutOrigin](Movable):
+struct Monolith[origin: ImmOrigin](Movable):
     """The serialized index `save_buffer` lands in its arena, read in place.
 
     Parameters:
-        origin: The arena the bytes live in, which this result views.
+        origin: The arena the bytes live in and the executor that made it, both held by this result.
     """
 
     var data: Address
@@ -1936,14 +1966,14 @@ struct Monolith[origin: MutOrigin](Movable):
     var viewing: ArenaRead
     """The arena the result reads and the generation the call that wrote it brought it to."""
 
-    def bytes(ref self) raises Error -> Span[UInt8, origin_of(self)]:
+    def bytes(self) raises Error -> Span[UInt8, Self.origin]:
         """The monolith, viewed from the arena this result reads.
 
         Returns:
             The bytes, valid until the arena's next call.
         """
         self.viewing.open("Monolith.bytes")
-        var viewed = _in_arena[UInt8, origin_of(self)](self.data, self.length)
+        var viewed = _in_arena[UInt8, Self.origin](self.data, self.length)
         self.viewing.close()
         return viewed
 
@@ -1994,14 +2024,14 @@ struct ArenaRead(ImplicitlyCopyable):
     var address: Address
     """The `usearch_arena_t` the call wrote into; null for a call that named none."""
     var generation: Int
-    """The arena's generation once the call took it, which a later call advances."""
+    """The arena's generation once the call rewound it, which a later call advances."""
 
     @staticmethod
     def stamp(library: Library, address: Address) -> Self:
-        """Names the arena a call took, at the generation it brought it to."""
+        """Names the arena a call about to take it writes into, at the generation it brings it to."""
         if address == NULL_ADDRESS:
             return Self(library, address, 0)
-        return Self(library, address, Int(library.symbols().arena_generation(address)))
+        return Self(library, address, Int(library.symbols().arena_generation(address)) + 1)
 
     def open(self, detail: StaticString) raises Error:
         """Opens an export on the arena, so no call takes it until `close`, refusing a result a later call
@@ -2086,6 +2116,7 @@ def _block[C: Call](library: Library, var call: C, index: Address, executor: Add
     var slots = stack_allocation[1, CallSlots[C.Outputs]]()
     slots[unsafe_offset=0] = CallSlots[C.Outputs]()
     var mutable_slots = slots.unsafe_origin_cast[MutAnyOrigin]()
+    var viewing = ArenaRead.stamp(library, call.arena_handle().address)
     _submit(
         library,
         call,
@@ -2098,7 +2129,6 @@ def _block[C: Call](library: Library, var call: C, index: Address, executor: Add
         Pointer(to=mutable_slots[unsafe_offset=0].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
     )
     ref written = mutable_slots[unsafe_offset=0]
-    var viewing = ArenaRead.stamp(library, call.arena_handle().address)
     var result = call^.conclude(written.outputs, viewing)
     library._check(written.outcome, C.symbol)
     return result^
@@ -2155,6 +2185,7 @@ struct Deferred[C: Call, origin: ImmOrigin]:
         var slots = self._slots()
         guard case .pending(ref pending) = self.state else:
             abort()
+        self.viewing = ArenaRead.stamp(self.library, pending.value().arena_handle().address)
         _submit(
             self.library,
             pending.value(),
@@ -2166,7 +2197,6 @@ struct Deferred[C: Call, origin: ImmOrigin]:
             ),
             Pointer(to=slots[].outputs).unsafe_origin_cast[MutUntrackedOrigin](),
         )
-        self.viewing = ArenaRead.stamp(self.library, pending.value().arena_handle().address)
 
     def __deinit__(deinit self):
         """Waits until the call is final, then frees what it passed. Calls `usearch_outcome_wait`."""

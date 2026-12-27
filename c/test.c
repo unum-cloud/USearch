@@ -1804,7 +1804,8 @@ void test_count_and_get(size_t const dimensions) {
 }
 
 /** Every successful call naming an arena advances its generation once, on an executor or without,
- *  deferred or blocking; a call refused over an open export leaves it, and @c NULL answers 0. */
+ *  deferred or blocking; a call refused before it rewinds the arena leaves the generation and the
+ *  outputs there, while its own read @c NULL, and a @c NULL arena answers 0. */
 void test_arena_generation(size_t const dimensions) {
     usearch_outcome_t outcome = {0};
     usearch_dense_index_t const index = create_index(dimensions);
@@ -1846,7 +1847,17 @@ void test_arena_generation(size_t const dimensions) {
     search.executor = executor, search.completion = usearch_completion_blocking_k;
     usearch_dense_search(&search);
     expect_(outcome.status == usearch_status_contended_k && usearch_arena_generation(arena) == 3);
+    expect_(matches.keys == NULL && matches.counts == NULL);
     usearch_arena_export_close(arena);
+
+    usearch_dense_search(&search);
+    expect_(outcome.status == usearch_status_success_k && usearch_arena_generation(arena) == 4);
+    usearch_matches_view_t const kept = matches;
+    search.queries.data = kept.keys;
+    usearch_dense_search(&search);
+    expect_(outcome.status == usearch_status_invalid_argument_k && usearch_arena_generation(arena) == 4);
+    expect_(matches.keys == NULL && kept.counts[0] == 2);
+    expect_(memcmp(kept.keys[0].bytes, keys[0].bytes, sizeof(usearch_key_t)) == 0);
 
     usearch_arena_free(arena);
     free(data);
@@ -2019,6 +2030,10 @@ void test_arenas(size_t const dimensions) {
     usearch_arena_init(&host_init);
     expect_at(!hosted && outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
               "No arena lives on a drive");
+    usearch_arena_init(&(usearch_arena_init_t) {.outcome = &outcome});
+    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__, "An arena needs an output");
+    usearch_executor_for_ram(&(usearch_executor_for_ram_t) {.outcome = &outcome});
+    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__, "An executor needs an output");
 
     // An open export keeps the arena's outputs: no call rewinds it and no free frees it.
     expect_at(usearch_arena_export_open(NULL) == usearch_status_uninitialized_k, __FILE__, __LINE__,
@@ -5532,14 +5547,15 @@ void test_outcome_contract(size_t const dimensions) {
                                                               .wanted = 1});
     expect_at(outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__, "A NULL cursor is uninitialized");
 
+    entries = 5;
     usearch_dense_count(&(usearch_dense_count_t) {.index = index,
                                                   .executor = executor,
                                                   .outcome = &outcome,
                                                   .completion = (usearch_completion_t)7,
                                                   .key = key_of(4242),
                                                   .entries = &entries});
-    expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
-              "A completion past its enumerators is an invalid argument");
+    expect_at(outcome.status == usearch_status_invalid_argument_k && !entries, __FILE__, __LINE__,
+              "A completion past its enumerators is an invalid argument, and counts nothing");
     usearch_executor_drain(
         &(usearch_executor_drain_t) {.executor = executor, .outcome = &outcome, .mood = (usearch_mood_t)7});
     expect_at(outcome.status == usearch_status_invalid_argument_k, __FILE__, __LINE__,
@@ -6282,6 +6298,7 @@ void test_contended_from_another_thread(void) {
     search_outputs_t second = {.arena = create_arena(executor)};
     gate_t gate = {0, 0};
 
+    search_every_row(index, executor, usearch_completion_blocking_k, rows, &second);
     search_every_row_through(index, executor, usearch_completion_deferred_k, rows, &holding, &gate);
     // An executor without threads of its own, as the stand-in's, ran the call at submission.
     if (usearch_outcome_status(&holding.outcome) == usearch_status_deferred_k) {
@@ -6289,6 +6306,8 @@ void test_contended_from_another_thread(void) {
         search_every_row(index, executor, usearch_completion_blocking_k, rows, &second);
         expect_at(second.outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
                   "A second call on a held executor is refused");
+        expect_at(second.matches.keys == NULL && second.matches.counts == NULL, __FILE__, __LINE__,
+                  "A refused call leaves none of its last matches");
         search_every_row(index, executor, usearch_completion_deferred_k, rows, &second);
         expect_at(second.outcome.status == usearch_status_contended_k, __FILE__, __LINE__,
                   "A deferred one is refused at submission");
@@ -6382,6 +6401,14 @@ void test_executor_and_arena_close(void) {
     expect_at(outputs.outcome.status == usearch_status_uninitialized_k, __FILE__, __LINE__,
               "A closed executor refuses a call");
     usearch_outcome_t outcome = {0};
+    size_t entries = 5;
+    usearch_dense_count(&(usearch_dense_count_t) {.index = index,
+                                                  .executor = executor,
+                                                  .outcome = &outcome,
+                                                  .key = key_of(0),
+                                                  .entries = &entries});
+    expect_at(outcome.status == usearch_status_uninitialized_k && !entries, __FILE__, __LINE__,
+              "A closed executor's refusal leaves the count zero");
     usearch_arena_t refused = NULL;
     usearch_arena_init(&(usearch_arena_init_t) {.arena = &refused,
                                                 .executor = executor,
@@ -6760,6 +6787,12 @@ char const* test_vram_scan(size_t const collection_size, size_t const dimensions
     expect_at(matches.keys && matches.counts, __FILE__, __LINE__, "A VRAM scan lands its matches in the arena");
     expect_at(stats.computed_distances == collection_size * collection_size, __FILE__, __LINE__,
               "A scan scores every row per query");
+    usearch_matches_view_t const found = matches;
+    search.hints = &found;
+    usearch_dense_search(&search);
+    expect_at(outcome.status == usearch_status_unsupported_k, __FILE__, __LINE__,
+              "Hints in device memory are refused before the host reads them");
+    search.hints = NULL;
     size_t widest_batch = 0;
     search.predicate = (usearch_predicate_t) {admits_even, &widest_batch};
     usearch_dense_search(&search);

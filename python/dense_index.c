@@ -104,6 +104,24 @@ static int receiver_from_object(PyObject* self, usearch_py_receiver_t* receiver,
     return 0;
 }
 
+/** Views @p object as the rows a call on @p handle takes, in device memory for an index on a GPU
+ *  alone; 0, or -1 with an exception set. */
+static int rows_from_object(PyObject* object, usearch_executor_t executor, usearch_dense_index_t handle,
+                            usearch_scalar_t scalar_hint, usearch_matrix_view_t* rows,
+                            usearch_py_buffer_backing_t* backing) {
+    if (usearch_py_matrix_from_object(object, executor, scalar_hint, rows, backing) != 0) return -1;
+    if (!backing->device_memory) return 0;
+    usearch_outcome_t outcome = {0};
+    usearch_dense_index_description_t description = {0};
+    usearch_dense_describe_t describe = {.index = handle, .outcome = &outcome, .description = &description};
+    usearch_dense_describe(&describe);
+    if (usearch_py_raise_on_outcome(&outcome) != 0) {
+        usearch_py_buffer_release(backing);
+        return -1;
+    }
+    return description.gpu_class != usearch_gpu_class_unknown_k ? 0 : usearch_py_refuse_device_memory(backing);
+}
+
 /** The rows a viewed matrix holds, as a verb's batch input reads them. */
 static usearch_rows_view_t rows_of(usearch_matrix_view_t const* matrix) {
     usearch_rows_view_t const rows = {matrix->data, matrix->stride, matrix->columns, matrix->scalar};
@@ -935,7 +953,7 @@ static PyObject* DenseIndex_insert(PyObject* self, PyObject* const* args, Py_ssi
         return NULL;
 
     usearch_matrix_view_t vectors;
-    if (usearch_py_matrix_from_object(vectors_object, receiver.executor, dtype, &vectors, &call->buffers[0]) != 0 ||
+    if (rows_from_object(vectors_object, receiver.executor, handle, dtype, &vectors, &call->buffers[0]) != 0 ||
         usearch_py_keys_from_object(keys_object, vectors.rows, &call->keys[0]) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0)
         return usearch_py_call_discard(&receiver, call);
@@ -1142,7 +1160,7 @@ static PyObject* DenseIndex_search(PyObject* self, PyObject* const* args, Py_ssi
 
     usearch_matrix_view_t queries;
     Matches* matches = NULL;
-    if (usearch_py_matrix_from_object(queries_object, receiver.executor, dtype, &queries, &call->buffers[0]) != 0 ||
+    if (rows_from_object(queries_object, receiver.executor, handle, dtype, &queries, &call->buffers[0]) != 0 ||
         usearch_py_predicate_from_object(predicate_object, &call->holds.predicate) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(matches = usearch_py_call_arena(&receiver, call, arena_object, &MatchesType)))
@@ -1367,7 +1385,7 @@ static PyObject* DenseIndex_multiply(PyObject* self, PyObject* const* args, Py_s
 
     usearch_matrix_view_t rows;
     DenseProducts* products = NULL;
-    if (usearch_py_matrix_from_object(rows_object, receiver.executor, dtype, &rows, &call->buffers[0]) != 0 ||
+    if (rows_from_object(rows_object, receiver.executor, handle, dtype, &rows, &call->buffers[0]) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
         !(products = usearch_py_call_arena(&receiver, call, arena_object, &DenseProductsType)))
         return usearch_py_call_discard(&receiver, call);
@@ -1476,7 +1494,7 @@ static PyObject* DenseIndex_maxsim(PyObject* self, PyObject* const* args, Py_ssi
         return NULL;
 
     usearch_matrix_view_t queries;
-    if (usearch_py_matrix_from_object(queries_object, receiver.executor, dtype, &queries, &call->buffers[0]) != 0)
+    if (rows_from_object(queries_object, receiver.executor, handle, dtype, &queries, &call->buffers[0]) != 0)
         return usearch_py_call_discard(&receiver, call);
     // The library takes a query count, which only the rows of this matrix can tell.
     if (rows_per_query == 0 || queries.rows % rows_per_query != 0) {
@@ -1779,8 +1797,9 @@ static PyObject* DenseIndex_sample(PyObject* self, PyObject* const* args, Py_ssi
     size_t shown_count = 0, focus_count = 0;
     Sample* sample = NULL;
     if ((coordinates_object && coordinates_object != Py_None &&
-         usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
-                                       &call->buffers[0]) != 0) ||
+         (usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
+                                        &call->buffers[0]) != 0 ||
+          usearch_py_refuse_device_memory(&call->buffers[0]) != 0)) ||
         usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
         usearch_py_optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
@@ -2204,7 +2223,7 @@ static PyObject* DenseCursor_next(PyObject* self, PyObject* const* args, Py_ssiz
         .arena = usearch_py_arena_handle(arena),
         .wanted = wanted,
     };
-    // The step's claim makes the next generation; a racing claim can only make it read stale
+    // The step's rewind makes the next generation; a racing rewind can only make it read stale
     uint64_t const generation = usearch_arena_generation(step.arena) + 1;
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_cursor_next(&step);
@@ -2393,7 +2412,7 @@ static PyObject* DenseSearchStream_next(DenseSearchStream* self, PyObject* const
         .arena = usearch_py_arena_handle(arena),
         .wanted = wanted,
     };
-    // The pull's claim makes the next generation; a racing claim can only make it read stale
+    // The pull's rewind makes the next generation; a racing rewind can only make it read stale
     uint64_t const generation = usearch_arena_generation(pull.arena) + 1;
     Py_BEGIN_ALLOW_THREADS;
     usearch_dense_search_stream_next(&pull);
@@ -2483,7 +2502,7 @@ static PyObject* DenseIndex_search_stream(PyObject* self, PyObject* const* args,
 
     usearch_matrix_view_t query;
     usearch_py_buffer_backing_t backing;
-    if (usearch_py_matrix_from_object(query_object, receiver.executor, dtype, &query, &backing) != 0) return NULL;
+    if (rows_from_object(query_object, receiver.executor, handle, dtype, &query, &backing) != 0) return NULL;
 
     usearch_dense_search_stream_t stream_handle = NULL;
     usearch_outcome_t outcome = {0};

@@ -152,6 +152,9 @@ typedef struct usearch_py_buffer_backing_t {
     /** The exporter a synthesized buffer views from, or the Arrow column one was read from, kept
      *  alive; NULL otherwise. */
     PyObject* synthesized_owner;
+
+    /** Set when the exporter places the buffer in device memory, which no host code reads. */
+    int device_memory;
 } usearch_py_buffer_backing_t;
 
 /**
@@ -596,6 +599,12 @@ int usearch_py_scalar_from_object(PyObject* object, char const* field, usearch_s
  */
 int usearch_py_matrix_from_object(PyObject* object, usearch_executor_t executor, usearch_scalar_t scalar_hint,
                                   usearch_matrix_view_t* view, usearch_py_buffer_backing_t* backing);
+
+/**
+ *  @brief Refuses a viewed matrix the host is about to read but cannot, releasing @p backing.
+ *  @return 0 when the host reads it, -1 with a @c DeviceError set otherwise.
+ */
+int usearch_py_refuse_device_memory(usearch_py_buffer_backing_t* backing);
 
 /** Orders the calls of @p executor after a foreign producer, its @p event or its @p stream, then
  *  waits for it from the host, as the host may read what it writes; 0, or -1 raising. */

@@ -61,6 +61,8 @@
 #include "usearch/utilities/ram_buffers.hpp"    // `growing_arena` - the engine's arena, `contains` included
 #include "usearch/utilities/types.hpp"          // `bytes_view_t`, `u64_t`, `f32_t` - the shared scalars & views
 
+#include "outputs.hpp" // `clear_outputs`, `a_call_clearing_outputs` - the engine's own list of outputs
+
 namespace util = unum::usearch::utilities;
 
 namespace us = unum::usearch;
@@ -268,12 +270,6 @@ bool reject_index(handle_ const* index, usearch_outcome_t* outcome) {
     return reject_if(!index || closed(*index), usearch_status_uninitialized_k, "The index is null or closed", outcome);
 }
 
-/** Zeroes the telemetry, which every header calls a pure output fully overwritten. */
-template <typename stats_>
-void reset(stats_* stats) {
-    if (stats) *stats = {};
-}
-
 #pragma endregion Vocabulary and Outcomes
 
 #pragma region Runs
@@ -456,10 +452,11 @@ inline bool exported(usearch_arena_t arena) {
     return arena && serial_atomic_ref<util::u32_t>(arena->exports).load(std::memory_order_seq_cst) != 0;
 }
 
-/** Refuses a call whose completion no enumerator holds, as the engine's router does, though this
- *  stand-in runs every call inline. */
+/** Clears the outputs of @p arguments, then refuses a completion no enumerator holds, as the
+ *  engine's router does, though this stand-in runs every call inline. */
 template <typename arguments_>
 bool reject_completion(arguments_ const& arguments) {
+    if constexpr (a_call_clearing_outputs<arguments_>) clear_outputs(arguments);
     return reject_if(
         arguments.completion != usearch_completion_blocking_k && arguments.completion != usearch_completion_deferred_k,
         usearch_status_invalid_argument_k, "Unknown completion", arguments.outcome);
@@ -493,8 +490,9 @@ void through_plan_executor(arguments_* arguments) {
 }
 
 /** Claims @p arena for the call whose outcome is @p call and rewinds it, which frees the previous
- *  call's outputs, so any of @p inputs still inside it is refused. A null arena is refused, never
- *  created. The call's @c deferred_outcome_t lets go of it just before the final store. */
+ *  call's outputs and advances its generation, so any of @p inputs still inside it is refused. A
+ *  null arena is refused, never created. The call's @c deferred_outcome_t lets go of it just before
+ *  the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            std::initializer_list<void const*> inputs, usearch_outcome_t* outcome) {
     if (reject_if(!arena || serial_atomic_ref<util::u32_t const> {arena->closed}.load(std::memory_order_seq_cst),
@@ -509,12 +507,12 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
         return propagate_error(usearch_status_contended_k, outcome, "An export of the arena's outputs is open"),
                nullptr;
     }
-    serial_atomic_ref<util::u64_t>(arena->generation).fetch_add(1, std::memory_order_relaxed);
     for (void const* input : inputs)
         if (reject_if(input && arena->memory.contains(input), usearch_status_invalid_argument_k,
                       "An input lies inside the arena it rewinds", outcome))
             return nullptr;
     arena->memory.clear();
+    serial_atomic_ref<util::u64_t>(arena->generation).fetch_add(1, std::memory_order_relaxed);
     return arena;
 }
 
@@ -1792,18 +1790,12 @@ bool reject_sample(arguments_ const& arguments, usearch_outcome_t* outcome) {
                      outcome);
 }
 
-/** The body of every modality's @c sample: resets the outputs, checks the shown keys and focus, and
- *  draws up to @c wanted entries as @ref sample_plan does, writing them to @p arena only once every
- *  draw is placed, so a cancelled call leaves them reset. */
+/** The body of every modality's @c sample: checks the shown keys and focus, and draws up to
+ *  @c wanted entries as @ref sample_plan does, writing them to @p arena only once every draw is
+ *  placed, so a cancelled call leaves its outputs cleared. */
 template <typename arguments_, typename handle_, typename score_, typename coordinates_kind_>
 void draw_sample(arguments_ const& arguments, handle_& index, score_ const& score,
                  coordinates_kind_ const& coordinates_kind, usearch_outcome_t* outcome) {
-    reset(arguments.stats);
-    *arguments.keys = {};
-    *arguments.entry_ordinals = nullptr;
-    *arguments.parents = {};
-    *arguments.coordinates = {};
-    *arguments.written = 0;
     if (reject_sample(arguments, outcome)) return;
     usearch_arena_handle_t* const arena = claim_arena(
         arguments.arena, arguments.outcome,
@@ -2156,7 +2148,6 @@ void reshard_and_report(arguments_ const& arguments, score_ const& score, same_k
 template <typename plan_handle_, typename arguments_>
 void finish_plan(arguments_* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    if (arguments->report) *arguments->report = {};
     std::unique_ptr<plan_handle_> const plan {arguments->plan};
     if (reject_if(!plan, usearch_status_uninitialized_k, "The plan must not be null", outcome)) return;
     for (typename plan_handle_::handle_t* held : plan->closed) {
@@ -2389,7 +2380,6 @@ template <auto verb_, typename arguments_, typename serialize_>
 void save_buffer(arguments_* arguments, serialize_ const& serialize) {
     if (through_executor<verb_>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    *arguments->monolith = {};
     if (reject_index(arguments->index, outcome)) return;
     auto& index = *arguments->index;
     if (reject_if(index.residency == usearch_residency_nvme_k, usearch_status_unsupported_k,
@@ -2415,7 +2405,6 @@ template <auto verb_, typename arguments_, typename open_>
 void load_ram_buffer(arguments_* arguments, open_ const& open) {
     if (through_executor<verb_>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     if (reject_if(!arguments->buffer.length, usearch_status_invalid_argument_k, "The checkpoint must not be empty",
                   outcome))
@@ -2437,7 +2426,6 @@ void metadata_read_buffer(arguments_* arguments, bool (*parse)(prefix_&, util::b
                           bool (*describe)(metadata_&, prefix_ const&)) {
     if (through_executor<verb_>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->metadata = {};
     if (reject_if(!arguments->buffer.length, usearch_status_invalid_argument_k, "The buffer must not be empty",
                   outcome))
         return;

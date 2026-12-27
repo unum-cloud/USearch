@@ -460,8 +460,7 @@ export interface Executor extends Disposable {
    *  Never call it from a callback of a call it holds. */
   close(): void;
 
-  /** Waits out the call holding it and joins the workers now; a freed executor refuses every later
-   *  call, and a second `free` does nothing. Free every arena made on it first. */
+  /** Closes the executor as {@link close} does, leaving the handle to the collector. */
   free(): void;
 }
 

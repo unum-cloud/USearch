@@ -56,6 +56,7 @@ assert distance < 0.001
 ### Rows & Scalars
 
 Inputs arrive through DLPack first, then PEP 3118 and `__array_interface__`, so a PyTorch, JAX or CuPy tensor needs no round-trip through NumPy, on the host or on its GPU.
+Only a `DenseIndex` on a GPU reads an array in device memory, and every other index raises `DeviceError` for one.
 Only the row stride may vary, and a `dtype=` names the scalar type a buffer cannot spell, such as `Scalar.BF16` over raw bytes.
 In `get`, an `outputs_dtype=` names the scalar type the verb exports as, converted from storage.
 

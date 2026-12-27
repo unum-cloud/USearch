@@ -176,7 +176,6 @@ type On = [executor: CompiledExecutor | undefined, completion: Completion];
 /** One dense index handle; every verb answers its result, or a `CompiledDeferred` of it when deferred. */
 export interface CompiledIndex {
   close(): void;
-  free(): void;
   describe(...on: On): CompiledDescription | CompiledDeferred;
   health(...on: On): CompiledReachability | CompiledDeferred;
   reserve(...arguments_: [...On, capacity: number]): undefined | CompiledDeferred;
@@ -340,7 +339,6 @@ export type CompiledTapeRows = [data: ArrayBufferView, offsets: Uint32Array | Bi
 /** The verbs every basic modality's handle shares, its inputs, outputs and lifecycle aside. */
 interface CompiledBasicIndex<Description, KeyStats> {
   close(): void;
-  free(): void;
   describe(...on: On): Description | CompiledDeferred;
   health(...on: On): CompiledReachability | CompiledDeferred;
   clear(...on: On): undefined | CompiledDeferred;

@@ -117,8 +117,8 @@ func DenseMetricFromName(name string) (DenseMetric, error) {
 // DenseOptions holds the construction options of a dense index, the fields DenseInitRam and
 // DenseInitVram share.
 type DenseOptions struct {
-	// Dimensions is the width of the indexed vectors; zero leaves the geometry unfrozen, so the
-	// index admits no entries.
+	// Dimensions is the width of the indexed vectors; zero shapes no graph and is refused with
+	// StatusConfigMismatch as the index is made.
 	Dimensions uint
 	// Metric is the distance kind used between vectors.
 	Metric DenseMetric

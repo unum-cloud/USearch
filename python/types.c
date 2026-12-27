@@ -928,6 +928,7 @@ static int matrix_from_arrow(PyObject* capsule, usearch_scalar_t scalar_hint, us
     view->scalar = rows.scalar;
     memset(&backing->buffer, 0, sizeof(backing->buffer));
     backing->synthesized_owner = capsule;
+    backing->device_memory = !arrow_host_readable(column->device_type);
     return 0;
 }
 
@@ -1133,6 +1134,7 @@ static int buffer_via_dlpack(PyObject* object, usearch_executor_t executor, usea
     buffer->strides = backing->strides;
     buffer->obj = NULL;
     backing->synthesized_owner = owner;
+    backing->device_memory = !arrow_host_readable((ArrowDeviceType)device);
     return 1;
 }
 
@@ -1217,11 +1219,20 @@ static int buffer_via_cuda_array_interface(PyObject* object, usearch_executor_t 
     buffer->strides = backing->strides;
     buffer->obj = NULL;
     backing->synthesized_owner = Py_NewRef(object);
+    // The interface does not tell managed memory apart, which producers also name through DLPack
+    backing->device_memory = 1;
     return 1;
+}
+
+int usearch_py_refuse_device_memory(usearch_py_buffer_backing_t* backing) {
+    if (!backing->device_memory) return 0;
+    usearch_py_buffer_release(backing);
+    return usearch_py_raise(usearch_status_device_k, "the host reads this array, which lies in device memory");
 }
 
 int usearch_py_matrix_from_object(PyObject* object, usearch_executor_t executor, usearch_scalar_t scalar_hint,
                                   usearch_matrix_view_t* view, usearch_py_buffer_backing_t* backing) {
+    backing->device_memory = 0;
     // DLPack, Arrow device then host, the CUDA Array Interface, then the buffer protocol
     int imported = buffer_via_dlpack(object, executor, backing);
     if (imported < 0) return -1;
@@ -2170,7 +2181,7 @@ usearch_py_call_t* usearch_py_call_open(usearch_py_receiver_t const* receiver, u
 static int arena_export_open(PyObject* arena, uint64_t generation) {
     usearch_arena_t const handle = ((Arena*)arena)->handle;
     usearch_status_t const status = usearch_arena_export_open(handle);
-    // A call holding the arena has already moved it past every earlier result
+    // A call holding the arena rewinds it unless refused, so an earlier result counts as gone
     if (status == usearch_status_contended_k)
         return PyErr_SetString(PyExc_ValueError, "the arena was reused by a later call"), -1;
     if (status == usearch_status_uninitialized_k) return usearch_py_raise(status, "the arena is closed");
@@ -3283,9 +3294,9 @@ static usearch_status_t arena_follow_unfollowed(Arena* arena) {
 }
 
 static void Arena_dealloc(Arena* self) {
-    usearch_status_t const followed = arena_follow_unfollowed(self);
+    usearch_status_t followed = arena_follow_unfollowed(self);
     if (followed != usearch_status_success_k) {
-        // The consumers' streams can't be followed, so the arena waits for its own work instead
+        // A busy executor follows no stream, so it finishes its calls first
         usearch_outcome_t outcome = {0};
         usearch_executor_drain_t drain = {.executor = self->executor ? self->executor->owned : NULL,
                                           .outcome = &outcome,
@@ -3293,6 +3304,9 @@ static void Arena_dealloc(Arena* self) {
         Py_BEGIN_ALLOW_THREADS;
         if (drain.executor) usearch_executor_drain(&drain);
         Py_END_ALLOW_THREADS;
+        followed = arena_follow_unfollowed(self);
+    }
+    if (followed != usearch_status_success_k) {
         for (arena_buffer_dlpack_t* exported = atomic_exchange(&self->unfollowed, NULL); exported;) {
             arena_buffer_dlpack_t* const next = exported->next;
             usearch_arena_export_close(self->handle);
@@ -3396,7 +3410,7 @@ PyObject* usearch_py_arena_for_call(usearch_py_receiver_t const* receiver, PyObj
 int usearch_py_call_hold_arena(usearch_py_receiver_t const* receiver, usearch_py_call_t* call, PyObject* object) {
     call->arena = usearch_py_arena_for_call(receiver, object);
     if (!call->arena) return -1;
-    // The call's claim makes the next generation; a racing claim can only make the result stale
+    // The call's rewind makes the next generation; a racing rewind can only make the result stale
     call->generation = usearch_arena_generation(((Arena*)call->arena)->handle) + 1;
     return 0;
 }
@@ -4162,8 +4176,8 @@ PyTypeObject DenseProductsType = {
 
 #pragma region Arrow Outputs
 
-/** What a capsule's export holds beside the library's own pin: the release it stands in for, and
- *  the @c Arena, so its memory and executor outlive the array. */
+/** What one node of an export holds beside the library's own pin: the release it stands in for, and
+ *  the @c Arena, so its memory and executor outlive every node a consumer may move out. */
 typedef struct arrow_hold_t {
     void (*release)(struct ArrowArray*);
     void* private_data;
@@ -4182,6 +4196,21 @@ static void arrow_hold_release(struct ArrowArray* array) {
     PyMem_RawFree(hold);
 }
 
+/** Has @p array and every node under it hold @p arena until its own release; answers 0, or -1 out
+ *  of memory, where each node still releases what it holds. */
+static int arrow_hold_nodes(struct ArrowArray* array, PyObject* arena) {
+    arrow_hold_t* const hold = (arrow_hold_t*)PyMem_RawMalloc(sizeof(arrow_hold_t));
+    if (!hold) return -1;
+    hold->release = array->release;
+    hold->private_data = array->private_data;
+    hold->arena = Py_NewRef(arena);
+    array->release = arrow_hold_release;
+    array->private_data = hold;
+    for (int64_t child = 0; child != array->n_children; ++child)
+        if (arrow_hold_nodes(array->children[child], arena) != 0) return -1;
+    return 0;
+}
+
 /** Exports @p self through the library's converter of its type. */
 static usearch_status_t arena_output_to_arrow(PyObject* self, usearch_arena_t arena, struct ArrowSchema* schema,
                                               struct ArrowDeviceArray* device_array) {
@@ -4198,29 +4227,20 @@ static usearch_status_t arena_output_to_arrow(PyObject* self, usearch_arena_t ar
 }
 
 /** Exports @p self into @p schema and @p device_array in place, holding its arena, which leads
- *  every result as it leads an @c ArenaBuffer, until @p device_array's release. Page-locked memory
- *  goes out as the CPU's, as PyArrow refuses its own device types. Answers 0, or -1 with an
- *  exception set in Python. */
+ *  every result as it leads an @c ArenaBuffer, until the last node of @p device_array is released.
+ *  Page-locked memory goes out as the CPU's, as PyArrow refuses its own device types. Answers 0, or
+ *  -1 with a Python exception set. */
 static int arena_output_export(PyObject* self, struct ArrowSchema* schema, struct ArrowDeviceArray* device_array) {
     PyObject* const arena = ((ArenaBuffer const*)self)->arena;
-    arrow_hold_t* const hold = (arrow_hold_t*)PyMem_RawMalloc(sizeof(arrow_hold_t));
-    if (!hold) {
-        PyErr_NoMemory();
-        return -1;
-    }
     usearch_status_t const status = arena_output_to_arrow(self, usearch_py_arena_handle(arena), schema, device_array);
-    if (status != usearch_status_success_k) {
-        PyMem_RawFree(hold);
-        return usearch_py_raise(status, "exporting the output as Arrow failed");
-    }
+    if (status != usearch_status_success_k) return usearch_py_raise(status, "exporting the output as Arrow failed");
     if (arrow_host_readable(device_array->device_type))
         device_array->device_type = ARROW_DEVICE_CPU, device_array->device_id = -1;
-    hold->release = device_array->array.release;
-    hold->private_data = device_array->array.private_data;
-    hold->arena = Py_NewRef(arena);
-    device_array->array.release = arrow_hold_release;
-    device_array->array.private_data = hold;
-    return 0;
+    if (arrow_hold_nodes(&device_array->array, arena) == 0) return 0;
+    device_array->array.release(&device_array->array);
+    schema->release(schema);
+    PyErr_NoMemory();
+    return -1;
 }
 
 /** The nodes of a compacted export and the columns behind them, one block freed with the last node

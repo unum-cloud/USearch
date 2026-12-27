@@ -173,12 +173,12 @@ struct Tape[dtype: DType, width: Int = 1](Movable, Sized):
 
 
 @fieldwise_init
-struct TapeEntries[dtype: DType, origin: MutOrigin, width: Int = 1](Movable, Sized):
+struct TapeEntries[dtype: DType, origin: ImmOrigin, width: Int = 1](Movable, Sized):
     """The entries `get` wrote into its arena as a tape, read in place.
 
     Parameters:
         dtype: The element type each entry is read as.
-        origin: The arena the entries live in, which this result views.
+        origin: The arena the entries live in and the executor that made it, both held by this result.
         width: Scalars per element: one for a sequence's bytes, three for a shape's points.
     """
 
@@ -198,7 +198,7 @@ struct TapeEntries[dtype: DType, origin: MutOrigin, width: Int = 1](Movable, Siz
         """
         return self.written
 
-    def __getitem__(ref self, entry: Int) raises Error -> Span[Scalar[Self.dtype], origin_of(self)]:
+    def __getitem__(self, entry: Int) raises Error -> Span[Scalar[Self.dtype], Self.origin]:
         """One entry's scalars, `width` per element, viewed from the arena this result reads.
 
         Args:
@@ -209,7 +209,7 @@ struct TapeEntries[dtype: DType, origin: MutOrigin, width: Int = 1](Movable, Siz
         """
         self.viewing.open("TapeEntries.__getitem__")
         var begin = self._offset(entry)
-        var viewed = _in_arena[Scalar[Self.dtype], origin_of(self)](
+        var viewed = _in_arena[Scalar[Self.dtype], Self.origin](
             self.view.data + begin * Self.width * size_of[Scalar[Self.dtype]](),
             (self._offset(entry + 1) - begin) * Self.width,
         )

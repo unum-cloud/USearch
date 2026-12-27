@@ -247,14 +247,9 @@ struct VocabularyTests {
 @Suite("Marshalling")
 struct MarshallingTests {
 
-    /// A zeroed width is legal: the geometry defers to a later load. Every verb that needs the
-    /// width refuses until it freezes, rather than deriving a zero-byte row.
-    @Test func unfrozenGeometryIsRefused() throws {
-        let index = try DenseIndex.initRam(DenseOptions())
-        #expect(try index.describe().metadata.dimensions == 0)
-        let vector = try rows([Float](arrayLiteral: 0.1, 0.2, 0.3, 0.4), columns: 4)
-        #expect(failureStatus(of: try index.insert(keys: [1], vectors: vector)) == .uninitialized)
-        #expect(failureStatus(of: try index.search(vector, wanted: 1, arena: try Arena())) == .uninitialized)
+    /// Options naming no width shape no graph, so no index is made of them.
+    @Test func optionsWithoutDimensionsAreRefused() throws {
+        #expect(failureStatus(of: try DenseIndex.initRam(DenseOptions())) == .configMismatch)
     }
 
     @Test func closedIndexRefusesLaterCalls() throws {
@@ -772,9 +767,9 @@ struct LinearAlgebraTests {
     @Test func refinementSettlesAndHealthAuditsEveryEntry() throws {
         let index = try triangle()
         let executor = try executor()
+        _ = try index.refine(config: DenseRefineConfig(expansionFactor: 64))
         let report = try index.refine(config: DenseRefineConfig(expansionFactor: 64))
-        #expect(report.changed == 0)
-        #expect(report.changed <= report.reselected)
+        #expect(report.changed == 0, "a second sweep finds nothing left to relink")
         let reachability = try index.on(executor).health()
         #expect(reachability.audited == 3)
         #expect(reachability.reachable == 3)

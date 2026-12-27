@@ -513,9 +513,9 @@ inline static bool hands_search_to_stream(punned_dense_index<residency_> punned,
 
 /** The C hints @p given of @p count queries into @p hints, none when @p given is @c NULL; false
  *  once @p outcome records why they do not parse. */
-inline static bool hints_of_view(usearch_matches_view_t const* given, std::size_t count, ranked_hints_view_t& hints,
-                                 usearch_outcome_t* outcome) noexcept {
-    if (rejects_hints(given, count, outcome)) return false;
+inline static bool hints_of_view(usearch_matches_view_t const* given, std::size_t count, arena_residency_t residency,
+                                 ranked_hints_view_t& hints, usearch_outcome_t* outcome) noexcept {
+    if (rejects_hints(given, count, residency, outcome)) return false;
     if (given && count)
         hints = {{reinterpret_cast<util::uuid128_t const*>(given->keys), count, given->columns},
                  {given->counts, count}};
@@ -573,7 +573,6 @@ template <typename source_type_, typename residency_options_type_>
 inline static void load_dense_index(source_type_ source, residency_options_type_ const& options,
                                     std::size_t connectivity, usearch_executor_t executor, usearch_progress_t progress,
                                     usearch_dense_index_t* index, usearch_outcome_t* outcome) noexcept {
-    *index = nullptr;
     constexpr bool from_path_k = std::is_same_v<source_type_, std::string_view>;
     bool const empty = [&]() noexcept {
         if constexpr (from_path_k) return source.empty();
@@ -833,7 +832,6 @@ inline static prepared_call_t serve_dense_view_nvme(usearch_dense_view_nvme_t& a
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     usearch_nvme_options_t const& nvme = arguments.nvme;
-    *arguments.index = nullptr;
     if (arguments.executor && !std::holds_alternative<nvme_executor_t>(arguments.executor->residency))
         return propagate_error(usearch_status_device_k, outcome,
                                "The executor's kind must match the handle's residency"),
@@ -864,7 +862,6 @@ inline static prepared_call_t serve_dense_view_nvme(usearch_dense_view_nvme_t& a
 inline static prepared_call_t serve_dense_load_nvme(usearch_dense_load_nvme_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
     if (arguments.executor && !std::holds_alternative<nvme_executor_t>(arguments.executor->residency))
         return propagate_error(usearch_status_device_k, outcome,
                                "The executor's kind must match the handle's residency"),
@@ -963,7 +960,6 @@ inline static prepared_call_t serve_dense_count(usearch_dense_count_t& arguments
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     util::uuid128_t const key = uuid_of(arguments.key);
-    *arguments.entries = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_punned(
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
@@ -999,7 +995,6 @@ inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& argumen
     usearch_keys_view_t const keys = arguments.keys;
     usearch_rows_view_t const vectors = arguments.vectors;
     std::size_t const count = arguments.count;
-    if (stats) *stats = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
     if (!keys.data || !vectors.data)
@@ -1037,7 +1032,6 @@ inline static prepared_call_t serve_dense_insert(usearch_dense_insert_t& argumen
 inline static prepared_call_t serve_dense_refine(usearch_dense_refine_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_refined(arguments);
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
         return prepared;
@@ -1063,7 +1057,6 @@ inline static prepared_call_t serve_dense_refine(usearch_dense_refine_t& argumen
 inline static prepared_call_t serve_dense_health(usearch_dense_health_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.reachability = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_punned(*arguments.index,
                  [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
@@ -1083,19 +1076,18 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const count = arguments.count, wanted = arguments.wanted;
-    if (arguments.stats) *arguments.stats = {};
-    *arguments.matches = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal) ||
         rejects_columns(*arguments.index, count, arguments.queries.columns, outcome))
         return prepared;
     predicate_t const predicate = predicate_of(arguments.predicate);
-    ranked_hints_view_t hints;
-    if (!hints_of_view(arguments.hints, count, hints, outcome)) return prepared;
     visit_punned(
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
             arena_residency_t const residency = punned.verbs.residency(punned.index, 0);
-            if (!accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome)) return;
+            ranked_hints_view_t hints;
+            if (!hints_of_view(arguments.hints, count, residency, hints, outcome) ||
+                !accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome))
+                return;
             usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
                                                               residency, {arguments.queries.data}, outcome);
             if (!arena) return;
@@ -1143,8 +1135,6 @@ inline static prepared_call_t serve_dense_get(usearch_dense_get_t& arguments) no
     usearch_outcome_t* const outcome = &prepared.outcome;
     util::uuid128_t const key = uuid_of(arguments.key);
     usearch_scalar_t const& scalar = arguments.outputs_scalar;
-    *arguments.vectors = {};
-    if (arguments.written) *arguments.written = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_punned(
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {
@@ -1198,7 +1188,6 @@ inline static prepared_call_t serve_dense_search_stream_init(usearch_dense_searc
 inline static prepared_call_t serve_dense_search_stream_next(usearch_dense_search_stream_next_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.matches = {};
     if (!arguments.stream)
         return propagate_error(usearch_status_uninitialized_k, outcome, "The stream must not be NULL"), prepared;
     propagate_error(usearch_status_unsupported_k, outcome, "No residency streams matches yet");
@@ -1244,9 +1233,6 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const wanted = arguments.wanted;
-    *arguments.written = 0;
-    *arguments.keys = {};
-    if (arguments.links) *arguments.links = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!arguments.cursor)
         return propagate_error(usearch_status_uninitialized_k, outcome, "The cursor must not be null"), prepared;
@@ -1301,7 +1287,6 @@ inline static prepared_call_t serve_dense_cursor_next(usearch_dense_cursor_next_
 inline static prepared_call_t serve_dense_reshard(usearch_dense_reshard_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_refined(arguments);
     if (!accepts_plan(arguments, outcome) || !accepts_reshard_lists(arguments, outcome) ||
         rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
         return prepared;
@@ -1344,7 +1329,6 @@ inline static prepared_call_t serve_dense_reshard(usearch_dense_reshard_t& argum
 inline static prepared_call_t serve_dense_sample(usearch_dense_sample_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_sample(arguments);
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!accepts_sample(arguments, outcome)) return prepared;
     visit_punned(
@@ -1386,10 +1370,6 @@ inline static prepared_call_t serve_dense_multiply(usearch_dense_multiply_t& arg
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const count = arguments.count;
-    *arguments.products = {};
-    if (arguments.written) *arguments.written = 0;
-    if (arguments.required) *arguments.required = 0;
-    if (arguments.stats) *arguments.stats = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal) ||
         rejects_columns(*arguments.index, count, arguments.left.columns, outcome))
@@ -1454,22 +1434,19 @@ inline static prepared_call_t serve_dense_maxsim(usearch_dense_maxsim_t& argumen
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const count = arguments.count, rows_per_query = arguments.rows_per_query;
-    if (arguments.stats) *arguments.stats = {};
-    *arguments.matches = {};
-    if (arguments.written) *arguments.written = 0;
-    if (arguments.required) *arguments.required = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!arguments.query_offsets && !rows_per_query)
         return propagate_error(usearch_status_shape_mismatch_k, outcome, "Every query needs at least one row"),
                prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal)) return prepared;
     predicate_t const predicate = predicate_of(arguments.predicate);
-    ranked_hints_view_t hints;
-    if (!hints_of_view(arguments.hints, count, hints, outcome)) return prepared;
     visit_punned(*arguments.index, [&]<vendored_residency_t residency_>(
                                        punned_dense_index<residency_> punned) noexcept {
         arena_residency_t const residency = punned.verbs.residency(punned.index, 0);
-        if (!accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome)) return;
+        ranked_hints_view_t hints;
+        if (!hints_of_view(arguments.hints, count, residency, hints, outcome) ||
+            !accepts_traversal(residency, arguments.traversal, arguments.predicate, outcome))
+            return;
         if (punned.verbs.kernel(punned.index) != nk_kernel_dot_k)
             return propagate_error(usearch_status_config_mismatch_k, outcome,
                                    "Late interaction sums maxima over logits, so the kind must be inner product"),
@@ -1623,7 +1600,6 @@ inline static prepared_call_t serve_dense_save(usearch_dense_save_t& arguments) 
 inline static prepared_call_t serve_dense_save_buffer(usearch_dense_save_buffer_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.monolith = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_punned(
         *arguments.index, [&]<vendored_residency_t residency_>(punned_dense_index<residency_> punned) noexcept {

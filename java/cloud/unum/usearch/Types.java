@@ -1105,7 +1105,7 @@ public final class Types {
             return length == 0 ? MemorySegment.NULL : pointer.reinterpret(length, views, null);
         }
 
-        /** The engine's generation of the arena, which every call that takes it advances once. */
+        /** The engine's generation of the arena, which every call that rewinds it advances once. */
         long generation() {
             return Library.generation(ARENA_GENERATION, handle.address());
         }

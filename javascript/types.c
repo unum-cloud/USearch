@@ -887,15 +887,6 @@ static napi_value usearch_js_executor_drain(napi_env env, napi_callback_info inf
     return usearch_js_undefined(env);
 }
 
-/** @c free() - waits out the holding call and joins the workers now; a second call is a no-op. */
-static napi_value usearch_js_executor_release(napi_env env, napi_callback_info info) {
-    usearch_js_executor_t* const executor = (usearch_js_executor_t*)usearch_js_self(env, info, NULL, NULL, NULL);
-    if (!executor) return NULL;
-    usearch_executor_free(executor->handle);
-    executor->handle = NULL;
-    return usearch_js_undefined(env);
-}
-
 /** @c close() - refuses every later call, waits out the holding call, and releases the workers, or
  *  once the last arena made on it is freed; a repeat does nothing, and the collector frees it. */
 static napi_value usearch_js_executor_close(napi_env env, napi_callback_info info) {
@@ -918,7 +909,7 @@ napi_value usearch_js_executor_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
         {"drain", NULL, usearch_js_executor_drain, NULL, NULL, NULL, napi_default_method, NULL},
         {"close", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
-        {"free", NULL, usearch_js_executor_release, NULL, NULL, NULL, napi_default_method, NULL},
+        {"free", NULL, usearch_js_executor_close, NULL, NULL, NULL, napi_default_method, NULL},
         {"forRam", NULL, usearch_js_executor_for_ram, NULL, NULL, NULL, napi_static, NULL},
         {"forVram", NULL, usearch_js_executor_for_vram, NULL, NULL, NULL, napi_static, NULL},
         {"forNvme", NULL, usearch_js_executor_for_nvme, NULL, NULL, NULL, napi_static, NULL},

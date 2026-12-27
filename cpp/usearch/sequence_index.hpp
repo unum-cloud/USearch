@@ -46,7 +46,7 @@ inline expected<usearch_sequence_metric_t> sequence_metric_from_name(usearch_byt
 }
 
 /** Owns one cursor, opened by @c sequence_index_t::cursor_init. */
-using sequence_cursor_t = owner<usearch_sequence_cursor_t, usearch_sequence_cursor_free>;
+using sequence_cursor_t = walk<usearch_sequence_cursor_t, usearch_sequence_cursor_free>;
 
 /** A refine in flight, which @c refine opens and continues until @c refine_plan_finish ends. */
 using sequence_refine_plan_t = plan<usearch_sequence_refine_plan_t>;
@@ -354,9 +354,11 @@ class sequence_index {
     }
 
     /** Pulls the next @p wanted entries @p cursor walks to into @p arena, with their links when
-     *  @p links asks. */
+     *  @p links asks; a cursor of another index is refused. */
     deferrable<cursor_batch_t> cursor_next(sequence_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = cursor.accept_(receiver_.handle()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
@@ -469,8 +471,10 @@ class sequence_index {
         requires a_handle_owner<receiver_type_>
     {
         usearch_sequence_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
-        return opened_<sequence_cursor_t>(usearch_sequence_cursor_init, arguments,
-                                          &usearch_sequence_cursor_init_t::cursor);
+        auto opened = opened_<sequence_cursor_t>(usearch_sequence_cursor_init, arguments,
+                                                 &usearch_sequence_cursor_init_t::cursor);
+        opened.value.open_(handle());
+        return opened;
     }
 
 #pragma endregion Lifecycle

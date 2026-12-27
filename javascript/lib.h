@@ -104,7 +104,7 @@ struct usearch_js_call_t;
 /** The workers a fanned-out verb runs on, owned apart from any index so one pool serves many. */
 typedef struct usearch_js_executor_t {
 
-    /** The engine handle, freed by @c free or when the JavaScript wrapper is collected. */
+    /** The engine handle, freed when the JavaScript wrapper is collected. */
     usearch_executor_t handle;
 
     /** The memory its calls compute in; the arenas of a VRAM one serve its calls alone. */

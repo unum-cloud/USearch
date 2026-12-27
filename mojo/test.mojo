@@ -448,6 +448,32 @@ def test_arena_is_reused_and_results_outlive_the_call() raises:
     assert_equal(reused[0][1], Float32(1), "the third call refilled the first arena")
 
 
+def test_results_read_in_loops_keep_their_memory() raises:
+    """A result read in a loop, or a span of one iterated alone, keeps the arena and its executor alive."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var index = _basis(library)
+    var query = [Float32(1), 0]
+
+    var executor = Executor.for_ram(library, threads=2)
+    var arena = Arena(executor, Residency.RAM)
+    var matches = index.on(executor).search(RowsView.of(query, 2), 2, arena)
+    var found = 0
+    for row in range(len(matches)):
+        found += len(matches.query_keys(row))
+    assert_equal(found, 2, "both entries rank, and only then may the executor close")
+
+    var other = Executor.for_ram(library, threads=2)
+    var spanned = Arena(other, Residency.RAM)
+    var ranked = index.on(other).search(RowsView.of(query, 2), 2, spanned)
+    var keys = List[Key]()
+    for key in ranked.query_keys(0):
+        keys.append(key)
+    assert_true(keys[0] == Key(integer=0) and keys[1] == Key(integer=1), "the span reads memory still held")
+
+
 def test_gpu_arenas_live_where_their_residency_says() raises:
     """Memory the host may not read is refused as `DEVICE`; Apple's shared memory reads fine."""
     if not _library_is_present():
@@ -884,7 +910,7 @@ def test_progress_cancels_a_search() raises:
     assert_equal(reports[unsafe_offset=0], 1, "and the handler hears no report after cancelling")
 
 
-def _has_parity(key: Key, parity: Pointer[UInt64, MutAnyOrigin]) -> Bool:
+def _has_parity(key: Key, parity: Pointer[UInt64, ImmAnyOrigin]) -> Bool:
     """Whether the key's integer identity has the given parity."""
     return key.as_integer().value() % 2 == parity[]
 
@@ -892,7 +918,7 @@ def _has_parity(key: Key, parity: Pointer[UInt64, MutAnyOrigin]) -> Bool:
 def _admit_parity(
     keys: Span[Key, ImmUntrackedOrigin],
     admissions: Span[Admission, MutUntrackedOrigin],
-    parity: Pointer[UInt64, MutAnyOrigin],
+    parity: Pointer[UInt64, ImmAnyOrigin],
 ):
     """Admits the keys whose integer identity has the given parity."""
     for position in range(len(keys)):
@@ -925,6 +951,62 @@ def test_predicate_filters_keys() raises:
             assert_equal(len(found), 2, "both odd keys and neither even one")
             for position in range(len(found)):
                 assert_equal(found[position].as_integer().value() % 2, UInt64(1), "only odd keys are reported")
+
+
+struct _Watched(Movable):
+    """A handler's state that notes in the caller's slot once Mojo frees it."""
+
+    var key: UInt64
+    var freed: Pointer[Int, MutUntrackedOrigin]
+
+    def __init__(out self, key: UInt64, freed: Pointer[Int, MutUntrackedOrigin]):
+        self.key = key
+        self.freed = freed
+
+    def __deinit__(deinit self):
+        self.freed[] += 1
+
+
+def _differs_while_alive(key: Key, denied: Pointer[_Watched, ImmAnyOrigin]) -> Bool:
+    """Whether the key is not the denied one; a freed state admits nothing."""
+    return denied[].freed[] == 0 and key.as_integer().value() != denied[].key
+
+
+def _cancel_once_freed(completed: Int, total: Int, watched: Pointer[_Watched, MutAnyOrigin]) -> Continuation:
+    """Lets the call run while its state is alive."""
+    return Continuation.CONTINUE if watched[].freed[] == 0 else Continuation.CANCEL
+
+
+def test_handlers_keep_their_state_alive() raises:
+    """A predicate's and a progress handler's local states live until the search that reads them is final."""
+    if not _library_is_present():
+        _skipped(library_missing_k)
+        return
+    var library = Library()
+    var executor = Executor.for_ram(library, threads=2)
+    var index = _basis(library)
+    var queries = [Float32(1), 1]
+    var arena = Arena(executor, Residency.RAM)
+    var freed = stack_allocation[2, Int]()
+    freed[unsafe_offset=0] = 0
+    freed[unsafe_offset=1] = 0
+    var denied = _Watched(1, Pointer(to=freed[unsafe_offset=0]))
+    var predicate = PredicateArguments.each[_differs_while_alive](Pointer(to=denied))
+    var found = index.search(RowsView.of(queries, 2), 2, arena, DenseSearchConfig(predicate=predicate))
+    assert_equal(len(found.query_keys(0)), 1, "a live state leaves out its one key")
+
+    var denied_later = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
+    var watched = _Watched(0, Pointer(to=freed[unsafe_offset=1]))
+    var searched = index.deferred(executor).search(
+        RowsView.of(queries, 2),
+        2,
+        arena,
+        DenseSearchConfig(
+            predicate=PredicateArguments.each[_differs_while_alive](Pointer(to=denied_later)),
+            progress=ProgressArguments.of[_cancel_once_freed](Pointer(to=watched)),
+        ),
+    )
+    assert_equal(len(searched.wait().query_keys(0)), 1, "and so do both states of a deferred search")
 
 
 # endregion Engine
@@ -1059,11 +1141,7 @@ def test_deferred_results_view_the_callers_arena() raises:
         RowsView.of(query, 2),
         1,
         arena,
-        DenseSearchConfig(
-            progress=ProgressArguments.of[_hold_until_released](
-                Pointer(to=gate).unsafe_origin_cast[MutAnyOrigin](), steps=1
-            )
-        ),
+        DenseSearchConfig(progress=ProgressArguments.of[_hold_until_released](Pointer(to=gate), steps=1)),
     )
     assert_true(gate.entered_soon(), "the deferred search reaches its progress handler")
     var status = Status.SUCCESS
@@ -1074,8 +1152,6 @@ def test_deferred_results_view_the_callers_arena() raises:
     assert_true(status == Status.CONTENDED, "the arena serves the deferred search alone")
     gate.released.store(1)
     assert_true(searched.wait().key(0, 0) == Key(integer=8), "the refused call left the holder's view readable")
-    # The handler reaches the gate by address, which is not a use, so it is kept past the wait.
-    _ = gate^
     assert_equal(index.count(Key(integer=8)), 1, "and the deferred insertion published")
 
 
@@ -1979,6 +2055,7 @@ def main() raises:
     suite.test[test_get_exports_every_entry_under_a_key]()
     suite.test[test_get_exports_nvfp4_blocks]()
     suite.test[test_arena_is_reused_and_results_outlive_the_call]()
+    suite.test[test_results_read_in_loops_keep_their_memory]()
     suite.test[test_gpu_devices_answer_to_their_names]()
     suite.test[test_gpu_arenas_live_where_their_residency_says]()
     suite.test[test_arena_survives_a_failed_call]()
@@ -1997,6 +2074,7 @@ def main() raises:
     suite.test[test_scans_find_every_query_itself]()
     suite.test[test_progress_cancels_a_search]()
     suite.test[test_predicate_filters_keys]()
+    suite.test[test_handlers_keep_their_state_alive]()
     suite.test[test_deferred_calls_wait_until_final]()
     suite.test[test_deferred_failures_repeat]()
     suite.test[test_deferred_refusals_finish_at_submission]()

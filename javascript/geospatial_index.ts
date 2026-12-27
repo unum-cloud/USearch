@@ -899,11 +899,9 @@ export class GeospatialIndex implements Disposable {
     this.compiled.close();
   }
 
-  /** Releases the handle now; a freed index refuses later calls, and a second `free` is a no-op.
-   *  Free its cursors and finish its plans first, as C requires; a cursor left to the collector
-   *  keeps the index alive. */
+  /** Closes the index as {@link close} does, leaving the handle to the collector. */
   free(): void {
-    this.compiled.free();
+    this.close();
   }
 
   [Symbol.dispose](): void {

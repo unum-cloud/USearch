@@ -508,20 +508,6 @@ static napi_value usearch_js_index_close(napi_env env, napi_callback_info info) 
     return usearch_js_undefined(env);
 }
 
-/** @c free() - releases the handle now, waiting for every deferred call naming it; idempotent. */
-static napi_value usearch_js_index_release(napi_env env, napi_callback_info info) {
-    napi_value self = NULL;
-    usearch_js_index_t* index = NULL;
-    if (napi_get_cb_info(env, info, NULL, NULL, &self, NULL) != napi_ok ||
-        napi_unwrap(env, self, (void**)&index) != napi_ok || !index) {
-        usearch_js_throw(env, usearch_status_internal_k, "The CompiledIndex is not attached");
-        return NULL;
-    }
-    usearch_dense_free(index->handle);
-    index->handle = NULL;
-    return usearch_js_undefined(env);
-}
-
 #pragma endregion Index Construction
 
 #pragma region Index Verbs
@@ -1537,7 +1523,6 @@ static napi_value usearch_js_index_search_stream(napi_env env, napi_callback_inf
 napi_value usearch_js_index_define(napi_env env) {
     static napi_property_descriptor const properties[] = {
         {"close", NULL, usearch_js_index_close, NULL, NULL, NULL, napi_default_method, NULL},
-        {"free", NULL, usearch_js_index_release, NULL, NULL, NULL, napi_default_method, NULL},
         {"describe", NULL, usearch_js_index_describe, NULL, NULL, NULL, napi_default_method, NULL},
         {"health", NULL, usearch_js_index_health, NULL, NULL, NULL, napi_default_method, NULL},
         {"reserve", NULL, usearch_js_index_reserve, NULL, NULL, NULL, napi_default_method, NULL},

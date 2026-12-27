@@ -133,6 +133,9 @@ inline static void free_executor(usearch_executor_t executor) noexcept {
 inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.arena)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The call needs an output for the arena"),
+               prepared;
     *arguments.arena = nullptr;
     util::allocated_pointer<usearch_arena_handle_t, st::default_allocator_t> arena =
         util::allocate_unique<usearch_arena_handle_t>(st::default_allocator_t {});
@@ -175,6 +178,9 @@ inline static prepared_call_t serve_arena_init(usearch_arena_init_t& arguments) 
 inline static prepared_call_t serve_executor_for_ram(usearch_executor_for_ram_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.executor)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The call needs an output for the executor"),
+               prepared;
     *arguments.executor = nullptr;
     auto const [ceiling, pick_status] = pick_cpu_ceiling(arguments.cpu_class_ceiling);
     if (failed(pick_status)) return propagate_error(pick_status, outcome), prepared;
@@ -192,6 +198,9 @@ inline static prepared_call_t serve_executor_for_ram(usearch_executor_for_ram_t&
 inline static prepared_call_t serve_executor_for_vram(usearch_executor_for_vram_t& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
+    if (!arguments.executor)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The call needs an output for the executor"),
+               prepared;
     *arguments.executor = nullptr;
     // Listing every device reads the ceiling, so a value no class takes is refused before it.
     if (util::stored_enum_value(arguments.gpu_class_ceiling) != usearch_gpu_class_unknown_k &&
@@ -289,6 +298,9 @@ inline static prepared_call_t serve_executor_for_nvme(usearch_executor_for_nvme_
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     usearch_nvme_options_t const& nvme = arguments.nvme;
+    if (!arguments.executor)
+        return propagate_error(usearch_status_invalid_argument_k, outcome, "The call needs an output for the executor"),
+               prepared;
     *arguments.executor = nullptr;
     if (nvme.paths_count && !nvme.paths)
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The paths must name storage"), prepared;

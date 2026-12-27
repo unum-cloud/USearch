@@ -56,8 +56,7 @@ public struct DenseMetric: Hashable, Sendable, CustomStringConvertible {
 /// Stored vectors always round up to the SIMD step quantum, so they stay cache-line aligned and
 /// every kernel runs tail-free; the arena is slightly larger for it, and that is not a knob.
 public struct DenseOptions: Sendable {
-    /// The width of the indexed vectors; zero leaves the geometry unfrozen, so the index admits
-    /// no entries.
+    /// The width of the indexed vectors; zero shapes no graph and is refused as a config mismatch.
     public var dimensions: Int
     /// The distance kind used between vectors.
     public var metric: DenseMetric

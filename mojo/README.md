@@ -104,13 +104,14 @@ The breadth of the candidates rides each call as `expansion_factor` rather than 
 ### Filtered Search
 
 A `predicate` in the `DenseSearchConfig` admits only the keys it approves, while non-matching entries still route the traversal, so recall does not collapse at low selectivity.
-`PredicateArguments.each` compiles a Mojo function judging one key into a cheap handler, asked as candidates are scored, against a state it reads through a pointer:
+`PredicateArguments.each` compiles a Mojo function judging one key into a cheap handler, asked as candidates are scored, against a state it reads through a pointer, and keeps that state alive until the search is final:
 
 ```mojo
-def owned_by(key: Key, tenant: Pointer[UInt64, MutAnyOrigin]) -> Bool:
+def owned_by(key: Key, tenant: Pointer[UInt64, ImmAnyOrigin]) -> Bool:
     return key.as_integer().value() >> 32 == tenant[]
 
-var predicate = PredicateArguments.each[owned_by](tenant_slot)
+var tenant = UInt64(7)
+var predicate = PredicateArguments.each[owned_by](Pointer(to=tenant))
 var admitted = index.search(queries, 10, arena, DenseSearchConfig(predicate=predicate))
 ```
 
@@ -434,7 +435,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 Every output whose length only the call knows lands in an `Arena` you pass, and the verb answers a view over it without copying.
 An arena of an executor names its residency, and `Arena(library)` makes host pages for the calling thread.
 `Arena(executor, Residency.RAM)` makes host memory, page-locked for a GPU executor, whose calls copy their outputs there before they are final.
-A view's origin keeps its arena alive, and every arena holds the origin of the executor that made it, so Mojo frees the arena before that executor.
+A result and every span of it name both the arena and the executor that made it, so Mojo frees the arena after the last read, a loop's included, and the executor after the arena.
 Assigning a new executor to the variable an arena was made from frees the old one at once, under the arena, so give each executor a variable of its own.
 `Residency.VRAM` leaves them on the device, and as every result is read in place as a host `Span`, reading one in CUDA or ROCm memory raises `Status.DEVICE`, while Apple's shared memory reads.
 
@@ -496,7 +497,7 @@ The rules every binding shares are in the [C guide](https://github.com/unum-clou
 - __No life of its own.__
   The binding starts no threads and keeps no queues; releasing a `Deferred` rides Mojo's destruction at last use, which waits for the call first.
 - __Arenas belong to the caller and are reused, never shared.__
-  Every output whose length scales with the call lands in an arena the caller passes, and a view's origin keeps that arena alive.
+  Every output whose length scales with the call lands in an arena the caller passes, and a view's origin keeps that arena and its executor alive.
 - __Nothing costs anything until it is used.__
   A blocking call keeps its outcome and outputs in stack slots and a deferred one inside its `Deferred`, so submitting allocates nothing, and an arena allocates only when a call writes into it.
 - __`ScalarKind`, not `Scalar`.__

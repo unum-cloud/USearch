@@ -158,6 +158,7 @@ for (0..vectors.rows) |row| consume(vectors.row(row));
 A cursor walks the index contents, reading each shard's publication watermark as it enters that shard, so an entry once passed is never revisited.
 Without start keys it yields every entry as stored; with them, the starts' own entries first, then the entries those link to breadth-first, each once.
 Each pull lands up to `wanted` keys in the arena, and the keys each links to when `links` is true; the vectors themselves come from `get`.
+A pull through any index other than the cursor's own answers `Error.InvalidArgument`.
 
 ```zig
 var cursor = try usearch.DenseCursor.init(index, &.{});
@@ -171,7 +172,7 @@ while (true) {
 ```
 
 A search stream is a resumable best-first traversal, so callers that post-filter aggressively pull until satisfied instead of guessing the "k" upfront.
-It keeps walk state rather than a thread, so any number may stay open on one executor, and every pull is an ordinary verb naming the index again, so it runs on whichever receiver pulls.
+It keeps walk state rather than a thread, so any number may stay open on one executor, and every pull is an ordinary verb naming the index again, so it runs on whichever receiver of that index pulls.
 
 ```zig
 var stream = try usearch.DenseSearchStream.init(index, try .ofRow(f32, &query), .{});

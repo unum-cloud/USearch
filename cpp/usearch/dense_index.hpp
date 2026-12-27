@@ -84,10 +84,10 @@ struct dense_products_t {
 #pragma endregion Outputs
 
 /** Owns one cursor, opened by @c dense_index_t::cursor_init. */
-using dense_cursor_t = owner<usearch_dense_cursor_t, usearch_dense_cursor_free>;
+using dense_cursor_t = walk<usearch_dense_cursor_t, usearch_dense_cursor_free>;
 
 /** Owns one search stream, opened by @c dense_index_t::search_stream_init. */
-using dense_search_stream_t = owner<usearch_dense_search_stream_t, usearch_dense_search_stream_free>;
+using dense_search_stream_t = walk<usearch_dense_search_stream_t, usearch_dense_search_stream_free>;
 
 /** A refine in flight, which @c refine opens and continues until @c refine_plan_finish ends. */
 using dense_refine_plan_t = plan<usearch_dense_refine_plan_t>;
@@ -559,9 +559,11 @@ class dense_index {
     }
 
     /** Pulls the next @p wanted entries @p cursor walks to into @p arena, with their links when
-     *  @p links asks. */
+     *  @p links asks; a cursor of another index is refused. */
     deferrable<cursor_batch_t> cursor_next(dense_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = cursor.accept_(receiver_.handle()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
@@ -580,9 +582,12 @@ class dense_index {
             });
     }
 
-    /** Answers the next @p wanted matches of @p stream, written into @p arena. */
+    /** Answers the next @p wanted matches of @p stream, written into @p arena; a stream of another
+     *  index is refused. */
     deferrable<usearch_matches_view_t> search_stream_next(dense_search_stream_t const& stream, std::size_t wanted,
                                                           arena_t& arena) const noexcept {
+        if (status_t const accepted = stream.accept_(receiver_.handle()); accepted.failed())
+            return answered_<deferrable<usearch_matches_view_t>>(accepted);
         if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
             return answered_<deferrable<usearch_matches_view_t>>(accepted);
         return answered_<deferrable<usearch_matches_view_t>>(
@@ -695,7 +700,10 @@ class dense_index {
         requires a_handle_owner<receiver_type_>
     {
         usearch_dense_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
-        return opened_<dense_cursor_t>(usearch_dense_cursor_init, arguments, &usearch_dense_cursor_init_t::cursor);
+        auto opened = opened_<dense_cursor_t>(usearch_dense_cursor_init, arguments,
+                                              &usearch_dense_cursor_init_t::cursor);
+        opened.value.open_(handle());
+        return opened;
     }
 
     /** Opens a stream of matches around the one row of @p query that later calls extend. */
@@ -705,8 +713,10 @@ class dense_index {
         requires a_handle_owner<receiver_type_>
     {
         usearch_dense_search_stream_init_t arguments {nullptr, handle(), nullptr, query.view(), expansion_factor};
-        return opened_<dense_search_stream_t>(usearch_dense_search_stream_init, arguments,
-                                              &usearch_dense_search_stream_init_t::stream);
+        auto opened = opened_<dense_search_stream_t>(usearch_dense_search_stream_init, arguments,
+                                                     &usearch_dense_search_stream_init_t::stream);
+        opened.value.open_(handle());
+        return opened;
     }
 
 #pragma endregion Lifecycle

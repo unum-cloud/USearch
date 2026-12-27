@@ -428,11 +428,11 @@ struct GeospatialKeyStats(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct GeospatialObservations[origin: MutOrigin](Movable, Sized):
+struct GeospatialObservations[origin: ImmOrigin](Movable, Sized):
     """The observations `get` wrote into its arena, read in place.
 
     Parameters:
-        origin: The arena the observations live in, which this result views.
+        origin: The arena the observations live in and the executor that made it, both held by this result.
     """
 
     var address: Address
@@ -451,25 +451,25 @@ struct GeospatialObservations[origin: MutOrigin](Movable, Sized):
         """
         return self.written
 
-    def view(ref self) raises Error -> Span[GeospatialObservation, origin_of(self)]:
+    def view(self) raises Error -> Span[GeospatialObservation, Self.origin]:
         """Every observation, within the rounding the index stores them at.
 
         Returns:
             The observations, viewed from the arena this result reads.
         """
         self.viewing.open("GeospatialObservations.view")
-        var viewed = _in_arena[GeospatialObservation, origin_of(self)](self.address, self.written)
+        var viewed = _in_arena[GeospatialObservation, Self.origin](self.address, self.written)
         self.viewing.close()
         return viewed
 
 
 @fieldwise_init
-struct GeospatialMatches[origin: MutOrigin](Movable):
+struct GeospatialMatches[origin: ImmOrigin](Movable):
     """The ragged output of `within` - `usearch_matches_tape_view_t` - read in place from its arena:
     `query_keys(i)` and `query_distances(i)` are the matches of query `i`.
 
     Parameters:
-        origin: The arena the matches live in, which this result views.
+        origin: The arena the matches live in and the executor that made it, both held by this result.
     """
 
     var view: MatchesTapeViewArguments
@@ -482,40 +482,40 @@ struct GeospatialMatches[origin: MutOrigin](Movable):
     var viewing: ArenaRead
     """The arena the result reads and the generation the call that wrote it brought it to."""
 
-    def offsets(ref self) raises Error -> Span[c_size_t, origin_of(self)]:
+    def offsets(self) raises Error -> Span[c_size_t, Self.origin]:
         """One more offset than queries, as Apache Arrow lays a ragged batch out.
 
         Returns:
             The offsets into `keys()` and `distances()`, viewed from the arena this result reads.
         """
         self.viewing.open("GeospatialMatches.offsets")
-        var viewed = _in_arena[c_size_t, origin_of(self)](self.view.offsets, self.queries + 1)
+        var viewed = _in_arena[c_size_t, Self.origin](self.view.offsets, self.queries + 1)
         self.viewing.close()
         return viewed
 
-    def keys(ref self) raises Error -> Span[Key, origin_of(self)]:
+    def keys(self) raises Error -> Span[Key, Self.origin]:
         """Each match's entry, viewed from the arena this result reads.
 
         Returns:
             One key per match.
         """
         self.viewing.open("GeospatialMatches.keys")
-        var viewed = _in_arena[Key, origin_of(self)](self.view.keys, self.written)
+        var viewed = _in_arena[Key, Self.origin](self.view.keys, self.written)
         self.viewing.close()
         return viewed
 
-    def distances(ref self) raises Error -> Span[Distance, origin_of(self)]:
+    def distances(self) raises Error -> Span[Distance, Self.origin]:
         """Each match's chord metres, positionally paired with `keys()`.
 
         Returns:
             One distance per match.
         """
         self.viewing.open("GeospatialMatches.distances")
-        var viewed = _in_arena[Distance, origin_of(self)](self.view.scores, self.written)
+        var viewed = _in_arena[Distance, Self.origin](self.view.scores, self.written)
         self.viewing.close()
         return viewed
 
-    def query_keys(ref self, query: Int) raises Error -> Span[Key, origin_of(self)]:
+    def query_keys(self, query: Int) raises Error -> Span[Key, Self.origin]:
         """One query's keys, trimmed to the matches it found. Binding-only.
 
         Args:
@@ -526,13 +526,13 @@ struct GeospatialMatches[origin: MutOrigin](Movable):
         """
         self.viewing.open("GeospatialMatches.query_keys")
         var begin = self._offset(query)
-        var viewed = _in_arena[Key, origin_of(self)](
+        var viewed = _in_arena[Key, Self.origin](
             self.view.keys + begin * size_of[Key](), self._offset(query + 1) - begin
         )
         self.viewing.close()
         return viewed
 
-    def query_distances(ref self, query: Int) raises Error -> Span[Distance, origin_of(self)]:
+    def query_distances(self, query: Int) raises Error -> Span[Distance, Self.origin]:
         """One query's chord metres, paired positionally with `query_keys`. Binding-only.
 
         Args:
@@ -543,7 +543,7 @@ struct GeospatialMatches[origin: MutOrigin](Movable):
         """
         self.viewing.open("GeospatialMatches.query_distances")
         var begin = self._offset(query)
-        var viewed = _in_arena[Distance, origin_of(self)](
+        var viewed = _in_arena[Distance, Self.origin](
             self.view.scores + begin * size_of[Distance](), self._offset(query + 1) - begin
         )
         self.viewing.close()
@@ -642,6 +642,7 @@ struct GeospatialReshardPlan[origin: ImmOrigin](Movable):
 
 
 struct GeospatialRefineConfig[
+    progress_origin: MutOrigin = MutUntrackedOrigin,
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
@@ -650,6 +651,7 @@ struct GeospatialRefineConfig[
     """The knobs of `usearch_geospatial_refine_t`; zeroed or absent ones derive what the C interface derives.
 
     Parameters:
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
@@ -660,7 +662,7 @@ struct GeospatialRefineConfig[
     """The breadth of any walk beside the round; zero derives."""
     var memory_limit: Int
     """The bytes a loaded NVMe index holds for the one part it rewrites; zero derives."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears every phase's units at its barriers; a cancel stops the round at that barrier."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -674,7 +676,7 @@ struct GeospatialRefineConfig[
         *,
         expansion_factor: Int = 0,
         memory_limit: Int = 0,
-        progress: ProgressArguments = ProgressArguments(),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -704,6 +706,7 @@ struct GeospatialRefineConfig[
 
 
 struct GeospatialReshardConfig[
+    progress_origin: MutOrigin = MutUntrackedOrigin,
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
@@ -712,6 +715,7 @@ struct GeospatialReshardConfig[
     """The knobs of `usearch_geospatial_reshard_t`; zeroed or absent ones derive what the C interface derives.
 
     Parameters:
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
@@ -724,7 +728,7 @@ struct GeospatialReshardConfig[
     """The bytes a loaded NVMe index holds for the one part it rewrites; zero derives."""
     var seed: UInt64
     """Picks the part roots of a source cut among several targets; equal seeds cut equally."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears the closing rounds' phases at their barriers; a cancel stops them, never a move."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -739,7 +743,7 @@ struct GeospatialReshardConfig[
         expansion_factor: Int = 0,
         memory_limit: Int = 0,
         seed: UInt64 = 0,
-        progress: ProgressArguments = ProgressArguments(),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -770,7 +774,11 @@ struct GeospatialReshardConfig[
         self.phase = phase
 
 
-struct GeospatialSearchConfig[stats_origin: MutOrigin = MutUntrackedOrigin](ImplicitlyCopyable):
+struct GeospatialSearchConfig[
+    predicate_origin: ImmOrigin = ImmUntrackedOrigin,
+    progress_origin: MutOrigin = MutUntrackedOrigin,
+    stats_origin: MutOrigin = MutUntrackedOrigin,
+](ImplicitlyCopyable):
     """The knobs of `usearch_geospatial_search_t`; zeroed or absent ones derive what the C interface
     derives.
 
@@ -778,6 +786,8 @@ struct GeospatialSearchConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
     wants a wider `expansion_factor`, and a query may hold fewer than `wanted` matches.
 
     Parameters:
+        predicate_origin: The passed predicate's state, inferred where one is passed.
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
     """
 
@@ -791,9 +801,9 @@ struct GeospatialSearchConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
     """The breadth of the candidates the walk explores; zero derives."""
     var traversal: Traversal
     """A walk, or an exact scan of every entry on RAM and NVMe handles; VRAM answers `UNSUPPORTED`."""
-    var predicate: PredicateArguments
+    var predicate: PredicateArguments[Self.predicate_origin]
     """The handler and state judging which candidates are reported; the default admits all."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears the queries resolved so far; a cancel stops the search with no matches."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -806,8 +816,8 @@ struct GeospatialSearchConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
         seconds: Float64 = 0,
         expansion_factor: Int = 0,
         traversal: Traversal = Traversal.WALK,
-        predicate: PredicateArguments = PredicateArguments(),
-        progress: ProgressArguments = ProgressArguments(),
+        predicate: PredicateArguments[Self.predicate_origin] = PredicateArguments[Self.predicate_origin](),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -834,7 +844,11 @@ struct GeospatialSearchConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
         self.stats = stats
 
 
-struct GeospatialWithinConfig[stats_origin: MutOrigin = MutUntrackedOrigin](ImplicitlyCopyable):
+struct GeospatialWithinConfig[
+    predicate_origin: ImmOrigin = ImmUntrackedOrigin,
+    progress_origin: MutOrigin = MutUntrackedOrigin,
+    stats_origin: MutOrigin = MutUntrackedOrigin,
+](ImplicitlyCopyable):
     """The knobs of `usearch_geospatial_within_t` beside its radius; zeroed or absent ones derive what
     the C interface derives.
 
@@ -842,6 +856,8 @@ struct GeospatialWithinConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
     caller could make the report incomplete with.
 
     Parameters:
+        predicate_origin: The passed predicate's state, inferred where one is passed.
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
     """
 
@@ -851,9 +867,9 @@ struct GeospatialWithinConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
     """Slack added to both ends of the query's time interval."""
     var traversal: Traversal
     """A complete walk, or an exact scan of every entry on RAM and NVMe handles."""
-    var predicate: PredicateArguments
+    var predicate: PredicateArguments[Self.predicate_origin]
     """The handler and state judging which entries are reported; the default admits all."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears the queries resolved so far; a cancel stops the call with no matches."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -864,8 +880,8 @@ struct GeospatialWithinConfig[stats_origin: MutOrigin = MutUntrackedOrigin](Impl
         relation: GeospatialRelation = GeospatialRelation.NEAR,
         seconds: Float64 = 0,
         traversal: Traversal = Traversal.WALK,
-        predicate: PredicateArguments = PredicateArguments(),
-        progress: ProgressArguments = ProgressArguments(),
+        predicate: PredicateArguments[Self.predicate_origin] = PredicateArguments[Self.predicate_origin](),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -938,7 +954,7 @@ struct GeospatialLoadRamArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
 
 
 @fieldwise_init
@@ -956,7 +972,7 @@ struct GeospatialLoadVramArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var values_per_key: c_size_t
     var terrain: GeospatialTerrainArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
 
 
 @fieldwise_init
@@ -1019,7 +1035,7 @@ struct GeospatialInsertArguments(ImplicitlyCopyable):
     var keys: KeysView[ImmUntrackedOrigin]
     var observations: Address
     var expansion_factor: c_size_t
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
 
@@ -1033,7 +1049,7 @@ struct GeospatialRefineArguments(ImplicitlyCopyable):
     var completion: Completion
     var report: Pointer[DenseRefineReport, MutUntrackedOrigin]
     var refine: RefineOptionsArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[GeospatialRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -1064,8 +1080,8 @@ struct GeospatialSearchArguments(ImplicitlyCopyable):
     var wanted: c_size_t
     var expansion_factor: c_size_t
     var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
 
@@ -1085,8 +1101,8 @@ struct GeospatialWithinArguments(ImplicitlyCopyable):
     var written: Pointer[c_size_t, MutUntrackedOrigin]
     var arena: Address
     var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
 
@@ -1130,7 +1146,7 @@ struct GeospatialReshardArguments(ImplicitlyCopyable):
     var report: Pointer[DenseRefineReport, MutUntrackedOrigin]
     var refine: RefineOptionsArguments
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[GeospatialReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -1282,7 +1298,7 @@ struct GeospatialGetOutputs(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct _GeospatialGetCall[origin: MutOrigin](Call):
+struct _GeospatialGetCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_get`, which uses the arena its observations land in."""
 
     comptime Arguments = GeospatialGetArguments
@@ -1328,7 +1344,7 @@ struct _GeospatialInsertCall(Call):
     var observations: Address
     var count: Int
     var expansion_factor: Int
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1365,7 +1381,7 @@ struct _GeospatialRefineCall(Call):
     comptime Result = DenseRefineReport
     comptime symbol: StaticString = "usearch_geospatial_refine"
     var refine: RefineOptionsArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[GeospatialRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -1445,30 +1461,24 @@ struct _GeospatialReshardCall(Call):
     var targets: List[Address]
     var refine: RefineOptionsArguments
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[GeospatialReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
-        sources_origin: ImmOrigin,
-        targets_origin: ImmOrigin,
-        stats_origin: MutOrigin,
-        plan_origin: MutOrigin,
-        phase_origin: MutOrigin,
-        indexes_origin: ImmOrigin,
-        //,
+        sources_origin: ImmOrigin, targets_origin: ImmOrigin
     ](
         out self,
         sources: Span[GeospatialIndex, sources_origin],
         targets: Span[GeospatialIndex, targets_origin],
-        config: GeospatialReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin],
+        config: GeospatialReshardConfig[...],
     ):
         self.sources = [sources[position].address for position in range(len(sources))]
         self.targets = [targets[position].address for position in range(len(targets))]
         self.refine = RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit))
         self.seed = config.seed
-        self.progress = config.progress
+        self.progress = config.progress.arguments()
         self.stats = _slot(config.stats)
         self.plan = _plan_slot[GeospatialReshardPlan[ImmUntrackedOrigin]](config.plan)
         self.phase = _slot(config.phase)
@@ -1521,7 +1531,7 @@ struct _GeospatialReshardPlanFinishCall(Call):
 
 
 @fieldwise_init
-struct _GeospatialSampleCall[origin: MutOrigin](Call):
+struct _GeospatialSampleCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_sample`, which uses the arena its draws are written in."""
 
     comptime Arguments = DenseSampleArguments
@@ -1536,7 +1546,7 @@ struct _GeospatialSampleCall[origin: MutOrigin](Call):
     var focus_count: Int
     var wanted: Int
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var arena: ArenaHandle
 
     @staticmethod
@@ -1578,7 +1588,7 @@ struct _GeospatialSampleCall[origin: MutOrigin](Call):
 
 
 @fieldwise_init
-struct _GeospatialSearchCall[origin: MutOrigin](Call):
+struct _GeospatialSearchCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_search`, which uses the arena its matches land in."""
 
     comptime Arguments = GeospatialSearchArguments
@@ -1593,8 +1603,8 @@ struct _GeospatialSearchCall[origin: MutOrigin](Call):
     var arena: ArenaHandle
     var expansion_factor: Int
     var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1642,7 +1652,7 @@ struct GeospatialWithinOutputs(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct _GeospatialWithinCall[origin: MutOrigin](Call):
+struct _GeospatialWithinCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_within`, which uses the arena its report lands in."""
 
     comptime Arguments = GeospatialWithinArguments
@@ -1655,8 +1665,8 @@ struct _GeospatialWithinCall[origin: MutOrigin](Call):
     var tolerance: GeospatialToleranceArguments
     var arena: ArenaHandle
     var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1711,7 +1721,7 @@ struct _GeospatialSaveCall(Call):
 
 
 @fieldwise_init
-struct _GeospatialSaveBufferCall[origin: MutOrigin](Call):
+struct _GeospatialSaveBufferCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_save_buffer`, which uses the arena the monolith lands in."""
 
     comptime Arguments = DenseSaveBufferArguments
@@ -1743,7 +1753,7 @@ struct _GeospatialSaveBufferCall[origin: MutOrigin](Call):
 
 
 @fieldwise_init
-struct _GeospatialCursorNextCall[origin: MutOrigin](Call):
+struct _GeospatialCursorNextCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_geospatial_cursor_next`, which uses the arena its batch lands in."""
 
     comptime Arguments = DenseCursorNextArguments
@@ -2413,18 +2423,19 @@ trait GeospatialVerbs:
         return self._route(_GeospatialDescribeCall())
 
     def insert[
-        keys_origin: ImmOrigin, observations_origin: ImmOrigin, stats_origin: MutOrigin, //
+        keys_origin: ImmOrigin, observations_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         keys: Span[Key, keys_origin],
         observations: Span[GeospatialObservation, observations_origin],
-        config: DenseInsertConfig[stats_origin] = DenseInsertConfig(),
+        config: DenseInsertConfig[progress_origin, stats_origin] = DenseInsertConfig(),
     ) raises Error:
         """Adds observations under their keys, all or nothing. Calls `usearch_geospatial_insert`.
 
         Parameters:
             keys_origin: The key run's origin, inferred from the argument.
             observations_origin: The observations' origin, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
             stats_origin: The passed telemetry slot's origin, inferred with it.
 
         Args:
@@ -2440,17 +2451,23 @@ trait GeospatialVerbs:
         _ = self._route(_insert_call(keys, observations, config))
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
+        progress_origin: MutOrigin,
+        stats_origin: MutOrigin,
+        plan_origin: MutOrigin,
+        phase_origin: MutOrigin,
+        index_origin: ImmOrigin,
+        //,
     ](
         self,
         config: GeospatialRefineConfig[
-            stats_origin, plan_origin, phase_origin, index_origin
+            progress_origin, stats_origin, plan_origin, phase_origin, index_origin
         ] = GeospatialRefineConfig(),
     ) raises Error -> DenseRefineReport:
         """Runs one round over the whole graph, healing islands and re-stitching neighborhoods, or
         continues `config.plan`. Calls `usearch_geospatial_refine`.
 
         Parameters:
+            progress_origin: The passed progress handler's state, inferred from the argument.
             stats_origin: The passed telemetry slot's origin, inferred from the argument.
             plan_origin: The passed plan's origin, inferred with it.
             phase_origin: The passed phase slot's origin, inferred with it.
@@ -2494,13 +2511,15 @@ trait GeospatialVerbs:
         return self._route(_GeospatialHealthCall())
 
     def sample[
-        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, //
+        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         self,
         wanted: Int,
         mut arena: Arena,
-        config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin] = DenseSampleConfig(),
-    ) raises Error -> DenseDraws[origin_of(arena)]:
+        config: DenseSampleConfig[
+            shown_origin, coordinates_origin, focus_origin, progress_origin
+        ] = DenseSampleConfig(),
+    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Draws up to `wanted` keys around `config.focus`, or across the whole index, each hanging from
         a shown or earlier draw and placed in three dimensions. Calls `usearch_geospatial_sample`.
 
@@ -2508,6 +2527,7 @@ trait GeospatialVerbs:
             shown_origin: The shown keys' origin, inferred from the config.
             coordinates_origin: Their coordinates' origin, inferred with it.
             focus_origin: The focus keys' origin, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
 
         Args:
             wanted: The upper bound on draws.
@@ -2520,22 +2540,26 @@ trait GeospatialVerbs:
         Raises:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key.
         """
-        return self._route(_sample_call[origin_of(arena)](wanted, arena._handle, config))
+        return self._route(
+            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config)
+        )
 
     def search[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: Span[GeospatialObservation, queries_origin],
         wanted: Int,
         mut arena: Arena,
-        config: GeospatialSearchConfig[stats_origin] = GeospatialSearchConfig(),
-    ) raises Error -> Matches[origin_of(arena)]:
+        config: GeospatialSearchConfig[predicate_origin, progress_origin, stats_origin] = GeospatialSearchConfig(),
+    ) raises Error -> Matches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Finds the `wanted` nearest entries of every query observation that the relation admits,
         writing the matches in a passed arena. Calls `usearch_geospatial_search`.
 
         Parameters:
             queries_origin: The query observations' origin, inferred from the argument.
+            predicate_origin: The passed predicate's state, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
             stats_origin: The passed telemetry slot's origin, inferred with it.
 
         Args:
@@ -2551,22 +2575,26 @@ trait GeospatialVerbs:
             `Error` with `UNSUPPORTED` for `VISIBLE` on a handle without terrain, or a predicate passed
             to a VRAM handle.
         """
-        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._handle, config))
+        return self._route(
+            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config)
+        )
 
     def within[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: Span[GeospatialObservation, queries_origin],
         metres: Float64,
         mut arena: Arena,
-        config: GeospatialWithinConfig[stats_origin] = GeospatialWithinConfig(),
-    ) raises Error -> GeospatialMatches[origin_of(arena)]:
+        config: GeospatialWithinConfig[predicate_origin, progress_origin, stats_origin] = GeospatialWithinConfig(),
+    ) raises Error -> GeospatialMatches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Reports every entry within `metres` of each query observation that the relation admits,
         however many, writing them in a passed arena. Calls `usearch_geospatial_within`.
 
         Parameters:
             queries_origin: The query observations' origin, inferred from the argument.
+            predicate_origin: The passed predicate's state, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
             stats_origin: The passed telemetry slot's origin, inferred with it.
 
         Args:
@@ -2582,7 +2610,9 @@ trait GeospatialVerbs:
             `Error` with `INVALID_ARGUMENT` for a zero radius, or `UNSUPPORTED` for `VISIBLE` on a
             handle without terrain.
         """
-        return self._route(_within_call[origin_of(arena)](queries, metres, arena._handle, config))
+        return self._route(
+            _within_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, metres, arena._handle, config)
+        )
 
     def count(self, key: Key) raises Error -> GeospatialKeyStats:
         """How many observations one key holds. Calls `usearch_geospatial_count`.
@@ -2598,7 +2628,9 @@ trait GeospatialVerbs:
         """
         return self._route(_GeospatialCountCall(key))
 
-    def get(self, key: Key, mut arena: Arena) raises Error -> GeospatialObservations[origin_of(arena)]:
+    def get(
+        self, key: Key, mut arena: Arena
+    ) raises Error -> GeospatialObservations[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Exports every observation stored under one key into a passed arena, in insertion order and
         within the rounding the index stores them at. Calls `usearch_geospatial_get`.
 
@@ -2612,7 +2644,7 @@ trait GeospatialVerbs:
         Raises:
             `Error` if the arena belongs to another residency, device or call.
         """
-        return self._route(_GeospatialGetCall[origin_of(arena)](key, arena._handle))
+        return self._route(_GeospatialGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_geospatial_save`.
@@ -2628,7 +2660,9 @@ trait GeospatialVerbs:
         """
         _ = self._route(_GeospatialSaveCall(BytesView.of(path).arguments()))
 
-    def save_buffer(self, mut arena: Arena) raises Error -> Monolith[origin_of(arena)]:
+    def save_buffer(
+        self, mut arena: Arena
+    ) raises Error -> Monolith[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Serializes the index as one monolith into a passed arena. Calls `usearch_geospatial_save_buffer`.
 
         Args:
@@ -2640,7 +2674,9 @@ trait GeospatialVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_GeospatialSaveBufferCall[origin_of(arena)](arena._handle))
+        return self._route(
+            _GeospatialSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle)
+        )
 
 
 struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable):
@@ -2670,13 +2706,11 @@ struct GeospatialIndexOn[origin: ImmOrigin](GeospatialVerbs, ImplicitlyCopyable)
         return _block(self.index[].library, call^, self.index[].address, self.executor)
 
 
-def _refine_call[
-    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin
-](config: GeospatialRefineConfig[stats_origin, plan_origin, phase_origin, index_origin]) -> _GeospatialRefineCall:
+def _refine_call(config: GeospatialRefineConfig[...]) -> _GeospatialRefineCall:
     """Lowers a refinement's passed slots into its crossing."""
     return _GeospatialRefineCall(
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
-        config.progress,
+        config.progress.arguments(),
         _slot(config.stats),
         _plan_slot[GeospatialRefinePlan[ImmUntrackedOrigin]](config.plan),
         _slot(config.phase),
@@ -2684,11 +2718,11 @@ def _refine_call[
 
 
 def _insert_call[
-    keys_origin: ImmOrigin, observations_origin: ImmOrigin, stats_origin: MutOrigin
+    keys_origin: ImmOrigin, observations_origin: ImmOrigin
 ](
     keys: Span[Key, keys_origin],
     observations: Span[GeospatialObservation, observations_origin],
-    config: DenseInsertConfig[stats_origin],
+    config: DenseInsertConfig[...],
 ) -> _GeospatialInsertCall:
     """Lowers an insertion's viewed inputs into its crossing."""
     return _GeospatialInsertCall(
@@ -2697,18 +2731,14 @@ def _insert_call[
         Int(observations.unsafe_ptr()),
         len(observations),
         config.expansion_factor,
-        config.progress,
+        config.progress.arguments(),
         _slot(config.stats),
     )
 
 
 def _sample_call[
-    origin: MutOrigin, shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin
-](
-    wanted: Int,
-    arena: ArenaHandle,
-    config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin],
-) -> _GeospatialSampleCall[origin]:
+    origin: ImmOrigin
+](wanted: Int, arena: ArenaHandle, config: DenseSampleConfig[...]) -> _GeospatialSampleCall[origin]:
     """Lowers a sample's viewed inputs into its crossing."""
     return _GeospatialSampleCall[origin](
         KeysView.of(config.shown).arguments(),
@@ -2721,18 +2751,18 @@ def _sample_call[
         len(config.focus),
         wanted,
         config.seed,
-        config.progress,
+        config.progress.arguments(),
         arena,
     )
 
 
 def _search_call[
-    origin: MutOrigin, queries_origin: ImmOrigin, stats_origin: MutOrigin
+    origin: ImmOrigin, queries_origin: ImmOrigin
 ](
     queries: Span[GeospatialObservation, queries_origin],
     wanted: Int,
     arena: ArenaHandle,
-    config: GeospatialSearchConfig[stats_origin],
+    config: GeospatialSearchConfig[...],
 ) -> _GeospatialSearchCall[origin]:
     """Lowers a search's viewed inputs into its crossing."""
     return _GeospatialSearchCall[origin](
@@ -2744,19 +2774,19 @@ def _search_call[
         arena,
         config.expansion_factor,
         config.traversal,
-        config.predicate,
-        config.progress,
+        config.predicate.arguments(),
+        config.progress.arguments(),
         _slot(config.stats),
     )
 
 
 def _within_call[
-    origin: MutOrigin, queries_origin: ImmOrigin, stats_origin: MutOrigin
+    origin: ImmOrigin, queries_origin: ImmOrigin
 ](
     queries: Span[GeospatialObservation, queries_origin],
     metres: Float64,
     arena: ArenaHandle,
-    config: GeospatialWithinConfig[stats_origin],
+    config: GeospatialWithinConfig[...],
 ) -> _GeospatialWithinCall[origin]:
     """Lowers a containment query's viewed inputs into its crossing."""
     return _GeospatialWithinCall[origin](
@@ -2766,8 +2796,8 @@ def _within_call[
         GeospatialToleranceArguments(metres, config.seconds),
         arena,
         config.traversal,
-        config.predicate,
-        config.progress,
+        config.predicate.arguments(),
+        config.progress.arguments(),
         _slot(config.stats),
     )
 
@@ -2813,17 +2843,21 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _GeospatialDescribeCall(), self.index[].address, self.executor}
 
     def insert[
-        keys_origin: ImmOrigin, observations_origin: ImmOrigin, stats_origin: MutOrigin, //
+        keys_origin: ImmOrigin, observations_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         keys: Span[Key, keys_origin],
         observations: Span[GeospatialObservation, observations_origin],
-        config: DenseInsertConfig[stats_origin] = DenseInsertConfig(),
+        config: DenseInsertConfig[progress_origin, stats_origin] = DenseInsertConfig(),
     ) -> Deferred[
         _GeospatialInsertCall,
         ImmOrigin(
             origin_of(
-                _anchor[Self.origin](), _anchor[keys_origin](), _anchor[observations_origin](), _anchor[stats_origin]()
+                _anchor[Self.origin](),
+                _anchor[keys_origin](),
+                _anchor[observations_origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
             )
         ),
     ]:
@@ -2832,16 +2866,27 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _insert_call(keys, observations, config), self.index[].address, self.executor}
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
+        progress_origin: MutOrigin,
+        stats_origin: MutOrigin,
+        plan_origin: MutOrigin,
+        phase_origin: MutOrigin,
+        index_origin: ImmOrigin,
+        //,
     ](
         self,
         config: GeospatialRefineConfig[
-            stats_origin, plan_origin, phase_origin, index_origin
+            progress_origin, stats_origin, plan_origin, phase_origin, index_origin
         ] = GeospatialRefineConfig(),
     ) -> Deferred[
         _GeospatialRefineCall,
         ImmOrigin(
-            origin_of(_anchor[Self.origin](), _anchor[stats_origin](), _anchor[plan_origin](), _anchor[phase_origin]())
+            origin_of(
+                _anchor[Self.origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
+                _anchor[plan_origin](),
+                _anchor[phase_origin](),
+            )
         ),
     ]:
         """Submits `GeospatialVerbs.refine`; the telemetry, plan and phase slots must stay allocated and unchanged until final.
@@ -2864,20 +2909,23 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _GeospatialHealthCall(), self.index[].address, self.executor}
 
     def sample[
-        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, //
+        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         self,
         wanted: Int,
         mut arena: Arena,
-        config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin] = DenseSampleConfig(),
+        config: DenseSampleConfig[
+            shown_origin, coordinates_origin, focus_origin, progress_origin
+        ] = DenseSampleConfig(),
     ) -> Deferred[
-        _GeospatialSampleCall[origin_of(arena)],
+        _GeospatialSampleCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
                 _anchor[shown_origin](),
                 _anchor[coordinates_origin](),
                 _anchor[focus_origin](),
+                _anchor[progress_origin](),
             )
         ),
     ]:
@@ -2885,49 +2933,65 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_geospatial_sample`."""
         return {
             self.index[].library,
-            _sample_call[origin_of(arena)](wanted, arena._handle, config),
+            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
 
     def search[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: Span[GeospatialObservation, queries_origin],
         wanted: Int,
         mut arena: Arena,
-        config: GeospatialSearchConfig[stats_origin] = GeospatialSearchConfig(),
+        config: GeospatialSearchConfig[predicate_origin, progress_origin, stats_origin] = GeospatialSearchConfig(),
     ) -> Deferred[
-        _GeospatialSearchCall[origin_of(arena)],
-        ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[queries_origin](), _anchor[stats_origin]())),
+        _GeospatialSearchCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        ImmOrigin(
+            origin_of(
+                _anchor[Self.origin](),
+                _anchor[queries_origin](),
+                _anchor[predicate_origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
+            )
+        ),
     ]:
         """Submits `GeospatialVerbs.search`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_search`."""
         return {
             self.index[].library,
-            _search_call[origin_of(arena)](queries, wanted, arena._handle, config),
+            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
 
     def within[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: Span[GeospatialObservation, queries_origin],
         metres: Float64,
         mut arena: Arena,
-        config: GeospatialWithinConfig[stats_origin] = GeospatialWithinConfig(),
+        config: GeospatialWithinConfig[predicate_origin, progress_origin, stats_origin] = GeospatialWithinConfig(),
     ) -> Deferred[
-        _GeospatialWithinCall[origin_of(arena)],
-        ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[queries_origin](), _anchor[stats_origin]())),
+        _GeospatialWithinCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        ImmOrigin(
+            origin_of(
+                _anchor[Self.origin](),
+                _anchor[queries_origin](),
+                _anchor[predicate_origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
+            )
+        ),
     ]:
         """Submits `GeospatialVerbs.within`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_within`."""
         return {
             self.index[].library,
-            _within_call[origin_of(arena)](queries, metres, arena._handle, config),
+            _within_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, metres, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2936,12 +3000,14 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `GeospatialVerbs.count`. Calls `usearch_geospatial_count`."""
         return {self.index[].library, _GeospatialCountCall(key), self.index[].address, self.executor}
 
-    def get(self, key: Key, mut arena: Arena) -> Deferred[_GeospatialGetCall[origin_of(arena)], Self.origin]:
+    def get(
+        self, key: Key, mut arena: Arena
+    ) -> Deferred[_GeospatialGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
         """Submits `GeospatialVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_geospatial_get`.
         """
         return {
             self.index[].library,
-            _GeospatialGetCall[origin_of(arena)](key, arena._handle),
+            _GeospatialGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2960,12 +3026,14 @@ struct GeospatialIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
             self.executor,
         }
 
-    def save_buffer(self, mut arena: Arena) -> Deferred[_GeospatialSaveBufferCall[origin_of(arena)], Self.origin]:
+    def save_buffer(
+        self, mut arena: Arena
+    ) -> Deferred[_GeospatialSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
         """Submits `GeospatialVerbs.save_buffer`; the arena must stay allocated and unchanged until final.
         Calls `usearch_geospatial_save_buffer`."""
         return {
             self.index[].library,
-            _GeospatialSaveBufferCall[origin_of(arena)](arena._handle),
+            _GeospatialSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -3032,7 +3100,9 @@ struct GeospatialCursor[origin: ImmOrigin]:
         self.library.symbols().geospatial_cursor_free(self.address)
         _ = self.library^
 
-    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_keys(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links.
         Calls `usearch_geospatial_cursor_next`.
 
@@ -3047,10 +3117,15 @@ struct GeospatialCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._handle), NULL_ADDRESS
+            _GeospatialCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.address, False, wanted, arena._handle
+            ),
+            NULL_ADDRESS,
         )
 
-    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_links(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena, each with the keys it links to.
         Calls `usearch_geospatial_cursor_next`.
 
@@ -3065,7 +3140,10 @@ struct GeospatialCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._handle), NULL_ADDRESS
+            _GeospatialCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.address, True, wanted, arena._handle
+            ),
+            NULL_ADDRESS,
         )
 
     def on(ref self, ref executor: Executor) -> GeospatialCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))]:
@@ -3111,7 +3189,9 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         self.cursor = cursor
         self.executor = executor
 
-    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_keys(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, skipping their
         links. Calls `usearch_geospatial_cursor_next`.
 
@@ -3126,11 +3206,15 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._handle),
+            _GeospatialCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.cursor[].address, False, wanted, arena._handle
+            ),
             self.executor,
         )
 
-    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_links(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, each with the
         keys it links to. Calls `usearch_geospatial_cursor_next`.
 
@@ -3145,7 +3229,9 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _GeospatialCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._handle),
+            _GeospatialCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.cursor[].address, True, wanted, arena._handle
+            ),
             self.executor,
         )
 
@@ -3158,6 +3244,7 @@ struct GeospatialCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
 def geospatial_reshard[
     sources_origin: ImmOrigin,
     targets_origin: ImmOrigin,
+    progress_origin: MutOrigin,
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
@@ -3168,7 +3255,7 @@ def geospatial_reshard[
     sources: Span[GeospatialIndex, sources_origin],
     targets: Span[GeospatialIndex, targets_origin],
     config: GeospatialReshardConfig[
-        stats_origin, plan_origin, phase_origin, indexes_origin
+        progress_origin, stats_origin, plan_origin, phase_origin, indexes_origin
     ] = GeospatialReshardConfig(),
 ) raises Error -> DenseRefineReport:
     """Moves the entries of `sources` into `targets`, keeping their links, then runs a round on every
@@ -3181,6 +3268,7 @@ def geospatial_reshard[
     Parameters:
         sources_origin: The sources' origin, inferred from the argument.
         targets_origin: The targets' origin, inferred from the argument.
+        progress_origin: The passed progress handler's state, inferred from the config.
         stats_origin: The passed telemetry slot's origin, inferred from the config.
         plan_origin: The passed plan's origin, inferred with it.
         phase_origin: The passed phase slot's origin, inferred with it.
@@ -3206,6 +3294,7 @@ def geospatial_reshard[
 def geospatial_reshard_deferred[
     sources_origin: ImmOrigin,
     targets_origin: ImmOrigin,
+    progress_origin: MutOrigin,
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
@@ -3216,7 +3305,7 @@ def geospatial_reshard_deferred[
     sources: Span[GeospatialIndex, sources_origin],
     targets: Span[GeospatialIndex, targets_origin],
     config: GeospatialReshardConfig[
-        stats_origin, plan_origin, phase_origin, indexes_origin
+        progress_origin, stats_origin, plan_origin, phase_origin, indexes_origin
     ] = GeospatialReshardConfig(),
 ) -> Deferred[
     _GeospatialReshardCall,
@@ -3225,6 +3314,7 @@ def geospatial_reshard_deferred[
             executor,
             _anchor[sources_origin](),
             _anchor[targets_origin](),
+            _anchor[progress_origin](),
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),

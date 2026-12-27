@@ -168,6 +168,9 @@ usearch_status_t usearch_outcome_status(usearch_outcome_t* outcome) {
 
 void usearch_arena_init(usearch_arena_init_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_if(!arguments->arena, usearch_status_invalid_argument_k, "The call needs an output for the arena",
+                  outcome))
+        return;
     *arguments->arena = nullptr;
     // Every stand-in executor computes on the host, so every arena is host pages whoever made it.
     if (reject_if(arguments->executor && serial_atomic_ref<util::u32_t const> {arguments->executor->closed}.load(
@@ -245,6 +248,9 @@ void usearch_arena_export_device(usearch_arena_t arena, int32_t* device_type, in
 
 void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_if(!arguments->executor, usearch_status_invalid_argument_k, "The call needs an output for the executor",
+                  outcome))
+        return;
     *arguments->executor = nullptr;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     usearch_executor_handle_t* const executor = new (std::nothrow) usearch_executor_handle_t {};
@@ -255,6 +261,9 @@ void usearch_executor_for_ram(usearch_executor_for_ram_t* arguments) {
 
 void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_if(!arguments->executor, usearch_status_invalid_argument_k, "The call needs an output for the executor",
+                  outcome))
+        return;
     *arguments->executor = nullptr;
     if (reject_if(arguments->nvme.paths_count && !arguments->nvme.paths, usearch_status_invalid_argument_k,
                   "The paths must name storage", outcome) ||
@@ -276,6 +285,9 @@ void usearch_executor_for_nvme(usearch_executor_for_nvme_t* arguments) {
 
 void usearch_executor_for_vram(usearch_executor_for_vram_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
+    if (reject_if(!arguments->executor, usearch_status_invalid_argument_k, "The call needs an output for the executor",
+                  outcome))
+        return;
     *arguments->executor = nullptr;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
     usearch_vram_options_t const& vram = arguments->vram;

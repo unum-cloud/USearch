@@ -49,7 +49,7 @@ inline static prepared_call_t serve_dense_search(usearch_dense_search_t& argumen
 USEARCH_EXPORT void usearch_dense_search(usearch_dense_search_t* arguments) { route<&serve_dense_search>(arguments); }
 ```
 
-- `route<serve>` refuses what `admit` refuses, claims the executor and serves the body on the submitting thread or hands it to the pool, as described under [Holding Calls](#holding-calls).
+- `route<serve>` clears the call's outputs, claims the executor and serves the body on the submitting thread or hands it to the pool, as described under [Holding Calls](#holding-calls).
 - The body records every step's status into the outcome it answers, which the router publishes once it let go of everything the call held.
   A path that forgot to report finishes `usearch_status_internal_k` rather than hanging its waiters.
 - `visit_punned` reaches the table of the handle's residency, whose entries cast the handle's `void*` index back to its variant and forward to the engine's sharded index templates from `include/usearch/dense/`.
@@ -108,13 +108,15 @@ Its `outputs_residency` names the side the caller reads: `publish` uploads what 
 
 Every call enters through `route<serve>`, and one call holds an executor at a time:
 
-- `admit` refuses a `NULL` handle the call reads with `usearch_status_uninitialized_k` and an enum field holding no enumerator with `usearch_status_invalid_argument_k`, before anything is taken.
+- It clears the call's outputs through the `clear_outputs` overload in `outputs.hpp` first, so a call refused at any later step leaves none and no body clears them.
+- It refuses a completion holding no enumerator with `usearch_status_invalid_argument_k`, before anything is taken.
 - A call without an executor runs inline through `run_alone`, which raises the handle counts, serves the body, lets go of the arena and publishes.
 - A call on an executor takes `holding_call.claim` by exchange; a call finding it held finishes `usearch_status_contended_k`, and nothing queues.
 - It raises `named_calls` on every index, cursor, plan and arena it names, which every free and every reshard naming the handle waits to fall to zero.
 - A blocking call, or a deferred one on a pool that needs its caller, is served on the submitting thread.
 - A deferred call on a caller-exclusive pool copies its arguments into `holding_call.delegated_arguments` and is handed to the pool with `fu_pool_unsafe_for_threads`: the pool's first worker serves the body and runs `end_call` while the others return at once, and the body's fan-outs fork the other threads as a caller's would.
 - The next call, a drain and a free first take the claim, then await the dispatch the pool's first worker finished in, which waits at most for the tail of its slice; only the claim holder joins or parks the pool, as exactly one thread joins each split dispatch.
+- `claim_arena` rewinds the arena and advances its generation in the body, so a call refused earlier leaves the outputs of the call before it readable.
 - `end_call` lets go of the arena, lowers the counts, gives back the claims, then publishes the message and the status.
 - Drains and frees wait for the claim to fall free and take it in `take_idle_claim`, where a call would finish contended; a drain holds it through the park and the device drain, and one from a body's own thread answers contended.
 - `usearch_executor_follow` tries the claim instead, answering `contended` while a call holds it, then takes the GPU executor's own claim, as a device Arrow export does.

@@ -46,7 +46,7 @@ inline expected<usearch_shapes_metric_t> shapes_metric_from_name(usearch_bytes_v
 }
 
 /** Owns one cursor, opened by @c shapes_index_t::cursor_init. */
-using shapes_cursor_t = owner<usearch_shapes_cursor_t, usearch_shapes_cursor_free>;
+using shapes_cursor_t = walk<usearch_shapes_cursor_t, usearch_shapes_cursor_free>;
 
 /** A refine in flight, which @c refine opens and continues until @c refine_plan_finish ends. */
 using shapes_refine_plan_t = plan<usearch_shapes_refine_plan_t>;
@@ -368,9 +368,11 @@ class shapes_index {
     }
 
     /** Pulls the next @p wanted entries @p cursor walks to into @p arena, with their links when
-     *  @p links asks. */
+     *  @p links asks; a cursor of another index is refused. */
     deferrable<cursor_batch_t> cursor_next(shapes_cursor_t const& cursor, std::size_t wanted, arena_t& arena,
                                            bool links = false) const noexcept {
+        if (status_t const accepted = cursor.accept_(receiver_.handle()); accepted.failed())
+            return answered_<deferrable<cursor_batch_t>>(accepted);
         if (status_t const accepted = arena.accept_(receiver_.executor()); accepted.failed())
             return answered_<deferrable<cursor_batch_t>>(accepted);
         return answered_<deferrable<cursor_batch_t>>(
@@ -482,7 +484,10 @@ class shapes_index {
         requires a_handle_owner<receiver_type_>
     {
         usearch_shapes_cursor_init_t arguments {handle(), nullptr, nullptr, starts.size(), starts.data(), nullptr};
-        return opened_<shapes_cursor_t>(usearch_shapes_cursor_init, arguments, &usearch_shapes_cursor_init_t::cursor);
+        auto opened = opened_<shapes_cursor_t>(usearch_shapes_cursor_init, arguments,
+                                               &usearch_shapes_cursor_init_t::cursor);
+        opened.value.open_(handle());
+        return opened;
     }
 
 #pragma endregion Lifecycle

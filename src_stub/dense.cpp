@@ -471,7 +471,6 @@ void usearch_dense_init_vram(usearch_dense_init_vram_t* arguments) {
 void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
     if (through_executor<usearch_dense_load_ram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome)) return;
@@ -490,7 +489,6 @@ void usearch_dense_load_ram(usearch_dense_load_ram_t* arguments) {
 void usearch_dense_load_vram(usearch_dense_load_vram_t* arguments) {
     if (through_executor<usearch_dense_load_vram>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
@@ -502,7 +500,6 @@ void usearch_dense_load_ram_buffer(usearch_dense_load_ram_buffer_t* arguments) {
 void usearch_dense_load_vram_buffer(usearch_dense_load_vram_buffer_t* arguments) {
     if (through_executor<usearch_dense_load_vram_buffer>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->gpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_unsupported_k, outcome, "This build has no GPU backends");
 }
@@ -525,7 +522,6 @@ void usearch_dense_view_ram(usearch_dense_view_ram_t* arguments) {
 void usearch_dense_view_nvme(usearch_dense_view_nvme_t* arguments) {
     if (through_executor<usearch_dense_view_nvme>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     util::mapped_file_t served = map_file(arguments->path, outcome);
     if (!served) return;
@@ -543,7 +539,6 @@ void usearch_dense_view_nvme(usearch_dense_view_nvme_t* arguments) {
 void usearch_dense_load_nvme(usearch_dense_load_nvme_t* arguments) {
     if (through_executor<usearch_dense_load_nvme>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->index = nullptr;
     if (reject_ceiling(arguments->cpu_class_ceiling, outcome)) return;
     propagate_error(usearch_status_unsupported_k, outcome, "The stand-in copies parts in and has none to replace");
 }
@@ -578,7 +573,6 @@ void usearch_dense_clear(usearch_dense_clear_t* arguments) {
 void usearch_dense_describe(usearch_dense_describe_t* arguments) {
     if (through_executor<usearch_dense_describe>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->description = {};
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     // Held shared like every other reader, so a size taken beside an insertion is not a data race.
@@ -599,7 +593,6 @@ void usearch_dense_describe(usearch_dense_describe_t* arguments) {
 void usearch_dense_insert(usearch_dense_insert_t* arguments) {
     if (through_executor<usearch_dense_insert>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    reset(arguments->stats);
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     if (reject_read_only(index, outcome)) return;
@@ -636,8 +629,6 @@ void usearch_dense_insert(usearch_dense_insert_t* arguments) {
 /** The body of @c usearch_dense_refine, which @ref through_plan_executor runs. */
 static void refine_body(usearch_dense_refine_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    reset(arguments->stats);
-    if (arguments->report) *arguments->report = {};
     if (reject_index(arguments->index, outcome)) return;
     refine_and_report<usearch_dense_refine_plan_handle_t>(*arguments, *arguments->index, outcome);
 }
@@ -652,7 +643,6 @@ void usearch_dense_refine_plan_finish(usearch_dense_refine_plan_finish_t* argume
 void usearch_dense_health(usearch_dense_health_t* arguments) {
     if (through_executor<usearch_dense_health>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->reachability = {};
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     std::shared_lock readers(index.mutex);
@@ -664,8 +654,6 @@ void usearch_dense_health(usearch_dense_health_t* arguments) {
 void usearch_dense_search(usearch_dense_search_t* arguments) {
     if (through_executor<usearch_dense_search>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    reset(arguments->stats);
-    *arguments->matches = {};
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     std::size_t const count = arguments->count;
@@ -688,7 +676,6 @@ void usearch_dense_search(usearch_dense_search_t* arguments) {
 void usearch_dense_count(usearch_dense_count_t* arguments) {
     if (through_executor<usearch_dense_count>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->entries = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     if (reject_keyless(index, outcome)) return;
@@ -699,8 +686,6 @@ void usearch_dense_count(usearch_dense_count_t* arguments) {
 void usearch_dense_get(usearch_dense_get_t* arguments) {
     if (through_executor<usearch_dense_get>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    *arguments->vectors = {};
-    if (arguments->written) *arguments->written = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     usearch_scalar_t const scalar = arguments->outputs_scalar;
@@ -724,8 +709,6 @@ void usearch_dense_get(usearch_dense_get_t* arguments) {
 /** The body of @c usearch_dense_reshard, which @ref through_plan_executor runs. */
 static void reshard_body(usearch_dense_reshard_t* arguments) {
     deferred_outcome_t outcome(arguments->outcome);
-    reset(arguments->stats);
-    if (arguments->report) *arguments->report = {};
     auto const score = [&](dense_payload_t const& first, dense_payload_t const& second) {
         return distance(arguments->sources[0]->options.metric, first, second);
     };
@@ -767,9 +750,6 @@ void usearch_dense_cursor_init(usearch_dense_cursor_init_t* arguments) {
 void usearch_dense_cursor_next(usearch_dense_cursor_next_t* arguments) {
     if (through_executor<usearch_dense_cursor_next>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    *arguments->written = 0;
-    *arguments->keys = {};
-    if (arguments->links) *arguments->links = {};
     if (reject_index(arguments->index, outcome)) return;
     if (reject_if(!arguments->cursor, usearch_status_uninitialized_k, "The cursor must not be null", outcome)) return;
     usearch_dense_cursor_handle_t& cursor = *arguments->cursor;
@@ -841,7 +821,6 @@ void usearch_dense_search_stream_init(usearch_dense_search_stream_init_t* argume
 void usearch_dense_search_stream_next(usearch_dense_search_stream_next_t* arguments) {
     if (through_executor<usearch_dense_search_stream_next>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    *arguments->matches = {};
     if (reject_index(arguments->index, outcome)) return;
     if (reject_if(!arguments->stream, usearch_status_uninitialized_k, "The stream must not be NULL", outcome)) return;
     usearch_dense_search_stream_handle_t& stream = *arguments->stream;
@@ -887,7 +866,6 @@ void usearch_dense_save_buffer(usearch_dense_save_buffer_t* arguments) {
 void usearch_dense_metadata_read(usearch_dense_metadata_read_t* arguments) {
     if (through_executor<usearch_dense_metadata_read>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome);
-    *arguments->metadata = {};
     std::vector<std::byte> blob;
     if (!read_file(arguments->path, blob, outcome) || !read_first_part(blob, arguments->path, outcome)) return;
     dense_checkpoint_prefix_t prefix {};
@@ -903,10 +881,6 @@ void usearch_dense_metadata_read_buffer(usearch_dense_metadata_read_buffer_t* ar
 void usearch_dense_multiply(usearch_dense_multiply_t* arguments) {
     if (through_executor<usearch_dense_multiply>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
-    reset(arguments->stats);
-    *arguments->products = {};
-    if (arguments->written) *arguments->written = 0;
-    if (arguments->required) *arguments->required = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     if (reject_if(index.options.metric != usearch_dense_metric_inner_k, usearch_status_config_mismatch_k,
@@ -978,10 +952,6 @@ void usearch_dense_maxsim(usearch_dense_maxsim_t* arguments) {
     if (through_executor<usearch_dense_maxsim>(arguments)) return;
     deferred_outcome_t outcome(arguments->outcome, arguments->arena);
     usearch_traversal_stats_t* const stats = arguments->stats;
-    reset(stats);
-    *arguments->matches = {};
-    if (arguments->written) *arguments->written = 0;
-    if (arguments->required) *arguments->required = 0;
     if (reject_index(arguments->index, outcome)) return;
     usearch_dense_index_handle_t& index = *arguments->index;
     if (reject_keyless(index, outcome)) return;

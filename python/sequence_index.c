@@ -2225,8 +2225,9 @@ static PyObject* SequenceIndex_sample(PyObject* self, PyObject* const* args, Py_
     size_t shown_count = 0, focus_count = 0;
     Sample* sample = NULL;
     if ((coordinates_object && coordinates_object != Py_None &&
-         usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
-                                       &call->buffers[0]) != 0) ||
+         (usearch_py_matrix_from_object(coordinates_object, receiver.executor, usearch_scalar_f32_k, &coordinates,
+                                        &call->buffers[0]) != 0 ||
+          usearch_py_refuse_device_memory(&call->buffers[0]) != 0)) ||
         usearch_py_optional_keys_from_object(shown_object, &shown_count, &call->keys[0]) != 0 ||
         usearch_py_optional_keys_from_object(focus_object, &focus_count, &call->keys[1]) != 0 ||
         walk_parse(call, progress_object, stats_object) != 0 ||
@@ -2361,7 +2362,7 @@ static PyObject* SequenceCursor_next(PyObject* self, PyObject* const* args, Py_s
         .arena = usearch_py_arena_handle(arena),
         .wanted = wanted,
     };
-    // The step's claim makes the next generation; a racing claim can only make it read stale
+    // The step's rewind makes the next generation; a racing rewind can only make it read stale
     uint64_t const generation = usearch_arena_generation(step.arena) + 1;
     Py_BEGIN_ALLOW_THREADS;
     usearch_sequence_cursor_next(&step);

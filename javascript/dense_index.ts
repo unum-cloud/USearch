@@ -1486,11 +1486,9 @@ export class DenseIndex implements Disposable {
     this.compiled.close();
   }
 
-  /** Releases the handle now, waiting for every deferred call naming it; a freed index refuses
-   *  every later call, and a second `free` does nothing. Free every cursor made from it and finish
-   *  every plan first, as C requires; a cursor left to the collector keeps the index alive. */
+  /** Closes the index as {@link close} does, leaving the handle to the collector. */
   free(): void {
-    this.compiled.free();
+    this.close();
   }
 
   [Symbol.dispose](): void {

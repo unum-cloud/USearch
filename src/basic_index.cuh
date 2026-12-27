@@ -377,7 +377,6 @@ prepared_call_t serve_basic_load_ram(arguments_type_& arguments) noexcept {
     using handle_t = handle_of<arguments_type_>;
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
     if (checkpoint.empty())
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"),
                prepared;
@@ -417,7 +416,6 @@ prepared_call_t serve_basic_load_vram(arguments_type_& arguments) noexcept {
     using handle_t = handle_of<arguments_type_>;
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.index = nullptr;
     if (checkpoint.empty())
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"),
                prepared;
@@ -467,7 +465,6 @@ prepared_call_t serve_basic_view_nvme(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     usearch_nvme_options_t const& nvme = arguments.nvme;
-    *arguments.index = nullptr;
     if (arguments.executor && !std::holds_alternative<nvme_executor_t>(arguments.executor->residency))
         return propagate_error(usearch_status_device_k, outcome,
                                "The executor's kind must match the handle's residency"),
@@ -572,7 +569,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_refine(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_refined(arguments);
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!accepts_plan(arguments, outcome) || rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
         return prepared;
@@ -601,7 +597,6 @@ prepared_call_t serve_basic_reshard(arguments_type_& arguments) noexcept {
     using traits_t = typename handle_type_::traits_t;
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_refined(arguments);
     if (!accepts_plan(arguments, outcome) || !accepts_reshard_lists(arguments, outcome) ||
         rejects_expansion_factor(arguments.refine.expansion_factor, outcome))
         return prepared;
@@ -657,7 +652,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_health(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.reachability = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         typename punned_type_::executor_t call_executor;
@@ -678,7 +672,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_count(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.key_stats = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         typename punned_type_::executor_t call_executor;
@@ -695,7 +688,6 @@ prepared_call_t serve_basic_insert(arguments_type_& arguments) noexcept {
     using traits_t = typename handle_of<arguments_type_>::traits_t;
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    if (arguments.stats) *arguments.stats = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     std::size_t const count = arguments.count;
     if (!count) return propagate_error(usearch_status_success_k, outcome, nullptr), prepared;
@@ -727,8 +719,6 @@ prepared_call_t serve_basic_search(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const count = arguments.count, wanted = arguments.wanted;
-    if (arguments.stats) *arguments.stats = {};
-    *arguments.matches = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (rejects_expansion_factor(arguments.expansion_factor, outcome, arguments.traversal)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
@@ -754,7 +744,7 @@ prepared_call_t serve_basic_search(arguments_type_& arguments) noexcept {
         search_config_t const config = search_config_of(arguments.expansion_factor, arguments.traversal);
         usearch_matches_view_t const* hints = nullptr;
         if constexpr (a_hinting_argument_set<arguments_type_>) hints = arguments.hints;
-        if (rejects_hints(hints, count, outcome)) return;
+        if (rejects_hints(hints, count, residency, outcome)) return;
         if (!crossed(punned.verbs.search(punned.variant, queries, hints, outputs, config,
                                          predicate_of(arguments.predicate), arena->memory, *executor, ticks),
                      arguments.stats, outcome))
@@ -775,9 +765,6 @@ prepared_call_t serve_basic_within(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
     std::size_t const count = arguments.count;
-    if (arguments.stats) *arguments.stats = {};
-    *arguments.matches = {};
-    if (arguments.written) *arguments.written = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         arena_residency_t const residency = punned.verbs.residency(punned.variant);
@@ -824,8 +811,6 @@ prepared_call_t serve_basic_get(arguments_type_& arguments) noexcept {
     using traits_t = typename handle_of<arguments_type_>::traits_t;
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *traits_t::output_of(arguments) = {};
-    if (arguments.written) *arguments.written = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     if constexpr (an_exporting_traits<traits_t, arguments_type_>)
         if (!traits_t::exports(arguments, outcome)) return prepared;
@@ -889,9 +874,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_cursor_next(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.keys = {};
-    if (arguments.links) *arguments.links = {};
-    *arguments.written = 0;
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!arguments.cursor)
         return propagate_error(usearch_status_uninitialized_k, outcome, "The cursor must not be null"), prepared;
@@ -955,7 +937,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_save_buffer(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.monolith = {};
     if (rejects_index(arguments.index, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
         usearch_arena_handle_t* const arena = claim_arena(arguments.arena, arguments.outcome, arguments.executor,
@@ -982,7 +963,6 @@ template <typename arguments_type_>
 prepared_call_t serve_basic_sample(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    reset_sample(arguments);
     if (rejects_index(arguments.index, outcome)) return prepared;
     if (!accepts_sample(arguments, outcome)) return prepared;
     visit_basic(*arguments.index, [&]<typename punned_type_>(punned_type_ punned) noexcept {
@@ -1020,7 +1000,6 @@ prepared_call_t serve_basic_metadata_read(arguments_type_& arguments) noexcept {
     checkpoint_type_ const checkpoint = checkpoint_of(arguments);
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    *arguments.metadata = {};
     if (checkpoint.empty())
         return propagate_error(usearch_status_invalid_argument_k, outcome, "The checkpoint must not be empty"),
                prepared;

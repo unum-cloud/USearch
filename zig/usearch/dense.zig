@@ -1685,6 +1685,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.cursorNext`. Calls `usearch_dense_cursor_next`.
         pub fn cursorNext(self: Self, cursor: DenseCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (self.index != null and cursor.handle != null and cursor.opened_on != self.index) return self.refused(.invalid_argument, "The cursor was opened on another index");
             if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
@@ -1707,6 +1708,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `DenseIndex.searchStreamNext`. Calls `usearch_dense_search_stream_next`.
         pub fn searchStreamNext(self: Self, stream: DenseSearchStream, wanted: usize, arena: *Arena) Answer(Matches) {
+            if (self.index != null and stream.handle != null and stream.opened_on != self.index) return self.refused(.invalid_argument, "The stream was opened on another index");
             if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(Matches) = undefined;
             const held = self.hold(&local, .{ .queries = 1 });
@@ -2029,6 +2031,8 @@ pub const DenseDraws = struct {
 pub const DenseCursor = struct {
     /// The opaque `usearch_dense_cursor_t` the ABI hands back.
     handle: ?*anyopaque,
+    /// The index it reads, which alone answers its next batch.
+    opened_on: ?*anyopaque,
 
     /// Opens a walk over the current contents; each shard's publication watermark is read as the
     /// walk enters it, so an entry once passed is never revisited. Without `starts` it yields every
@@ -2047,7 +2051,7 @@ pub const DenseCursor = struct {
         usearch_dense_cursor_init(&arguments);
         errdefer usearch_dense_cursor_free(handle);
         try outcome.check();
-        return .{ .handle = handle };
+        return .{ .handle = handle, .opened_on = index.handle };
     }
 
     /// Releases the cursor, waiting for every deferred pull naming it. Calls `usearch_dense_cursor_free`.
@@ -2067,6 +2071,8 @@ pub const DenseCursor = struct {
 pub const DenseSearchStream = struct {
     /// The opaque `usearch_dense_search_stream_t` the ABI hands back.
     handle: ?*anyopaque,
+    /// The index it reads, which alone answers its next batch.
+    opened_on: ?*anyopaque,
 
     /// Opens a stream for one query row, refusing a run of several with `Error.ShapeMismatch`.
     /// Calls `usearch_dense_search_stream_init`.
@@ -2085,7 +2091,7 @@ pub const DenseSearchStream = struct {
         usearch_dense_search_stream_init(&arguments);
         errdefer usearch_dense_search_stream_free(handle);
         try outcome.checkInto(config.diagnostics);
-        return .{ .handle = handle };
+        return .{ .handle = handle, .opened_on = index.handle };
     }
 
     /// Releases the stream and the walk state it keeps, waiting for every deferred pull naming it.
@@ -2274,12 +2280,17 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     try std.testing.expectError(Error.Io, DenseIndex.loadRam("absent.safegraphs", .{ .diagnostics = &outcome }));
     try std.testing.expectEqual(types.Status.io, outcome.status);
 
+    // A walk answers only the index it was opened on.
+    var other = try DenseIndex.initRam(.{ .dimensions = dimensions, .metric = .euclidean }, &.{});
+    defer other.deinit();
+
     // A stream yields one query's matches nearest first, and refuses a run holding more; a
     // residency that streams no matches yet refuses the stream itself.
     try std.testing.expectError(Error.ShapeMismatch, DenseSearchStream.init(index, try .of(f32, &slab, dimensions), .{}));
     if (DenseSearchStream.init(index, try .ofRow(f32, slab[0..dimensions]), .{})) |opened| {
         var stream = opened;
         defer stream.deinit();
+        try std.testing.expectError(Error.InvalidArgument, other.on(executor).searchStreamNext(stream, 2, &arena));
         const pulled = try index.on(executor).searchStreamNext(stream, 2, &arena);
         try std.testing.expectEqualSlices(Key, keys[0..2], (try pulled.query(0)).keys);
         try std.testing.expectEqual(@as(usize, 1), (try (try index.searchStreamNext(stream, 2, &arena)).query(0)).keys.len);
@@ -2290,6 +2301,9 @@ test "a batch crosses the ABI and comes back as views over the arena it lands in
     // A cursor walks the keys, `wanted` at a time, and exports their links only when asked.
     var walk = try DenseCursor.init(index, &.{});
     defer walk.deinit();
+    try std.testing.expectError(Error.InvalidArgument, other.on(executor).cursorNext(walk, 2, false, &arena));
+    try std.testing.expectError(Error.Uninitialized, other.cursorNext(.{ .handle = null, .opened_on = null }, 2, false, &arena));
+    try std.testing.expectError(Error.Uninitialized, (DenseIndex{ .handle = null }).cursorNext(walk, 2, false, &arena));
     const batch = try index.on(executor).cursorNext(walk, 2, false, &arena);
     try std.testing.expectEqualSlices(Key, keys[0..2], try batch.keys());
     const rest = try index.cursorNext(walk, 2, false, &arena);

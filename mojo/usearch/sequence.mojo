@@ -355,6 +355,7 @@ struct SequenceReshardPlan[origin: ImmOrigin](Movable):
 
 
 struct SequenceRefineConfig[
+    progress_origin: MutOrigin = MutUntrackedOrigin,
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
@@ -363,6 +364,7 @@ struct SequenceRefineConfig[
     """The knobs of `usearch_sequence_refine_t`; zeroed or absent ones derive what the C interface derives.
 
     Parameters:
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
@@ -373,7 +375,7 @@ struct SequenceRefineConfig[
     """The breadth of any walk beside the round; zero derives."""
     var memory_limit: Int
     """The bytes a loaded NVMe index holds for the one part it rewrites; zero derives."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears every phase's units at its barriers; a cancel stops the round at that barrier."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -387,7 +389,7 @@ struct SequenceRefineConfig[
         *,
         expansion_factor: Int = 0,
         memory_limit: Int = 0,
-        progress: ProgressArguments = ProgressArguments(),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -417,6 +419,7 @@ struct SequenceRefineConfig[
 
 
 struct SequenceReshardConfig[
+    progress_origin: MutOrigin = MutUntrackedOrigin,
     stats_origin: MutOrigin = MutUntrackedOrigin,
     plan_origin: MutOrigin = MutUntrackedOrigin,
     phase_origin: MutOrigin = MutUntrackedOrigin,
@@ -425,6 +428,7 @@ struct SequenceReshardConfig[
     """The knobs of `usearch_sequence_reshard_t`; zeroed or absent ones derive what the C interface derives.
 
     Parameters:
+        progress_origin: The passed progress handler's state, inferred where one is passed.
         stats_origin: The passed telemetry slot's origin, inferred where one is passed.
         plan_origin: The passed plan's origin, inferred where one is passed.
         phase_origin: The passed phase slot's origin, inferred where one is passed.
@@ -437,7 +441,7 @@ struct SequenceReshardConfig[
     """The bytes a loaded NVMe index holds for the one part it rewrites; zero derives."""
     var seed: UInt64
     """Picks the part roots of a source cut among several targets; equal seeds cut equally."""
-    var progress: ProgressArguments
+    var progress: ProgressArguments[Self.progress_origin]
     """Hears the closing rounds' phases at their barriers; a cancel stops them, never a move."""
     var stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]]
     """Receives this call's traversal telemetry, fully overwritten; absent skips reporting."""
@@ -452,7 +456,7 @@ struct SequenceReshardConfig[
         expansion_factor: Int = 0,
         memory_limit: Int = 0,
         seed: UInt64 = 0,
-        progress: ProgressArguments = ProgressArguments(),
+        progress: ProgressArguments[Self.progress_origin] = ProgressArguments[Self.progress_origin](),
         stats: Optional[Pointer[DenseTraversalStats, Self.stats_origin]] = Optional[
             Pointer[DenseTraversalStats, Self.stats_origin]
         ](),
@@ -537,7 +541,7 @@ struct SequenceLoadRamArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
 
 
 @fieldwise_init
@@ -555,7 +559,7 @@ struct SequenceLoadVramArguments(ImplicitlyCopyable):
     var connectivity: c_size_t
     var sketch_bytes: c_size_t
     var values_per_key: c_size_t
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
 
 
 @fieldwise_init
@@ -618,7 +622,7 @@ struct SequenceInsertArguments(ImplicitlyCopyable):
     var keys: KeysView[ImmUntrackedOrigin]
     var sequences: TapeViewArguments
     var expansion_factor: c_size_t
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
 
@@ -632,7 +636,7 @@ struct SequenceRefineArguments(ImplicitlyCopyable):
     var completion: Completion
     var report: Pointer[DenseRefineReport, MutUntrackedOrigin]
     var refine: RefineOptionsArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -653,9 +657,9 @@ struct SequenceSearchArguments(ImplicitlyCopyable):
     var wanted: c_size_t
     var expansion_factor: c_size_t
     var traversal: Traversal
-    var predicate: PredicateArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
     var hints: Optional[Pointer[MatchesViewArguments, ImmUntrackedOrigin]]
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
 
@@ -699,7 +703,7 @@ struct SequenceReshardArguments(ImplicitlyCopyable):
     var report: Pointer[DenseRefineReport, MutUntrackedOrigin]
     var refine: RefineOptionsArguments
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -852,7 +856,7 @@ struct SequenceGetOutputs(Defaultable, ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct _SequenceGetCall[origin: MutOrigin](Call):
+struct _SequenceGetCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_sequence_get`, which uses the arena its tape lands in."""
 
     comptime Arguments = SequenceGetArguments
@@ -898,7 +902,7 @@ struct _SequenceInsertCall(Call):
     var sequences: TapeViewArguments
     var count: Int
     var expansion_factor: Int
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
     @staticmethod
@@ -935,7 +939,7 @@ struct _SequenceRefineCall(Call):
     comptime Result = DenseRefineReport
     comptime symbol: StaticString = "usearch_sequence_refine"
     var refine: RefineOptionsArguments
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[SequenceRefinePlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
@@ -1015,30 +1019,24 @@ struct _SequenceReshardCall(Call):
     var targets: List[Address]
     var refine: RefineOptionsArguments
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
     var plan: Optional[Pointer[SequenceReshardPlan[ImmUntrackedOrigin], MutUntrackedOrigin]]
     var phase: Optional[Pointer[PhaseProgress, MutUntrackedOrigin]]
 
     def __init__[
-        sources_origin: ImmOrigin,
-        targets_origin: ImmOrigin,
-        stats_origin: MutOrigin,
-        plan_origin: MutOrigin,
-        phase_origin: MutOrigin,
-        indexes_origin: ImmOrigin,
-        //,
+        sources_origin: ImmOrigin, targets_origin: ImmOrigin
     ](
         out self,
         sources: Span[SequenceIndex, sources_origin],
         targets: Span[SequenceIndex, targets_origin],
-        config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin],
+        config: SequenceReshardConfig[...],
     ):
         self.sources = [sources[position].address for position in range(len(sources))]
         self.targets = [targets[position].address for position in range(len(targets))]
         self.refine = RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit))
         self.seed = config.seed
-        self.progress = config.progress
+        self.progress = config.progress.arguments()
         self.stats = _slot(config.stats)
         self.plan = _plan_slot[SequenceReshardPlan[ImmUntrackedOrigin]](config.plan)
         self.phase = _slot(config.phase)
@@ -1091,7 +1089,7 @@ struct _SequenceReshardPlanFinishCall(Call):
 
 
 @fieldwise_init
-struct _SequenceSampleCall[origin: MutOrigin](Call):
+struct _SequenceSampleCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_sequence_sample`, which uses the arena its draws are written in."""
 
     comptime Arguments = DenseSampleArguments
@@ -1106,7 +1104,7 @@ struct _SequenceSampleCall[origin: MutOrigin](Call):
     var focus_count: Int
     var wanted: Int
     var seed: UInt64
-    var progress: ProgressArguments
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var arena: ArenaHandle
 
     @staticmethod
@@ -1148,7 +1146,7 @@ struct _SequenceSampleCall[origin: MutOrigin](Call):
 
 
 @fieldwise_init
-struct _SequenceSearchCall[origin: MutOrigin](Call):
+struct _SequenceSearchCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_sequence_search`, which uses the arena its matches land in."""
 
     comptime Arguments = SequenceSearchArguments
@@ -1161,8 +1159,8 @@ struct _SequenceSearchCall[origin: MutOrigin](Call):
     var arena: ArenaHandle
     var expansion_factor: Int
     var traversal: Traversal
-    var predicate: PredicateArguments
-    var progress: ProgressArguments
+    var predicate: PredicateArguments[ImmUntrackedOrigin]
+    var progress: ProgressArguments[MutUntrackedOrigin]
     var stats: Optional[Pointer[DenseTraversalStats, MutUntrackedOrigin]]
 
     @staticmethod
@@ -1217,7 +1215,7 @@ struct _SequenceSaveCall(Call):
 
 
 @fieldwise_init
-struct _SequenceSaveBufferCall[origin: MutOrigin](Call):
+struct _SequenceSaveBufferCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_sequence_save_buffer`, which uses the arena the monolith lands in."""
 
     comptime Arguments = DenseSaveBufferArguments
@@ -1249,7 +1247,7 @@ struct _SequenceSaveBufferCall[origin: MutOrigin](Call):
 
 
 @fieldwise_init
-struct _SequenceCursorNextCall[origin: MutOrigin](Call):
+struct _SequenceCursorNextCall[origin: ImmOrigin](Call):
     """The crossing of `usearch_sequence_cursor_next`, which uses the arena its batch lands in."""
 
     comptime Arguments = DenseCursorNextArguments
@@ -1920,18 +1918,19 @@ trait SequenceVerbs:
         return self._route(_SequenceDescribeCall())
 
     def insert[
-        keys_origin: ImmOrigin, sequences_origin: ImmOrigin, stats_origin: MutOrigin, //
+        keys_origin: ImmOrigin, sequences_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         keys: Span[Key, keys_origin],
         sequences: TapeView[sequences_origin],
-        config: DenseInsertConfig[stats_origin] = DenseInsertConfig(),
+        config: DenseInsertConfig[progress_origin, stats_origin] = DenseInsertConfig(),
     ) raises Error:
         """Adds a tape of sequences under their keys, all or nothing. Calls `usearch_sequence_insert`.
 
         Parameters:
             keys_origin: The key run's origin, inferred from the argument.
             sequences_origin: The tape's origin, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
             stats_origin: The passed telemetry slot's origin, inferred with it.
 
         Args:
@@ -1946,15 +1945,23 @@ trait SequenceVerbs:
         _ = self._route(_insert_call(keys, sequences, config))
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
+        progress_origin: MutOrigin,
+        stats_origin: MutOrigin,
+        plan_origin: MutOrigin,
+        phase_origin: MutOrigin,
+        index_origin: ImmOrigin,
+        //,
     ](
         self,
-        config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin] = SequenceRefineConfig(),
+        config: SequenceRefineConfig[
+            progress_origin, stats_origin, plan_origin, phase_origin, index_origin
+        ] = SequenceRefineConfig(),
     ) raises Error -> DenseRefineReport:
         """Runs one round over the whole graph, healing islands and re-stitching neighborhoods, or
         continues `config.plan`. Calls `usearch_sequence_refine`.
 
         Parameters:
+            progress_origin: The passed progress handler's state, inferred from the argument.
             stats_origin: The passed telemetry slot's origin, inferred from the argument.
             plan_origin: The passed plan's origin, inferred with it.
             phase_origin: The passed phase slot's origin, inferred with it.
@@ -1998,13 +2005,15 @@ trait SequenceVerbs:
         return self._route(_SequenceHealthCall())
 
     def sample[
-        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, //
+        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         self,
         wanted: Int,
         mut arena: Arena,
-        config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin] = DenseSampleConfig(),
-    ) raises Error -> DenseDraws[origin_of(arena)]:
+        config: DenseSampleConfig[
+            shown_origin, coordinates_origin, focus_origin, progress_origin
+        ] = DenseSampleConfig(),
+    ) raises Error -> DenseDraws[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Draws up to `wanted` keys around `config.focus`, or across the whole index, each hanging from
         a shown or earlier draw and placed in three dimensions. Calls `usearch_sequence_sample`.
 
@@ -2012,6 +2021,7 @@ trait SequenceVerbs:
             shown_origin: The shown keys' origin, inferred from the config.
             coordinates_origin: Their coordinates' origin, inferred with it.
             focus_origin: The focus keys' origin, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
 
         Args:
             wanted: The upper bound on draws.
@@ -2024,22 +2034,26 @@ trait SequenceVerbs:
         Raises:
             `Error` with `SHAPE_MISMATCH` unless there are three coordinates per shown key.
         """
-        return self._route(_sample_call[origin_of(arena)](wanted, arena._handle, config))
+        return self._route(
+            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config)
+        )
 
     def search[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: TapeView[queries_origin],
         wanted: Int,
         mut arena: Arena,
-        config: DenseSearchConfig[stats_origin] = DenseSearchConfig(),
-    ) raises Error -> Matches[origin_of(arena)]:
+        config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
+    ) raises Error -> Matches[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Finds the `wanted` nearest entries of every query sequence, writing the matches in a passed
         arena. Calls `usearch_sequence_search`.
 
         Parameters:
             queries_origin: The query tape's origin, inferred from the argument.
+            predicate_origin: The passed predicate's state, inferred with it.
+            progress_origin: The passed progress handler's state, inferred with it.
             stats_origin: The passed telemetry slot's origin, inferred with it.
 
         Args:
@@ -2054,7 +2068,9 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the search, or a predicate is passed to a VRAM handle.
         """
-        return self._route(_search_call[origin_of(arena)](queries, wanted, arena._handle, config))
+        return self._route(
+            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config)
+        )
 
     def count(self, key: Key) raises Error -> SequenceKeyStats:
         """How many entries one key holds, and their byte lengths. Calls `usearch_sequence_count`.
@@ -2070,7 +2086,9 @@ trait SequenceVerbs:
         """
         return self._route(_SequenceCountCall(key))
 
-    def get(self, key: Key, mut arena: Arena) raises Error -> TapeEntries[DType.uint8, origin_of(arena)]:
+    def get(
+        self, key: Key, mut arena: Arena
+    ) raises Error -> TapeEntries[DType.uint8, ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Exports every sequence stored under one key into a passed arena, in insertion order.
         Calls `usearch_sequence_get`.
 
@@ -2084,7 +2102,7 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the export.
         """
-        return self._route(_SequenceGetCall[origin_of(arena)](key, arena._handle))
+        return self._route(_SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle))
 
     def save[path_origin: ImmOrigin, //](self, path: StringSpan[path_origin]) raises Error:
         """Writes a checkpoint, the path extension picking the layout. Calls `usearch_sequence_save`.
@@ -2100,7 +2118,9 @@ trait SequenceVerbs:
         """
         _ = self._route(_SequenceSaveCall(BytesView.of(path).arguments()))
 
-    def save_buffer(self, mut arena: Arena) raises Error -> Monolith[origin_of(arena)]:
+    def save_buffer(
+        self, mut arena: Arena
+    ) raises Error -> Monolith[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Serializes the index as one monolith into a passed arena. Calls `usearch_sequence_save_buffer`.
 
         Args:
@@ -2112,7 +2132,7 @@ trait SequenceVerbs:
         Raises:
             `Error` if the engine refuses the write.
         """
-        return self._route(_SequenceSaveBufferCall[origin_of(arena)](arena._handle))
+        return self._route(_SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle))
 
 
 struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
@@ -2142,13 +2162,11 @@ struct SequenceIndexOn[origin: ImmOrigin](ImplicitlyCopyable, SequenceVerbs):
         return _block(self.index[].library, call^, self.index[].address, self.executor)
 
 
-def _refine_call[
-    stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin
-](config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin]) -> _SequenceRefineCall:
+def _refine_call(config: SequenceRefineConfig[...]) -> _SequenceRefineCall:
     """Lowers a refinement's passed slots into its crossing."""
     return _SequenceRefineCall(
         RefineOptionsArguments(c_size_t(config.expansion_factor), c_size_t(config.memory_limit)),
-        config.progress,
+        config.progress.arguments(),
         _slot(config.stats),
         _plan_slot[SequenceRefinePlan[ImmUntrackedOrigin]](config.plan),
         _slot(config.phase),
@@ -2156,9 +2174,11 @@ def _refine_call[
 
 
 def _insert_call[
-    keys_origin: ImmOrigin, sequences_origin: ImmOrigin, stats_origin: MutOrigin
+    keys_origin: ImmOrigin, sequences_origin: ImmOrigin
 ](
-    keys: Span[Key, keys_origin], sequences: TapeView[sequences_origin], config: DenseInsertConfig[stats_origin]
+    keys: Span[Key, keys_origin],
+    sequences: TapeView[sequences_origin],
+    config: DenseInsertConfig[...],
 ) -> _SequenceInsertCall:
     """Lowers an insertion's viewed inputs into its crossing."""
     return _SequenceInsertCall(
@@ -2167,18 +2187,14 @@ def _insert_call[
         sequences.view,
         sequences.entries,
         config.expansion_factor,
-        config.progress,
+        config.progress.arguments(),
         _slot(config.stats),
     )
 
 
 def _sample_call[
-    origin: MutOrigin, shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin
-](
-    wanted: Int,
-    arena: ArenaHandle,
-    config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin],
-) -> _SequenceSampleCall[origin]:
+    origin: ImmOrigin
+](wanted: Int, arena: ArenaHandle, config: DenseSampleConfig[...]) -> _SequenceSampleCall[origin]:
     """Lowers a sample's viewed inputs into its crossing."""
     return _SequenceSampleCall[origin](
         KeysView.of(config.shown).arguments(),
@@ -2191,18 +2207,18 @@ def _sample_call[
         len(config.focus),
         wanted,
         config.seed,
-        config.progress,
+        config.progress.arguments(),
         arena,
     )
 
 
 def _search_call[
-    origin: MutOrigin, queries_origin: ImmOrigin, stats_origin: MutOrigin
+    origin: ImmOrigin, queries_origin: ImmOrigin
 ](
     queries: TapeView[queries_origin],
     wanted: Int,
     arena: ArenaHandle,
-    config: DenseSearchConfig[stats_origin],
+    config: DenseSearchConfig[...],
 ) -> _SequenceSearchCall[origin]:
     """Lowers a search's viewed inputs into its crossing."""
     return _SequenceSearchCall[origin](
@@ -2212,8 +2228,8 @@ def _search_call[
         arena,
         config.expansion_factor,
         config.traversal,
-        config.predicate,
-        config.progress,
+        config.predicate.arguments(),
+        config.progress.arguments(),
         _slot(config.stats),
     )
 
@@ -2259,17 +2275,21 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _SequenceDescribeCall(), self.index[].address, self.executor}
 
     def insert[
-        keys_origin: ImmOrigin, sequences_origin: ImmOrigin, stats_origin: MutOrigin, //
+        keys_origin: ImmOrigin, sequences_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         keys: Span[Key, keys_origin],
         sequences: TapeView[sequences_origin],
-        config: DenseInsertConfig[stats_origin] = DenseInsertConfig(),
+        config: DenseInsertConfig[progress_origin, stats_origin] = DenseInsertConfig(),
     ) -> Deferred[
         _SequenceInsertCall,
         ImmOrigin(
             origin_of(
-                _anchor[Self.origin](), _anchor[keys_origin](), _anchor[sequences_origin](), _anchor[stats_origin]()
+                _anchor[Self.origin](),
+                _anchor[keys_origin](),
+                _anchor[sequences_origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
             )
         ),
     ]:
@@ -2278,14 +2298,27 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _insert_call(keys, sequences, config), self.index[].address, self.executor}
 
     def refine[
-        stats_origin: MutOrigin, plan_origin: MutOrigin, phase_origin: MutOrigin, index_origin: ImmOrigin, //
+        progress_origin: MutOrigin,
+        stats_origin: MutOrigin,
+        plan_origin: MutOrigin,
+        phase_origin: MutOrigin,
+        index_origin: ImmOrigin,
+        //,
     ](
         self,
-        config: SequenceRefineConfig[stats_origin, plan_origin, phase_origin, index_origin] = SequenceRefineConfig(),
+        config: SequenceRefineConfig[
+            progress_origin, stats_origin, plan_origin, phase_origin, index_origin
+        ] = SequenceRefineConfig(),
     ) -> Deferred[
         _SequenceRefineCall,
         ImmOrigin(
-            origin_of(_anchor[Self.origin](), _anchor[stats_origin](), _anchor[plan_origin](), _anchor[phase_origin]())
+            origin_of(
+                _anchor[Self.origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
+                _anchor[plan_origin](),
+                _anchor[phase_origin](),
+            )
         ),
     ]:
         """Submits `SequenceVerbs.refine`; the telemetry, plan and phase slots must stay allocated and unchanged until final.
@@ -2308,20 +2341,23 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         return {self.index[].library, _SequenceHealthCall(), self.index[].address, self.executor}
 
     def sample[
-        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, //
+        shown_origin: ImmOrigin, coordinates_origin: ImmOrigin, focus_origin: ImmOrigin, progress_origin: MutOrigin, //
     ](
         self,
         wanted: Int,
         mut arena: Arena,
-        config: DenseSampleConfig[shown_origin, coordinates_origin, focus_origin] = DenseSampleConfig(),
+        config: DenseSampleConfig[
+            shown_origin, coordinates_origin, focus_origin, progress_origin
+        ] = DenseSampleConfig(),
     ) -> Deferred[
-        _SequenceSampleCall[origin_of(arena)],
+        _SequenceSampleCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
         ImmOrigin(
             origin_of(
                 _anchor[Self.origin](),
                 _anchor[shown_origin](),
                 _anchor[coordinates_origin](),
                 _anchor[focus_origin](),
+                _anchor[progress_origin](),
             )
         ),
     ]:
@@ -2329,28 +2365,36 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         Calls `usearch_sequence_sample`."""
         return {
             self.index[].library,
-            _sample_call[origin_of(arena)](wanted, arena._handle, config),
+            _sample_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
 
     def search[
-        queries_origin: ImmOrigin, stats_origin: MutOrigin, //
+        queries_origin: ImmOrigin, predicate_origin: ImmOrigin, progress_origin: MutOrigin, stats_origin: MutOrigin, //
     ](
         self,
         queries: TapeView[queries_origin],
         wanted: Int,
         mut arena: Arena,
-        config: DenseSearchConfig[stats_origin] = DenseSearchConfig(),
+        config: DenseSearchConfig[predicate_origin, progress_origin, stats_origin] = DenseSearchConfig(),
     ) -> Deferred[
-        _SequenceSearchCall[origin_of(arena)],
-        ImmOrigin(origin_of(_anchor[Self.origin](), _anchor[queries_origin](), _anchor[stats_origin]())),
+        _SequenceSearchCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))],
+        ImmOrigin(
+            origin_of(
+                _anchor[Self.origin](),
+                _anchor[queries_origin](),
+                _anchor[predicate_origin](),
+                _anchor[progress_origin](),
+                _anchor[stats_origin](),
+            )
+        ),
     ]:
         """Submits `SequenceVerbs.search`; the queries, telemetry slot and arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_search`."""
         return {
             self.index[].library,
-            _search_call[origin_of(arena)](queries, wanted, arena._handle, config),
+            _search_call[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](queries, wanted, arena._handle, config),
             self.index[].address,
             self.executor,
         }
@@ -2359,12 +2403,14 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
         """Submits `SequenceVerbs.count`. Calls `usearch_sequence_count`."""
         return {self.index[].library, _SequenceCountCall(key), self.index[].address, self.executor}
 
-    def get(self, key: Key, mut arena: Arena) -> Deferred[_SequenceGetCall[origin_of(arena)], Self.origin]:
+    def get(
+        self, key: Key, mut arena: Arena
+    ) -> Deferred[_SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
         """Submits `SequenceVerbs.get`; the arena must stay allocated and unchanged until final. Calls `usearch_sequence_get`.
         """
         return {
             self.index[].library,
-            _SequenceGetCall[origin_of(arena)](key, arena._handle),
+            _SequenceGetCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](key, arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2383,12 +2429,14 @@ struct SequenceIndexDeferredOn[origin: ImmOrigin](ImplicitlyCopyable):
             self.executor,
         }
 
-    def save_buffer(self, mut arena: Arena) -> Deferred[_SequenceSaveBufferCall[origin_of(arena)], Self.origin]:
+    def save_buffer(
+        self, mut arena: Arena
+    ) -> Deferred[_SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))], Self.origin]:
         """Submits `SequenceVerbs.save_buffer`; the arena must stay allocated and unchanged until final.
         Calls `usearch_sequence_save_buffer`."""
         return {
             self.index[].library,
-            _SequenceSaveBufferCall[origin_of(arena)](arena._handle),
+            _SequenceSaveBufferCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](arena._handle),
             self.index[].address,
             self.executor,
         }
@@ -2455,7 +2503,9 @@ struct SequenceCursor[origin: ImmOrigin]:
         self.library.symbols().sequence_cursor_free(self.address)
         _ = self.library^
 
-    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_keys(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena, skipping their links.
         Calls `usearch_sequence_cursor_next`.
 
@@ -2470,10 +2520,15 @@ struct SequenceCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _SequenceCursorNextCall[origin_of(arena)](self.address, False, wanted, arena._handle), NULL_ADDRESS
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.address, False, wanted, arena._handle
+            ),
+            NULL_ADDRESS,
         )
 
-    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_links(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena, each with the keys it links to.
         Calls `usearch_sequence_cursor_next`.
 
@@ -2488,7 +2543,10 @@ struct SequenceCursor[origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self._next(
-            _SequenceCursorNextCall[origin_of(arena)](self.address, True, wanted, arena._handle), NULL_ADDRESS
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.address, True, wanted, arena._handle
+            ),
+            NULL_ADDRESS,
         )
 
     def on(ref self, ref executor: Executor) -> SequenceCursorOn[Self.origin, ImmOrigin(origin_of(self, executor))]:
@@ -2534,7 +2592,9 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
         self.cursor = cursor
         self.executor = executor
 
-    def next_keys(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_keys(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, skipping their
         links. Calls `usearch_sequence_cursor_next`.
 
@@ -2549,11 +2609,15 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _SequenceCursorNextCall[origin_of(arena)](self.cursor[].address, False, wanted, arena._handle),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.cursor[].address, False, wanted, arena._handle
+            ),
             self.executor,
         )
 
-    def next_links(self, wanted: Int, mut arena: Arena) raises Error -> DenseBatch[origin_of(arena)]:
+    def next_links(
+        self, wanted: Int, mut arena: Arena
+    ) raises Error -> DenseBatch[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))]:
         """Copies up to `wanted` next keys into a passed arena on the bound executor, each with the
         keys it links to. Calls `usearch_sequence_cursor_next`.
 
@@ -2568,7 +2632,9 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
             `Error` if the engine refuses the copy.
         """
         return self.cursor[]._next(
-            _SequenceCursorNextCall[origin_of(arena)](self.cursor[].address, True, wanted, arena._handle),
+            _SequenceCursorNextCall[ImmOrigin(origin_of(arena, _anchor[arena.origin]()))](
+                self.cursor[].address, True, wanted, arena._handle
+            ),
             self.executor,
         )
 
@@ -2581,6 +2647,7 @@ struct SequenceCursorOn[cursor_origin: ImmOrigin, origin: ImmOrigin]:
 def sequence_reshard[
     sources_origin: ImmOrigin,
     targets_origin: ImmOrigin,
+    progress_origin: MutOrigin,
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
@@ -2590,7 +2657,9 @@ def sequence_reshard[
     executor: Executor,
     sources: Span[SequenceIndex, sources_origin],
     targets: Span[SequenceIndex, targets_origin],
-    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin] = SequenceReshardConfig(),
+    config: SequenceReshardConfig[
+        progress_origin, stats_origin, plan_origin, phase_origin, indexes_origin
+    ] = SequenceReshardConfig(),
 ) raises Error -> DenseRefineReport:
     """Moves the entries of `sources` into `targets`, keeping their links, then runs a round on every
     target that took entries. Calls `usearch_sequence_reshard`.
@@ -2602,6 +2671,7 @@ def sequence_reshard[
     Parameters:
         sources_origin: The sources' origin, inferred from the argument.
         targets_origin: The targets' origin, inferred from the argument.
+        progress_origin: The passed progress handler's state, inferred from the config.
         stats_origin: The passed telemetry slot's origin, inferred from the config.
         plan_origin: The passed plan's origin, inferred with it.
         phase_origin: The passed phase slot's origin, inferred with it.
@@ -2627,6 +2697,7 @@ def sequence_reshard[
 def sequence_reshard_deferred[
     sources_origin: ImmOrigin,
     targets_origin: ImmOrigin,
+    progress_origin: MutOrigin,
     stats_origin: MutOrigin,
     plan_origin: MutOrigin,
     phase_origin: MutOrigin,
@@ -2636,7 +2707,9 @@ def sequence_reshard_deferred[
     ref executor: Executor,
     sources: Span[SequenceIndex, sources_origin],
     targets: Span[SequenceIndex, targets_origin],
-    config: SequenceReshardConfig[stats_origin, plan_origin, phase_origin, indexes_origin] = SequenceReshardConfig(),
+    config: SequenceReshardConfig[
+        progress_origin, stats_origin, plan_origin, phase_origin, indexes_origin
+    ] = SequenceReshardConfig(),
 ) -> Deferred[
     _SequenceReshardCall,
     ImmOrigin(
@@ -2644,6 +2717,7 @@ def sequence_reshard_deferred[
             executor,
             _anchor[sources_origin](),
             _anchor[targets_origin](),
+            _anchor[progress_origin](),
             _anchor[stats_origin](),
             _anchor[plan_origin](),
             _anchor[phase_origin](),

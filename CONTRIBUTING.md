@@ -410,7 +410,7 @@ Handles of another kind, or of a geometry the call cannot join, answer `config_m
 A well-formed case nothing implements yet, like USearch's recut in place of a VRAM index under a shard capacity, answers `unsupported`.
 An option the library cannot honour is refused with `unsupported`, never ignored.
 A handle another call holds answers `contended` rather than waiting, and a size past its counter answers `overflow`.
-A refusal moves nothing: every output and handle reads as it did before the call.
+A refusal moves nothing: every handle reads as it did before the call, and every output reads `NULL` or zero.
 Each header lists a verb's refusals under `@par Statuses` in this order and in these words, and the stub library answers every one of them.
 
 ### Statuses

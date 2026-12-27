@@ -206,6 +206,7 @@ auto [again, again_status] = index.on(executor).get<float>(key, arena); // rewin
 A cursor walks the index contents, reading each shard's publication watermark as it enters that shard, so an entry once passed is never revisited.
 Without start keys it yields every entry as stored; with them, the starts' own entries first, then the entries those link to breadth-first, each once.
 `cursor_next` walks the key column alone, or copies the keys each entry links to beside it when asked for links, both into an arena; the vectors themselves come from `get`.
+A pull through any index other than the cursor's own answers `status_code_t::invalid_argument_k`, and a search stream keeps to its index alike.
 
 ```cpp
 auto [cursor, cursor_status] = index.cursor_init();

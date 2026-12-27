@@ -64,6 +64,7 @@ from usearch import (
     DenseVectors,
     DeviceError,
     Executor,
+    GeospatialIndex,
     GPUClass,
     GPUDevice,
     GPUVendor,
@@ -83,6 +84,7 @@ from usearch import (
     Sample,
     Scalar,
     ShapeMismatchError,
+    ShapesIndex,
     Status,
     Traversal,
     UninitializedError,
@@ -483,6 +485,35 @@ def test_devices_are_positions_names_or_listed_gpus():
         _ = usearch.gpu_device
 
 
+@pytest.mark.skipif(not any(device.gpu_class for device in usearch.gpu_devices), reason="no GPU device")
+def test_device_arrays_answer_a_dense_gpu_index_alone(seed: int):
+    """Device memory queries a dense GPU index, and every index reading on the host refuses it."""
+    vectors = np.random.default_rng(seed).random((64, 16), dtype=np.float32)
+    executor = Executor.for_vram(devices=[0])
+    index = DenseIndex.init_vram(dimensions=16, devices=[0])
+    index.on(executor).insert(np.arange(64), vectors)
+    arenas = {columns: Arena(executor, residency=Residency.VRAM) for columns in (3, 11, 16)}
+    resident = {
+        columns: index.on(executor).search(vectors[:4], columns, arenas[columns]).distances for columns in arenas
+    }
+    assert len(index.on(executor).search(resident[16], 1)) == 4
+    device_type, _ = resident[16].__dlpack_device__()
+    if device_type != 1:
+        if device_type == 2:
+            absent = index.on(executor).get(64, Arena(executor, residency=Residency.VRAM))
+            assert absent.__cuda_array_interface__["data"][0] == 0
+        for host_index, columns in (
+            (DenseIndex.init_ram(dimensions=16), 16),
+            (ShapesIndex.init_ram(), 3),
+            (GeospatialIndex.init_ram(), 11),
+        ):
+            with pytest.raises(DeviceError):
+                host_index.search(resident[columns], 1)
+        index.close()
+        with pytest.raises(UninitializedError):
+            index.on(executor).search(resident[16], 1)
+
+
 def test_output_verbs_make_their_own_arena(executor, seed: int):
     """A call naming no arena makes one its result owns, so that result outlives every later call."""
     index, vectors = build_index(8, 8, executor, seed=seed)
@@ -497,6 +528,40 @@ def test_output_verbs_make_their_own_arena(executor, seed: int):
         index.search(vectors[:1], 1, 0)
 
 
+class ArrowArray(ctypes.Structure):
+    """The C data interface's array, as a consumer moving its children out reads it."""
+
+
+ArrowArray._fields_ = [
+    *((name, ctypes.c_int64) for name in ("length", "null_count", "offset", "n_buffers", "n_children")),
+    ("buffers", ctypes.POINTER(ctypes.c_void_p)),
+    ("children", ctypes.POINTER(ctypes.POINTER(ArrowArray))),
+    ("dictionary", ctypes.POINTER(ArrowArray)),
+    ("release", ctypes.CFUNCTYPE(None, ctypes.POINTER(ArrowArray))),
+    ("private_data", ctypes.c_void_p),
+]
+
+
+def test_an_arrow_child_moved_out_holds_its_arena(executor, seed: int):
+    """A child released after its parent and result reads its rows still, and its arena serves no call until then."""
+    index, vectors = build_index(8, 8, executor, seed=seed)
+    receiver, arena = index.on(executor), Arena(executor, residency=Residency.RAM)
+    rows = receiver.get(1, arena)
+    expected = np.array(rows)
+    _, capsule = rows.__arrow_c_array__()
+    unwrap = ctypes.pythonapi.PyCapsule_GetPointer
+    unwrap.argtypes, unwrap.restype = [ctypes.py_object, ctypes.c_char_p], ctypes.POINTER(ArrowArray)
+    column = unwrap(capsule, b"arrow_array").contents.children[0].contents
+    child = ArrowArray.from_buffer_copy(column)
+    column.release = type(column.release)()
+    del rows, capsule
+    with pytest.raises(ContendedError):
+        receiver.search(vectors[:1], 1, arena)
+    assert ctypes.string_at(child.buffers[1], expected.nbytes) == expected.tobytes()
+    child.release(child)
+    assert len(receiver.search(vectors[:1], 1, arena)) == 1
+
+
 def test_reusing_an_arena_under_a_live_view_raises(executor, seed: int):
     """A NumPy view pins its arena against the next call, while a copy leaves it free to reuse."""
     index, vectors = build_index(8, 8, executor, seed=seed)
@@ -509,6 +574,19 @@ def test_reusing_an_arena_under_a_live_view_raises(executor, seed: int):
     copied = np.array(index.on(executor).search(vectors[:1], 1, arena).distances)
     index.on(executor).search(vectors[1:2], 1, arena)
     assert copied.shape == (1, 1)
+
+
+def test_a_call_refused_for_its_arguments_leaves_earlier_results(executor, seed: int):
+    """Only a call that rewinds the arena ends the results there, so one refused before that does not."""
+    index, vectors = build_index(8, 8, executor, seed=seed)
+    arena = Arena(executor, residency=Residency.RAM)
+    kept = index.on(executor).search(vectors[:1], 1, arena)
+    with pytest.raises(CapacityOverflowError):
+        index.on(executor).search(vectors[1:2], 1, arena, expansion_factor=2**40)
+    assert int(kept[0][0].key) == 0
+    index.on(executor).search(vectors[1:2], 1, arena)
+    with pytest.raises(ValueError):
+        kept[0]
 
 
 def test_a_result_of_a_rewound_arena_raises(executor, seed: int):

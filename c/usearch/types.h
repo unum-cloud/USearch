@@ -1742,6 +1742,8 @@ USEARCH_EXPORT void usearch_executor_free(usearch_executor_t executor);
  *    @c NULL executor, reports @c usearch_status_device_k.
  *  - A call holds the arena from its start until just before its final status.
  *  - A call that fails, is cancelled, or has nothing to report leaves its outputs @c NULL.
+ *  - A call clears its outputs before anything refuses it, so calls running at once each need
+ *    outputs of their own.
  *
  *  @note A GPU arena grows, fills and frees on the first stream of the executor that made it, so it
  *      serves only calls on that executor. No call checks that, while every SDK does.
@@ -1830,9 +1832,9 @@ USEARCH_EXPORT usearch_status_t usearch_arena_export_open(usearch_arena_t arena)
  *  @c NULL arena or one counting none is left alone. */
 USEARCH_EXPORT void usearch_arena_export_close(usearch_arena_t arena);
 
-/** The arena's generation: every successful call naming the arena advances it exactly once, when
- *  it takes the arena and finds no export open, before it writes. An output made under @c g is
- *  current while this answers @c g. @c NULL answers 0. */
+/** The arena's generation: every successful call naming the arena advances it exactly once, where
+ *  it rewinds the arena, before it writes; a call refused before that leaves it and the outputs the
+ *  arena holds. An output made under @c g is current while this answers @c g. @c NULL answers 0. */
 USEARCH_EXPORT uint64_t usearch_arena_generation(usearch_arena_t arena);
 
 /** The residency @p arena was made with, which neither a call holding it nor its close changes, or

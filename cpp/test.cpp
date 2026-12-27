@@ -1473,6 +1473,19 @@ static void test_dense_round_trip() {
     expect_success(other_status, "creating a second index");
     expect_success(other.on(executor).insert<float>(gathered_keys, {vectors.data(), gathered_rows, dimensions}),
                    "inserting into the second index");
+    {
+        auto [cursor, cursor_status] = index.cursor_init();
+        expect_success(cursor_status, "opening another cursor");
+        expect_true(other.on(executor).cursor_next(cursor, 1, arena).status == us::status_code_t::invalid_argument_k,
+                    "Another index must refuse the cursor");
+        us::dense_index_t const emptied;
+        expect_true(emptied.on(executor).cursor_next(cursor, 1, arena).status == us::status_code_t::uninitialized_k,
+                    "An empty index must say so, whatever the cursor");
+        auto [stream, stream_status] = index.search_stream_init<float>({vectors.data(), 1, dimensions});
+        expect_true(stream_status.failed() || other.on(executor).search_stream_next(stream, 1, arena).status ==
+                                                  us::status_code_t::invalid_argument_k,
+                    "Another index must refuse the stream");
+    }
     usearch_dense_index_t const gathered[2] = {index.handle(), other.handle()};
     expect_success(on.reshard({gathered, 2}, {gathered, 1}), "gathering two sources into one");
     expect_true(size_of(index) == rows + gathered_rows, "A gather keeps every entry of its sources");

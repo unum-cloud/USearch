@@ -1412,6 +1412,7 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 
         /// See `SequenceIndex.cursorNext`. Calls `usearch_sequence_cursor_next`.
         pub fn cursorNext(self: Self, cursor: SequenceCursor, wanted: usize, links: bool, arena: *Arena) Answer(DenseCursorBatch) {
+            if (self.index != null and cursor.handle != null and cursor.opened_on != self.index) return self.refused(.invalid_argument, "The cursor was opened on another index");
             if (!arena.serves(self.executor)) return self.refused(.device, "The arena serves another executor's calls");
             var local: Deferred(DenseCursorBatch) = undefined;
             const held = self.hold(&local, .{});
@@ -1475,6 +1476,8 @@ fn Receiver(comptime completion: Completion, comptime Into: type) type {
 pub const SequenceCursor = struct {
     /// The opaque `usearch_sequence_cursor_t` the ABI hands back.
     handle: ?*anyopaque,
+    /// The index it reads, which alone answers its next batch.
+    opened_on: ?*anyopaque,
 
     /// Opens a walk over the current contents; each shard's publication watermark is read as the
     /// walk enters it, so an entry once passed is never revisited. Without `starts` it yields every
@@ -1493,7 +1496,7 @@ pub const SequenceCursor = struct {
         usearch_sequence_cursor_init(&arguments);
         errdefer usearch_sequence_cursor_free(handle);
         try outcome.check();
-        return .{ .handle = handle };
+        return .{ .handle = handle, .opened_on = index.handle };
     }
 
     /// Releases the cursor, waiting for every deferred pull naming it.

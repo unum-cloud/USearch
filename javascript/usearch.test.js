@@ -646,6 +646,11 @@ test("Plans hold refines and reshards across calls until finished", () => {
   assert(VERDICTS.includes(closing.wait().verdict), "a deferred receiver closes it too");
   assert.equal(index.count(6n), 1, "the other source's entries joined the index");
   assert.throws(() => pool.reshardPlanFinish(resharding), { code: Status.Uninitialized });
+
+  const outliving = new usearch.DenseReshardPlan();
+  pool.reshard([index, source], [index], { plan: outliving });
+  source.free();
+  assert.throws(() => pool.reshardPlanFinish(outliving), { code: Status.Uninitialized }, "a source was freed");
 });
 
 test("A sample draws held keys, each placed in three dimensions", () => {
@@ -1029,6 +1034,14 @@ test("Arenas hold every output whose length scales with the call", async (t) => 
     index.get(1n, arena);
     arena.free();
     arena.free(); // freeing twice is a no-op
+    assert.throws(() => index.get(1n, arena), { code: Status.Uninitialized });
+  });
+
+  await t.test("an arena outlives the free of its executor", () => {
+    const executor = Executor.forRam({ threads: 1 });
+    const arena = new Arena(executor, usearch.Residency.Ram);
+    executor.free();
+    arena.free();
     assert.throws(() => index.get(1n, arena), { code: Status.Uninitialized });
   });
 

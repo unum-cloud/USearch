@@ -775,6 +775,40 @@ inline std::string_view version_name() noexcept { return usearch_version_name();
 
 #pragma region Plans and Configs
 
+/** Owns a cursor or a search stream, which only the index it was opened on advances, on any
+ *  executor. */
+template <typename handle_type_, void (*free_)(handle_type_)>
+class walk {
+    owner<handle_type_, free_> owner_;
+
+    /** The index the walk was opened on, which alone advances it. */
+    void const* opened_on_ = nullptr;
+
+  public:
+    walk() noexcept = default;
+    walk(walk&&) noexcept = default;
+    walk& operator=(walk&& other) noexcept {
+        owner_ = std::move(other.owner_);
+        std::swap(opened_on_, other.opened_on_);
+        return *this;
+    }
+
+    handle_type_ handle() const noexcept { return owner_.handle(); }
+
+    /** The output field the opening verb writes the new handle into. */
+    handle_type_* handle_field() noexcept { return owner_.handle_field(); }
+
+    /** Ties a walk to the @p index it was just opened on. */
+    void open_(void const* index) noexcept { opened_on_ = index; }
+
+    /** Refuses every @p index but the one the walk was opened on; an empty walk or index, as a move
+     *  leaves behind, is left for C to refuse as uninitialized. */
+    status_t accept_(void const* index) const noexcept {
+        if (!index || !handle() || opened_on_ == index) return {};
+        return {status_code_t::invalid_argument_k, "The walk was opened elsewhere"};
+    }
+};
+
 /**
  *  @brief A long operation in flight behind @p handle_type_, which its verb opens on the first call
  *      naming it and continues on every later one, until the operation's finish consumes it.

@@ -44,6 +44,7 @@
 
 #include "classes.hpp"    // `cpu_class_t`, `gpu_class_t` & the ladders - the classes every verb dispatches over
 #include "dense_kits.hpp" // `dense_dtypes_t`, `nk_dtype_of` - the dtypes a verb dispatches over
+#include "outputs.hpp"    // `clear_outputs`, `a_call_clearing_outputs` - what every call answers into
 #include "ram_spawn.hpp"  // `spawn`, `spawn_near`, `default_threads`, `fu::topology_t` - the executor factories
 
 using namespace unum::usearch;
@@ -1855,8 +1856,8 @@ struct usearch_arena_handle_t {
      *  while any is open, no call rewinds the arena. */
     util::u32_t exports = 0;
 
-    /** Calls that took the arena and found no export open, each advancing it once before it
-     *  writes, through the standard reference; @c usearch_arena_generation reads it. */
+    /** Calls that rewound the arena, each advancing it once before it writes, through the standard
+     *  reference; @c usearch_arena_generation reads it. */
     util::u64_t generation = 0;
 
     /** Where the calls filling the arena compute: on the host, or on a device. */
@@ -1870,7 +1871,7 @@ struct usearch_arena_handle_t {
 enum class arena_hold_t { refused_k, taken_k, retaken_k };
 
 /** Holds @p arena for the call whose outcome is @p call ; a null arena holds nothing, left for the
- *  verb to refuse, and has no generation to advance. */
+ *  verb to refuse. */
 inline arena_hold_t hold_arena(usearch_arena_t arena, usearch_outcome_t const* call) noexcept {
     if (!arena) return arena_hold_t::retaken_k;
     usearch_outcome_t const* holder = nullptr;
@@ -1906,10 +1907,10 @@ inline arena_residency_t staging_residency(usearch_arena_t arena, arena_residenc
     return arena && arena->residency() == ram_residency_k ? ram_residency_k : residency;
 }
 
-/** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous
- *  call's outputs, so an input of @p inputs still inside it is refused, as is an arena elsewhere
- *  than @p residency or a GPU arena in a call with no @p executor . The router lets go of it before
- *  the final store. */
+/** Holds @p arena for the call whose outcome is @p call and rewinds it, freeing the previous call's
+ *  outputs and advancing its generation. An input of @p inputs still inside it is refused, as is an
+ *  arena elsewhere than @p residency or a GPU arena in a call with no @p executor , and a refusal
+ *  leaves the outputs there. The router lets go of the arena before the final store. */
 inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcome_t const* call,
                                            usearch_executor_t executor, arena_residency_t residency,
                                            std::initializer_list<void const*> inputs,
@@ -1921,18 +1922,14 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
     if (arena->device_memory && !executor)
         return propagate_error(usearch_status_device_k, outcome, "A GPU arena needs the executor that made it"),
                nullptr;
-    // A call on an executor took the arena at its entry, which checked the exports and advanced it
+    // A call on an executor took the arena at its entry, which checked the exports
     arena_hold_t const hold = hold_arena(arena, call);
     if (hold == arena_hold_t::refused_k)
         return propagate_error(usearch_status_contended_k, outcome, "The arena serves another call"), nullptr;
-    if (hold == arena_hold_t::taken_k) {
-        if (exported(arena))
-            return release_arena(arena, call),
-                   propagate_error(usearch_status_contended_k, outcome, "An export of the arena's outputs is open"),
-                   nullptr;
-        // Relaxed, as the arena hold's release and the export handshake order it for readers
-        fu::standard_atomic_ref<util::u64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
-    }
+    if (hold == arena_hold_t::taken_k && exported(arena))
+        return release_arena(arena, call),
+               propagate_error(usearch_status_contended_k, outcome, "An export of the arena's outputs is open"),
+               nullptr;
     for (void const* input : inputs)
         if (input && arena_contains(*arena, input))
             return propagate_error(usearch_status_invalid_argument_k, outcome,
@@ -1941,6 +1938,8 @@ inline usearch_arena_handle_t* claim_arena(usearch_arena_t arena, usearch_outcom
     if (util::status_t const rewound = arena->device_memory.clear(); util::failed(rewound))
         return propagate_error(rewound, outcome), nullptr;
     arena->memory.clear();
+    // Relaxed, as the arena hold's release and the export handshake order it for readers
+    fu::standard_atomic_ref<util::u64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
     return arena;
 }
 
@@ -2059,12 +2058,15 @@ inline bool rejects_index(index_handle_type_ const* index, usearch_outcome_t* ou
     return !index && !propagate_error(usearch_status_uninitialized_k, outcome, "The index is null or closed");
 }
 
-/** Whether the C hints @p given of @p count queries refuse to parse, once @p outcome records why;
- *  @c NULL hints parse as none. */
-inline bool rejects_hints(usearch_matches_view_t const* given, std::size_t count, usearch_outcome_t* outcome) noexcept {
+/** Whether the C hints @p given of @p count queries refuse to parse for a handle at @p residency,
+ *  once @p outcome records why; @c NULL hints parse as none, and a device walk takes none. */
+inline bool rejects_hints(usearch_matches_view_t const* given, std::size_t count, arena_residency_t residency,
+                          usearch_outcome_t* outcome) noexcept {
     if (!given || !count) return false;
     if (!given->counts || (given->columns && !given->keys))
         return !propagate_error(usearch_status_invalid_argument_k, outcome, "The hints must name keys and counts");
+    if (residency != ram_residency_k)
+        return !propagate_error(usearch_status_unsupported_k, outcome, "A device walk takes no hints");
     for (std::size_t query = 0; query != count; ++query)
         if (given->counts[query] > given->columns)
             return !propagate_error(usearch_status_shape_mismatch_k, outcome, "A query counts more hints than columns");
@@ -2244,17 +2246,6 @@ inline util::expected<util::sample_inputs<key_type_>> view_sample(
     if (util::failed(first_failure({shown_status, coordinates_status, focus_status})))
         return {{}, util::status_code_t::out_of_memory_k};
     return {{shown, coordinates, focus}, util::status_code_t::success_k};
-}
-
-/** Resets every output of a sample's @p arguments, so a refused call leaves nothing behind. */
-template <typename arguments_type_>
-inline void reset_sample(arguments_type_ const& arguments) noexcept {
-    *arguments.keys = {};
-    *arguments.entry_ordinals = nullptr;
-    *arguments.parents = {};
-    *arguments.coordinates = {};
-    *arguments.written = 0;
-    if (arguments.stats) *arguments.stats = {};
 }
 
 /** Whether a sample's @p arguments name their shown keys and focus as the header asks; false once
@@ -2453,11 +2444,14 @@ inline bool overlapped(util::epoch_watch_t const& watch) noexcept {
            fu::standard_atomic_ref<util::u64_t const>(*watch.epoch).load(std::memory_order_acquire) != watch.observed;
 }
 
-/** Empties the outputs the held copy of a call its stream finishes names, as a failing body leaves
- *  them. */
+/** Clears the outputs the held copy of a call its stream finishes names, as the router did before
+ *  the body ran. */
 inline void clear_held_outputs(holding_call_t& call) noexcept {
-    if (usearch_dense_search_t const* const search = std::get_if<usearch_dense_search_t>(&call.delegated_arguments))
-        *search->matches = {};
+    std::visit(
+        []<typename call_type_>(call_type_ const& held) noexcept {
+            if constexpr (a_call_clearing_outputs<call_type_>) clear_outputs(held);
+        },
+        call.delegated_arguments);
 }
 
 /** The outcome of a call its stream ran, once the @p device answered: a failure of the submitted
@@ -2567,9 +2561,9 @@ void serve_delegated(fu_lambda_context_t context, std::size_t thread, std::size_
 }
 
 /**
- *  @brief Every verb's entry: refuses a call its own fields refuse, runs a call without an executor
- *      inline, and otherwise claims the executor and the arena, then serves the call on the
- *      submitting thread or hands it to the pool.
+ *  @brief Every verb's entry: clears the call's outputs, refuses a call its own fields refuse, runs
+ *      a call without an executor inline, and otherwise claims the executor and the arena, then
+ *      serves the call on the submitting thread or hands it to the pool.
  *
  *  A deferred call on a RAM or NVMe executor is handed to the pool, whose first worker serves a
  *  copy of the arguments; every other call is served on the submitting thread, and one whose body
@@ -2579,6 +2573,8 @@ void serve_delegated(fu_lambda_context_t context, std::size_t thread, std::size_
  */
 template <auto serve_, typename call_type_>
 void route(call_type_* call) noexcept {
+    // Before anything can refuse, so a body never clears and a refused call leaves no output behind
+    if constexpr (a_call_clearing_outputs<call_type_>) clear_outputs(*call);
     // The router reads the completion itself, and nothing below it would refuse one it cannot name
     std::underlying_type_t<usearch_completion_t> const completion = util::stored_enum_value(call->completion);
     if (completion != usearch_completion_blocking_k && completion != usearch_completion_deferred_k)
@@ -2607,9 +2603,6 @@ void route(call_type_* call) noexcept {
                    export_open ? "An export of the arena's outputs is open" : "The arena serves another call"),
                void();
     }
-    // Relaxed, as the arena hold's release and the export handshake order it for readers
-    if (hold == arena_hold_t::taken_k)
-        fu::standard_atomic_ref<util::u64_t> {arena->generation}.fetch_add(1, std::memory_order_relaxed);
     await_delegated_call(*executor);
     holding.outcome = call->outcome;
     holding.arena = arena;
@@ -2920,14 +2913,6 @@ inline void publish_refined(arguments_type_ const& arguments, util::expected<uti
     propagate_error(usearch_status_success_k, outcome, nullptr);
 }
 
-/** Clears the outputs of a long verb @p arguments name, before it runs. */
-template <typename arguments_type_>
-inline void reset_refined(arguments_type_ const& arguments) noexcept {
-    if (arguments.stats) *arguments.stats = {};
-    if (arguments.report) *arguments.report = {};
-    if (arguments.phase) *arguments.phase = {};
-}
-
 /** Waits out every call on @p handle but those of the reshard @p arguments describe, which entered
  *  it once per listing; the reshard writes it next, which no other call may overlap. */
 template <typename arguments_type_, typename handle_type_>
@@ -2978,7 +2963,6 @@ template <plan_operation_t operation_, typename plan_handle_type_, typename argu
 prepared_call_t serve_finish_planned(arguments_type_& arguments) noexcept {
     prepared_call_t prepared;
     usearch_outcome_t* const outcome = &prepared.outcome;
-    if (arguments.report) *arguments.report = {};
     plan_handle_type_* const plan = arguments.plan;
     if (!plan) return propagate_error(usearch_status_uninitialized_k, outcome, "The plan must not be null"), prepared;
     // Freed after the call left its parents, whatever the call answers, reopening its handles
